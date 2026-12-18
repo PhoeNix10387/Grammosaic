@@ -2,124 +2,12 @@
 
 import json
 
-from grammosaic.assistant.workflows.tabular_feedback import COMPLETE_TABLE_CHARACTERS, COMPLETE_TABLE_ROWS
-from grammosaic.assistant.workflows.result_reading import (
-    adopted_definition,
-    category_probability_chart,
-    fields,
-    probability_variables,
+from grammosaic.assistant.workflows.object_facts import fields
+from grammosaic.assistant.workflows.tabular_feedback import (
+    COMPLETE_TABLE_CHARACTERS,
+    COMPLETE_TABLE_ROWS,
 )
 from grammosaic.errors import GrammosaicError
-
-
-def result_origin(plan_id, input_job_id):
-    return {
-        "plan_id": plan_id,
-        "frozen_input_read": {"tool": "analysis.input", "arguments": {"input_job_id": input_job_id}},
-    }
-
-
-def result_reading(service, ctx, ref, owned):
-    from_screen = owned is None
-    snapshot = None
-    if from_screen and any(
-        ref.get(key) is not None
-        for key in ("category_difference_selection", "contrast_index", "family_comparison")
-    ):
-        from grammosaic.app.research.discussions import freeze_discussion
-        from grammosaic.research.objects import ResultDiscussion
-
-        snapshot, _ = freeze_discussion(
-            service, ctx.owner, ctx.research_id, ResultDiscussion.model_validate(ref), {}
-        )
-        owned = snapshot["value"]
-    if snapshot is not None and owned.get("scope") == "selection":
-        from grammosaic.assistant.workflows.result_reading import selected_result_reading
-
-        frozen = owned["value"]["input"]
-        return {
-            "result_handle": owned["id"],
-            "frozen_measurements": [
-                frozen["outcome"]["variable_id"],
-                *(term["variable_id"] for term in frozen["terms"]),
-            ],
-            **selected_result_reading(snapshot),
-        }
-    if from_screen:
-        owned = service.relationships.result(
-            ctx.owner,
-            ctx.research_id,
-            ref["result_handle"],
-            ref["input_id"],
-            ref["content_result_id"],
-        )
-    value = owned["value"]
-    frozen = value["input"]
-    index = ref.get("contrast_index")
-    available = probability_variables(value)
-    selection = ref.get("category_difference_selection") or {}
-    predictor = selection.get("variable_id")
-    selected = {}
-    contrasts = value.get("contrasts", [])
-    if index is not None and 0 <= index < len(contrasts):
-        contrast = contrasts[index]
-        predictor = contrast["definition"]["variable_id"]
-        selected = {
-            "contrast": fields(contrast, "definition", "log_odds", "odds_ratio")
-            if from_screen
-            else {"in_requested_read": True}
-        }
-    result = {
-        **selected,
-        "result_handle": owned["id"],
-        **result_origin(owned["plan"]["id"], owned["input_job_id"]),
-        "frozen_measurements": [m["variable_id"] for m in frozen["measurements"]],
-        "sample": fields(frozen["sample"], "languages", "societies", "contributions"),
-        "outcome": fields(frozen["outcome"], "name", "variable_id", "event"),
-        "read": {
-            "tool": "analysis.result",
-            "arguments": {"result_id": owned["id"], "reading": "findings"},
-        },
-    }
-    if index is not None and not (0 <= index < len(contrasts)):
-        return {**result, "status": "selection_unavailable"}
-    if ref.get("family_comparison"):
-        if from_screen:
-            from grammosaic.modeling.methods.additive_contracts import FamilyComparisonRequest
-
-            comparison = service.relationships.family_comparison(
-                ctx.owner,
-                ctx.research_id,
-                owned["id"],
-                ref["input_id"],
-                ref["content_result_id"],
-                FamilyComparisonRequest.model_validate(ref["family_comparison"]),
-            )
-            result["family_comparison"] = (
-                comparison.model_dump(mode="json")
-                if hasattr(comparison, "model_dump")
-                else comparison
-            )
-        return result
-    if available:
-        chart = category_probability_chart(value, predictor, None)
-        if chart["status"] == "complete":
-            try:
-                measured = service.relationships.measurement(
-                    ctx.owner,
-                    ctx.research_id,
-                    owned["input_job_id"],
-                    frozen["input_id"],
-                    frozen["outcome"]["variable_id"],
-                )
-                chart["outcome_reading"] = adopted_definition(measured)
-            except (GrammosaicError, FileNotFoundError):
-                chart["outcome_reading"] = {"status": "unavailable"}
-            result["read"]["arguments"].update(
-                reading="category_probability", variable_id=chart["variable_id"]
-            )
-        result["category_probability"] = chart
-    return result
 
 
 def plotted_values(view):
@@ -143,7 +31,8 @@ def code_chart(service, ctx, ref, captured):
         saved = read_visual_selection(service, ctx.owner, ctx.research_id, run_id, name, ref["selection_ids"])
         return {
             "run_id": run_id, "artifact_name": name,
-            "selected_marks": chart_selection_reading(saved.model_dump(mode="json"), run_id=run_id, artifact_name=name),
+            "selected_marks": chart_selection_reading(saved.model_dump(mode="json"), run_id=run_id,
+                artifact_name=name, member_focus=ref.get("member_focus")),
             "read": {"tool": "code.artifact", "arguments": {
                 "run_id": run_id, "name": name, "selection_ids": ref["selection_ids"]}},
         }
@@ -172,6 +61,8 @@ def code_chart(service, ctx, ref, captured):
                 "group_order",
                 "category_labels",
                 "group_labels",
+                "contributions",
+                "measure",
             },
             exclude_none=True,
         ),
@@ -194,6 +85,15 @@ def code_chart(service, ctx, ref, captured):
         reading["table_read"]["source_columns"] = view.columns
     if chart.row_unit:
         reading["declared_row_unit"] = chart.row_unit
+    if rates := view.group_rates:
+        reading["within_group_composition" if rates.partition else "group_shares"] = {
+            "counting_unit": rates.unit, "scale": rates.scale,
+            "coverage": (
+                "Each group is partitioned into disjoint, exhaustive categories of original rows."
+                if rates.partition else
+                "Each mark has its own verified numerator and denominator. Do not sum the shares."
+            ),
+        }
     if chart.denominator_columns:
         from grammosaic.assistant.workflows.tabular_feedback import column_ranges
 
@@ -292,11 +192,39 @@ def object_readings(service, ctx, screen):
                     reading = {"status": "unavailable"}
             elif ref["kind"] == "common_sample" and captured is None:
                 from grammosaic.assistant.workflows.object_facts import common_sample_locator
-                from grammosaic.research.common_samples import CommonSampleRead, read_sample
+                from grammosaic.research.common_samples import read_sample_location
+                from grammosaic.research.evidence_parts import SampleReading
 
-                value = read_sample(service, ctx.owner, ctx.research_id, CommonSampleRead(
-                    sample_ref=ref["sample_ref"]))
+                focus = ref.get("sample_reading")
+                value = read_sample_location(
+                    service,
+                    ctx.owner,
+                    ctx.research_id,
+                    ref["sample_ref"],
+                    SampleReading.model_validate(focus) if focus else None,
+                )
                 reading = common_sample_locator("exploration.sample", value)
+                if focus and focus.get("member_index") is not None:
+                    reading.update(sample_reading=focus, members=value["members"])
+            elif ref["kind"] == "upload":
+                from grammosaic.research.files import read_file
+
+                item = captured or read_file(service, ctx.owner, ctx.research_id, ref["file_id"])
+                if item["sha256"] != ref["sha256"]:
+                    reading = {"status": "unavailable"}
+                else:
+                    reading = {
+                        **fields(item, "filename", "purpose", "archive"),
+                        "read": {
+                            "tool": "research.files",
+                            "arguments": fields(ref, "file_id", "sheet"),
+                        },
+                        "code_file": {
+                            "kind": "upload",
+                            "file_id": item["id"],
+                            "name": f"source{len(readings) + 1}",
+                        },
+                    }
             elif ref["kind"] == "material":
                 material_id = ref["material_id"]
                 if not any(m["id"] == material_id for m in ctx.research.get("materials", [])):
@@ -304,10 +232,6 @@ def object_readings(service, ctx, screen):
                 reading = {"current_distribution_read": {
                     "tool": "exploration.read", "arguments": {"query": {"variables": [material_id]}},
                 }}
-            elif ref["kind"] == "result":
-                if captured and captured.get("scope") == "selection":
-                    continue  # Its evidence and frozen input address are already in requested_reads.
-                reading = result_reading(service, ctx, ref, captured)
             elif ref["kind"] == "code" and (ref.get("artifact_name") or "").endswith(".view.json"):
                 if captured and captured.get("scope") == "selection":
                     continue  # Frozen marks, axes and source rows are in requested_reads.

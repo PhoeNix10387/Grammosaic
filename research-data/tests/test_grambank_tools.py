@@ -2,16 +2,15 @@
 
 import csv
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from test_grambank import FILES, make_source
-
 from research_data import access, tools
 from research_data.preprocessing.grambank import prepare
+from snapshot_paths import original_source
+from test_grambank import FILES, make_source
 
 
 @pytest.fixture
@@ -227,9 +226,8 @@ def test_wide_export_is_complete(tool_store, tmp_path, output_format):
 
 
 def test_dplace_rejects_language_scope(tmp_path):
-    from test_dplace import make_source as dplace_source
-
     from research_data.preprocessing.dplace import prepare as prepare_dplace
+    from test_dplace import make_source as dplace_source
 
     source = dplace_source(tmp_path / "source")
     output = tmp_path / "prepared"
@@ -276,7 +274,7 @@ def test_cli_parity(tool_store):
 
 
 def test_optional_real_export_matches_independent_source(tmp_path):
-    location = os.environ.get("RESEARCH_DATA_GRAMBANK_SOURCE")
+    location = original_source("grambank")
     if not location:
         pytest.skip(
             "Set RESEARCH_DATA_GRAMBANK_SOURCE to verify the full source snapshot"

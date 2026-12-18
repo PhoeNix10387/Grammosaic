@@ -5,10 +5,8 @@ Only a trusted semantic router may use a recognized start request to call the
 internal action host; the existence of a user message alone grants no authority.
 """
 
-import json
-
 from pydantic import Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import JSON, func, select
 
 from grammosaic.app.research.discussion_contracts import ResearchObjectSnapshot
 from grammosaic.app.storage import EventRow, TaskRow
@@ -35,7 +33,6 @@ class UserMessage(Model):
     operation_id: str
     text: str
     references: list[ResearchObjectSnapshot] = Field(default_factory=list)
-    evidence: str | None
     trial_focus: MessageTrialFocus | None = None
 
 
@@ -45,14 +42,12 @@ def record_user_message(session, research, task, *, operation_id, text, source="
         raise ValueError("A saved user message requires a user input source")
     if task.research_id != research.id or not isinstance(text, str) or not text.strip():
         raise ConflictError("真实用户消息需要同研究的非空原文。")
-    frozen = task.payload["input"]
     data = {
         "role": "user",
         "source": source,
         "operation_id": operation_id,
         "text": text,
         "references": task.payload.get("references", []),
-        "evidence": frozen["evidence"],
     }
     event = EventRow(
         task_id=task.id,
@@ -172,29 +167,45 @@ def latest_research_user_event(session, research_id):
     )
 
 
-def research_user_inputs_since(session, research_id, cursor):
-    """Project actual new words and request selectors, leaving frozen values in SQLite."""
+def _input_projection():
+    """Words and selectors for display and routing, without frozen reference values."""
     references = func.json_each(EventRow.payload, "$.data.references").table_valued("value")
     selectors = (
-        select(func.json_group_array(func.json_extract(references.c.value, "$.request")))
+        select(func.json_group_array(
+            func.json_extract(references.c.value, "$.request"), type_=JSON
+        ))
         .select_from(references)
         .correlate(EventRow)
         .scalar_subquery()
     )
+    return select(
+        EventRow.id.label("event_id"),
+        EventRow.task_id,
+        EventRow.generation,
+        EventRow.payload["data"]["text"].as_string().label("text"),
+        selectors.label("references"),
+    )
+
+
+def latest_editable_input(session, research_id):
+    # Only the very last user event can be editable. Filtering first would
+    # expose a previous question when the latest one cannot be replaced.
+    latest = _research_user_events(research_id).order_by(EventRow.id.desc()).limit(1)
+    return session.execute(_input_projection().where(
+        EventRow.id == latest.scalar_subquery(),
+        EventRow.payload["replacement_tracking"].as_boolean().is_(True),
+    )).one_or_none()
+
+
+def research_user_inputs_since(session, research_id, cursor):
+    """Project actual new words and request selectors, leaving frozen values in SQLite."""
     rows = session.execute(
-        select(
-            EventRow.id,
-            EventRow.task_id,
-            EventRow.generation,
-            EventRow.payload["data"]["text"].as_string(),
-            selectors,
-        )
+        _input_projection()
         .where(EventRow.id.in_(_research_user_events(research_id)), EventRow.id > cursor)
         .order_by(EventRow.id)
     )
     inputs = []
-    for identity, task_id, generation, text, requests in rows:
-        references = json.loads(requests)
+    for identity, task_id, generation, text, references in rows:
         if (
             not isinstance(text, str)
             or not text.strip()

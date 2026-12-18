@@ -153,7 +153,7 @@ function Versions({ research, item }: { research: string; item: InquiryItem }) {
       {v.clarification && <p>{v.clarification}</p>}
       {v.content.kind === "question"
         ? v.content.uses?.map(u => <p key={u.analysis_id}>{u.purpose}　{u.table?.artifact_name}</p>)
-        : <><p>{v.content.definition}</p>{v.content.readings?.map(r => <p key={measurementKey(r.measurement)}>
+        : v.content.kind === "comparison" ? <p>{v.content.reason}</p> : <><p>{v.content.definition}</p>{v.content.readings?.map(r => <p key={measurementKey(r.measurement)}>
           {r.measurement.id}　{r.rationale}　{r.scope}　{r.limitation}</p>)}</>}
     </article>)}
   </div>;
@@ -169,7 +169,11 @@ type Props = {
 };
 
 export function InquiryEditor({ research, overview, initial, onClose, onSaved, onRefresh }: Props) {
-  const [key, setKey] = useState(initial ?? overview.items[0]?.id ?? "question");
+  const [key, setKey] = useState(() => {
+    const choices = overview.items.filter(item => item.content.kind !== "comparison");
+    return initial === "question" || initial === "concept" || choices.some(item => item.id === initial)
+      ? initial! : choices[0]?.id ?? "question";
+  });
   const [past, setPast] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -241,7 +245,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
             operation.current = "";
             setChanged(true);
           }} />
-          : <ConceptFields value={draft} change={change} overview={overview} />}
+          : draft.kind === "concept" && <ConceptFields value={draft} change={change} overview={overview} />}
       </fieldset>
       {base && <button type="button" aria-expanded={past} className="inquiry-origin" onClick={() => setPast(!past)}>
         <Icon name="history" size={15} />{base.origin.actor === "user" ? "研究者" : "研究助手"}保存的第 {base.version} 版

@@ -1,6 +1,11 @@
 """Independent statistical kernels for explicitly supplied scientific inputs."""
 
-from .descriptive import inverse_empirical_quantile, weighted_contingency, weighted_distribution
+from .descriptive import (
+    WeightedContingency,
+    inverse_empirical_quantile,
+    weighted_contingency,
+    weighted_distribution,
+)
 from .imputation import multiple_imputation
 from .imputation_validation import validate_imputation
 from .masked_validation import compare_masked_predictions
@@ -16,6 +21,7 @@ __all__ = [
     "validate_imputation",
     "compare_sensitivity",
     "weighted_contingency",
+    "WeightedContingency",
     "inverse_empirical_quantile",
     "weighted_distribution",
     "fit_reduction_values",

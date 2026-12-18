@@ -2,15 +2,14 @@
 
 import csv
 import json
-import os
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-
 from research_data import access
 from research_data.preprocessing.wals import prepare
+from snapshot_paths import original_source
 
 FILES = {
     "variables": "parameters.csv",
@@ -363,7 +362,7 @@ def test_chapter_topic_catalog_and_media(prepared):
 
 
 def test_real_snapshot_roundtrip(tmp_path):
-    location = os.environ.get("RESEARCH_DATA_WALS_SOURCE")
+    location = original_source("wals")
     if not location:
         pytest.skip("Set RESEARCH_DATA_WALS_SOURCE to check the complete WALS snapshot")
     source = Path(location)

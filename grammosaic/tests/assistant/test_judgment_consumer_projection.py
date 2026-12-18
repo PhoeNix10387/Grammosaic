@@ -1,8 +1,6 @@
 """Current check outcomes carry the same scope into memory and object readers."""
 
-from types import SimpleNamespace
 
-from grammosaic.assistant.workflows.delivery import ResearchDelivery
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.record_views import project_findings
 from grammosaic.research.records import current_judgment_checks
@@ -47,7 +45,7 @@ def test_withdrawn_check_does_not_survive_as_current_rationale():
 
 
 def test_result_reading_keeps_checks_and_filters_addressed_objections():
-    finding = entry("finding", record_type="finding", targets=[{"kind": "result", "id": "result"}])
+    finding = entry("finding", record_type="finding", targets=[{"kind": "code", "id": "result"}])
     objection = entry(
         "objection",
         record_type="reason",
@@ -63,14 +61,14 @@ def test_result_reading_keeps_checks_and_filters_addressed_objections():
     reviewed = check("check", ["objection"])
     records = [finding, objection, reviewed]
     finding.judgment_checks = current_judgment_checks(records, finding.id)
-    (shown,) = project_findings(records, lambda t: t.id == "result", "result")
+    (shown,) = project_findings(records, lambda t: t.id == "result", "code")
     assert shown.linked_concerns == []
     assert shown.judgment_checks == finding.judgment_checks
     assert shown.claim.text == "finding"
 
 
 def test_closure_is_not_an_extra_result_finding_and_pending_is_explicit():
-    target = [{"kind": "result", "id": "result"}]
+    target = [{"kind": "code", "id": "result"}]
     current = entry("adopted", record_type="finding", targets=target)
     pending = entry("pending", record_type="finding", targets=target, status="needs_review")
     closure = entry("closure", record_type="finding", targets=target,
@@ -78,8 +76,9 @@ def test_closure_is_not_an_extra_result_finding_and_pending_is_explicit():
                                     "stop_reason": "The current evidence suffices for this scope."})
     old = entry("old", record_type="finding", targets=target, status="superseded")
     retired = entry("retired", record_type="finding", targets=target, action="retire")
-    shown = project_findings([current, pending, closure, old, retired],
-                             lambda t: t.id == "result", "result")
+    shown = project_findings(
+        [current, pending, closure, old, retired], lambda t: t.id == "result", "code"
+    )
     assert {item.id: item.status for item in shown} == {
         "adopted": "active", "pending": "needs_review"
     }
@@ -87,101 +86,35 @@ def test_closure_is_not_an_extra_result_finding_and_pending_is_explicit():
     assert pending_claim.citation_status == "unresolved"
 
 
-def test_stopping_assessment_does_not_satisfy_result_explanation(monkeypatch):
-    binding = {"analysis_result": "result"}
-    finding = entry("saved", record_type="finding", bindings=[binding],
-                    targets=[{"kind": "result", "id": "result"}])
-    monkeypatch.setattr("grammosaic.research.records.read", lambda *args: finding)
-    delivery = SimpleNamespace(
-        tools=SimpleNamespace(service=None),
-        ctx=SimpleNamespace(owner="owner", research_id="research", results={
-            "result:record": {"status": "ok", "tool": "research.record.read",
-                              "data": {"value": {"id": finding.id}}},
-            "result:numbers": {"status": "ok", "tool": "analysis.result",
-                               "input": {"result_id": "result"}, "data": {"binding": binding}},
-        }),
-    )
-    covered, _ = ResearchDelivery.saved_record_deliveries(delivery, {"result"})
-    assert covered == {"result"}
-    from grammosaic.research.memory_contracts import ClosureReview
-
-    finding.closure_review = ClosureReview(
-        outcome="evidence_limited", answer="Limited answer", stop_reason="Deliver current scope"
-    )
-    assert ResearchDelivery.saved_record_deliveries(delivery, {"result"}) == (set(), [])
-
-
-def test_result_delivery_groups_exact_readings_of_each_current_finding(monkeypatch):
-    def binding(identity):
+def test_shared_judgment_projects_once_per_file_and_retains_original_targets():
+    def original(run, item):
         return {
-            "analysis_contract": "binary-model",
-            "analysis_plan": "saved-plan",
-            "analysis_revision": 1,
-            "analysis_input_job": "frozen-input-job",
-            "analysis_input_id": "frozen-input",
-            "analysis_result": identity,
-            "analysis_content_result_id": f"content-{identity}",
+            "kind": "code",
+            "id": run,
+            "artifact_name": "values.science.json",
+            "pointer": f"/items/{item}",
         }
 
-    result_a, result_b = binding("result-a"), binding("result-b")
-    current = entry(
-        "current",
+    originals = [original("first", 1), original("first", 2), original("second", 1)]
+    shared = entry(
+        "shared",
         record_type="finding",
-        bindings=[result_a, result_b],
-        targets=[
-            {"kind": "result", "id": "result-a"},
-            {"kind": "result", "id": "content-result-b"},
-        ],
+        evidence_objects=originals,
+        targets=[originals[0]],
+        evidence_refs=["result:one", "result:two"],
     )
-    old = current.model_copy(
-        update={"id": "old", "status": "superseded", "superseded_by": current.id}
+    pending = entry(
+        "pending", record_type="finding", evidence_objects=[originals[2]], status="needs_review"
     )
-    pending = current.model_copy(update={"id": "pending", "status": "needs_review"})
-    findings = {item.id: item for item in (current, old, pending)}
-    reads = []
-
-    def read(_service, owner, research, identity):
-        assert owner == "owner" and research == "study"
-        reads.append(identity)
-        return findings[identity]
-
-    def record(tool, identity):
-        return {"status": "ok", "tool": tool, "data": {"value": {"id": identity}}}
-
-    def result(value):
-        return {
-            "status": "ok",
-            "tool": "analysis.result",
-            "input": {"result_id": value["analysis_result"]},
-            "data": {"binding": value},
-        }
-
-    monkeypatch.setattr("grammosaic.research.records.read", read)
-    delivery = ResearchDelivery()
-    delivery.tools = SimpleNamespace(service=None)
-    delivery.ctx = SimpleNamespace(
-        owner="owner",
-        research_id="study",
-        results={
-            "record-save": record("research.record.save", "current"),
-            "result-a-one": result(result_a),
-            "result-a-two": result(result_a),
-            "record-read": record("research.record.read", "current"),
-            "result-b": result(result_b),
-            "changed": result({**result_b, "analysis_input_id": "replacement-input"}),
-            "superseded-record": record("research.record.read", "old"),
-            "pending-record": record("research.record.read", "pending"),
-        },
-    )
-    covered, items = delivery.saved_record_deliveries({"result-a", "result-b"})
-    assert covered == {"result-a", "result-b"}
-    assert [item.id for item in items] == ["record:current"]
-    assert set(items[0].evidence_refs) == {
-        "record-save", "record-read", "result-a-one", "result-a-two", "result-b",
-    }
-    assert len(items[0].evidence_refs) == 5
-    assert reads == ["current", "old", "pending"]
-
+    for run, expected in [("first", ["shared"]), ("second", ["pending", "shared"]), ("other", [])]:
+        shown = project_findings([shared, pending], lambda t, run=run: t.id == run, "code")
+        assert [item.id for item in shown] == expected
+        if shown:
+            assert next(x for x in shown if x.id == "shared").claim.evidence_refs == [
+                "result:one",
+                "result:two",
+            ]
+    assert [t.model_dump(exclude_none=True) for t in shared.evidence_objects] == originals
 
 
 def test_linked_chart_concerns_use_the_same_run_file_and_mark_scope_as_memory():

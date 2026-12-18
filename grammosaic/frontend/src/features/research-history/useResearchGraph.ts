@@ -18,6 +18,7 @@ type Focus = {
   reveal?: GraphChange;
   directory?: DirectoryPlace;
   analysis?: string;
+  judgment?: boolean;
   visit: number;
 };
 
@@ -38,7 +39,7 @@ export function useResearchGraph(research: string, latest?: string, reading = fa
                   returnPort: focus.analysis,
                 },
               }
-            : {},
+            : focus.judgment ? { graph: { locateJudgment: true } } : {},
     [research, focus.visit],
   );
   // Freeze the initial suggestion. A new direction can be on another page.
@@ -55,8 +56,8 @@ export function useResearchGraph(research: string, latest?: string, reading = fa
       reset: () => setFocus({ research, visit: focus.visit, anchor: questionId }),
     },
     // A link to a particular question leaves any previously opened dossier.
-    locate: (selected: string, analysis?: string) =>
-      setFocus({ research, selected, analysis, visit: focus.visit + 1 }),
+    locate: (selected: string, analysis?: string, judgment = false) =>
+      setFocus({ research, selected, analysis, judgment, visit: focus.visit + 1 }),
     openUnassigned: (analysis: string) =>
       setFocus({ research, directory: { section: "unassigned", analysis }, visit: focus.visit + 1 }),
     reveal: (change: GraphChange) =>

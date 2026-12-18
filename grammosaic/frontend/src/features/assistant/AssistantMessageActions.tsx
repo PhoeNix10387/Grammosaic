@@ -53,6 +53,7 @@ export async function copyMessage(text: string, button: HTMLButtonElement) {
 
 export function AssistantMessageActions({
   text,
+  onAttach,
   onDiscuss,
   onEdit,
   editButtonRef,
@@ -60,11 +61,15 @@ export function AssistantMessageActions({
   text: string;
   onDiscuss: (excerpt: string) => void;
   onEdit?: () => void;
+  onAttach?: () => void;
   editButtonRef?: Ref<HTMLButtonElement>;
 }) {
   const [copyStatus, setCopyStatus] = useState("");
   return (
     <div className="assistant-message-actions" role="group" aria-label="消息操作">
+      {onAttach && <button type="button" aria-label="为回复补充材料" title="附文件或粘贴几行" onClick={onAttach}>
+        <Icon name="clip" size={15} />
+      </button>}
       {onEdit && (
         <button ref={editButtonRef} type="button" aria-label="修改最近一条消息" title="修改最近一条消息" onClick={onEdit}>
           <Icon name="edit" size={15} />

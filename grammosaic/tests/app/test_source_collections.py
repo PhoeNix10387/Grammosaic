@@ -3,12 +3,13 @@
 from concurrent.futures import Future
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from tests.fixtures.workspace import clients, create  # noqa: F401
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import create
 
 
 def test_ready_source_status_preserves_identity_for_http_and_assistant(clients, monkeypatch):
     client, _, config = clients
-    assets = client.app.state.preparations.assets
+    assets = client.app.state.assets
     expected = {
         "available": True,
         "state": "ready",
@@ -23,8 +24,7 @@ def test_ready_source_status_preserves_identity_for_http_and_assistant(clients, 
     assert response.status_code == 200, response.text
     for key, value in expected.items():
         assert response.json()[key] == value
-    tools = ResearchTools(client.app.state.assistant.store.service, config,
-                          preparations=client.app.state.preparations)
+    tools = ResearchTools(client.app.state.assistant.store.service, config)
     ctx = tools.begin("user_a", create(client)["id"])
     result = tools.call(ctx, "data.assets", {})
     assert result.status == "ok", result.error

@@ -65,6 +65,22 @@ it("follows a reply page, keeps original wording on demand and highlights litera
   expect(screen.getByText("0 处")).toBeTruthy();
 });
 
+it("opens multiple cited passages from a single control while preserving both page positions", async () => {
+  vi.mocked(request).mockResolvedValueOnce([doc]).mockResolvedValue(excerpt);
+  render(<WebReadings research="r" task="turn" citations={[first, second]} />);
+  const open = await screen.findByRole("button", { name: "引用原文（2 处）" });
+  expect(screen.queryByText("第 45 页")).toBeNull();
+  fireEvent.click(open);
+  const links = screen.getByRole("navigation", { name: "已查阅的来源和位置" });
+  const positions = links.querySelectorAll("button[aria-current]");
+  expect(positions).toHaveLength(1);
+  const other = [...links.querySelectorAll("button")].find(button => button.textContent?.includes("45"))!;
+  fireEvent.click(other);
+  await screen.findByRole("searchbox");
+  expect(request).toHaveBeenLastCalledWith("/researches/r/evidence/trace",
+    expect.objectContaining({ body: JSON.stringify({kind: "passage", id: "result:one", pointer: second.split("#")[1]}) }));
+});
+
 it("uses an explicit reference and recovers from a failed original read", async () => {
   vi.mocked(request)
     .mockResolvedValueOnce([doc])

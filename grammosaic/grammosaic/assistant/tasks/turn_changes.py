@@ -13,14 +13,11 @@ TRACKED = {
         rows.ResearchActivityRow,
         rows.InquiryRevisionRow,
         rows.JudgmentChangeRow,
-        rows.RelationshipPlanRow,
         rows.ProposalRecord,
         rows.ReportRow,
         rows.VisualizationRow,
         rows.ResearchActionRow,
         rows.MemoryRow,
-        rows.PreparationRow,
-        rows.RelationshipJobRow,
         rows.ReductionRow,
         rows.CodeRunRow,
         rows.CodeFileRevisionRow,
@@ -28,14 +25,11 @@ TRACKED = {
     )
 }
 CREATIONS_ONLY = {
-    rows.PreparationRow,
-    rows.RelationshipJobRow,
     rows.ReductionRow,
     rows.TransformRow,
 }
 ENTITY_LISTS = {
     "artifacts",
-    "plans",
     "materials",
     "analyses",
     "delegations",
@@ -49,8 +43,7 @@ ENTITY_LISTS = {
 }
 ID_LISTS = {
     "bag",
-    "workspace_plan_ids",
-    "relationship_plan_ids",
+    "common_sample_refs",
     "code_run_ids",
     "visualization_ids",
 }
@@ -243,7 +236,7 @@ def restore_changes(session, research, thresholds, resumed=None):
         elif target is not None:
             for key, (before, after) in change.get("updated", {}).items():
                 if model is rows.ResearchRecord and key == "payload":
-                    for collection in ("plans", "materials", "analyses", "requirements"):
+                    for collection in ("materials", "analyses", "requirements"):
                         previous = {item["id"] for item in before.get(collection, [])}
                         created.update(
                             item["id"]
@@ -258,15 +251,5 @@ def restore_changes(session, research, thresholds, resumed=None):
                         if item["name"] not in originals
                     )
                 setattr(target, key, _restore(before, after, getattr(target, key), key))
-            if model is rows.RelationshipPlanRow and target.payload["revision"] != target.revision:
-                target.revision += 1
-                target.payload = {**target.payload, "revision": target.revision}
-                session.add(
-                    rows.RelationshipRevisionRow(
-                        plan_id=target.id,
-                        revision=target.revision,
-                        payload=target.payload,
-                    )
-                )
         session.delete(row)
     return created, created_artifacts

@@ -299,11 +299,6 @@ def test_web_receipt_to_shelf_next_task_record_and_report(
         evidence_refs=[reread.result_ref],
     )
     assert record.data["value"]["basis"] == "source"
-    from grammosaic.app.relationships.service import RelationshipService
-
-    tools.service.relationships = RelationshipService(
-        tools.service, tools.config, tools.service.preparations, executor=None
-    )
     report = call(
         tools,
         next_ctx,

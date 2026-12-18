@@ -16,11 +16,21 @@ export type ModalDiscussionReference =
   | null
   | "inherit";
 
+type ReadingPanel = { page: string; stage: RefObject<HTMLElement | null> };
+type ModalSlot = {
+  element: HTMLElement;
+  home: boolean;
+  reference?: ModalDiscussionReference;
+  reveal?: () => void;
+  panel?: ReadingPanel;
+};
+
 type Dock = {
   attach: (
     slot: HTMLElement,
     home?: boolean,
     reveal?: () => void,
+    panel?: ReadingPanel,
   ) => () => void;
   reveal: () => void;
   collapsedOnOpen: () => boolean;
@@ -71,7 +81,7 @@ function restoreReading(reading: Reading[]) {
 }
 export const ModalAssistantContext = createContext<Dock | null>(null);
 export const RecallAssistantContext = createContext<(() => void) | undefined>(undefined);
-export const AssistantInModalContext = createContext(false);
+export const AssistantModalContext = createContext<Pick<ModalSlot, "panel"> | null>(null);
 export const ModalDiscussionContext =
   createContext<ResearchObjectReference | null>(null);
 
@@ -98,7 +108,7 @@ export function ModalAssistantProvider({
 }) {
   const homeHidden = useRef(homeCollapsed);
   homeHidden.current = homeCollapsed;
-  const [inModal, setInModal] = useState(false);
+  const [modal, setModal] = useState<ModalSlot | null>(null);
   const [discussionReference, setDiscussionReference] =
     useState<ResearchObjectReference | null>(null);
   const [host] = useState(() => {
@@ -112,12 +122,7 @@ export function ModalAssistantProvider({
     return element;
   });
   const dock = useMemo<Dock & { watch: () => () => void; moveTo: (slot?: HTMLElement) => void }>(() => {
-    const slots: {
-      element: HTMLElement;
-      home: boolean;
-      reference?: ModalDiscussionReference;
-      reveal?: () => void;
-    }[] = [];
+    const slots: ModalSlot[] = [];
     let mounted = false;
     let separate: HTMLElement | undefined;
     const placeWork = () => {
@@ -154,7 +159,7 @@ export function ModalAssistantProvider({
     const place = () => {
       const restore = preserveReading();
       const destination = slots.at(-1);
-      setInModal(!separate && !!destination && !destination.home);
+      setModal(!separate && destination && !destination.home ? destination : null);
       publishReference();
       const container = separate ?? destination?.element;
       if (!container) host.remove();
@@ -200,8 +205,8 @@ export function ModalAssistantProvider({
         if (entry) entry.reference = reference;
         publishReference();
       },
-      attach(slot, home = false, reveal) {
-        const entry = { element: slot, home, reveal };
+      attach(slot, home = false, reveal, panel) {
+        const entry = { element: slot, home, reveal, panel };
         if (home) slots.unshift(entry);
         else slots.push(entry);
         place();
@@ -224,11 +229,11 @@ export function ModalAssistantProvider({
         {children}
         {workStatus && createPortal(workStatus, workHost)}
         {createPortal(
-          <AssistantInModalContext.Provider value={inModal}>
+          <AssistantModalContext.Provider value={modal}>
             <ModalDiscussionContext.Provider value={discussionReference}>
               {assistant}
             </ModalDiscussionContext.Provider>
-          </AssistantInModalContext.Provider>,
+          </AssistantModalContext.Provider>,
           host,
         )}
       </RecallAssistantContext.Provider>

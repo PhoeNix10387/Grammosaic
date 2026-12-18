@@ -358,6 +358,9 @@ def project(session, research, entries, events):
     for (qid, identity), use in uses.items():
         _local_checks(use, records[identity], adoptions.get(qid), versions, uses)
         records[identity].question_uses.append(use.position)
+    from grammosaic.research.pairing_dependencies import check_pairings
+
+    check_pairings(session, research.id, events, uses, records)
     _support_checks(uses, records)
 
 

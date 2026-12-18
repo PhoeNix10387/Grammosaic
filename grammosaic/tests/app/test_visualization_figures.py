@@ -14,12 +14,9 @@ from grammosaic.errors import InvalidInputError
 from grammosaic.research.visual_style import AVAILABILITY, category_color, sequential_color
 from grammosaic.research.visualization_figures import render_visualization_svg
 from tests.fixtures.data.exploration import exploration as exploration  # noqa: F401
-from tests.fixtures.data.preparation import sources as sources  # noqa: F401
 from tests.fixtures.visualization_figures import value  # noqa: F401
 
 SVG = "{http://www.w3.org/2000/svg}"
-
-
 
 
 def parsed(value, reading, keys=None):
@@ -115,28 +112,11 @@ def test_sample_uses_language_weights_instead_of_society_counts(value, explorati
     from grammosaic.data.exploration.descriptive import describe
 
     original = value.data.observations
-    language = next(row.object_key for row in original if row.object_id == "l1")
-    societies = {row.object_key for row in original if row.object_id in {"s1", "s2"}}
+    from tests.fixtures.data.exploration import with_pairs
+
     assets, _ = exploration
-    population, matching = assets.matching_profile("grambank", "sample")
-    monkeypatch.setattr(
-        assets,
-        "matching_profile",
-        lambda *_: (
-            population,
-            matching.model_copy(
-                update={
-                    "id": "synthetic-two-society-display",
-                    "societies": tuple(
-                        m.model_copy(update={"language_object_key": language, "state": "matched"})
-                        if m.society_object_key in societies
-                        else m
-                        for m in matching.societies
-                    ),
-                }
-            ),
-        ),
-    )
+    keys = {o.object_id: o.object_key for o in original}
+    with_pairs(monkeypatch, assets, keys["l1"], {keys["s1"], keys["s2"]})
     observations = [
         row.model_copy(update={"unit_usable": True, "status": "usable", "value": 30.0})
         if row.variable_id == "dplace:X1" and row.object_id == "s2"

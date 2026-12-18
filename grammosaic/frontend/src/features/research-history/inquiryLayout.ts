@@ -27,6 +27,7 @@ export function analysisName(analysis: Analysis, overview: InquiryOverview, fact
   const cited = figures?.find(v => fact?.cited_files.some(([run, file]) =>
     v.run_id === run && v.artifact_name === file));
   if (cited) return cited.title;
+  if (fact) return fact.title || "分析依据";
   return figures?.length === 1 ? figures[0].title : title;
 }
 
@@ -36,6 +37,7 @@ export const roles = {
   limit: "限制解释",
   reference: "比较起点",
   challenge: "提出反例",
+  subject: "待解释",
 } satisfies Record<NonNullable<Usage["role"]>, string>;
 
 export function sameTable(a: Analysis["tables"][number], b: Analysis["tables"][number]) {
@@ -120,13 +122,19 @@ export function graphPage(
       const usage = scoped && relation(scoped.q, analysis.id);
       const reading = (group?: typeof scoped) => {
         const use = group && relation(group.q, analysis.id);
-        const fact = (group?.facts ?? factsOf(overview)).find(
+        const eligible = (group?.facts ?? factsOf(overview)).filter(
           (f) =>
             f.analysis_ids.length === 1 &&
             f.analysis_ids[0] === analysis.id &&
             position(f, group?.q.id)?.status !== "pending" &&
             f.judgment_kind !== "hypothesis",
         );
+        // One analysis can answer another question in a different figure or table.
+        // Prefer the record that actually cites a figure before naming a figure preview.
+        const fact = eligible.find(f => f.id === revealFact)
+          ?? eligible.find(f => analysis.figures?.some(v =>
+            f.cited_files.some(([r, n]) => v.run_id === r && v.artifact_name === n)))
+          ?? eligible.find(f => f.comparisons?.length) ?? eligible[0];
         return { question: group?.q, usage: use, fact };
       };
       const uses = here.map(reading);
@@ -180,6 +188,8 @@ export function graphPage(
           Number(b.id === revealFact) - Number(a.id === revealFact) ||
           Number(live.includes(b)) - Number(live.includes(a)) ||
           Number(a.judgment_kind === "hypothesis") - Number(b.judgment_kind === "hypothesis") ||
+          Number(b.basis === "inference") - Number(a.basis === "inference") ||
+          Number(a.basis === "source") - Number(b.basis === "source") ||
           (focused ? Number(a.positions.length > 1) - Number(b.positions.length > 1) : 0) ||
           Number(basis(b, live).size > 1) - Number(basis(a, live).size > 1) ||
           Number(b.judgment_kind === "interpretation") - Number(a.judgment_kind === "interpretation"),
@@ -244,6 +254,7 @@ export function graphPage(
     displayed,
     common,
     pages,
+    perPage,
     index,
     size,
     rest,

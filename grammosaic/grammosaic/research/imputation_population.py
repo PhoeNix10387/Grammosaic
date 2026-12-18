@@ -5,12 +5,11 @@ from dataclasses import dataclass
 from math import isfinite
 from types import SimpleNamespace
 
-from grammosaic.data.exploration.formation import LANGUAGE, SOCIETY
 from grammosaic.data.measurements.semantics import code_key
-from grammosaic.data.samples.readable_utils import key
+from grammosaic.data.observation_units import LANGUAGE, SOCIETY
+from grammosaic.data.samples.identity import key
 from grammosaic.errors import InvalidInputError
-from grammosaic.research.common_samples import materialize
-from grammosaic.research.pairing_scenarios import _selection_rows
+from grammosaic.research.common_samples import formation_rows, materialize
 from grammosaic.research.sample_validation_data import (
     _attribute,
     _observation_key,
@@ -36,7 +35,7 @@ class ImputationPopulation:
 
 
 def _ledger(service, study, sample, stage, column=None):
-    rows = list(_selection_rows(service, study, sample, stage, column))
+    rows = list(formation_rows(service, study, sample, stage, column))
     declarations = [
         entry["count"]
         for entry in sample["formation"]["stages"]
@@ -59,7 +58,7 @@ def _reasons(rows, column=None):
 def _column_records(service, study, sample, column):
     applicable = {
         row["object_key"]: row
-        for row in _ledger(service, study, sample, "applicable_population", column)
+        for row in _ledger(service, study, sample, "enumerated_population", column)
     }
     source = defaultdict(list)
     for row in _ledger(service, study, sample, "source_records", column):
@@ -75,7 +74,7 @@ def _state(applicable, originals, column):
     if applicable is None:
         if originals and all(record["status"] == "not_applicable" for record in originals):
             return "not_applicable", records
-        return "outside_applicable_population", records
+        return "outside_enumerated_population", records
     if len(records) > 1 or "multiple_observations" in reasons:
         return "multiple_observations", records
     if records:
@@ -394,7 +393,8 @@ def read_imputation_population(
             glottocode=endpoint_info.get("glottocode"),
             status=status,
             records=records,
-            applicable_population_member=endpoint is not None,
+            enumerated_population_member=endpoint is not None,
+            applicability=endpoint.get("applicability") if endpoint else None,
             reasons=sorted(_reasons([endpoint] if endpoint else source[original])),
         )
         if status != "usable" and status not in MISSING:

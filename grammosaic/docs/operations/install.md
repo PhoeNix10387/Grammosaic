@@ -24,7 +24,7 @@ export GRAMMOSAIC_RESEARCH_DATA_ROOT="$PWD/runtime/public-data"
 
 第一次准备公开数据库需要网络和本地空间。准备程序下载固定版本、核对 SHA-256，并生成六个数据库、变量发现资料与三类跨库关联。已有原始压缩包时可传入 `--archive-cache /path/to/databases`。[数据准备说明](../../../research-data/README.md)
 
-应用据此生成关键词索引。空文献库可接受目录与检索请求；后续可通过 `GRAMMOSAIC_LITERATURE_ROOT` 指向单独安装的文献库。语义检索另外需要编码依赖、模型权重和向量索引；正式拟合所需的 R 环境随具体方法选择。[检索环境](commands.md#启动与安装) · [统计方法与依赖](../../../research-methods/README.md)
+应用据此生成关键词索引。空文献库可接受目录与检索请求；后续可通过 `GRAMMOSAIC_LITERATURE_ROOT` 指向单独安装的文献库。语义检索另外需要编码依赖、模型权重和向量索引；分析脚本需要的 R 环境由所选方法决定。[检索环境](commands.md#启动与安装) · [统计方法与依赖](../../../research-methods/README.md)
 
 ## 配置、初始化与启动
 

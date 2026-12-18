@@ -4,8 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
 afterEach(cleanup);
 const pages: WorkPage[] = [
-  { id: "first", title: "变量探索 1", group: "materials", type: "变量探索" },
-  { id: "second", title: "变量探索 2", group: "materials", type: "变量探索" },
+  { id: "first", title: "变量探索 1", group: "materials" },
+  { id: "second", title: "变量探索 2", group: "materials" },
   { id: "analysis", title: "分析甲", group: "analyses" },
 ];
 it("shows the current work title and keeps background titles available when only the group is printed", () => {
@@ -39,7 +39,10 @@ it("groups open pages, opens menus without navigation, and restores menu focus",
   );
   expect(screen.getAllByRole("tab")).toHaveLength(2);
   const trigger = screen.getByRole("button", { name: "切换变量页面" });
+  expect(trigger.textContent).toBe("2 页");
+  expect(screen.getByRole("tab", { selected: true }).textContent).toBe("变量探索 2");
   fireEvent.click(trigger);
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "变量探索 2" }));
   expect(select).not.toHaveBeenCalled();
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   await new Promise((resolve) => requestAnimationFrame(resolve));

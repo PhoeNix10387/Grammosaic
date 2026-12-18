@@ -20,18 +20,16 @@ def install_routes(app, research, user):
     CurrentUser = Annotated[object, Depends(user)]
     base = "/api/researches/{research_id}/files"
 
-    @app.post(
-        base,
-        response_model=files.ResearchFile,
-        openapi_extra={
-            "requestBody": {
-                "required": True,
-                "content": {
-                    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
-                },
-            }
-        },
-    )
+    binary = {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            },
+        }
+    }
+
+    @app.post(base, response_model=files.ResearchFile, openapi_extra=binary)
     async def upload(
         research_id: str,
         request: Request,
@@ -40,36 +38,56 @@ def install_routes(app, research, user):
         purpose: Literal["data", "literature"],
         operation_id: str,
     ):
-        files.validate_upload(filename, purpose, operation_id)
+        return await receive(research_id, request, current, filename, purpose, operation_id)
+
+    @app.post(base + "/archive", response_model=files.ArchiveImport, openapi_extra=binary)
+    async def upload_archive(
+        research_id: str,
+        request: Request,
+        current: CurrentUser,
+        filename: str,
+        operation_id: str,
+        purpose: Literal["auto", "data", "literature"] = "auto",
+    ):
+        return await receive(
+            research_id, request, current, filename, purpose, operation_id, archive=True
+        )
+
+    async def receive(
+        research_id, request, current, filename, purpose, operation_id, *, archive=False
+    ):
+        files.validate_upload(filename, purpose, operation_id, archive=archive)
         await run_in_threadpool(research.get, current.id, research_id)
-        staging = research.config.runtime_root / "uploads" / ".incoming"
-        staging.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=staging, delete=False) as temporary:
-            path = Path(temporary.name)
-            try:
-                size = 0
-                async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > files.MAX_FILE_SIZE:
-                        raise InvalidInputError("文件不能超过50 MiB。")
-                    await run_in_threadpool(temporary.write, chunk)
-                temporary.flush()
-                return await run_in_threadpool(
-                    files.save_upload,
-                    research,
-                    current.id,
-                    research_id,
-                    path,
-                    filename,
-                    purpose,
-                    operation_id,
-                )
-            finally:
-                path.unlink(missing_ok=True)
+        staging = research.config.runtime_root / "uploads"
+        staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # No named copy survives a cancelled stream or process crash.
+        with tempfile.TemporaryFile(dir=staging) as temporary:
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > files.MAX_FILE_SIZE:
+                    raise InvalidInputError("文件不能超过50 MiB。")
+                await run_in_threadpool(temporary.write, chunk)
+            temporary.flush()
+            return await run_in_threadpool(
+                files.save_upload,
+                research,
+                current.id,
+                research_id,
+                temporary,
+                filename,
+                purpose,
+                operation_id,
+                archive=archive,
+            )
 
     @app.get(base, response_model=list[files.ResearchFile])
     def listing(research_id: str, current: CurrentUser):
         return files.list_files(research, current.id, research_id)
+
+    @app.get(base + "/archive/skipped", response_model=list[files.SkippedFile])
+    def skipped(research_id: str, archive_id: str, current: CurrentUser):
+        return files.skipped_members(research, current.id, research_id, archive_id)
 
     @app.get(base + "/{file_id}", response_model=files.ResearchFile)
     def detail(research_id: str, file_id: str, current: CurrentUser):
@@ -84,9 +102,12 @@ def install_routes(app, research, user):
         limit: int = Query(default=30, ge=1, le=200),
         page: int = Query(default=1, ge=1),
         sheet: str | None = None,
+        match_row: int | None = Query(default=None, ge=2),
+        match_column: int | None = Query(default=None, ge=0),
     ):
         return files.read_content(
-            research, current.id, research_id, file_id, offset, limit, page, sheet
+            research, current.id, research_id, file_id, offset, limit, page, sheet,
+            match_row=match_row, match_column=match_column,
         )
 
     @app.get(base + "/{file_id}/prepared")
@@ -105,8 +126,15 @@ def install_routes(app, research, user):
         if (view == "passage") != (passage_id is not None):
             raise InvalidInputError("请仅在段落视图中提供段落标识。")
         return files.prepared_file(
-            research, current.id, research_id, file_id, view, query=query,
-            passage_id=passage_id, offset=offset, limit=limit,
+            research,
+            current.id,
+            research_id,
+            file_id,
+            view,
+            query=query,
+            passage_id=passage_id,
+            offset=offset,
+            limit=limit,
         )
 
     def verified_download(research_id: str, file_id: str, current: CurrentUser):
@@ -124,13 +152,17 @@ def install_routes(app, research, user):
             snapshot.write(data)
             snapshot.flush()
             del data
-            yield item, path, {
-                "ETag": f'"{item["sha256"]}"',
-                "Last-Modified": format_datetime(
-                    datetime.fromisoformat(item["created_at"]), usegmt=True
-                ),
-                "X-Content-Type-Options": "nosniff",
-            }
+            yield (
+                item,
+                path,
+                {
+                    "ETag": f'"{item["sha256"]}"',
+                    "Last-Modified": format_datetime(
+                        datetime.fromisoformat(item["created_at"]), usegmt=True
+                    ),
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
 
     VerifiedDownload = Annotated[tuple, Depends(verified_download, scope="request")]
 

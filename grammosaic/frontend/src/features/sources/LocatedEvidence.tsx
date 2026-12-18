@@ -1,3 +1,4 @@
+import { TraceButton, describe } from "../evidence/EvidenceReader";
 import { formatNumber } from "../../shared/formatNumber";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -97,9 +98,7 @@ export function LocatedEvidence({
         if (controller.signal.aborted || active.current !== identity) return;
         if (
           mode === "object" &&
-          (value.status === "unknown" ||
-            value.target?.kind === "reference" ||
-            value.target?.kind === "interpretation")
+          (value.status === "unknown" || value.target?.kind === "reference")
         )
           throw new Error("暂无可打开的材料。");
         validateNavigation(value, research, body);
@@ -201,12 +200,14 @@ export function LocatedEvidence({
       {visible.value && (
         <>
           <Fields value={visible.value.value} />
-          {visible.value.source && (
-            <details>
-              <summary>原数据位置</summary>
-              <Fields value={visible.value.source} />
-            </details>
-          )}
+          {visible.value.origins?.map((target, index) => (
+            <TraceButton
+              key={JSON.stringify(target)}
+              target={target}
+              research={research}
+              label={"查看依据　" + (describe(target) || "原件 " + (index + 1))}
+            />
+          ))}
           {study && continuity && (
             <>
               <button

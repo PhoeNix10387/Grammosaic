@@ -2,7 +2,7 @@
 
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.objects import MaterialScope, PlanScope
+from grammosaic.research.objects import MaterialScope
 
 UNKNOWN = "__unknown__"
 
@@ -68,44 +68,6 @@ def research_scope_options(service):
         )
         foundation._material_scope_options = options
     return options
-
-
-def execution_scope(assets, scope: PlanScope) -> PlanScope:
-    """Compile branch selection to exact codes without losing the unknown population."""
-    selected = set(scope.family_roots or [])
-    excluded = set(scope.excluded_family_roots or [])
-    nodes = classification_nodes(assets) if selected or excluded else {}
-    if (selected | excluded) - {*nodes, UNKNOWN}:
-        raise InvalidInputError("材料范围包含未安装的 Glottolog 分类节点")
-    requested_areas = set(scope.society_areas or []) | set(scope.excluded_society_areas or [])
-    areas = _areas(assets) if requested_areas else set()
-    if requested_areas - {*areas, UNKNOWN}:
-        raise InvalidInputError("材料范围包含未安装的社会 Area")
-    if scope.family_roots is None and not excluded:
-        return scope.model_copy(deep=True)
-
-    def ancestry(code):
-        node = nodes.get(code)
-        chain = [*(node.get("ancestors") or []), code] if node else []
-        return set(chain) if chain and all(item in nodes for item in chain) else {UNKNOWN}
-
-    def accepted(code):
-        chain = ancestry(code)
-        return (scope.family_roots is None or bool(chain & selected)) and not (chain & excluded)
-
-    codes = sorted(code for code in nodes if accepted(code))
-    if scope.glottocodes is not None:
-        codes = sorted(code for code in scope.glottocodes if accepted(code))
-    elif accepted(None):
-        # The scientific reader resolves this marker only for classification-unknown objects.
-        codes.append(UNKNOWN)
-    return scope.model_copy(
-        update={
-            "family_roots": None,
-            "excluded_family_roots": None,
-            "glottocodes": codes,
-        }
-    )
 
 
 def normalize_scope(assets, scope: MaterialScope) -> MaterialScope:

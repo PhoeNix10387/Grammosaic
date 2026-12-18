@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from grammosaic.data.measurements.semantics import code_key
 from grammosaic.errors import ConflictError, InvalidInputError
-from grammosaic.research.objects import Material, MaterialContent, PlanScope
+from grammosaic.research.objects import CombinedMaterialScope, Material, MaterialContent
 
 
 def normalized_content(value):
@@ -23,7 +23,7 @@ def material_for(value, *, identity=None):
     return Material(id=identity or "material:" + uuid4().hex, **content).model_dump(mode="json")
 
 
-def derive_scope(materials, *, strict=True):
+def derive_scope(materials):
     scopes = {}
     for value in materials:
         if hasattr(value, "model_dump"):
@@ -32,14 +32,12 @@ def derive_scope(materials, *, strict=True):
         scope = content["scope"]
         side = scope["kind"]
         if side in scopes and scopes[side] != scope:
-            if not strict:
-                return None
             raise ConflictError(
                 "同侧材料范围不一致，请统一所选材料范围："
                 + ", ".join(v.name if hasattr(v, "name") else v["name"] for v in materials)
             )
         scopes[side] = scope
-    return PlanScope(
+    return CombinedMaterialScope(
         **{key: val for scope in scopes.values() for key, val in scope.items() if key != "kind"}
     )
 
@@ -122,27 +120,6 @@ def same_materials(left, right):
     )
 
 
-def plan_input_materials(plan):
-    """Current material readings selected by the saved response and predictor roles."""
-    definition = plan["definition"]
-    selected = {definition["y_id"], *(term["variable_id"] for term in definition["terms"])}
-    return [item for item in plan["variables"] if item["measurement"]["id"] in selected]
-
-
-def same_plan_materials(left, right):
-    """Compare material adoptions selected by the model roles."""
-
-    def selected(plan):
-        return sorted(plan_input_materials(plan), key=lambda material: material["id"])
-
-    return same_materials(selected(left), selected(right))
-
-
-def same_plan_inputs(left, right):
-    """Compare executable design and its selected material adoptions."""
-    return left["definition"] == right["definition"] and same_plan_materials(left, right)
-
-
 def excluded(exclusion, material):
     return exclusion["id"] == (
         material["id"] if exclusion["kind"] == "material" else material["measurement"]["id"]
@@ -189,24 +166,11 @@ def publish_materials(record, values, *, restore_excluded=False, readings=None, 
 
 
 def refresh_materials(record, values):
-    """Update current readers and editable plans, leaving executions and attachments alone."""
+    """Update only current readings. Executions retain their original material revisions."""
     registry = {value["id"]: value for value in record.payload["materials"]}
     updates = {value["id"]: value for value in values}
-    changed = {key for key, value in updates.items() if not same_material(registry.get(key), value)}
     registry.update(updates)
-    plans = deepcopy(record.payload["plans"])
-    for plan in plans:
-        ids = {item["id"] for item in plan["variables"]}
-        plan["variables"] = [deepcopy(updates.get(item["id"], item)) for item in plan["variables"]]
-        if ids & changed:
-            plan["version"] += 1
-            selected = plan_input_materials(plan)
-            if any(item["id"] in changed for item in selected):
-                scope = derive_scope(selected, strict=False)
-                plan["scope"] = scope.model_dump(mode="json") if scope else None
-                plan["preparation_job_id"] = None
-                plan["analysis_plan_id"] = None
-    record.payload = {**record.payload, "materials": list(registry.values()), "plans": plans}
+    record.payload = {**record.payload, "materials": list(registry.values())}
 
 
 def execution_materials(session, record, identities, supplied=None):

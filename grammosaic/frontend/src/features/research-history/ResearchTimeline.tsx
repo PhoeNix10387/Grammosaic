@@ -67,7 +67,7 @@ function IndexRow({
   choose: () => void;
 }) {
   const { title, labels, alert, question, subtitle, quoted } = turnParts(turn);
-  const match = query ? matchTitle(turn) : null;
+  const match = query ? matchTitle(turn, query) : null;
   return (
     <button
       type="button"
@@ -122,8 +122,9 @@ function markMatches(body: HTMLElement, query: string, reveal: boolean) {
       }
     }
     CSS.highlights.set("record-search", new Highlight(...ranges));
-    if (reveal && ranges.length) {
-      const rect = ranges[0].getBoundingClientRect();
+    const visible = reveal && ranges.find(range => range.getClientRects().length);
+    if (visible) {
+      const rect = visible.getBoundingClientRect();
       const viewport = body.getBoundingClientRect();
       if (rect.bottom > viewport.bottom - 45 || rect.top < viewport.top + 54)
         body.scrollTop += rect.top - viewport.top - 100;
@@ -162,6 +163,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
   const [record, inspect] = useState(saved.current?.openedRecord);
   const visibleRecord = useRef(record);
   const idx = useRef<HTMLDivElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLElement>(null);
   const first = useRef(true);
   const count = useRef(saved.current?.count ?? 0);
@@ -181,7 +183,26 @@ export function ResearchTimeline(view: HistoryViewProps) {
     paging(false);
     async function refresh() {
       const limit = Math.min(1000, Math.max(30, count.current));
-      const recent = await workspaceApi.historyTurns(research, { ...options, limit }, request.signal);
+      let recent = await workspaceApi.historyTurns(research, { ...options, limit }, request.signal);
+      // Resolve a cited message in the original turn, irrespective of the
+      // user's previous filter. Do not silently substitute the latest answer.
+      const message = saved.current?.message;
+      if (first.current && message) {
+        const containingTurn = () => recent.turns.find(t => t.sources?.some(
+          s=>s.ref.kind==="message" && s.ref.id===message,
+        ));
+        while (!request.signal.aborted && recent.next_offset!=null && !containingTurn()){
+          const more=await workspaceApi.historyTurns(research,
+            {...options,offset:recent.next_offset,limit},request.signal);
+          recent={...more,turns:[...recent.turns,...more.turns]};
+        }
+        if(request.signal.aborted) return recent;
+        const found=containingTurn();
+        if (!found) throw new Error("未能在研究记录中定位这条原话。可返回报告查看当时保存的引文。");
+        currentSelection.current=found.id;
+        choose(found.id);
+        return recent;
+      }
       const extra = page ? recent.total - page.total : 0;
       // A new head can push the selected last turn just across the page boundary.
       // Re-read a displaced tail only; never keep a withdrawn message as a bookmark.
@@ -317,8 +338,11 @@ export function ResearchTimeline(view: HistoryViewProps) {
     if (!el || !selected) return;
     const resume = first.current ? saved.current : undefined;
     if (resume && idx.current) idx.current.scrollTop = resume.list;
+    if (resume?.message) idx.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({block:"nearest"});
     first.current = false;
-    const previous = resume?.original ?? (!record ? article.current : undefined);
+    const previous = resume?.message
+      ? { top: 0, expanded: [], message: resume.message }
+      : resume?.original ?? (!record ? article.current : undefined);
     if (!record) article.current = undefined;
     const cleanup = previous && restorePosition(el, previous);
     const clearMark = markMatches(el, filter.query, !previous);
@@ -358,6 +382,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
         >
           <div className="records-search">
             <input
+              ref={searchField}
               type="search"
               value={draft.query}
               aria-label="查找原话、判断或成果"
@@ -440,8 +465,8 @@ export function ResearchTimeline(view: HistoryViewProps) {
                   el.scrollTop = 0;
                   return;
                 }
-                const group = node.closest("details");
-                if (group) group.open = true;
+                for (let group = node.closest("details"); group; group = group.parentElement?.closest("details") ?? null)
+                  group.open = true;
                 node.scrollIntoView?.({ block: "start" });
               });
             }}
@@ -502,6 +527,9 @@ export function ResearchTimeline(view: HistoryViewProps) {
             <TurnArticle
               {...view}
               turn={selected}
+              cited={saved.current?.message}
+              jump={selectTurn}
+              neighbours={filtered ? [] : visible}
               query={filter.query}
               inspect={openRecord}
               revisit={revisit}
@@ -512,9 +540,16 @@ export function ResearchTimeline(view: HistoryViewProps) {
         !busy &&
         !error &&
         page && (
-          <div className="records-empty">
+          <div className="records-empty" role="status">
             <Icon name={filtered ? "search" : "history"} size={25} />
-            {filtered ? "没有找到符合条件的讨论或研究成果。" : "还没有研究记录。"}
+            {filtered ? <>
+              没有找到符合条件的讨论或研究成果。
+              <button type="button" className="text-button" onClick={() => {
+                setDates(false);
+                search(blank);
+                searchField.current?.focus();
+              }}>查看全部记录</button>
+            </> : "还没有研究记录。"}
           </div>
         )
       )}

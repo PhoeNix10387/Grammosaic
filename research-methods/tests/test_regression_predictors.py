@@ -1,4 +1,4 @@
-"""One predictor design for a continuous outcome and the original binary executor."""
+"""One predictor design across response distributions."""
 
 import numpy as np
 
@@ -63,3 +63,28 @@ def test_design_uses_only_predictors_and_preserves_language_projection():
     )
     assert design["family_decomposition"]["within_parameters"] == ["beta:x"]
     assert design["constraints"]
+
+
+def test_many_language_terms_are_declared_by_the_call_not_inferred_from_columns():
+    prior = GaussianPrior(center=0, sd=1)
+    keys = [f"language:{n}" for n in range(12)]
+    terms = [
+        ContinuousTerm(variable_id=key, source_role="language", kind="continuous", unit="points",
+                       scale=WeightedSD(), prior=prior)
+        for key in keys
+    ]
+    values = np.random.default_rng(42).normal(size=(30, len(keys)))
+    rows = [
+        {"language_object_key": f"L{i}", "values": dict(zip(keys, row, strict=True))}
+        for i, row in enumerate(values.tolist())
+    ]
+    all_terms = build_predictors(terms, rows, intercept_prior=prior)
+    assert not all_terms["issues"]
+    assert all_terms["contribution_keys"] == [(f"L{i}", None) for i in range(30)]
+    reduced = build_predictors(terms[:-1], [
+        {**r, "values":{k:v for k,v in r["values"].items() if k!=keys[-1]}} for r in rows
+    ], intercept_prior=prior)
+    assert not reduced["issues"]
+    assert reduced["weights"] == all_terms["weights"] == [1] * 30
+    assert keys[-1] not in str(reduced["design"])
+    assert all(key in str(all_terms["design"]) for key in keys)

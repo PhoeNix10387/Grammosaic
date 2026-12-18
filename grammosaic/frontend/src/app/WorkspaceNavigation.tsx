@@ -1,3 +1,4 @@
+import { DraftSettings } from "../shared/browserDrafts";
 import { studyHeading } from "../shared/studyHeading";
 import { Wordmark } from "./Wordmark";
 import { useState, type DragEventHandler, type ReactNode, type RefObject } from "react";
@@ -16,7 +17,6 @@ type Props = {
   onChoose: () => void;
   onLogout: () => void;
   onSelect: (id: string) => void;
-  reportOpen: boolean;
   onReport: () => void;
   historyOpen: boolean;
   onHistory: () => void;
@@ -36,10 +36,12 @@ type Props = {
   statusRef: RefObject<HTMLDivElement | null>;
   graphToolbarRef?: (host: HTMLDivElement | null) => void;
   layout?: ReactNode;
+  pinned?: ReactNode;
 };
 
 export function WorkspaceNavigation(props: Props) {
   const { title, active, pages, focused, assistantOpen, materialsOpen } = props;
+  const directory = pages.filter(page => page.group !== "reports");
   const [expanded, setExpanded] = useState(false);
   const dismissNarrowDirectory = () => {
     if (window.innerWidth < 960) setExpanded(false);
@@ -64,8 +66,9 @@ export function WorkspaceNavigation(props: Props) {
       {props.graphToolbarRef && <div className="study-graph-tools" ref={props.graphToolbarRef}/>}
       <div className="study-work-status" ref={props.statusRef} />
       {props.progress}
+      {props.pinned}
       {props.returnReport && <button type="button" className="study-tool study-reply"
-        aria-label="返回报告" title={"返回报告 · " + props.returnReport.title} onClick={props.returnReport.open}>
+        aria-label="返回报告" title={"返回报告\n" + props.returnReport.title} onClick={props.returnReport.open}>
         <Icon name="arrow-left" size={16}/><span>返回报告</span>
       </button>}
       {props.onResult && <button type="button" className="study-tool study-reply"
@@ -100,7 +103,7 @@ export function WorkspaceNavigation(props: Props) {
         }}
         onDragOver={props.onDragOver} onDrop={props.onDrop}
         onClick={() => { dismissNarrowDirectory(); props.onAssistant(!assistantOpen); }}>
-        <Icon name={props.onRecall ? "window" : "chat"} size={16} /><span>{props.onRecall ? "独立助手" : "助手"}</span>
+        <Icon name={props.onRecall ? "window" : "chat"} size={17} /><span>{props.onRecall ? "独立助手" : "助手"}</span>
       </button>
       {props.onRecall && <button type="button" className="study-tool" aria-label="收回助手" title="收回助手"
         onClick={props.onRecall}><Icon name="contract" size={16} /><span>收回</span></button>}
@@ -127,17 +130,6 @@ export function WorkspaceNavigation(props: Props) {
           onClick={() => { dismissNarrowDirectory(); props.onMaterials(!materialsOpen); }}>
           <Icon name="library" size={18}/><span>材料</span>
         </button>
-        {expanded && pages.length > 0 &&
-          <nav className="directory-pages" aria-label="已打开的工作页">
-            <strong>工作页</strong>
-            {pages.map(page => <button key={page.id}
-              title={[page.title, page.tooltip].filter(Boolean).join(" · ")}
-              aria-current={active === page.id ? "page" : undefined}
-              onClick={() => select(page.id)}>
-              <Icon name={page.group === "analyses" ? "chart" : page.group === "processing" ? "flask" : "search"} size={16}/>
-              <span>{page.title}</span>
-            </button>)}
-          </nav>}
         <span className="sidebar-divider" />
         <button id="workspace-history-toggle" className="sidebar-button"
           aria-label="研究记录" title="研究记录" aria-controls="workspace-panel-history"
@@ -145,9 +137,24 @@ export function WorkspaceNavigation(props: Props) {
           <Icon name="history" size={18}/><span>{expanded ? "研究记录" : "记录"}</span>
         </button>
         <button className="sidebar-button" aria-label="打开研究报告" title="研究报告"
-          aria-haspopup="dialog" aria-expanded={props.reportOpen} onClick={props.onReport}>
+          aria-current={active === "report" ? "page" : undefined}
+          aria-controls={pages.some(page => page.id === "report") ? "workspace-panel-report" : undefined}
+          onClick={() => { dismissNarrowDirectory(); props.onReport(); }}>
           <Icon name="book" size={18}/><span>报告</span>
         </button>
+        {expanded && directory.length > 0 &&
+          <nav className="directory-pages" aria-label="已打开的工作页">
+            <strong>已打开的工作页</strong>
+            <div>
+              {directory.map(page => <button key={page.id}
+                title={[page.title, page.tooltip].filter(Boolean).join("\n")}
+                aria-current={active === page.id ? "page" : undefined}
+                onClick={() => select(page.id)}>
+                <Icon name={page.group === "analyses" ? "chart" : page.group === "processing" ? "flask" : "search"} size={16}/>
+                <span>{page.title}</span>
+              </button>)}
+            </div>
+          </nav>}
       </div>
       <details className="account-menu" onKeyDown={event => {
         if (event.key !== "Escape") return;
@@ -157,7 +164,7 @@ export function WorkspaceNavigation(props: Props) {
       }}>
         <summary className="sidebar-button" aria-label={"账户 " + props.username}
           title={"账户 " + props.username}><Icon name="user" size={19}/></summary>
-        <div><button onClick={props.onLogout}>退出账户</button></div>
+        <div><DraftSettings/><button onClick={props.onLogout}>退出账户</button></div>
       </details>
     </aside>
   </>;

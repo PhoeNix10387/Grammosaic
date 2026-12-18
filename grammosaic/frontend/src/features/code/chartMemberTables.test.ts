@@ -1,6 +1,6 @@
 import {expect, it} from "vitest";
 import type {NativeView} from "../../shared/api/code";
-import {chartMemberTables, memberScopes} from "./chartMemberTables";
+import {chartMemberTables, distributionGroups, memberScopes, relatedTables} from "./chartMemberTables";
 
 it("retains a separate denominator for each mark, unit and identity column on the same table", () => {
   const table = {artifact_name: "sample.csv", row_indices: [3, 9], glottocode_column: "glottocode", sample_members: true};
@@ -49,6 +49,7 @@ it("recovers a complete older outcome partition and a verified empty numerator b
     numerator, denominator: [1,4,7,12],
   })));
   expect(tables[2].name).toBe("people.csv");
+  expect(tables[2].figureDenominators).toEqual([1,4,7,12]);
   expect(memberScopes(tables[2]).map(s => [s.key, s.rows])).toEqual([["numerator", []], ["denominator", [1,4,7,12]]]);
 });
 
@@ -84,6 +85,67 @@ it("uses declared numerator and denominator rows for rates with weights or no ou
   mark.sources.push({...member, member_role:"denominator", member_group:null, row_indices:[7,12,2]});
   const [table] = chartMemberTables([mark], "run", view);
   expect(memberScopes(table)).toEqual([
-    {key:"numerator", label:"分子", rows:[12]}, {key:"denominator", label:"完整分母", rows:[2,7,12]},
+    {key:"numerator", label:"这一档", rows:[12]}, {key:"remainder",label:"组内其余",rows:[2,7]},
+    {key:"denominator", label:"整组", rows:[2,7,12]},
+  ]);
+  expect(distributionGroups(table, "denominator")?.map(g => g.rows)).toEqual([[12], [2, 7]]);
+  expect(distributionGroups(table, "numerator")).toBeUndefined();
+  expect(table.figureDenominators).toBeUndefined();
+});
+
+it("only computes the figure population across completely covered, comparable denominators", () => {
+  const view = groupedView(), marks = view.selections!;
+  view.chart.group = null;
+  marks.forEach((m, i) => {
+    m.sources[1] = { ...marks[0].sources[1], member_role: "denominator", row_indices: [[1,4],[2,4],[1,8]][i] };
+  });
+  const union = () => chartMemberTables([marks[0]], "r", view)[0].figureDenominators;
+  expect(union()).toEqual([1,2,4,8]);
+  const actual = marks[1].sources[1];
+  for (const other of [{run_id:"other"}, {member_unit:"site"}, {glottocode_column:"different"},
+    {artifact_name:"another.csv"}, {member_role:null}]) {
+    marks[1].sources[1] = {...actual, ...other};
+    expect(union()).toBeUndefined();
+  }
+  marks[1].sources[1] = actual;
+  marks[1].sources.push({...actual, member_unit:"site"});
+  expect(union()).toBeUndefined();
+  marks.pop();
+  marks[1].sources.pop();
+  expect(union()).toBeUndefined();
+});
+
+it("does not invent a zero numerator from a missing binding or a different denominator", () => {
+  const view = groupedView(), mark = view.selections![0];
+  mark.sources[1].member_role = "denominator";
+  const read = (proof?: Map<number, number>) => chartMemberTables([mark], "r", view, proof)[0].proportion;
+  expect(read()?.numerator).toBeUndefined();
+  expect(read(new Map([[9, 1]]))?.numerator).toBeUndefined();
+  expect(read(new Map([[5, 2]]))?.numerator).toBeUndefined();
+  expect(read(new Map([[5, 1]]))).toEqual({ numerator: [], denominator: [12] });
+});
+
+it("partitions a bound whole and its subset without losing original indices", () => {
+  const mark: NonNullable<NativeView["selections"]>[number] = markFor("all", 7, [2, 5, 6]);
+  mark.sources.push({...mark.sources[1], member_group: "special", row_indices: [6]});
+  const [table] = chartMemberTables([mark], "r");
+  expect(memberScopes(table).map(s => s.key)).toEqual(["all", "group:special"]);
+  expect(distributionGroups(table, "all")).toEqual([
+    {label: "其余成员", rows: [2, 5]}, {label: "special", rows:[6]},
+  ]);
+  expect(distributionGroups(table, "group:special")).toBeUndefined();
+});
+
+it("keeps supplementary rows separate by run and never infers members from another CSV", () => {
+  const plot = {artifact_name: "rates.csv"};
+  const mark = {...markFor("summary", 7, []), sources: [
+    {...plot, row_indices: [7]},
+    {artifact_name:"area.csv", row_indices:[9, 4]},
+    {artifact_name:"area.csv", row_indices:[9]},
+    {artifact_name:"area.csv", run_id:"other", row_indices:[6]},
+  ]};
+  expect(chartMemberTables([mark], "r")).toEqual([]);
+  expect(relatedTables([mark], "r", plot)).toEqual([
+    {name:"area.csv", runId:"r", rows:[4, 9]}, {name:"area.csv", runId:"other", rows:[6]},
   ]);
 });

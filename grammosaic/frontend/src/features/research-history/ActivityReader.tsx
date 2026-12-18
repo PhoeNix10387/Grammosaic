@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../../shared/api/workspace";
 import { Icon } from "../../shared/Icon";
 import { MarkdownReading } from "../../shared/MarkdownReading";
-import { progressFor, useGroupProgress } from "../analysis/groupProgress";
 import { FindingOriginals, MessageExcerpt, OriginalContent } from "./HistoryOriginal";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import type { HistoryViewProps } from "./ResearchHistoryView";
@@ -25,18 +24,14 @@ const sourceLabels: Partial<Record<SourceRef["kind"], string>> = {
   visualization: "研究图表",
   report: "研究报告",
   analysis: "分析",
-  result: "分析结果",
-  preparation: "资料准备",
   material: "材料",
   transform: "加工结果",
   reduction: "降维结果",
   operation: "实际操作",
   code: "分析产物",
-  plan: "分析设置",
   literature: "参考文献",
   file: "文件",
   task: "工作详情",
-  job: "执行详情",
   revision: "修订",
 };
 function sourceTitle(source: HistorySource) {
@@ -56,13 +51,10 @@ const attention: Record<string, string> = {
 };
 const objects = new Set<SourceRef["kind"]>([
   "analysis",
-  "plan",
   "visualization",
   "report",
-  "result",
   "transform",
   "reduction",
-  "preparation",
   "code",
   "literature",
 ]);
@@ -97,7 +89,6 @@ export function ActivityReader({
   const base = useRef(selected?.id);
   const sources = page?.sources ?? [];
   const change = activity?.reviewed_change;
-  const progress = progressFor(useGroupProgress(), selected ? [selected] : sources.map((s) => s.ref));
   const work = useMemo(() => activityWork(catalog), [catalog]);
 
   async function load(offset?: number) {
@@ -174,12 +165,12 @@ export function ActivityReader({
   );
   const discussion = sources.filter(isDiscussion);
   const entries = id
-    ? [...(work.methodsByActivity.get(id) ?? []), ...(work.workByActivity.get(id) ?? [])]
+    ? work.workByActivity.get(id) ?? []
     : [];
   const products = new Map(entries.map((n) => [n.target ? workKey(n.target) : n.id, n]));
   const extras: HistorySource[] = [];
   for (const s of sources) {
-    if (!objects.has(s.ref.kind) || (s.ref.kind === "plan" && s.details?.plan_type === "numerical"))
+    if (!objects.has(s.ref.kind))
       continue;
     const found = destinations(s, catalog);
     if (!found.length) extras.push(s);
@@ -212,7 +203,6 @@ export function ActivityReader({
               </button>
             )}
           </header>
-          {progress && <small>当前进展　{progress.label}</small>}
           {activity?.question && activity.question !== activity.title && (
             <MarkdownReading text={activity.question} />
           )}

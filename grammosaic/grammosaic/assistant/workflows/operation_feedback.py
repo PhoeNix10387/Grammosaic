@@ -1,4 +1,4 @@
-"""Scientific transformations and execution receipts."""
+"""Scientific transformations."""
 
 from .analysis_evidence import evidence_read
 
@@ -48,41 +48,3 @@ def transform_comparison_view(value, base):
             "interpretations, fixed parameters and declared estimation/application counts."
         ),
     }
-
-
-def execution_receipt_view(value, base):
-    """Keep execution facts while deferring compiled classification membership."""
-    if not isinstance(value, dict):
-        return value
-    view = dict(value)
-    scope = value.get("scope")
-    if isinstance(scope, dict) and isinstance(scope.get("glottocodes"), list):
-        view["scope"] = {
-            **scope,
-            "glottocodes": {
-                "state": "not_expanded",
-                "classification_node_count": len(scope["glottocodes"]),
-                "read": evidence_read(base + "/scope/glottocodes"),
-                "meaning": (
-                    "Compiled permitted classification nodes, not observed languages or "
-                    "the model sample. Original material/workspace scope rules remain separate."
-                ),
-            },
-        }
-    for key in (
-        "preparation",
-        "plan",
-        "job",
-        "input",
-        "execution_input",
-        "parameters",
-        "specification",
-    ):
-        if isinstance(value.get(key), dict):
-            view[key] = execution_receipt_view(value[key], base + "/" + key)
-    if isinstance(value.get("preparations"), list):
-        view["preparations"] = [
-            execution_receipt_view(item, base + f"/preparations/{index}")
-            for index, item in enumerate(value["preparations"])
-        ]
-    return view

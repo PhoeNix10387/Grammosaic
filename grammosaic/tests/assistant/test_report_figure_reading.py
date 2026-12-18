@@ -1,32 +1,10 @@
-import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from grammosaic.app.report_figures import render_figure
 from grammosaic.assistant.tools.handlers.workspace import ReportRead, WorkspaceTools
-from grammosaic.assistant.workflows.report_reading import report_body, report_figures
-from tests.fixtures.report_figures import result, select  # noqa: F401
-
-
-@pytest.mark.parametrize("kind", ["probability", "probability_difference"])
-def test_actual_rendered_interval_retains_exact_science_without_geometry(result, kind):  # noqa: F811
-    html = render_figure(result, select(kind))
-    figures = report_figures(html)
-    assert len(figures) == 1
-    figure = figures[0]
-    assert figure["captions"]
-    assert figure["accessible_descriptions"]
-    assert figure["svg_text"]
-    assert "95%" in figure["text"]
-    if kind == "probability_difference":
-        assert "[-10, 30]" in figure["text"]
-    else:
-        assert "[10, 30]" in figure["text"]
-    for number in re.findall(r"[−-]?\d+(?:\.\d+)?", report_body(html, include_details=True)):
-        assert number in figure["text"]
-    assert "<svg" not in str(figures) and "stroke-width" not in str(figures)
+from grammosaic.assistant.workflows.report_reading import report_figures
 
 
 def test_saved_tables_references_accessibility_and_excluded_unrelated_appendix():

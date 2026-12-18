@@ -33,7 +33,7 @@ class IssuedObservation(dict):
     """Detached tool observation whose contents the host treats as fixed after issue."""
 
 
-CODE_WORKSPACE_READ_ACTIONS = ("list", "read", "search")
+CODE_WORKSPACE_READ_ACTIONS = ("list", "read", "search", "diff")
 
 
 def tool_effect(tool, arguments):
@@ -85,13 +85,8 @@ class Invocation:
     task_id: str | None = None
     task_generation: int | None = None
     references: list[dict] = field(default_factory=list)
-    # Set only after semantic classification of the owned current-generation user message.
-    start_context: BaseModel | None = None
-    user_run_request: str | None = None
     # Trusted child-task contract; never supplied by model tool arguments.
     worker_scope: dict | None = None
-    pending_fit: dict | None = None
-    explained_fit: dict | None = None
     # Bound to the working model view, not to a label in an assistant response.
     reply_direction: tuple[BaseModel, dict] | None = None
     unknown_operations: set[str] = field(default_factory=set)

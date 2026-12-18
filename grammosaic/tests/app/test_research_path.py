@@ -11,9 +11,6 @@ from grammosaic.app.storage import (
     CodeRunRow,
     CommonSampleRow,
     MemoryRow,
-    RelationshipJobRow,
-    RelationshipPlanRow,
-    RelationshipResultRow,
     ReportRow,
     ResearchRecord,
     TaskRow,
@@ -28,7 +25,7 @@ from tests.fixtures.workspace import clients, create
 def path_lab(clients):
     a, b, _ = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     material = {
         "id": "m",
@@ -45,7 +42,8 @@ def path_lab(clients):
                 {
                     "id": "analysis",
                     "title": "One analysis",
-                    "relationship_plan_ids": ["p1", "p2", "p3"],
+                    "code_run_ids": [],
+                    "visualization_ids": [],
                 }
             ],
         }
@@ -66,84 +64,9 @@ def path_lab(clients):
     )
 
 
-def model(o, suffix, *, input_id=None, status="succeeded", reason=None, candidates=()):
-    rid = o.research["id"]
-    pid, iid, run, result = "p" + suffix, "i" + suffix, "run" + suffix, "r" + suffix
-    content = input_id or "input" + suffix
-    method = {
-        "id": "method" + suffix,
-        "title": "Saved model " + suffix,
-        "variables": [o.material, *candidates],
-        "definition": {"y_id": o.material["measurement"]["id"], "terms": []},
-        "choice_reasons": [reason] if reason else [],
-    }
-    frozen = {"id": pid, "research_id": rid, "revision": 1, "workspace_plan": method}
-    with o.service.database.session() as s:
-        s.add(RelationshipPlanRow(id=pid, research_id=rid, revision=1, payload=frozen))
-        s.flush()
-        s.add(
-            RelationshipJobRow(
-                id=iid,
-                research_id=rid,
-                plan_id=pid,
-                kind="input",
-                status="ready",
-                generation=1,
-                binding={"plan": frozen},
-                payload={"revision": 1, "input_id": content, "created_at": "2026-01-01"},
-            )
-        )
-        s.add(
-            RelationshipJobRow(
-                id=run,
-                research_id=rid,
-                plan_id=pid,
-                kind="run",
-                status=status,
-                generation=1,
-                binding={"plan": frozen},
-                payload={
-                    "revision": 1,
-                    "input_job_id": iid,
-                    "input_id": content,
-                    "content_result_id": "content" + suffix,
-                    "result_handle": result if status == "succeeded" else None,
-                    "created_at": "2026-01-02",
-                    "error": "Original failure" if status == "failed" else None,
-                },
-            )
-        )
-        s.flush()
-        if status == "succeeded":
-            s.add(
-                RelationshipResultRow(
-                    id=result,
-                    run_id=run,
-                    payload={
-                        "generation": 1,
-                        "input_job_id": iid,
-                        "input_id": content,
-                        "content_result_id": "content" + suffix,
-                    },
-                )
-            )
-        s.commit()
-    return {"result_id": result, "input_id": content, "content_result_id": "content" + suffix}
-
-
 def artifact(o, ref, tool, args, value=None, task_id="task"):
     data = {"value": value or {}}
     request = args
-    if tool == "analysis.result":
-        request = {"result_id": args["result_id"]}
-        data["binding"] = {
-            "analysis_result": args["result_id"],
-            "analysis_input_id": args["input_id"],
-            "analysis_content_result_id": args["content_result_id"],
-        }
-    elif tool == "analysis.model_comparison":
-        request = {side: {"result_id": args[side]["result_id"]} for side in ("left", "right")}
-        data["value"] = {**data["value"], **args}
     with o.service.database.session() as s:
         s.add(
             ArtifactRow(
@@ -222,17 +145,6 @@ def test_routine_checks_stay_with_judgment_without_extra_path_nodes(path_lab):
     assert path.edges == []
 
 
-def test_input_uses_only_selected_roles_not_other_saved_candidates(path_lab):
-    o = path_lab
-    unused = {**o.material, "id": "unused", "name": "Candidate", "measurement": {"id": "db:two"}}
-    model(o, "1", candidates=[unused])
-    path = read(o.service, o.owner, o.research["id"])
-    nodes = {n.id: n for n in path.nodes}
-    assert [nodes[e.source].title for e in path.edges if e.target == "input:input1"] == [
-        o.material["name"]
-    ]
-
-
 def test_old_view_and_remounted_input_keep_their_adopted_version(path_lab):
     o = path_lab
     rid = o.research["id"]
@@ -283,7 +195,7 @@ def test_overview_preserves_cited_exact_sample_without_substituting_its_parent(p
         }))
         s.flush()
         study = s.get(ResearchRecord, rid)
-        overview, _ = _question_findings(s, study, {}, [], {}, [finding])
+        overview, _ = _question_findings(s, study, {}, {}, [finding])
         assert [(e.target.id, e.title) for e in overview.findings[0].evidence] == [
             (exact, "精确匹配的共同样本"), (ref, "共同样本")
         ]
@@ -315,163 +227,6 @@ def test_remounted_common_sample_keeps_selection_and_input_weights(path_lab):
         assert {e.target for e in links} == {"code:first", "code:second"}
         assert all(detail in e.reason and e.kind == "available" for e in links)
     assert targets[exact].target.sample_reading.weighting == "equal_language"
-
-
-def test_shared_original_material_branches_to_distinct_inputs_and_explicit_reason(path_lab):
-    o = path_lab
-    left = model(o, "1")
-    artifact(o, "result:first", "analysis.result", left)
-    reason = {
-        "field": "plan",
-        "reason": "Original group diagnostic motivates a baseline contrast",
-        "evidence_refs": ["result:first#/data/value/diagnostic"],
-        "origin": {"actor": "assistant", "task_id": "task"},
-    }
-    model(o, "2", reason=reason)
-    model(o, "3", status="failed")
-    # Today's edited material and method must not replace any frozen execution.
-    with o.service.database.session() as s:
-        r = s.get(ResearchRecord, o.research["id"])
-        r.payload = {
-            **r.payload,
-            "materials": [{**o.material, "measurement": {"id": "db:changed", "sha256": "new"}}],
-            "plans": [{"id": "method1", "title": "Changed unsaved meaning"}],
-        }
-        s.commit()
-    path = read(o.service, o.owner, o.research["id"])
-    models = [n for n in path.nodes if n.id.startswith("model:")]
-    assert len(models) == 3 and {n.analysis_id for n in models} == {"analysis"}
-    assert {n.role for n in models} == {"analysis"}
-    assert len([n for n in path.nodes if n.id.startswith("input:")]) == 3
-    material = next(n for n in path.nodes if n.title == "Original measurement")
-    assert len([e for e in path.edges if e.source == material.id]) == 3
-    assert material.target.kind == "job"  # The original input, never today's edited material.
-    assert not any("Changed" in n.title for n in path.nodes)
-    failed = next(n for n in models if n.status == "failed")
-    assert failed.summary == "Original failure"
-    reason_node = next(n for n in path.nodes if n.role == "reason")
-    assert len([n for n in path.nodes if n.role == "reason"]) == 1
-    assert reason_node.record_id is not None
-    assert reason_node.summary == reason["reason"]
-    assert reason_node.role == "reason"
-    assert material.role == "material"
-    motivations = [e for e in path.edges if e.kind == "motivates"]
-    assert len(motivations) == 1  # The frozen input/run copies share one research reason.
-    motivation = motivations[0]
-    assert next(n for n in models if n.id == motivation.target).target.id == "run2"
-    assert motivation.source == reason_node.id and motivation.reason == reason["reason"]
-    assert any(
-        e.target == reason_node.id and e.reason == reason["evidence_refs"][0] for e in path.edges
-    )
-    assert not any(
-        e.source in {n.id for n in models} and e.target in {n.id for n in models}
-        for e in path.edges
-    )
-
-
-def test_same_actual_input_is_shared_and_run_generation_does_not_add_nodes(path_lab):
-    o = path_lab
-    model(o, "1", input_id="exact-shared")
-    model(o, "2", input_id="exact-shared")
-    before = read(o.service, o.owner, o.research["id"])
-    with o.service.database.session() as s:
-        job = s.get(RelationshipJobRow, "run1")
-        job.generation += 1
-        job.status = "running"
-        s.commit()
-    after = read(o.service, o.owner, o.research["id"])
-    assert {n.id for n in before.nodes} == {n.id for n in after.nodes}
-    assert len([n for n in after.nodes if n.id.startswith("input:")]) == 1
-    assert len([e for e in after.edges if e.label == "使用原输入"]) == 2
-
-
-@pytest.mark.parametrize("reference", ["result:comparison", "result:reopened"])
-def test_comparison_and_report_join_exact_results_and_selection_is_one_hop(path_lab, reference):
-    o = path_lab
-    left, right = model(o, "1"), model(o, "2")
-    artifact(o, "result:comparison", "analysis.model_comparison", {"left": left, "right": right})
-    artifact(
-        o, "result:reopened", "evidence.result", {"result_ref": "result:comparison#/data/value"}
-    )
-    with o.service.database.session() as s:
-        s.add(
-            ReportRow(
-                id="report",
-                research_id=o.research["id"],
-                payload={
-                    "title": "Synthesis",
-                    "created_at": "2026-01-03",
-                    "materials": {
-                        "results": [
-                            {
-                                "result_handle": r["result_id"],
-                                "input_id": r["input_id"],
-                                "content_result_id": r["content_result_id"],
-                            }
-                            for r in (left, right)
-                        ],
-                        "records": [],
-                        "evidence": [
-                            {
-                                "reference": reference,
-                                "value": {"huge_scientific_array": []},
-                            }
-                        ],
-                    },
-                },
-            )
-        )
-        s.commit()
-    p = read(o.service, o.owner, o.research["id"])
-    comparison = next(n for n in p.nodes if n.id.startswith("comparison:"))
-    assert comparison.role == "comparison"
-    assert next(n for n in p.nodes if n.id == "report:report").role == "report"
-    comparison_inputs = {e.source for e in p.edges if e.target == comparison.id}
-    assert comparison_inputs == {
-        n.id
-        for n in p.nodes
-        if n.target and n.target.kind == "job" and n.target.id in {"run1", "run2"}
-    }
-    assert len(comparison_inputs) == 2
-    assert any(
-        e.source == comparison.id and e.target == "report:report" and e.reason == reference
-        for e in p.edges
-    )
-    selected = read_selection(o.service, o.owner, o.research["id"], node_id=comparison.id)
-    assert selected.node.id == comparison.id and selected.edge is None
-    assert {n.id for n in selected.nodes} == {
-        e.source if e.target == comparison.id else e.target for e in selected.edges
-    }
-    assert all(not n.id.startswith("input:") for n in selected.nodes)
-    edge = selected.edges[0]
-    selected_edge = read_selection(o.service, o.owner, o.research["id"], edge_id=edge.id)
-    assert selected_edge.edge == edge and {n.id for n in selected_edge.nodes} == {
-        edge.source,
-        edge.target,
-    }
-
-
-@pytest.mark.parametrize("mutation", ["run_input", "result_input", "evidence_input"])
-def test_inconsistent_original_input_bindings_are_not_merged(path_lab, mutation):
-    o = path_lab
-    result = model(o, "1")
-    if mutation == "evidence_input":
-        artifact(o, "result:bad", "analysis.result", {**result, "input_id": "other-input"})
-    else:
-        with o.service.database.session() as s:
-            row = s.get(
-                RelationshipJobRow if mutation == "run_input" else RelationshipResultRow,
-                "run1" if mutation == "run_input" else "r1",
-            )
-            row.payload = {**row.payload, "input_id": "other-input"}
-            s.commit()
-    if mutation == "result_input":
-        path = read(o.service, o.owner, o.research["id"])
-        assert all(not n.target or n.target.result_id != "r1" for n in path.nodes)
-        assert all(n.role != "comparison" for n in path.nodes)
-        return
-    with pytest.raises(ConflictError):
-        read(o.service, o.owner, o.research["id"])
 
 
 def test_foreign_reference_cannot_create_an_edge_even_when_researches_share_owner(path_lab):
@@ -678,8 +433,8 @@ def test_code_roles_require_real_saved_outcomes_not_titles_references_or_file_su
                 research_id=o.research["id"],
                 payload={
                     "title": "Saved research report",
+                    "publication": "published",
                     "materials": {
-                        "results": [],
                         "records": [],
                         "evidence": [{"reference": "result:read", "value": {}}],
                         "narrative": {
@@ -750,6 +505,7 @@ def test_full_json_paths_preserve_values_without_serializing_intermediate_materi
                 research_id=o.research["id"],
                 payload={
                     "title": "Original report",
+                    "publication": "published",
                     "created_at": "2026-01-01",
                     "materials": {"values": values, "large_original": "NOT_GRAPH_CONTENT" * 100000},
                 },
@@ -782,71 +538,6 @@ def test_full_json_paths_preserve_values_without_serializing_intermediate_materi
     assert len(statements) == 1
     assert all("JSON_EXTRACT(JSON_QUOTE(" not in sql.upper() for sql in statements)
     assert "NOT_GRAPH_CONTENT" not in graph.model_dump_json()
-
-
-@pytest.mark.parametrize(
-    "mutation",
-    [
-        "result_identity",
-        "missing_result_binding",
-        "comparison_identity",
-        "comparison_input",
-        "foreign_result",
-    ],
-)
-def test_single_handle_reads_reject_response_binding_mismatch_without_request_fallback(
-    path_lab, mutation
-):
-    o = path_lab
-    left, right = model(o, "1"), model(o, "2")
-    comparison = mutation.startswith("comparison")
-    ref = "result:current-single-handle"
-    artifact(
-        o,
-        ref,
-        "analysis.model_comparison" if comparison else "analysis.result",
-        {"left": left, "right": right} if comparison else left,
-    )
-    with o.service.database.session() as session:
-        row = session.get(ArtifactRow, ("task", ref))
-        payload = deepcopy(row.payload)
-        if mutation == "result_identity":
-            payload["data"]["binding"]["analysis_result"] = right["result_id"]
-        elif mutation == "missing_result_binding":
-            payload["data"].pop("binding")
-            payload["input"] = (
-                left  # Old extra request fields cannot replace a missing saved response.
-            )
-        elif mutation == "foreign_result":
-            payload["input"]["result_id"] = "foreign-owned-result"
-            payload["data"]["binding"]["analysis_result"] = "foreign-owned-result"
-        elif mutation == "comparison_identity":
-            payload["data"]["value"]["left"] = right
-        else:
-            payload["data"]["value"]["left"]["input_id"] = "wrong-input"
-        row.payload = payload
-        session.commit()
-    with pytest.raises(ConflictError):
-        read(o.service, o.owner, o.research["id"])
-
-
-def test_unmapped_report_artifact_is_excluded_but_expansion_edges_remain(path_lab):
-    o = path_lab
-    left, right = model(o, "1"), model(o, "2")
-    artifact(o, "result:comparison", "analysis.model_comparison", {"left": left, "right": right})
-    artifact(o, "result:expanded", "evidence.result", {"result_ref": "result:comparison"})
-    before = read(o.service, o.owner, o.research["id"])
-    artifact(
-        o,
-        "result:large-report",
-        "workspace.report.read",
-        {},
-        {"materials": {"original_rows": "NOT_GRAPH_INPUT" * 100000}},
-    )
-    after = read(o.service, o.owner, o.research["id"])
-    assert after == before
-
-
 def test_record_artifact_directory_reads_original_leaf_identities_directly(path_lab):
     from sqlalchemy import event
 
@@ -858,12 +549,9 @@ def test_record_artifact_directory_reads_original_leaf_identities_directly(path_
         "run_id": "run",
         "name": "Saved",
         "research_id": o.research["id"],
-        "plan": {"id": "plan", "revision": 2, "specification": {"version": "original-method"}},
-        "job": {"id": "job", "input_id": "input"},
-        "input_binding": {"exact": "binding"},
         "unused_science": "NOT_DIRECTORY_INPUT" * 100000,
     }
-    artifact(o, "result:directory", "workspace.plan.read", {}, value)
+    artifact(o, "result:directory", "research.record.read", {}, value)
     queries = []
 
     def observe(_connection, _cursor, statement, _parameters, _context, _many):
@@ -878,7 +566,7 @@ def test_record_artifact_directory_reads_original_leaf_identities_directly(path_
             )
     finally:
         event.remove(o.service.database.engine, "before_cursor_execute", observe)
-    expected = {key: item for key, item in value.items() if key != "unused_science"}
+    expected = {"id": value["id"]}
     assert directory["task"]["result:directory"]["data"]["value"] == expected
     assert queries and all("JSON_EXTRACT(JSON_QUOTE(" not in sql.upper() for sql in queries)
 

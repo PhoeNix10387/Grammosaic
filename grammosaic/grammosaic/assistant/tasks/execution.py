@@ -1,33 +1,16 @@
 """Process-local workers backed by durable tasks; restarting never replays paid work."""
 
 import asyncio
+import fcntl
+import hashlib
+import threading
 import time
-from copy import deepcopy
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from grammosaic.app.evidence.references import reading_target
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
-from grammosaic.assistant.tools.handlers.frozen_reviews import FROZEN_REVIEW_READS
 from grammosaic.assistant.tools.types import IssuedObservation, tool_effect
-
-
-class Journal(list):
-    def __init__(self, emit):
-        super().__init__()
-        self.emit = emit
-
-    def append(self, item):
-        call_id = (item.get("metrics") or {}).get("call_id")
-        persisted = (
-            {
-                "model_call_id": call_id,
-                **{k: v for k, v in item.items() if k not in {"raw", "metrics"}},
-            }
-            if call_id
-            else item
-        )
-        self.emit("decision", persisted)
-        super().append(item)
 
 
 class DurableTools(ResearchTools):
@@ -39,38 +22,14 @@ class DurableTools(ResearchTools):
             runtime.store.service,
             runtime.config,
             runtime.retrieval,
-            preparations=getattr(runtime, "preparations", None),
             allow_web=allow_web and not row.get("worker"),
         )
         self.runtime, self.row, self.generation, self.emit = runtime, row, generation, emit
-        self.allowed_proposal_kinds = None
-        self.delivery_binding = None
-        self.delivery_plan = None
-        self.comparison_delivery = None
-        self.comparison_delivery_bindings = []
-        self.preparation_delivery_target = None
-        self.preparation_delivery_ids = None
-
-    @property
-    def overview_job_ids(self):
-        """The preparation jobs actually assigned to this background delivery."""
-        if self.preparation_delivery_target is None:
-            return ()
-        return tuple(sorted(self.preparation_delivery_ids or {
-            self.preparation_delivery_target["preparation_job_id"]
-        }))
-
-    def workspace_plan(self, ctx, args):
-        if self.delivery_binding is not None:
-            if self.delivery_plan is None or args.plan_id != self.delivery_plan["id"]:
-                raise ToolFailure(
-                    "invalid_reference", "Delivery reads must retain the original delegated plan"
-                )
-            return self._plan_receipt(ctx, deepcopy(self.delivery_plan))
-        return super().workspace_plan(ctx, args)
 
     def check(self, ctx):
-        if not ctx.cancelled.is_set() and not self.runtime.store.live(self.row["id"], self.generation):
+        if not ctx.cancelled.is_set() and not self.runtime.store.live(
+            self.row["id"], self.generation
+        ):
             ctx.cancel()
         if ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
@@ -80,42 +39,15 @@ class DurableTools(ResearchTools):
         if tool is None:
             return super().call(ctx, name, arguments)
         effect = tool_effect(tool, arguments)
-        if name in {"code.workspace", "code.edit"} and self.workspace_reads_only and effect != "read":
-            raise ToolFailure("invalid_authorization", "This task may only inspect script files")
-        if self.comparison_delivery is not None:
-            references = [
-                reference for pair in self.comparison_delivery for reference in pair.values()
-            ]
-            pair = {side: arguments.get(side) for side in ("left", "right")}
-            if name == "analysis.model_comparison" and pair not in self.comparison_delivery:
-                raise ToolFailure(
-                    "invalid_reference", "Comparison delivery must retain its original result pairs"
-                )
-            for argument, field in (
-                ("result_id", "analysis_result"),
-                ("input_job_id", "analysis_input_job"),
-                ("input_id", "analysis_input_id"),
-                ("content_result_id", "analysis_content_result_id"),
-            ):
-                allowed = (
-                    {reference["result_id"] for reference in references}
-                    | {binding["analysis_result"] for binding in self.comparison_delivery_bindings}
-                    if argument == "result_id"
-                    else {binding[field] for binding in self.comparison_delivery_bindings}
-                )
-                if arguments.get(argument) is not None and arguments[argument] not in allowed:
-                    raise ToolFailure(
-                        "invalid_reference",
-                        "Comparison delivery must retain original inputs and results",
-                    )
         if (
-            (
-                (
-                    self.row.get("background_delivery")
-                    and not getattr(self, "research_delegation", False)
-                )
-                or self.row.get("preparation_overview")
-            )
+            name in {"code.workspace", "code.edit"}
+            and self.workspace_reads_only
+            and effect != "read"
+        ):
+            raise ToolFailure("invalid_authorization", "This task may only inspect script files")
+        if (
+            self.row.get("background_delivery")
+            and not getattr(self, "research_delegation", False)
             and effect != "read"
             and name != "research.ask"
             and name != "workspace.activity.update"
@@ -141,60 +73,45 @@ class DurableTools(ResearchTools):
                     "Background delivery may read the original work or ask the researcher; "
                     "it cannot change research materials or start calculations",
                 )
-        job_id = arguments.get("preparation_job_id")
-        assigned = self.overview_job_ids if job_id is not None else ()
-        if assigned and job_id not in assigned:
-            raise ToolFailure(
-                "invalid_reference",
-                "Overview reads must retain the original preparation. Available "
-                "preparation_job_id values for this delivery: " + ", ".join(assigned),
-            )
-        if self.delivery_binding is not None:
-            if name == "workspace.plan.read" and (
-                self.delivery_plan is None or arguments.get("plan_id") != self.delivery_plan["id"]
-            ):
-                raise ToolFailure(
-                    "invalid_reference",
-                    "Delivery reads must retain the original delegated plan",
-                )
-            for argument, field in (
-                ("result_id", "analysis_result"),
-                ("result_handle", "analysis_result"),
-                ("input_id", "analysis_input_id"),
-                ("input_job_id", "analysis_input_job"),
-                ("plan_id", "analysis_plan"),
-                ("content_result_id", "analysis_content_result_id"),
-            ):
-                if name == "workspace.plan.read" and argument == "plan_id":
-                    continue  # Workspace plans and frozen analysis plans have distinct IDs.
-                if arguments.get(argument) is not None and arguments[
-                    argument
-                ] != self.delivery_binding.get(field):
-                    raise ToolFailure(
-                        "invalid_reference",
-                        "Delivery reads must retain the original result and input",
-                    )
         return super().call(ctx, name, arguments)
 
-    def execute_handler(self, ctx, name, arguments, handler, parsed):
+    def execute_handler(self, ctx, name, arguments, handler, parsed, *, timing):
+        if name == "web.fetch":
+            from sqlalchemy import select
+
+            from grammosaic.app.storage import ResearchRecord
+
+            # A queued request may have lost web access. Already saved local
+            # readings have returned before this point and incur no new transfer.
+            with self.service.database.session() as session:
+                allowed = session.scalar(
+                    select(ResearchRecord.payload["web_search_enabled"].as_boolean()).where(
+                        ResearchRecord.id == ctx.research_id, ResearchRecord.owner_id == ctx.owner
+                    )
+                )
+            if allowed is not True:
+                raise ToolFailure("invalid_authorization", "This study no longer permits web access")
         accepted = self.emit(
             "tool_started",
             {
                 "tool": name,
                 "arguments": arguments,
-                **(
-                    {"host_context": ctx.start_context.model_dump(mode="json")}
-                    if name == "analysis.start" and ctx.start_context is not None
-                    else {}
-                ),
             },
         )
         if accepted is False:
             ctx.cancel()
             raise ToolFailure("cancelled", "Task stopped before tool execution")
+        def retrieve():
+            start = time.monotonic()
+            try:
+                return handler(ctx, parsed)
+            finally:
+                timing["retrieval_ms"] = round((time.monotonic() - start) * 1000)
+
         if name in {"variables.semantic", "literature.hybrid"}:
             search_object = "变量" if name == "variables.semantic" else "文献"
             previous = None
+            waiting = time.monotonic()
             while not self.runtime.gpu.acquire(timeout=0.5):
                 self.check(ctx)
                 state = self.runtime.retrieval.status()["state"]
@@ -205,22 +122,28 @@ class DurableTools(ResearchTools):
                     self.emit("progress", {"text": text})
                     previous = text
             try:
+                timing["retrieval_wait_ms"] = round((time.monotonic() - waiting) * 1000)
+                self.check(ctx)
                 if previous is not None:
-                    self.check(ctx)
                     self.emit("progress", {"text": f"正在查找{search_object}"})
-                return handler(ctx, parsed)
+                return retrieve()
             finally:
                 self.runtime.gpu.release()
+        if name in {"variables.keyword", "variables.source.search", "literature.catalogue",
+                    "literature.keyword"}:
+            return retrieve()
         return handler(ctx, parsed)
 
-    def on_tool_completed(self, ctx, name, arguments, result, started):
+    def on_tool_completed(self, ctx, name, arguments, result, started, *, timing):
         from grammosaic.app.evidence.references import storable_selection
 
         if result.error and result.error.code == "cancelled" and ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
         # This invocation already committed this exact selection. The new event
         # records another attempt without serializing or updating its artifact.
-        repeated_read = name == "evidence.result" and isinstance(ctx.results.get(result.result_ref), IssuedObservation)
+        repeated_read = name == "evidence.result" and isinstance(
+            ctx.results.get(result.result_ref), IssuedObservation
+        )
         tool = self.tools.get(name)
         effect = tool_effect(tool, arguments) if tool else None
         accepted = self.runtime.store.write(
@@ -230,13 +153,18 @@ class DurableTools(ResearchTools):
             {
                 "tool": name,
                 "duration_ms": round((time.monotonic() - started) * 1000),
+                **timing,
                 "status": result.status,
                 "result_ref": result.result_ref,
                 **({"object_ref": result.object_ref} if result.object_ref else {}),
                 "error": result.error.model_dump() if result.error else None,
-                **({"workspace_changed": True} if result.status == "ok"
-                   and effect in {"workspace_write", "research_action"}
-                   and name != "research.ask" else {}),
+                **(
+                    {"workspace_changed": True}
+                    if result.status == "ok"
+                    and effect in {"workspace_write", "research_action"}
+                    and name != "research.ask"
+                    else {}
+                ),
                 **(
                     {"operation_id": arguments["operation_id"]}
                     if self.tools.get(name)
@@ -244,72 +172,119 @@ class DurableTools(ResearchTools):
                     and isinstance(arguments.get("operation_id"), str)
                     else {}
                 ),
-                **(
-                    {"read_failure": result.model_dump()}
-                    if (name in FROZEN_REVIEW_READS or name == "analysis.predictive")
-                    and result.status == "error"
-                    else {}
-                ),
             },
-            artifact=None if repeated_read else storable_selection(result.model_dump(), ctx.results),
+            artifact=None
+            if repeated_read
+            else storable_selection(result.model_dump(), ctx.results),
         )
         return accepted
 
     def on_reused_read(self, ctx, result, arguments, started):
-        accepted = self.emit("evidence_reused", {
-            "tool": result.tool, "status": result.status, "arguments": arguments,
-            "duration_ms": round((time.monotonic() - started) * 1000),
-            "result_ref": result.result_ref,
-            **({"object_ref": reading_target(ctx.results[result.result_ref])} if result.status == "ok" else {}),
-            "reason": "Compatible source read already saved",
-        })
+        accepted = self.emit(
+            "evidence_reused",
+            {
+                "tool": result.tool,
+                "status": result.status,
+                "arguments": arguments,
+                "duration_ms": round((time.monotonic() - started) * 1000),
+                "result_ref": result.result_ref,
+                **(
+                    {"object_ref": reading_target(ctx.results[result.result_ref])}
+                    if result.status == "ok"
+                    else {}
+                ),
+                "reason": "Compatible source read already saved",
+            },
+        )
         if accepted is False:
             ctx.cancel()
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
 
-    def propose(self, ctx, a):
-        if self.allowed_proposal_kinds is not None and a.kind not in self.allowed_proposal_kinds:
-            raise ToolFailure("invalid_input", "此修改类型不属于本次请求。")
-        return super().propose(ctx, a)
+
+class ResearchModelSlots:
+    """Serialize access to a study's model thread, including across service processes."""
+
+    def __init__(self, database):
+        self.database = database
+        self.local_locks = {}
+        self.lock = threading.Lock()
+
+    @asynccontextmanager
+    async def slot(self, research_id, cancelled, *, on_wait=None):
+        path = self.database.sqlite_path
+        if path is not None:
+            folder = path.parent / ".research-model-locks"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            lockfile = folder / hashlib.sha256(research_id.encode()).hexdigest()
+            handle = lockfile.open("a")
+            try:
+                while True:
+                    if cancelled.is_set():
+                        raise RuntimeError("Task stopped before provider dispatch")
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if on_wait is not None:
+                            on_wait()
+                            on_wait = None
+                        await asyncio.sleep(0.1)
+                yield
+            finally:
+                handle.close()
+        else:
+            with self.lock:
+                gate = self.local_locks.setdefault(research_id, threading.Lock())
+            while not gate.acquire(blocking=False):
+                if cancelled.is_set():
+                    raise RuntimeError("Task stopped before provider dispatch")
+                if on_wait is not None:
+                    on_wait()
+                    on_wait = None
+                await asyncio.sleep(0.1)
+            try:
+                yield
+            finally:
+                gate.release()
 
 
 class LoggedClient:
-    def __init__(self, client, emit, cancelled, *, usage=None, research_id=None):
+    def __init__(
+        self, client, emit, cancelled, *, slots=None, research_id=None, receipt_deadline=None
+    ):
         self.client, self.emit, self.cancelled = client, emit, cancelled
 
-        self.usage = usage
+        self.slots = slots
+        self.receipt_deadline = receipt_deadline
         self.research_id = research_id
 
     async def respond(self, **kwargs):
-        if self.usage is None:
+        if self.slots is None:
             return await self._respond(**kwargs)
-        async with self.usage.slot(
+        async with self.slots.slot(
             self.research_id, self.cancelled,
             on_wait=lambda: self.emit("model_progress", {"state": "queued"}),
         ):
-            result = await self._respond(**kwargs)
-            self.usage.check(self.research_id, before=False)
-            return result
+            return await self._respond(**kwargs)
 
     async def _respond(self, **kwargs):
+        if self.cancelled.is_set():
+            raise RuntimeError("Task stopped before provider dispatch")
         # Log the effective CLI policy even for callers requesting a different effort.
         if getattr(self.client, "reasoning_effort", None):
             kwargs["thinking"] = self.client.reasoning_effort
-        kwargs.setdefault("max_output_tokens", 8192)
         call_id = str(uuid4())
         declared_tools = getattr(self.client, "declared_tools", None)
         project_tools = getattr(self.client, "project_tools", None)
-        from grammosaic.platform.model_requests import ModelResponseError, check_model_input
+        from grammosaic.platform.model_requests import ModelResponseError, model_input_metrics
 
         try:
-            if self.usage is not None:
-                self.usage.check(self.research_id)
             tools = kwargs.get("tools")
             if callable(project_tools):
                 tools = project_tools(tools, schema=kwargs.get("schema"))
             elif callable(declared_tools):
                 tools = declared_tools(tools, schema=kwargs.get("schema"))
-            input_metrics = check_model_input(kwargs["input"], tools, kwargs.get("schema"))
+            input_metrics = model_input_metrics(kwargs["input"], tools, kwargs.get("schema"))
         except ModelResponseError as exc:
             self.emit(
                 "model_failed",
@@ -321,10 +296,14 @@ class LoggedClient:
                 },
             )
             raise
+        # On restart a missing receipt for a resumed thread must break attribution
+        # for that thread only. A new thread has no identity until the CLI starts it.
+        thread = getattr(self.client, "thread_id", None)
         accepted = self.emit(
             "model_started",
             {
                 "call_id": call_id,
+                **({"codex_thread_id": thread} if isinstance(thread, str) and thread else {}),
                 "name": kwargs["name"],
                 "input": kwargs["input"],
                 "schema": kwargs.get("schema"),
@@ -356,6 +335,10 @@ class LoggedClient:
             while not call.done():
                 await asyncio.wait({call}, timeout=0.2)
                 if self.cancelled.is_set() and not call.done():
+                    # Only a graceful service shutdown sets this shared deadline.
+                    # Never retry the request or wait on a normal user cancellation.
+                    if self.receipt_deadline and time.monotonic() < self.receipt_deadline():
+                        continue
                     call.cancel()
                     await asyncio.gather(call, return_exceptions=True)
                     raise RuntimeError("Provider outcome unknown after cancellation")
@@ -371,7 +354,6 @@ class LoggedClient:
             )
             # The original response and usage are already durable. Decisions reference that
             # call instead of storing a second copy, including rejected native responses.
-            return (result[0], {**result[1], "call_id": call_id}) if accepted else result
         except BaseException as exc:
             if "call" in locals() and not call.done():
                 call.cancel()
@@ -391,6 +373,12 @@ class LoggedClient:
                 failure["response_body"] = exc.response_body
             self.emit("model_failed", failure)
             raise
+        else:
+            if self.cancelled.is_set() and self.receipt_deadline and self.receipt_deadline():
+                # The receipt is durable but this attempt no longer owns delivery.
+                # Keep this outside the failure handler so it is accounted once.
+                raise RuntimeError("Service stopped after provider receipt")
+            return (result[0], {**result[1], "call_id": call_id}) if accepted else result
         finally:
             if reports_progress:
                 self.client.on_progress = None

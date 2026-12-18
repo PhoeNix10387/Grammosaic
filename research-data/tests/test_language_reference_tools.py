@@ -9,8 +9,8 @@ import pytest
 from research_data.cli import main
 from research_data.linking.language_references import open_language_references
 from research_data.tools import TOOL_DEFINITIONS, call_tool, json_safe
+from snapshot_paths import DATA_ROOT as ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
 PATH = ROOT / "associations/language-references/prepared/data.sqlite"
 DATABASE = "language-references"
 

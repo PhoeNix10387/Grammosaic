@@ -1,6 +1,14 @@
 import pytest
 
 
+@pytest.fixture(scope="session")
+def public_data_root():
+    """Use the same public snapshot as the app, including an external installation."""
+    from grammosaic.config import ResourceConfig
+
+    return ResourceConfig(_env_file=None).research_data_root
+
+
 @pytest.fixture(autouse=True)
 def offline_cli(monkeypatch):
     """Ordinary tests must not submit model requests using the host's CLI login."""

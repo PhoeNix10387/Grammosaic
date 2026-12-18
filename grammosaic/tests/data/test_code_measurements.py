@@ -12,10 +12,9 @@ from grammosaic.data.exploration.types import CodeMethod, TransformDraft, Transf
 from grammosaic.data.measurements.derived import direct_input_record
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.errors import InvalidInputError
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
 from tests.fixtures.data.code_measurements import build, declaration, frozen
-from tests.fixtures.data.derived_preparation import derived_preparation as derived_preparation
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources  # noqa: F401
 
 
 def test_saved_continuous_values_and_missing_reason(exploration):
@@ -142,10 +141,9 @@ def test_scoped_products_cannot_claim_unmeasured_objects(exploration):
         )
 
 
-def test_saved_code_values_prepare_without_recalculation(derived_preparation):
-    from tests.fixtures.data.measurement_readings import prepare_selected as prepare_analysis_wide
+def test_saved_code_values_freeze_without_recalculation(code_foundation):
 
-    assets, variables, catalog = derived_preparation
+    assets, variables = code_foundation
     population = read_observations(assets, variables, {"variables": ["dplace:X1"]})
     data = declaration(population, input_variable_ids=["dplace:X1"])
     product = build_code_measurement(
@@ -158,41 +156,21 @@ def test_saved_code_values_prepare_without_recalculation(derived_preparation):
     )
     for row in product.observations:
         row.value = row.raw_value = 123.0
-    _, table = prepare_analysis_wide(
-        assets.manifest["data_root"],
-        ["grambank:Y1", product.variable_id],
-        response_variable_id="grambank:Y1",
-        society_collection_id="sample",
-        catalog=catalog,
-        read_assets=assets,
-        products={product.variable_id: product},
-    )
-    assert next(r for r in table.rows if r["society_id"] == "s1")[product.variable_id] == 123
+    products = {product.variable_id: product}
+    rows, ref = saved_rows(assets, variables, products, product.variable_id)
+    assert rows["s1"].value == 123
+    # A change to the exact input row cannot reuse the same frozen identity.
     product.observations[0].raw_record["inputs"]["dplace:X1"][0]["ordinal"] = 99999
-    with pytest.raises(ValueError, match="exact original input observations"):
-        prepare_analysis_wide(
-            assets.manifest["data_root"],
-            ["grambank:Y1", product.variable_id],
-            response_variable_id="grambank:Y1",
-            society_collection_id="sample",
-            catalog=catalog,
-            read_assets=assets,
-            products={product.variable_id: product},
-        )
+    changed, changed_ref = saved_rows(assets, variables, products, product.variable_id)
+    assert changed["s1"].value == rows["s1"].value
+    assert changed_ref != ref
 
 
-def test_scoped_code_formal_and_subsequent_transform(derived_preparation, monkeypatch):
+def test_scoped_code_freeze_and_subsequent_transform(code_foundation, monkeypatch):
     from grammosaic.data.exploration.transforms import execute_transform
-    from tests.fixtures.data.measurement_readings import prepare_selected as prepare_analysis_wide
 
-    assets, variables, catalog = derived_preparation
-    import grammosaic.data.exploration.scope as scope_module
-
-    monkeypatch.setattr(
-        scope_module,
-        "installed_areas",
-        lambda assets: ({("dplace", "objects.csv", "s1"): "A"}, {"A"}),
-    )
+    assets, variables = code_foundation
+    limit_area(monkeypatch, assets, {"s1"})
     population = read_observations(
         assets,
         variables,
@@ -223,38 +201,19 @@ def test_scoped_code_formal_and_subsequent_transform(derived_preparation, monkey
     }
     products[transformed.variable_id] = transformed
     for output in (product, transformed):
-        _, table = prepare_analysis_wide(
-            assets.manifest["data_root"],
-            ["grambank:Y1", output.variable_id],
-            response_variable_id="grambank:Y1",
-            society_collection_id="sample",
-            catalog=catalog,
-            read_assets=assets,
-            products=products,
-        )
+        rows, _ = saved_rows(assets, variables, products, output.variable_id)
         measured = {r.object_id for r in output.observations}
-        inside = [r for r in table.rows if r["society_id"] in measured]
-        outside = [r for r in table.rows if r["society_id"] not in measured]
-        assert inside and outside
-        assert all(r[output.variable_id + "__status"] == "usable" for r in inside)
-        assert all(
-            r[output.variable_id] is None
-            and r[output.variable_id + "__transform_reason"] == "outside_saved_measurement_scope"
-            for r in outside
-        )
+        assert measured and set(rows) - measured
+        assert all(rows[k].unit_usable for k in measured)
+        for key in set(rows) - measured:
+            assert rows[key].value is None and rows[key].outside_measurement_scope
 
 
-def test_cross_source_subset_keeps_the_named_anchor_domain(derived_preparation, monkeypatch):
-    import grammosaic.data.exploration.scope as scope_module
+def test_cross_source_subset_keeps_the_named_anchor_domain(code_foundation, monkeypatch):
     from grammosaic.data.exploration.transforms import execute_transform
-    from tests.fixtures.data.measurement_readings import prepare_selected as prepare_analysis_wide
 
-    assets, variables, catalog = derived_preparation
-    monkeypatch.setattr(
-        scope_module,
-        "installed_areas",
-        lambda assets: ({("dplace", "objects.csv", sid): "A" for sid in ("s1", "s2")}, {"A"}),
-    )
+    assets, variables = code_foundation
+    limit_area(monkeypatch, assets, {"s1", "s2"})
     language = read_observations(assets, variables, {"variables": ["grambank:Y1"]})
     broad = read_observations(assets, variables, {"variables": ["dplace:X1"]})
     anchor = read_observations(
@@ -316,38 +275,17 @@ def test_cross_source_subset_keeps_the_named_anchor_domain(derived_preparation, 
     assert [row.object_id for row in transformed.observations] == ["s1"]
     products[transformed.variable_id] = transformed
     ids = ["grambank:Y1", product.variable_id, transformed.variable_id]
-    _, table = prepare_analysis_wide(
-        assets.manifest["data_root"],
-        ids,
-        response_variable_id="grambank:Y1",
-        society_collection_id="sample",
-        catalog=catalog,
-        read_assets=assets,
-        products=products,
-    )
-    inside = next(row for row in table.rows if row["society_id"] == "s1")
-    assert [inside[vid] for vid in ids[1:]] == [6, 11]
-    assert all(
-        row[vid + "__transform_reason"] == "outside_saved_measurement_scope"
-        for row in table.rows
-        if row["society_id"] != "s1"
-        for vid in ids[1:]
-    )
+    for vid, expected in zip(ids[1:], [6, 11], strict=True):
+        rows, _ = saved_rows(assets, variables, products, vid)
+        assert rows["s1"].value == expected
+        assert all(row.outside_measurement_scope for k, row in rows.items() if k != "s1")
 
 
-def test_scoped_code_reduction_component_keeps_actual_input_domain(
-    derived_preparation, monkeypatch
-):
-    import grammosaic.data.exploration.scope as scope_module
+def test_scoped_code_reduction_component_keeps_actual_input_domain(code_foundation, monkeypatch):
     from grammosaic.data.exploration.reductions import component_product, fit_reduction
-    from tests.fixtures.data.measurement_readings import prepare_selected as prepare_analysis_wide
 
-    assets, variables, catalog = derived_preparation
-    monkeypatch.setattr(
-        scope_module,
-        "installed_areas",
-        lambda assets: ({("dplace", "objects.csv", sid): "A" for sid in ("s1", "s2")}, {"A"}),
-    )
+    assets, variables = code_foundation
+    limit_area(monkeypatch, assets, {"s1", "s2"})
     population = read_observations(
         assets,
         variables,
@@ -382,22 +320,10 @@ def test_scoped_code_reduction_component_keeps_actual_input_domain(
         r.object_key for r in population.observations
     }
     products[component.variable_id] = component
-    _, table = prepare_analysis_wide(
-        assets.manifest["data_root"],
-        ["grambank:Y1", component.variable_id],
-        response_variable_id="grambank:Y1",
-        society_collection_id="sample",
-        catalog=catalog,
-        read_assets=assets,
-        products=products,
-    )
-    outside = [r for r in table.rows if r["society_id"] not in {"s1", "s2"}]
+    rows, _ = saved_rows(assets, variables, products, component.variable_id)
+    outside = [r for k, r in rows.items() if k not in {"s1", "s2"}]
     assert outside
-    assert all(
-        r[component.variable_id] is None
-        and r[component.variable_id + "__transform_reason"] == "outside_saved_measurement_scope"
-        for r in outside
-    )
+    assert all(r.value is None and r.outside_measurement_scope for r in outside)
 
 
 def test_code_definition_has_own_identity_and_frozen_input_readings(exploration):
@@ -495,3 +421,89 @@ def test_registration_does_not_silently_choose_between_adopted_columns(explorati
     )
     with pytest.raises(InvalidInputError, match="one adopted column"):
         build(declaration(population), population)
+
+
+def test_declared_origins_keep_groups_whole_tables_and_unknowns_separate(exploration):
+    assets, variables = exploration
+    pop = read_observations(assets, variables, {"variables": ["grambank:Y1"]})
+    data = declaration(pop)
+    rows = [r for r in pop.observations if r.observation_id]
+    source = {"file": "materials.json", "variable_id": "grambank:Y1"}
+    assert len(rows) >= 2
+    data["values"][0]["sources"] = [
+        dict(source, observation_ids=[r.observation_id for r in rows[:2]])
+    ]
+    data["values"][1]["sources"] = [dict(source, scope="table")]
+    for order in (pop, pop.model_copy(update={"observations": list(reversed(pop.observations))})):
+        first, second, *_ = build(data, order).observations
+        origin = first.raw_record["origins"][0]
+        assert [
+            first.raw_record["inputs"]["grambank:Y1"][i]["observation_id"]
+            for i in origin["record_indices"]
+        ] == [r.observation_id for r in rows[:2]]
+        assert second.raw_record["origins"][0]["scope"] == "table"
+        assert "record_indices" not in second.raw_record["origins"][0]
+    for invalid in (
+        dict(source, object_keys=["never-seen"]),
+        dict(source, observation_ids=["unknown"]),
+    ):
+        data["values"][0]["sources"] = [invalid]
+        with pytest.raises(InvalidInputError):
+            build(data, pop)
+
+
+def test_declared_group_does_not_redefine_the_output_domain(code_foundation):
+
+    assets, variables = code_foundation
+    pop = read_observations(assets, variables, {"variables": ["dplace:X1"]})
+    data = declaration(pop, input_variable_ids=["dplace:X1"])
+    keys = list(dict.fromkeys(r.object_key for r in pop.observations))
+    data["values"][0]["sources"] = [
+        dict(file="materials.json", variable_id="dplace:X1", object_keys=keys)
+    ]
+    product = build_code_measurement(
+        data,
+        {"materials.json": frozen(pop)},
+        variable_id="dplace:derived_measurement",
+        run_id="r",
+        artifact_name="m.measurement.json",
+        artifact_sha256="d" * 64,
+    )
+    raw = product.observations[0].raw_record
+    assert len(raw["inputs"]["dplace:X1"]) > 1
+    assert raw["origins"][0]["anchor_indices"] == [0]
+    rows, _ = saved_rows(assets, variables, {product.variable_id: product}, product.variable_id)
+    assert rows["s1"].value == 0
+
+
+def limit_area(monkeypatch, assets, keys):
+    installed = assets.connections.objects
+
+    def objects(*args, **kwargs):
+        return [
+            {
+                **o,
+                "geography": {
+                    **(o.get("geography") or {}),
+                    "area": "A" if o["source_id"] in keys else None,
+                },
+            }
+            for o in installed(*args, **kwargs)
+        ]
+
+    monkeypatch.setattr(assets.connections, "objects", objects)
+
+
+def saved_rows(assets, catalog, products, output):
+    from grammosaic.data.exploration.sampling import select_population_sample
+    from grammosaic.research.common_samples import prepared_sample
+
+    query = {"variables": ["grambank:Y1", output], "society_collection_id": "sample"}
+    population = read_observations(assets, catalog, query, products=products)
+    sample = select_population_sample(
+        assets, population, population.observations, query["variables"]
+    )
+    frozen_sample = prepared_sample(population, sample)
+    return {
+        r.object_id: r for r in population.observations if r.variable_id == output
+    }, frozen_sample.ref

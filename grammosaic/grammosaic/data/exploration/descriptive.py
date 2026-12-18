@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from research_methods.descriptive import weighted_contingency, weighted_distribution
 
 from grammosaic.data.exploration.coverage import grouped_coverage
+from grammosaic.data.exploration.formation import pair_coverage
 from grammosaic.data.exploration.measurement_reading import numeric_definition
 from grammosaic.data.exploration.sampling import (
     object_source,
@@ -206,6 +207,7 @@ def describe(variables, observations, query, assets, *, sample=None):
         matching=sample["matching"],
         basis=sample["basis"],
         candidate_unit=sample["candidate_unit"],
+        pair_coverage=pair_coverage(sample),
         missing_pattern_unit=sample["missing_pattern_unit"],
         sample_sites=sample["sample_sites"],
         grouped_coverage=grouped_coverage(
@@ -236,7 +238,6 @@ def attach_missing_causes(summary, observations):
         missing_cause_lookup,
         missing_site_causes,
     )
-
     from grammosaic.data.exploration.observation_evidence import site_exclusions
 
     if not summary.missing_patterns:
@@ -263,8 +264,8 @@ def attach_missing_causes(summary, observations):
             (column, reason) for column, reason, _ in site_exclusions(site, by_column)
             if reason != site.reasons.get(column)
         }
-        for column, reason in additional:
-            extras[pattern_key][column][reason] += 1
+        for column, cause in additional:
+            extras[pattern_key][column][cause] += 1
     for pattern in summary.missing_patterns:
         pattern_key = tuple(sorted(pattern.reasons.items()))
         counts = groups[pattern_key]

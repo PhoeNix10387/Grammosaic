@@ -1,25 +1,23 @@
 """Resolve public data and research products into immutable code input files."""
 
-import base64
 import csv
 import hashlib
-import io
 import json
 import math
 from itertools import islice
 from typing import Annotated, Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 
 from grammosaic.data.exploration.sampling import coverage_stages
 from grammosaic.data.exploration.types import ExplorationQuery, MatchingLanguageSource
-from grammosaic.data.samples.analysis_wide import VERSION as WIDE_VERSION
-from grammosaic.data.samples.analysis_wide_reader import WideQuery
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
-from grammosaic.errors import AssetChangedError, ConflictError, InvalidInputError, NotFoundError
+from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.objects import PlanScope
+from grammosaic.research.objects import CombinedMaterialScope
+from grammosaic.research.sample_filters import AuditPosition, AuditQuery
+from grammosaic.research.sample_table import SampleSelection, tabulate
 
 
 class NamedInput(Model):
@@ -46,7 +44,7 @@ class ObservationsInput(NamedInput):
 
     kind: Literal["observations"]
     measurement_ids: list[str] = Field(min_length=1)
-    scope: PlanScope | None = None
+    scope: CombinedMaterialScope | None = None
     society_collection_id: str | None = Field(default=None, min_length=1)
 
 
@@ -75,10 +73,42 @@ class SourceTableInput(NamedInput):
         return self
 
 
-class CommonSampleInput(NamedInput):
+class CommonSampleInput(NamedInput, SampleSelection):
     kind: Literal["common_sample"]
-    sample_ref: str = Field(min_length=1, description="Mount exact previously evaluated members, with original identities and values.")
-    weighting: Literal["members", "equal_language"] = "members"
+    audit: AuditPosition | None = Field(
+        default=None,
+        description="Instead of joint members, load this diagnostic selection as rows[]. "
+        "Each row.original includes the observed endpoints and missing reasons.",
+    )
+
+    @model_validator(mode="after")
+    def single_population(self):
+        if self.audit is not None and (self.weighting != "members" or self.column_ids or self.cell):
+            raise ValueError(
+                "Audit rows are unweighted candidates. Use a separate mount for the joint table."
+            )
+        return self
+
+
+class PredictionFrameInput(NamedInput):
+    """One row per original target in rows[], with target, unit_id, groups and auxiliary column IDs."""
+
+    kind: Literal["prediction_frame"]
+    sample_ref: str | None = None
+    scenario_ref: str | None = None
+    target_column: str
+    predictor_columns: list[str]
+    population: Literal["eligible", "joint"] = Field(
+        description="Eligible originals (sample_ref only), or joint members (sample_ref or scenario_ref)."
+    )
+
+    @model_validator(mode="after")
+    def population_source(self):
+        if bool(self.sample_ref) == bool(self.scenario_ref):
+            raise ValueError("Choose one frozen sample_ref or pairing scenario_ref.")
+        if self.population == "eligible" and self.scenario_ref:
+            raise ValueError("Use joint members of a scenario, or a sample_ref for all eligible units.")
+        return self
 
 
 class PairingScenarioInput(NamedInput):
@@ -102,46 +132,20 @@ class PhylogenyInput(NamedInput):
     reference_ids: list[str] = Field(min_length=1)
 
 
-class PreparationInput(NamedInput):
-    kind: Literal["preparation"]
-    preparation_job_id: str = Field(
-        min_length=1,
-        validation_alias=AliasChoices("preparation_job_id", "preparation_id"),
-        description="Owned preparation work ID from a saved code_input reference.",
-    )
-    content_digest: str | None = Field(
-        default=None, min_length=1, description="Optional assertion of the original frozen content."
-    )
-    query: WideQuery | None = Field(
-        default=None, description="Omit or use null for the complete original frozen rows."
-    )
-
-
-def preparation_code_input(preparation_job_id: str, content_digest: str) -> dict:
-    return PreparationInput(
-        kind="preparation",
-        name=f"preparation-{preparation_job_id}.csv",
-        preparation_job_id=preparation_job_id,
-        content_digest=content_digest,
-    ).model_dump(mode="json")
-
-
-def preparation_mount(job):
-    return {
-        "preparation_job_id": job["id"],
-        "content_digest": job.get("source_preparation_id"),
-        "code_input": preparation_code_input(job["id"], job["source_preparation_id"])
-        if (
-            job["status"] == "ready"
-            and job.get("ordinary_version") == WIDE_VERSION
-            and job.get("source_preparation_id")
-        )
-        else None,
-    }
-
-
 class ArtifactInput(NamedInput):
     kind: Literal["artifact"]
+    row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Zero-based records in the original saved CSV, excluding the header. "
+            "Mount in this order."
+        ),
+    )
+    pointer: str | None = Field(default=None, description="JSON Pointer into this saved file.")
+    source_pointer: str | None = Field(
+        default=None, description="Source address supplied by a named result."
+    )
     run_id: str = Field(min_length=1)
     artifact_name: str = Field(min_length=1)
 
@@ -167,32 +171,20 @@ class UploadInput(NamedInput):
     file_id: str = Field(min_length=1)
 
 
-class ModelInput(NamedInput):
-    kind: Literal["model_input"]
-    input_job_id: str = Field(min_length=1)
-
-
-class PosteriorInput(NamedInput):
-    kind: Literal["posterior"]
-    result_id: str = Field(min_length=1)
-
-
 CodeFileInput = Annotated[
     MaterialsInput
     | ObservationsInput
     | SourceTableInput
     | CommonSampleInput
+    | PredictionFrameInput
     | PairingScenarioInput
     | AttributesInput
     | MatchingInput
     | PhylogenyInput
-    | PreparationInput
     | ArtifactInput
     | ChartMembersInput
     | FrozenRunInput
-    | UploadInput
-    | ModelInput
-    | PosteriorInput,
+    | UploadInput,
     Field(discriminator="kind"),
 ]
 
@@ -213,18 +205,16 @@ class ResolvedCodeFile(Model):
         "context",
         "sample",
         "common_sample",
+        "prediction_frame",
         "pairing_scenario",
         "observations",
         "source_table",
         "attributes",
         "matching",
         "phylogeny",
-        "preparation",
         "artifact",
         "chart_members",
         "upload",
-        "model_input",
-        "posterior",
     ]
     path: str
     format: str
@@ -488,7 +478,9 @@ def resolve_files(service, owner, research_id, requests, directory):
             original = previous_files[item.run_id].get(item.name)
             if original is None:
                 raise InvalidInputError(f"Choose a resolved_files name from run {item.run_id}")
-            path = code._safe_file(code._root(service, item.run_id) / "files", original.name)
+            path = code._safe_file(
+                code._root(service, research_id, item.run_id) / "files", original.name
+            )
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != original.sha256:
                 raise ConflictError("Saved code input changed")
@@ -524,7 +516,11 @@ def resolve_files(service, owner, research_id, requests, directory):
             from grammosaic.research.objects import ResearchExplorationQuery
             from grammosaic.research.transforms import saved_products
 
-            selection = (tuple(item.material_ids), item.society_collection_id)
+            selection = (
+                tuple(item.material_ids),
+                item.society_collection_id,
+                item.matching_language_source,
+            )
             if selection not in populations:
                 with service.database.session() as session:
                     record = service.owned(session, owner, research_id)
@@ -543,6 +539,7 @@ def resolve_files(service, owner, research_id, requests, directory):
                     requested = ResearchExplorationQuery(
                         variables=item.material_ids,
                         society_collection_id=item.society_collection_id,
+                        matching_language_source=item.matching_language_source,
                     )
                     inputs = exploration_inputs(session, research_id, record.payload, requested)
                     products = saved_products(session, research_id)
@@ -580,15 +577,16 @@ def resolve_files(service, owner, research_id, requests, directory):
                 provenance["row_meaning"] = "installed original and adopted object attributes"
                 rows = len(payload["objects"])
             else:
-                from grammosaic.data.exploration.sampling import sample_variables, select_sample
+                from grammosaic.data.exploration.sampling import (
+                    sample_variables,
+                    select_population_sample,
+                )
 
-                payload = select_sample(
-                    population.variables,
+                payload = select_population_sample(
+                    foundation,
+                    population,
                     population.observations,
                     sample_variables(population.query),
-                    foundation,
-                    society_collection_id=population.query.society_collection_id,
-                    matching_language_source=item.matching_language_source,
                 )
                 payload["coverage_stages"] = coverage_stages(population, payload)
                 payload["read_assets_id"] = foundation.id
@@ -596,6 +594,13 @@ def resolve_files(service, owner, research_id, requests, directory):
                 provenance["row_meaning"] = payload["candidate_unit"]
                 provenance["matching"] = payload["matching"]
                 rows = payload["counts"]["candidate_units"]
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            fmt = "json"
+        elif item.kind == "prediction_frame":
+            from grammosaic.research.prediction_frames import prediction_frame
+
+            payload, provenance = prediction_frame(service, owner, research_id, item)
+            rows = len(payload["rows"])
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
         elif item.kind == "pairing_scenario":
@@ -607,10 +612,43 @@ def resolve_files(service, owner, research_id, requests, directory):
             rows = len(members)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
+        elif item.kind == "common_sample" and item.audit is not None:
+            from grammosaic.research.sample_diagnosis import diagnose_sample
+
+            payload = diagnose_sample(
+                service,
+                owner,
+                research_id,
+                AuditQuery(sample_ref=item.sample_ref, audit=item.audit),
+                mount=True,
+            )
+            provenance = {
+                k: payload[k] for k in ("sample_ref", "unit", "read_assets_id", "sample_reading")
+            }
+            provenance.update(
+                weighting="members",
+                row_meaning="unweighted selected candidates before joint filtering",
+            )
+            rows = len(payload["rows"])
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            fmt = "json"
         elif item.kind == "common_sample":
             from grammosaic.research.common_samples import materialize
             payload = materialize(service, owner, research_id, item.sample_ref, weighting=item.weighting)
             provenance = {key: payload[key] for key in ("sample_ref", "unit", "weighting", "match_filter", "read_assets_id", "matching")}
+            if item.cell or item.column_ids:
+                projection, indices, denominator = tabulate(
+                    payload["columns"], payload["members"], item, expand=not item.cell
+                )
+                payload.update(projection)
+                if item.cell:
+                    payload["numerator_indices"] = list(indices)
+                    if item.metric:
+                        payload["denominator_indices"] = list(denominator)
+                provenance["sample_reading"] = projection.get("sample_reading") or {
+                    "axes": item.column_ids,
+                    "weighting": item.weighting,
+                }
             rows = payload["count"]
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
@@ -620,7 +658,7 @@ def resolve_files(service, owner, research_id, requests, directory):
             query = ExplorationQuery(
                 variables=item.measurement_ids,
                 society_collection_id=item.society_collection_id,
-                **(item.scope or PlanScope()).model_dump(),
+                **(item.scope or CombinedMaterialScope()).model_dump(),
             )
             unavailable = [
                 identifier
@@ -728,70 +766,6 @@ def resolve_files(service, owner, research_id, requests, directory):
                     "all source languages retained"
                 ),
             }
-        elif item.kind == "preparation":
-            from grammosaic.app.preparations.read_requests import WideRead
-            from grammosaic.app.preparations.review import FrozenAccessError, FrozenReviewService
-
-            identity = item.preparation_job_id
-            mount = f"Preparing code input {item.name!r} for preparation_job_id={identity!r}"
-            try:
-                owned = service.preparations.get(owner, research_id, identity)
-            except NotFoundError as error:
-                raise NotFoundError(
-                    f"{mount}: no owned preparation job found. "
-                    "Copy the saved code_input or use its preparation_job_id. "
-                    "The frozen content digest identifies the data."
-                ) from error
-            if owned["status"] != "ready":
-                raise ConflictError(
-                    f"{mount}: preparation job is {owned['status']}; expected ready."
-                )
-            if not owned.get("source_preparation_id"):
-                raise ConflictError(f"{mount}: preparation job has no frozen content binding.")
-            if item.content_digest and item.content_digest != owned["source_preparation_id"]:
-                raise ConflictError(f"{mount}: frozen content_digest does not match this job.")
-            query = item.query or WideQuery()
-            command = WideRead(
-                source_preparation_id=owned["source_preparation_id"],
-                preparation_id=owned.get("preparation_id"),
-                expected_generation=owned["generation"],
-                query=query,
-            )
-            reader = FrozenReviewService(service.preparations, None)
-
-            def export(r, frozen_query=query):
-                return {
-                    "csv": r.export_csv(frozen_query),
-                    "binding": r.binding().model_dump(mode="json"),
-                    "schema": r.schema(),
-                }
-
-            try:
-                value = reader._read(
-                    owner,
-                    research_id,
-                    identity,
-                    command,
-                    export,
-                    lambda value, **fields: {**fields, **value},
-                    invalid_query=True,
-                )
-            except FrozenAccessError as error:
-                issue = error.issues[0]
-                detail = f"{issue.stage} ({error.code}). {issue.message}"
-                raise ConflictError(f"{mount}: {detail}") from error
-            data = value.pop("csv").encode()
-            rows = sum(1 for _ in csv.DictReader(io.StringIO(data.decode())))
-            fmt = "csv"
-            provenance = {
-                **value,
-                "content_digest": owned["source_preparation_id"],
-                "query": query.model_dump(mode="json"),
-            }
-        elif item.kind in {"model_input", "posterior"}:
-            payload, provenance, rows = scientific_file(service, owner, research_id, item)
-            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
-            fmt = "json"
         elif item.kind == "chart_members":
             from grammosaic.research.code_views import read_visual_selection
 
@@ -834,12 +808,32 @@ def resolve_files(service, owner, research_id, requests, directory):
             fmt = path_format(original["filename"])
             provenance = {"upload": original, "reading": "user_uploaded_original"}
         else:
+            manifest = None
+            if item.source_pointer is not None:
+                from grammosaic.research.code_results import result_source
+
+                if item.row_indices is not None or item.pointer is not None:
+                    raise InvalidInputError("请使用保存的原件位置或指定记录中的一种。")
+                manifest = item.model_dump(include={"run_id", "artifact_name", "source_pointer"})
+                location = result_source(
+                    service,
+                    owner,
+                    research_id,
+                    item.run_id,
+                    item.artifact_name,
+                    item.source_pointer,
+                )
+                item = item.model_copy(update={**location, "source_pointer": None})
             path, media_type = code.read_artifact(
                 service, owner, research_id, item.run_id, item.artifact_name
             )
             data = path.read_bytes()
-            original = code.read_run(service, owner, research_id, item.run_id)
-            artifact = next(a for a in original.artifacts if a.name == item.artifact_name)
+            catalog = code.read_run_fields(service, owner, research_id, item.run_id, "artifacts")
+            artifact = next(
+                code.CodeArtifact.model_validate(a)
+                for a in catalog["artifacts"]
+                if a["name"] == item.artifact_name
+            )
             if hashlib.sha256(data).hexdigest() != artifact.sha256:
                 raise ConflictError("Saved code artifact changed")
             fmt = {
@@ -856,6 +850,18 @@ def resolve_files(service, owner, research_id, requests, directory):
                 "artifact": artifact.model_dump(mode="json"),
                 "media_type": media_type,
             }
+            if manifest:
+                provenance["via_result"] = manifest
+            if item.row_indices is not None or item.pointer is not None:
+                from grammosaic.research.code_results import select_bytes
+
+                data, rows = select_bytes(
+                    data, item.artifact_name, row_indices=item.row_indices, pointer=item.pointer
+                )
+                provenance["selection"] = item.model_dump(
+                    include={"row_indices", "pointer"},
+                    exclude_none=True,
+                )
         # Explicit logical names never become arbitrary host paths or overlap reserved files.
         target = directory / item.name
         target.write_bytes(data)
@@ -872,18 +878,10 @@ def resolve_files(service, owner, research_id, requests, directory):
             }
         if item.kind in {"observations", "materials"}:
             from grammosaic.data.exploration.foundation_reading import observation_column_sources
-            from grammosaic.data.sources.foundation import FoundationData
 
-            if isinstance(foundation, FoundationData):
-                layout["column_sources"] = observation_column_sources(
-                    {variable.unit for variable in population.variables}
-                )
-        elif item.kind == "preparation":
-            layout["column_sources"] = {
-                column: meaning
-                for column, meaning in provenance["schema"].get("column_sources", {}).items()
-                if column in layout.get("columns", [])
-            }
+            layout["column_sources"] = observation_column_sources(
+                {variable.unit for variable in population.variables}
+            )
         resolved.append(
             ResolvedCodeFile(
                 name=item.name,
@@ -903,129 +901,3 @@ def resolve_files(service, owner, research_id, requests, directory):
         )
     directory.chmod(0o555)
     return resolved
-
-
-def scientific_file(service, owner, research_id, item):
-    """Export only the exact owned sealed input or existing joint draws; never calculate."""
-    from research_methods.models.binary.posterior import read_shared_posterior
-
-    from grammosaic.modeling.methods import additive_service
-
-    relationships = service.relationships
-    if item.kind == "model_input":
-        owned = relationships.resolve_input(owner, research_id, item.input_job_id)
-        input_id = owned["value"]["input_id"]
-        _, binding, _ = relationships._input_binding(
-            owner, research_id, item.input_job_id, input_id
-        )
-        directory = relationships._path(binding["directory"])
-        metadata = relationships._read(
-            additive_service.read_input, directory, expected_input_id=input_id
-        )
-        # read_input validates this manifest and every original artifact's checksum.
-        manifest = json.loads((directory / "manifest.json").read_text())
-        artifacts = {}
-        for name, checksum in manifest["files"].items():
-            path = directory / name
-            raw = path.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != checksum:
-                raise ConflictError("Frozen model input artifact changed during export")
-            if path.suffix == ".json":
-                artifact = {"format": "json", "value": json.loads(raw)}
-            elif path.suffix == ".mtx":
-                artifact = {"format": "matrix_market", "text": raw.decode()}
-            elif path.suffix == ".csv":
-                artifact = {"format": "csv", "text": raw.decode()}
-            else:
-                # Retain native prepared R objects losslessly without invoking a runtime.
-                artifact = {"format": "base64", "bytes": base64.b64encode(raw).decode("ascii")}
-            artifacts[name] = {"sha256": checksum, **artifact}
-        identity = {
-            "input_job_id": item.input_job_id,
-            "input_id": input_id,
-            "plan_id": owned["plan"]["id"],
-            "plan_revision": owned["plan"]["revision"],
-        }
-        return (
-            {"identity": identity, "input": metadata, "manifest": manifest, "artifacts": artifacts},
-            {
-                **identity,
-                "artifact_count": len(artifacts),
-                "row_meaning": (
-                    "original sealed scientific input; matrix axes and mappings in input/artifacts"
-                ),
-            },
-            None,
-        )
-
-    owned = relationships.resolve_result(owner, research_id, item.result_id)
-    input_id = owned["value"]["input"]["input_id"]
-    result_id = owned["value"]["result_id"]
-    _, binding, _, run_id = relationships._result_binding(
-        owner, research_id, item.result_id, input_id, result_id
-    )
-    directory = relationships._path(binding["directory"])
-    try:
-        result = additive_service.read_result(
-            directory, expected_input_id=input_id, expected_result_id=result_id
-        )
-    except (ValueError, OSError, KeyError, TypeError) as error:
-        raise AssetChangedError("原拟合结果未通过完整性校验，无法导出后验样本。") from error
-    contributions = json.loads((directory / "input-contributions.json").read_text())
-    posterior = read_shared_posterior(
-        directory,
-        input_id=input_id,
-        binding=result.joint_posterior,
-        contributions=contributions,
-        specification=result.specification.model_dump(mode="json"),
-    )
-    identity = {
-        "result_id": item.result_id,
-        "content_result_id": result_id,
-        "run_id": run_id,
-        "input_job_id": owned["input_job_id"],
-        "input_id": input_id,
-        "posterior_sha256": result.joint_posterior.sha256,
-    }
-    axes = {
-        "linear_predictors": ["saved_joint_draw", "language_keys"],
-        "hyperparameter_draws.values": ["same_saved_joint_draw", "hyperparameter_draws.names"],
-        "observed_y": ["language_keys"],
-        "focal_global_coefficients": (
-            "category/continuous blocks keyed by original parameter name; each value has "
-            "the same saved_joint_draw axis"
-        ),
-        "family_coefficients": (
-            "each enabled block uses [saved_joint_draw, original family latent column]; "
-            "families are sorted unique contribution family_root values; coefficient columns "
-            "are family-major, then the original normalized Helmert contrast direction "
-            "(one direction for a continuous term); see original terms/specification"
-        ),
-        "response_scale": "Bernoulli logit; expit(eta) is the conditional probability of event y=1",
-        "linear_predictor_conditioning": "original observed design with all fitted latent effects",
-        "draw_order": "original stored order; rows across draw arrays are the same joint draw",
-        "observation_model": posterior["observation_model"],
-    }
-    return (
-        {
-            "identity": identity,
-            "axes": axes,
-            "posterior": posterior,
-            "conditioning": {
-                "specification": result.specification.model_dump(mode="json"),
-                "bindings": result.bindings.model_dump(mode="json"),
-                "terms": owned["value"]["input"]["terms"],
-                "contributions": contributions,
-                "fit_runtime": result.runtime,
-            },
-        },
-        {
-            **identity,
-            "draws": posterior["draws"],
-            "languages": len(posterior["language_keys"]),
-            "observation_model": posterior["observation_model"],
-            "sampling_seed": posterior["sampling_seed"],
-            "row_meaning": "one original saved joint posterior draw; no resampling",
-        },
-        posterior["draws"],
-    )

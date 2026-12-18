@@ -5,29 +5,13 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.app.relationships.service import RelationshipService
 from grammosaic.app.report_narrative import literature_sources, report_source_reading
 from grammosaic.assistant.tasks.replacement import replace_message
-from grammosaic.assistant.tasks.store import ReplaceUserMessage, StartTask, TaskStore
+from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskStore
 from grammosaic.assistant.tasks.web_sources import web_artifacts
 from grammosaic.errors import ConflictError, NotFoundError
+from tests.fixtures.assistant.source_receipts import keep, source, task
 from tests.fixtures.assistant.tools import begin, call, tools  # noqa: F401
-
-
-def task(host, ctx, store, parent=None):
-    row = store.command(
-        ctx.owner,
-        ctx.research_id,
-        "start",
-        StartTask(
-            operation_id=uuid4().hex,
-            expected_version=ctx.research["version"],
-            question="Check the cited works.",
-            parent_id=parent,
-        ),
-    )
-    ctx.task_id, ctx.task_generation = row["id"], row["generation"]
-    assert store.write(row["id"], row["generation"], "started", {}, status="running")
 
 
 @pytest.fixture
@@ -37,36 +21,6 @@ def study(tools):  # noqa: F811
     ctx = begin(tools)
     task(tools, ctx, store)
     return tools, ctx, store
-
-
-def keep(ctx, store, artifact):
-    ctx.results[artifact["result_ref"]] = artifact
-    assert store.write(
-        ctx.task_id,
-        ctx.task_generation,
-        "tool_completed",
-        {"tool": artifact["tool"], "status": "ok", "result_ref": artifact["result_ref"]},
-        artifact=artifact,
-    )
-    return artifact["result_ref"]
-
-
-def source(ctx, store, tool, value, ref=None, **options):
-    return keep(
-        ctx,
-        store,
-        {
-            "tool": tool,
-            "research_id": ctx.research_id,
-            "result_ref": ref or "result:" + uuid4().hex,
-            "data": {"value": value},
-            "input": {},
-            "status": "ok",
-            "resource_versions": {},
-            "error": None,
-            **options,
-        },
-    )
 
 
 def web(ctx, store, url, title, action="open_page", **values):
@@ -210,6 +164,7 @@ def test_native_url_joins_library_and_uploaded_copies_but_does_not_create_page_t
     assert selected.object_ref == upload
     a, b, c, d = cite(host, ctx, page, library, upload, other)
     assert a.reading_scope == "citation_only" and not report_source_reading(a)
+    assert (a.access, b.access, c.access) == ("web", "collection", "owner_upload")
     assert all(report_source_reading(i) for i in [b, c, d])
     one, two = literature_sources([a, b, c, d])
     assert one[0] == [page, library, upload] and two[0] == [other]
@@ -228,9 +183,6 @@ def test_native_url_joins_library_and_uploaded_copies_but_does_not_create_page_t
         == "error"
     )
     assert len(ctx.research["literature"]) == 2
-    host.service.relationships = RelationshipService(
-        host.service, host.config, host.service.preparations, executor=None
-    )
     report = call(
         host,
         ctx,

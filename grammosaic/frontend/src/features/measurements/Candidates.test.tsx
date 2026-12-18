@@ -33,6 +33,7 @@ const language: Candidate = {
   source_summary: "Source facts",
   match_note: "Direct concept match",
   read_status: "read",
+  definition_status: "definition",
   card: {
     parameter: { Description: "Original language definition" },
     codes: [{ ID: "1", Name: "Original category" }],
@@ -160,7 +161,6 @@ it("shows each candidate's first source sentence and keeps its full name", () =>
   const discovery = {
     ...task,
     result: {
-      fit_executed: false,
       candidate_groups: [
         {
           branch: {
@@ -241,7 +241,9 @@ it("previews independently of selection, switches concepts, and adds only once w
       language.measurement,
     ]),
   );
-  await waitFor(() => expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull(),
+  );
   expect(screen.getAllByText(/已加入/)).toHaveLength(2);
   expect(body.scrollTop).toBe(93);
   expect(list.scrollTop).toBe(120);
@@ -298,7 +300,9 @@ it("opens an adjacent candidate from the concept overview and reads its domain d
   const adjacent = screen.getByRole("button", {
     name: "预览 Class differentiation",
   });
-  expect(adjacent.closest("article")?.previousElementSibling?.textContent).toBe("其他检索线索");
+  expect(adjacent.closest("article")?.previousElementSibling?.textContent).toBe(
+    "其他检索线索",
+  );
   expect(screen.queryByText("来源覆盖")).toBeNull();
   fireEvent.click(adjacent);
   await screen.findByRole("tablist", { name: "原定义读法" });
@@ -648,8 +652,8 @@ it("shows checked direct candidates when an adjacent candidate remains unread", 
       }}
     />,
   );
-  expect(screen.getByRole("status").textContent).toBe("直接候选已核查");
-  expect(screen.getByRole("heading", {name: "其他检索线索"})).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("查找已完成");
+  expect(screen.getByRole("heading", { name: "其他检索线索" })).toBeTruthy();
   view.rerender(
     <Candidates
       study={makeStudy()}
@@ -694,9 +698,7 @@ it("retains honest partial, running and failed states without substituting the c
     ],
   } as Task;
   const view = render(<Candidates study={makeStudy()} task={partial} />);
-  expect(screen.getByRole("status").textContent).toBe(
-    "查找中 · 已返回部分候选",
-  );
+  expect(screen.getByRole("status").textContent).toBe("查找中，已有候选可看");
   fireEvent.click(screen.getByRole("button", { name: "预览 Alienability" }));
   await screen.findByRole("tablist", { name: "原定义读法" });
   await reading().findByText("Original language definition");
@@ -1080,7 +1082,7 @@ it.each(["succeeded", "stopped", "failed"] as const)(
     const saved = {
       ...task,
       status,
-      result: { candidate_groups: [], fit_executed: false },
+      result: { candidate_groups: [] },
       partial_candidate_groups: task.result!.candidate_groups,
     } as Task;
     render(
@@ -1109,7 +1111,6 @@ it("keeps an explicit final no-match decision authoritative over earlier discove
   const final = {
     ...task,
     result: {
-      fit_executed: false,
       candidate_groups: [
         {
           ...task.result!.candidate_groups![0],
@@ -1127,19 +1128,38 @@ it("keeps an explicit final no-match decision authoritative over earlier discove
 
 it("switches between many concept groups by their complete name and retains the selected candidates", () => {
   const base = task.result!.candidate_groups![0];
-  const names = ["亲属称谓", "亲属称谓的区别", "亲属称谓的地区分布", "亲属称谓中母系与父系的区别"];
+  const names = [
+    "亲属称谓",
+    "亲属称谓的区别",
+    "亲属称谓的地区分布",
+    "亲属称谓中母系与父系的区别",
+  ];
   const groups = names.map((concept, index) => ({
     ...base,
     branch: { ...base.branch, id: `group-${index}`, concept },
     candidates: index === 3 ? [social] : [language],
   }));
-  render(<Candidates study={makeStudy()} task={{ ...task, result: { ...task.result, candidate_groups: groups } } as Task} />);
+  render(
+    <Candidates
+      study={makeStudy()}
+      task={
+        {
+          ...task,
+          result: { ...task.result, candidate_groups: groups },
+        } as Task
+      }
+    />,
+  );
   const picker = screen.getByRole("combobox", { name: "研究概念" });
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 Alienability" }));
   fireEvent.change(picker, { target: { value: "group-3" } });
-  expect(screen.getByRole("button", { name: "预览 Class differentiation" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "预览 Class differentiation" }),
+  ).toBeTruthy();
   fireEvent.change(picker, { target: { value: "group-0" } });
-  expect(screen.getByRole("checkbox", { name: "选择 Alienability" })).toHaveProperty("checked", true);
+  expect(
+    screen.getByRole("checkbox", { name: "选择 Alienability" }),
+  ).toHaveProperty("checked", true);
 });
 
 it("keeps a failed initial search beside its editable question without opening an empty candidate reader", async () => {
@@ -1163,21 +1183,47 @@ it("keeps a failed initial search beside its editable question without opening a
 
 it("keeps problem drafts separate from direct lookup and saves only selected versions", async () => {
   const study = makeStudy();
-  study.server.exclusions = [{ kind: "measurement", id: "wals:82A", reason: "", origin: { actor: "user" } }];
+  study.server.exclusions = [
+    {
+      kind: "measurement",
+      id: "wals:82A",
+      reason: "",
+      origin: { actor: "user" },
+    },
+  ];
   const cards = ["81A", "82A", "85A"].map((code) => ({
-    id: "wals:" + code, database: "wals", name: "Order " + code, description: "", path: "", sha256: code,
+    id: "wals:" + code,
+    database: "wals",
+    name: "Order " + code,
+    description: "",
+    path: "",
+    sha256: code,
   }));
+  cards.push({ ...cards[0], id: "grambank:GB012", name: "Grambank entry", database: "grambank", sha256: "GB012" });
   const retry = vi.fn();
-  const save = vi.fn().mockRejectedValueOnce(new Error("保存失败")).mockResolvedValue(undefined);
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("保存失败"))
+    .mockResolvedValue(undefined);
   const openCard = vi.fn();
   render(<Candidates {...{ study, cards, retry, save, openCard }} />);
-  const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+  const click = (name: string | RegExp) =>
+    fireEvent.click(screen.getByRole("button", { name }));
   click("语序与介词");
   expect(retry).not.toHaveBeenCalled();
   click("按名称或编号");
   const query = screen.getByRole("searchbox", { name: "变量名或编号" });
-  expect((screen.getByRole("checkbox", { name: /82A/ }) as HTMLInputElement).disabled).toBe(true);
+  expect(
+    (screen.getByRole("checkbox", { name: /82A/ }) as HTMLInputElement)
+      .disabled,
+  ).toBe(true);
   fireEvent.change(query, { target: { value: "ＷＡＬＳ 81a" } });
+  click(/Grambank/);
+  expect(screen.getByText(/其他数据库有 1 项/)).toBeTruthy();
+  click("查看其他数据库的结果");
+  expect(document.activeElement).toBe(query);
+  expect(query).toHaveProperty("value", "ＷＡＬＳ 81a");
+  expect(retry).not.toHaveBeenCalled();
   click(/查看原定义.*81A/);
   expect(openCard).toHaveBeenCalledWith(cards[0]);
   expect(save).not.toHaveBeenCalled();
@@ -1185,9 +1231,14 @@ it("keeps problem drafts separate from direct lookup and saves only selected ver
   fireEvent.change(query, { target: { value: "85A" } });
   fireEvent.click(screen.getByRole("checkbox"));
   click("加入材料架（2）");
-  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "保存失败");
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    "保存失败",
+  );
   click("加入材料架（2）");
-  await waitFor(() => expect(screen.queryByLabelText("待加入的目录变量")).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByLabelText("待加入的目录变量")).toBeNull(),
+  );
   expect(save).toHaveBeenLastCalledWith([
     { id: "wals:81A", sha256: "81A" },
     { id: "wals:85A", sha256: "85A" },
@@ -1195,4 +1246,56 @@ it("keeps problem drafts separate from direct lookup and saves only selected ver
   click("按研究问题");
   expect(screen.getByDisplayValue(/查找描述主语/)).toBeTruthy();
   expect(retry).not.toHaveBeenCalled();
+});
+
+it("uses the latest explicit correspondence for this question and reopens each prior reading", () => {
+  const original = task.result!.candidate_groups![0];
+  const old = {
+    ...task,
+    id: "first",
+    inquiry_id: "q",
+    result: {
+      ...task.result!,
+      candidate_groups: [{ ...original, candidates: [language] }],
+    },
+  };
+  const next = {
+    ...task,
+    id: "again",
+    inquiry_id: "q",
+    result: {
+      ...task.result!,
+      candidate_groups: [
+        {
+          ...original,
+          branch: { ...original.branch, id: "new-local-id" },
+          candidates: [],
+          adjacent_candidates: [
+            {
+              ...language,
+              definition_status: "source_text" as const,
+              applicability: "只涵盖一个子类。",
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const other = { ...old, id: "other", inquiry_id: "a different question" };
+  const initial = { ...old, id: "initial", inquiry_id: undefined };
+  const history = [initial, old, other, next];
+  const view = render(
+    <Candidates study={makeStudy()} tasks={history} task={next} />,
+  );
+  expect(screen.getByRole("heading", { name: "其他检索线索" })).toBeTruthy();
+  // A single merged concept needs no separate concept navigator.
+  expect(screen.queryByRole("navigation", { name: "研究概念" })).toBeNull();
+  expect(
+    screen.getAllByRole("button", { name: "预览 Alienability" }),
+  ).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "预览 Alienability" }));
+  expect(reading().getByText("只涵盖一个子类。")).toBeTruthy();
+  view.rerender(<Candidates study={makeStudy()} tasks={history} task={old} />);
+  expect(screen.queryByRole("heading", { name: "其他检索线索" })).toBeNull();
+  expect(screen.queryByText("只涵盖一个子类。")).toBeNull();
 });

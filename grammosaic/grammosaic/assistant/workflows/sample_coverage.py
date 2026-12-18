@@ -24,6 +24,7 @@ class PairedCoverageRow(Model):
     languages: int
     societies: int
     contributions: int
+    actual_pairs: int | None = None
     query: ResearchExplorationQuery | None
 
 
@@ -92,6 +93,7 @@ def coverage_figure(choice, lookup, research_id):
             languages=facts["language_count"],
             societies=facts["society_count"],
             contributions=facts["contribution_count"],
+            actual_pairs=(facts.get("pair_coverage") or {}).get("pairs"),
             query=query,
         )
         # Pagination or switching the focal measurement does not create a new common sample.

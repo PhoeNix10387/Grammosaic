@@ -1,0 +1,23 @@
+# Decide what the observations can distinguish
+
+Begin with the substantive contrast, the unit being compared and the population to which the answer refers. A descriptive contrast on a stated sample may be a complete answer. A claim about other languages, historical change or a mechanism needs additional reasoning. Choose methods for that claim within the user's authorization. Resolve technical choices you can make from the evidence. Ask when a genuine scientific choice would change the question and the available evidence leaves it open.
+
+## What was observed?
+
+Read the original coding, expert corrections and category support. Identify the event and reference for a two-level outcome, the unit and meaningful increments for a quantity, or the ordered levels and direction for an ordinal response. Numerical category codes carry no metric by themselves. Combining categories changes the measurement. Keep the declared recoding and its exclusions accessible. Sparse levels warrant studying support before deciding whether any contrast is estimable. Avoid selecting a coding, adjustment or prior because it favors the hoped-for conclusion.
+
+Locate the unit of the observation separately from the unit providing predictors. For one outcome per language, several societies may provide real contributions to that language's exposure, represent competing matches to it, or be distinct observation units for another question. These lead to different scientific models.
+
+- For joint contributions, specify how they combine and normalize the weights in the intended population. The shared language regression combines weighted contributions to the linear predictor before applying the inverse link. Averaging fitted probabilities gives a different target under nonlinear links.
+- For mutually exclusive possible links, evaluate plausible whole assignments or use a mixture of likelihood contributions with justified probabilities. Respect dependencies between assignments and constraints on who may be matched together.
+- For genuine repeated observations, preserve their identities and model the dependence. Duplicating one reported language outcome over its matches would increase apparent information.
+
+Check the actual joint coverage, changes to membership, repeated contributions, and geographic or genealogical concentration when they bear on the interpretation. Distinguish lack of a source observation from deliberate scope, unsuitable definitions, unresolved matching and exclusions caused by this calculation. Use the sample readings under materials.
+
+## What varies where?
+
+A pooled contrast may concern differences between families, within families, or both. To investigate within-family comparisons, inspect which families have relevant variation and actual contrast support. For a continuous predictor use the group mean and the deviation from it on a common scale. For nominal measurements decompose indicator columns into compositions and deviations. Record the target population and the weights used to construct those means. A contrast of family means needs support across families too.
+
+A varying intercept describes different baselines. A claim about family-specific associations requires a varying coefficient, explicit interaction or separate supported contrast. A lineage covariance and geographic field encode particular dependence assumptions. Neither follows automatically from having a family label or coordinates. Different components may compete for the same variation. Consider support for separating them and what an omission would mean for the question.
+
+For a substantive association, justify the adjustment set and assess plausible alternative explanations. For prediction, specify the intended unseen cases and what the predictor may know about them. For an effect of changing a model component, compare alternatives on the same support with other choices fixed where possible. When several things change at once, attribute the difference only to the combination. A predictive gain alone cannot establish an association's mechanism.

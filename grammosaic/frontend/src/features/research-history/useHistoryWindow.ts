@@ -8,6 +8,7 @@ export type HistoryReadingPlace = {
   filter?: { query: string; after: string; before: string };
   count: number;
   turn?: string;
+  message?: string;
   openedRecord?: string;
   showDates?: boolean;
   list: number;
@@ -48,6 +49,11 @@ export function useHistoryWindow(research: string) {
     detailLabel: activity.activity_id ? "研究活动" : "研究判断",
     close,
     open: () => setMode("records"),
+    openMessage: (id: string) => {
+      records.place = { message: id, count: 0, list: 0 };
+      select({source:{kind:"message",id}});
+      setMode("records");
+    },
     openAt: (place?: HistorySelection) => {
       if (place) {
         detail.place = undefined;

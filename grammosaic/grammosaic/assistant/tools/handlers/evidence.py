@@ -50,7 +50,6 @@ class EvidenceTools:
                 attachment = original["data"]["value"]
                 source_tool = {
                     "report": "workspace.report.read",
-                    "plan": "workspace.plan.read",
                     "research_path": "workspace.path.read",
                     "activity": "workspace.activity.read",
                 }.get(attachment["kind"], source_tool)
@@ -157,12 +156,22 @@ class EvidenceTools:
         from grammosaic.research.passages import locate
 
         scoped = any((a.text, a.section, a.page, a.table, a.start_line, a.end_line))
-        if ("#" in a.result_ref or scoped == a.outline
-                or any(x is not None and not x.strip() for x in (a.text, a.section, a.table))
-                or (a.start_line and a.end_line and a.end_line < a.start_line)):
-            raise ToolFailure("invalid_input", "Supply the receipt root and either outline=true or a phrase, page, table, section or line range.")
-        original = self._resolve_reference(ctx, a.result_ref)
+        if (
+            scoped == a.outline
+            or any(x is not None and not x.strip() for x in (a.text, a.section, a.table))
+            or (a.start_line and a.end_line and a.end_line < a.start_line)
+        ):
+            raise ToolFailure(
+                "invalid_input",
+                "Supply the saved source reference and either outline=true or a phrase, page, table, section or line range.",
+            )
+        selected = self._resolve_reference(ctx, a.result_ref)
+        root, _, path = a.result_ref.partition("#")
+        original = self.saved_result(ctx, root) if path else selected
         try:
+            if path:
+                # Never widen an item or passage citation to the whole document.
+                return {"value": locate(original, a, within=path)}
             origin = (original.get("input") or {}).get("source_ref") if original["tool"] == "literature.read" else None
             if original["tool"] == "evidence.result" or origin:
                 address = original.get("object_ref") or origin or original["input"]["result_ref"]
@@ -178,10 +187,8 @@ class EvidenceTools:
         except NotFoundError as error:
             raise NotFoundError(
                 "Tool evidence reference not found. evidence.result accepts previously "
-                "issued tool result_ref values, not application saved-result handles or "
-                "scientific content result IDs. To read an unread fitted result, call "
-                "analysis.result with its actual result_id (application handle) first; "
-                "then use the returned result_ref."
+                "issued tool result_ref values. Read a named scientific item with "
+                "code.artifact or a run with code.read to obtain its evidence reference."
             ) from error
         return {"value": value}
 
@@ -211,7 +218,7 @@ class EvidenceTools:
 
     def validate_claim(self, ctx, claim):
         # Provenance is a property of the located data, not of a tool's name or generated prose.
-        refs = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]))
+        refs = list(dict.fromkeys(claim.evidence_refs))
         claim.citation_issues = []
         for ref in refs:
             try:

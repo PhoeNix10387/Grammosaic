@@ -5,13 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.storage import PreparationRow, ResearchRecord, TaskRow
+from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.research import delegations as d
-from grammosaic.research.objects import SaveWorkspacePlan
-from tests.fixtures.assistant.frozen_reviews import specification
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts
-from tests.fixtures.measurements import bind_frozen_preparation
-from tests.fixtures.requested_analysis import design_from_specification
 from tests.fixtures.workspace import op
 
 
@@ -56,30 +52,10 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
                 assert automatic_frame["delegation_id"] == row["delegation_id"]
                 delegation = next(
                     item
-                    for item in f.service.research.get(f.owner, f.research["id"])["delegations"]
+                    for item in f.service.get(f.owner, f.research["id"])["delegations"]
                     if item["id"] == row["delegation_id"]
                 )
-                current_plan = frame["delegation"]["plan"]
-                saved_plan = delegation["plan"]
-                if saved_plan is None:
-                    assert current_plan is None
-                else:
-                    assert {key: current_plan[key] for key in ("id", "version")} == {
-                        key: saved_plan[key] for key in ("id", "version")
-                    }
-
-                # References on the model surface use evidence handles.
-                def choices(plan):
-                    return [
-                        {
-                            **{key: value for key, value in item.items() if key != "evidence_refs"},
-                            "evidence_count": len(item["evidence_refs"]),
-                        }
-                        for item in plan["choice_reasons"]
-                    ]
-
-                if saved_plan is not None:
-                    assert choices(current_plan) == choices(saved_plan)
+                assert automatic_frame["runs"]["tool"] == "code.list"
                 assert frame["delegation"]["status"] == delegation["status"]
             if not self.browsed:
                 self.browsed = True
@@ -111,84 +87,6 @@ def run_observed(f, row, decisions, *, automatic, before_response=None):
     assert not decisions
     assert frames
     return result, frames, requests
-
-
-@pytest.fixture
-def outstanding(frozen, monkeypatch):
-    f = frozen
-    actions = f.a.app.state.actions
-    monkeypatch.setattr(actions.research.evidence, "measurements", lambda values: None)
-    monkeypatch.setattr(
-        actions.research.evidence,
-        "cards",
-        {v: {"sha256": "synthetic"} for v in ("grambank:Y", "dplace:X")},
-    )
-    definition = design_from_specification(specification())
-    definition.pop("scope")
-    from grammosaic.research.materials import material_for
-
-    materials = [
-        material_for(
-            {
-                "name": v,
-                "measurement": {"id": v, "sha256": "synthetic"},
-                "scope": {"kind": f.reader.header.measurements[v].object_kind},
-            }
-        )
-        for v in f.payload["input"]["variables"]
-    ]
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        record.payload = {
-            **record.payload,
-            "materials": materials,
-            "bag": [item["id"] for item in materials],
-        }
-        f.payload = bind_frozen_preparation(
-            session,
-            record,
-            session.get(PreparationRow, f.payload["id"]),
-            materials,
-            f.reader.header.measurements,
-            f.reader.header.interpretations,
-        )
-        session.commit()
-    plan = actions.research.save_plan(
-        f.owner,
-        f.research["id"],
-        SaveWorkspacePlan(
-            **op(
-                title="Original",
-                variables=materials,
-                definition=definition,
-            )
-        ),
-    )
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        row = session.get(PreparationRow, f.payload["id"])
-        value = d.begin(
-            session,
-            record,
-            plan,
-            row,
-            "preparation",
-            message=SimpleNamespace(text="Prepare and describe original coverage", event_id=123),
-            deliverable="preparation_overview",
-        )
-        session.commit()
-    submitted = []
-
-    def submit(owner, research_id, task):
-        # Submission must observe the committed delivery, from a separate session.
-        with actions.database.session() as session:
-            current = d.find(session.get(ResearchRecord, research_id), value["id"])
-            assert current["task_id"] == task["id"]
-            assert current["status"] == "delivering"
-        submitted.append(task)
-
-    monkeypatch.setattr(actions.runtime, "submit", submit)
-    return f, actions, plan, value, submitted
 
 
 @pytest.fixture

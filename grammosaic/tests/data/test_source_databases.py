@@ -1,31 +1,36 @@
+"""Check the installed native stores independently of the research sample."""
+
 import sqlite3
 
 import pytest
+from research_data.access import open_database
+from research_data.source_catalog import PUBLIC_SOURCES
 
-from grammosaic.data.sources.database import SourceDatabase
-from tests.fixtures.data.legacy_store import Store
+from scripts.data.audit import audit
+from tests.fixtures.data.code_foundation import make_sources
 
 
 def test_source_reads_never_create_missing_database(tmp_path):
-    with pytest.raises(sqlite3.OperationalError):
-        SourceDatabase(tmp_path / "missing").description()
-    assert not (tmp_path / "missing").exists()
+    with pytest.raises((sqlite3.OperationalError, FileNotFoundError)):
+        open_database("grambank", root=tmp_path)
+    assert not list(tmp_path.iterdir())
 
 
 def test_source_audit_uses_original_units(tmp_path):
-    from scripts.data.audit import audit
-
-    directory = tmp_path / "autotyp"
-    store = Store(directory / "records.sqlite")
-    store.table("Register", [{"LID": 1}], {})
-    store.table("Relations", [{"LID": 1}, {"LID": 1}, {"LID": 2}, {"LID": None}], {})
-    store.db.commit()
-    store.db.close()
-    checks = audit(tmp_path)["autotyp"]
-    assert checks["integrity"] == "ok"
-    assert checks["units"]["Relations"] == {
-        "distinct_lids": 2,
-        "rows_without_lid": 1,
-        "repeated_lids": 1,
-        "lids_not_in_register": ["2"],
-    }
+    foundation, _ = make_sources(tmp_path)
+    checks = audit(foundation.root)
+    assert set(checks) == set(PUBLIC_SOURCES)
+    assert {row["integrity"] for row in checks.values()} == {"ok"}
+    assert checks["glottolog"]["duplicate_ids"] == 0
+    assert checks["glottolog"]["missing_ancestor_ids"] == []
+    for table in ("register", "languages"):
+        unit = checks["autotyp"]["units"][table]
+        assert unit["distinct_lids"] >= 1
+        assert unit["rows_without_lid"] == unit["repeated_lids"] == 0
+        assert unit["lids_not_in_register"] == unit["lids_not_projected"] == []
+    with foundation.open("grambank") as reader:
+        assert checks["grambank"]["tables"]["observations"] == len(
+            list(reader.table("observations"))
+        )
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            reader.connection.execute("DELETE FROM observations")

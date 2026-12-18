@@ -12,7 +12,6 @@ from grammosaic.assistant.tasks.store import ReplaceUserMessage, StartTask
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.errors import NotFoundError
 from grammosaic.research.measurement_interpretations import store_for
-from grammosaic.research.preparation_adoptions import freeze_preparation
 from grammosaic.research.records import read, read_records
 from tests.fixtures.judgment_impacts import (  # noqa: F401
     change_categories,
@@ -78,25 +77,25 @@ def test_editing_question_restores_executable_adoption_and_keeps_frozen_content(
         )),
         task_context={"task_id": task["id"], "generation": task["generation"]},
     )["materials"][0]
-    with store.database.session() as session:
-        research = session.get(ResearchRecord, rid)
-        freeze_preparation(session, research, "prior-run", [updated], {})
-        session.commit()
     latest = store.summaries(owner, rid)[0].editable_message
     command = ReplaceUserMessage(**op(event_id=latest.event_id, text="只查看"))
     replace_message(store, owner, rid, command)
     with store.database.session() as session:
         research = session.get(ResearchRecord, rid)
         assert research.payload["materials"] == [lab.material]
-        active, _, _ = freeze_preparation(session, research, "next-run", [lab.material], {})
-        assert active.materials[0].included_codes is None
         readings = store_for(session)
-        assert readings.execution_input(rid, "prior-run").materials[0].included_codes == ["a"]
+        active = research.payload["materials"][0]
+        assert (
+            readings.adoption_content(
+                rid, ContentReference.model_validate(active["adoption"])
+            ).included_codes
+            is None
+        )
         frozen = ContentReference.model_validate(updated["adoption"])
         assert readings.adoption_content(rid, frozen).included_codes == ["a"]
         if save_as_new:
-            with pytest.raises(KeyError):
-                readings.adoption(rid, updated["id"])
+            assert updated["id"] not in research.payload["bag"]
+            assert updated["id"] not in {m["id"] for m in research.payload["materials"]}
 
 
 def test_category_change_reaches_dependent_judgments_and_can_be_checked(lab):
@@ -128,16 +127,10 @@ def test_category_change_reaches_dependent_judgments_and_can_be_checked(lab):
     assert not triggers(lab, downstream)
 
 
-def test_category_change_from_frozen_execution_preserves_original_input(lab):
+def test_category_change_from_frozen_adoption_preserves_original_input(lab):
     with lab.service.database.session() as session:
-        research = session.get(ResearchRecord, lab.research_id)
-        execution, _, _ = freeze_preparation(
-            session, research, "category-execution", [lab.material], {}
-        )
-        snapshot = execution.model_dump(mode="json")
-        session.commit()
-    # A frozen adopted input has the same full dependency dimensions as an
-    # explicit complete reading; input resolution itself is tested separately.
+        ref = ContentReference.model_validate(lab.material["adoption"])
+        snapshot = store_for(session).adoption_content(lab.research_id, ref).model_dump(mode="json")
     from grammosaic.research.judgment_dependencies import ASPECTS
 
     judgment = finding(lab, aspects=list(ASPECTS))
@@ -145,9 +138,7 @@ def test_category_change_from_frozen_execution_preserves_original_input(lab):
     assert current(lab, judgment).pending_impacts[0].changed_aspects == ["included_codes"]
     with lab.service.database.session() as session:
         assert (
-            store_for(session)
-            .execution_input(lab.research_id, "category-execution")
-            .model_dump(mode="json")
+            store_for(session).adoption_content(lab.research_id, ref).model_dump(mode="json")
             == snapshot
         )
 
@@ -214,7 +205,9 @@ def test_rename_reason_and_alternative_range_do_not_change_source_judgment(lab):
     assert response.status_code == 200, response.text
     with lab.service.database.session() as session:
         store = store_for(session)
-        adoption = store.adoption(lab.research_id, lab.material["id"])
+        adoption = store.adoption_content(
+            lab.research_id, ContentReference.model_validate(lab.material["adoption"])
+        )
         store.adopt(adoption.model_copy(update={"reason": "Clarify provenance only"}))
         session.commit()
     alternative = next(
@@ -267,18 +260,14 @@ def test_adoption_chain_retains_exact_change_then_next_scope_edit_reopens(lab):
     assert triggers(lab, downstream) == {third}
 
 
-def test_current_edits_leave_stored_execution_input_and_old_report_unchanged(lab):
+def test_current_edits_leave_stored_reference_and_old_report_unchanged(lab):
     with lab.service.database.session() as session:
-        research = session.get(ResearchRecord, lab.research_id)
-        execution, _, _ = freeze_preparation(
-            session, research, "original-execution", [lab.material], {}
-        )
-        snapshot = execution.model_dump(mode="json")
-        session.commit()
+        ref = ContentReference.model_validate(lab.material["adoption"])
+        snapshot = store_for(session).adoption_content(lab.research_id, ref).model_dump(mode="json")
     judgment = finding(lab)
     report = {
         "id": "original-report",
-        "materials": {"execution_input": snapshot, "records": [judgment.model_dump(mode="json")]},
+        "materials": {"adoptions": [snapshot], "records": [judgment.model_dump(mode="json")]},
         "content": "Original report: category b is used as substantive.",
     }
     with lab.service.database.session() as session:
@@ -289,10 +278,7 @@ def test_current_edits_leave_stored_execution_input_and_old_report_unchanged(lab
     assert len(triggers(lab, judgment)) == 2
     with lab.service.database.session() as session:
         store = store_for(session)
-        assert (
-            store.execution_input(lab.research_id, "original-execution").model_dump(mode="json")
-            == snapshot
-        )
+        assert store.adoption_content(lab.research_id, ref).model_dump(mode="json") == snapshot
         assert session.get(ReportRow, report["id"]).payload == report
 
 
@@ -395,7 +381,9 @@ def test_metadata_only_digest_transition_keeps_later_semantic_change_reachable(l
     with lab.service.database.session() as session:
         research = session.get(ResearchRecord, lab.research_id)
         store = store_for(session)
-        old = store.adoption(lab.research_id, lab.material["id"])
+        old = store.adoption_content(
+            lab.research_id, ContentReference.model_validate(lab.material["adoption"])
+        )
         changed = old.model_copy(
             update={"reason": "Metadata clarification without scientific change"}
         )

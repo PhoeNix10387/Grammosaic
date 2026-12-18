@@ -13,7 +13,7 @@
 
 | 位置 | 维护的内容 |
 |---|---|
-| [grammosaic/](grammosaic/) | Python 应用。研究对象和采用在 `research/`，助手执行在 `assistant/`，数据接合与估计执行分别在 `data/`、`modeling/`，HTTP 入口在 `app/`。 |
+| [grammosaic/](grammosaic/) | Python 应用。研究对象和采用在 `research/`，助手执行在 `assistant/`，`data/` 负责资料接合与样本形成。研究工作区绑定一次计算的输入和脚本，统计组件由 `research-methods` 提供。HTTP 入口在 `app/`。 |
 | [frontend/](frontend/) | 浏览器工作台。前端的包声明、锁文件和本机安装的依赖均在此目录。 |
 | [scripts/](scripts/) 和 [tests/](tests/) | 显式运行的开发、数据与发布命令，以及验证应用行为的测试。 |
 | [docs/](docs/README.md) | 系统设计说明、实现参考和运行指南。设计理由随相应行为或算法说明。 |

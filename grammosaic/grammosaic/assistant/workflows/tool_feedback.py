@@ -3,45 +3,33 @@
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
 from grammosaic.assistant.workflows.literature_feedback import (
-    literature_catalogue_view,
     document_directory,
+    literature_catalogue_view,
     literature_reading,
     literature_search_view,
-    search_passage,
     literature_units_view,
+    passage_matches_view,
+    search_passage,
     source_block,
     source_context,
-)
-from grammosaic.assistant.workflows.predictive_feedback import (
-    is_predictive_group,
-    predictive_check_summary,
-    predictive_group_summary,
-    predictive_overview,
 )
 from grammosaic.assistant.workflows.report_reading import report_feedback
 
 from . import sample_validation_feedback
 from .bulk_feedback import BULK_READS, bulk_feedback, bulk_parent
-from .tabular_feedback import tabular_overview
 from .code_feedback import code_run_feedback, code_target_reads
 from .evidence_directory import attachment_kind
 from .evidence_directory import evidence_reading as evidence_reading
-from .model_feedback import (
-    model_comparison_feedback,
-    model_input_feedback,
-    model_plan_feedback,
-    model_result_feedback,
-    model_sample_feedback,
-)
-from .operation_feedback import execution_receipt_view, transform_comparison_view
+from .operation_feedback import transform_comparison_view
 from .sample_feedback import (
     candidate_card_view,
     candidate_definition_summaries,
     exploration_feedback,
     sample_comparison_feedback,
-    variable_search_feedback,
     variable_read_view,
+    variable_search_feedback,
 )
+from .tabular_feedback import tabular_overview
 
 
 def fields(value, *keys):
@@ -50,192 +38,32 @@ def fields(value, *keys):
 
 def review_feedback(result, *, result_lookup=None):
     """Scientific overview for the Reviewer. The saved receipt keeps its exact evidence."""
-    if result.get("status") != "ok":
-        return compact(result, candidate_read=True, result_lookup=result_lookup)
-    name = result["tool"]
-    data = result["data"]
-
-    def study_input(value, pointer):
-        return {
-            **fields(
-                value, "input_id", "outcome", "sample", "phylogeny", "geography", "limitations"
-            ),
-            "model": execution_receipt_view(
-                fields(
-                    value["specification"],
-                    "observation_model",
-                    "society_collection_id",
-                    "scope",
-                    "family_heterogeneity",
-                    "family_decomposition",
-                ),
-                result["result_ref"] + pointer + "/specification",
-            ),
-            "terms": [fields(term, "variable_id", "kind") for term in value.get("terms", [])],
-        }
-
-    if name == "analysis.input":
-        overview = study_input(data["value"]["value"], "#/data/value/value")
-    elif name == "analysis.measurement":
-        value = _measurement_view(data["value"], result.get("result_ref", "") + "#/data/value")
-        overview = {
-            **fields(
-                value,
-                "input_id",
-                "source",
-                "derivation",
-                "measurement_ref",
-                "interpretations",
-                "interpretation_refs",
-                "numeric",
-                "adoption",
-                "preparation_binding",
-            ),
-            "variable": value["variable"],
-        }
-    elif name == "analysis.plan":
-        overview = {
-            **fields(data["value"], "support_check", "limitations"),
-            "method": fields(
-                data["method"], "observation_model", "enabled_components", "observation"
-            ),
-        }
-    elif name == "analysis.result":
-        value = data["value"]
-        probabilities = value.get("category_probabilities") or {}
-        estimates = probabilities.get("result") or {}
-        counts = {}
-        for row in estimates.get("differences", []):
-            count = counts.setdefault(
-                row["variable_id"], {"directions": 0, "intervals_containing_zero": 0}
-            )
-            count["directions"] += 1
-            posterior = row["posterior"]
-            count["intervals_containing_zero"] += posterior["q025"] <= 0 <= posterior["q975"]
-        loo = value.get("loo") or {}
-        overview = {
-            "input": study_input(value["input"], "#/data/value/input"),
-            **fields(value, "result_id", "quantity_semantics", "diagnostics"),
-            "ess": fields(value.get("ess") or {}, "status", "reason"),
-            "loo": {
-                **fields(loo, "status", "reason"),
-                **fields(
-                    loo.get("result") or loo,
-                    "reliable",
-                    "looic",
-                    "bad_pareto_k_count",
-                    "nonfinite_pareto_k_count",
-                ),
-            },
-            "probability_summary": {
-                **fields(probabilities, "status", "reason"),
-                **fields(estimates, "reference", "interval", "limitations", "unavailable"),
-                "category_contrasts": counts,
-                "continuous_contrasts": [
-                    fields(
-                        item,
-                        "variable_id",
-                        "estimand",
-                        "unit",
-                        "q25",
-                        "q75",
-                        "difference",
-                        "difference_reason",
-                    )
-                    for item in estimates.get("continuous", [])
-                ],
-            },
-        }
-    elif name == "analysis.predictive":
-        value = data["value"]
-        overview = fields(value, "input_id", "result_handle", "content_result_id", "kind", "status")
-        if check := value.get("value"):
-            directory = predictive_overview(value, result["result_ref"] + "#/data/value")["value"]
-            overview.update(
-                fields(check, "model_scope", "draw_count", "language_count", "warnings"),
-                overall_event_fraction=[
-                    fields(group["event_fraction"], "observed", "median", "interval")
-                    for group in directory["groups"]
-                ],
-                grouped_checks={
-                    key: fields(
-                        item,
-                        "group_count",
-                        "outside_saved_interval_count",
-                        "wide_interval_group_count",
-                    )
-                    for key, item in directory["group_overview"].items()
-                },
-                check_overview=directory["check_overview"],
-                group_dispersion=[
-                    fields(row, "label", "unit", "highlight")
-                    for row in directory["checks"]
-                    if row["kind"] == "group_dispersion" and "highlight" in row
-                ],
-            )
-    else:
-        view = compact(result, candidate_read=True, result_lookup=result_lookup)
-        return fields(view, "tool", "status", "result_ref", "object_ref", "data")
-    return {**fields(result, "tool", "status", "result_ref"), "data": overview}
+    view = compact(result, candidate_read=True, result_lookup=result_lookup)
+    return fields(view, "tool", "status", "result_ref", "object_ref", "data")
 
 
-_EXECUTION_RECEIPTS = {
-    "research.actions",
-    "workspace.plan.prepare",
-    "workspace.plan.start",
-    "workspace.plan.compare_start",
-    "workspace.plan.freeze_observations",
-    "analysis.start",
-    "analysis.job",
-    "analysis.stop_job",
-}
-_EXECUTION_CONTAINER_PATHS = {
-    prefix + suffix
-    for prefix in ("", "/preparation", "/plan", "/job")
-    for suffix in (
-        "",
-        "/input",
-        "/input/execution_input",
-        "/input/execution_input/parameters",
-        "/input/execution_input/parameters/scope",
-        "/specification",
-        "/specification/scope",
-    )
-}
-_PARENT_READS = _EXECUTION_RECEIPTS | BULK_READS | sample_validation_feedback.READERS | {
-    "exploration.missing_records",
-    "code.read",
-    "code.execute",
-    "research.files",
-    "code.artifact",
-    "analysis.measurement",
-    "workspace.transform.read",
-    "literature.catalogue",
-    "research.record.read",
-    "research.record.save",
-    "variables.source",
-    "exploration.read",
-    "exploration.compare",
-    "analysis.input",
-    "analysis.support",
-    "analysis.result",
-    "analysis.predictive",
-    "data.wide_summary",
-    "data.availability",
-    "inclusion.result",
-    "workspace.report.read",
-    "workspace.reduction.read",
-    "literature.keyword",
-    "literature.hybrid",
-}
-_OWNED_DATA_VIEWS = {
-    "analysis.input",
-    "analysis.predictive",
-    "data.wide_summary",
-    "data.availability",
-    "inclusion.result",
-}
-_INPUT_OVERVIEW_PATHS = {"/value", "/value/design", "/value/design/family_decomposition"}
+_PARENT_READS = (
+    BULK_READS
+    | sample_validation_feedback.READERS
+    | {
+        "exploration.missing_records",
+        "code.read",
+        "code.execute",
+        "research.files",
+        "code.artifact",
+        "workspace.transform.read",
+        "literature.catalogue",
+        "research.record.read",
+        "research.record.save",
+        "variables.source",
+        "exploration.read",
+        "exploration.compare",
+        "workspace.report.read",
+        "workspace.reduction.read",
+        "literature.keyword",
+        "literature.hybrid",
+    }
+)
 _INNER_OVERVIEW_PATHS = {
     "exploration.compare": {"/left", "/right"},
     "exploration.read": {
@@ -244,25 +72,6 @@ _INNER_OVERVIEW_PATHS = {
         "/descriptive/grouped_coverage",
         "/topology",
     },
-    "analysis.input": _INPUT_OVERVIEW_PATHS,
-    "analysis.support": _INPUT_OVERVIEW_PATHS,
-    "analysis.result": {
-        "/input",
-        "/input/specification",
-        "/input/specification/scope",
-        "/input/design",
-        "/input/design/family_decomposition",
-        "/category_probabilities",
-        "/category_probabilities/result",
-    },
-    "analysis.predictive": {
-        "/value",
-        "/value/extreme_probability_share",
-        "/value/probability_histogram",
-    },
-    "data.wide_summary": {"/value"},
-    "data.availability": {"/value"},
-    "inclusion.result": {"/value"},
 }
 
 
@@ -305,35 +114,6 @@ def _reduction_view(value, base):
         "method_overview": method,
         "detail_reads": {key: evidence_read(base + "/" + key) for key in value if key in deferred},
     }
-
-
-def _measurement_view(value, base):
-    """Keep the frozen scientific definition; locate complete object-level evidence."""
-    derivation = value.get("derivation")
-    if not isinstance(derivation, dict):
-        return value
-    projected = dict(derivation)
-    meanings = {
-        "estimation_members": (
-            "Objects used to estimate the fixed transformation; distinct from application coverage."
-        ),
-        "application_members": (
-            "Objects to which the frozen transformation was applied; "
-            "membership does not imply an observed output."
-        ),
-        "observations": "Complete saved output observations, including declared missing values.",
-        "scores": "Complete saved transformation scores.",
-    }
-    for field, meaning in meanings.items():
-        if field in derivation:
-            items = derivation[field]
-            projected[field] = {
-                "state": "not_expanded" if items is not None else "not_declared",
-                "count": len(items) if items is not None else None,
-                "meaning": meaning,
-                "read": evidence_read(base + "/derivation/" + field),
-            }
-    return {**value, "derivation": projected}
 
 
 def _saved_passage_index(original):
@@ -412,12 +192,11 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         return None
     original = original if original is not None else result_lookup(root)
     name = original["tool"]
-    if name in {"analysis.result", "analysis.model_comparison", "workspace.reference"}:
+    if name in {"code.artifact", "research.record.read", "research.record.save"}:
         from grammosaic.research.quantity_readings import cited_quantities
 
         readings = cited_quantities(reference, original, pointer)
-        if readings and (not isinstance(raw_value, dict) or "posterior" in raw_value
-                         or raw_value.keys() <= {"mean", "median", "q025", "q975", "sd"}):
+        if readings and not isinstance(raw_value, (dict, list)):
             return raw_value, {"quantity_readings": [q.model_dump(mode="json") for q in readings]}
     if name in sample_validation_feedback.READERS:
         view = sample_validation_feedback.detail_view(original["data"]["value"], pointer, root + "#/data/value")
@@ -444,12 +223,6 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         return raw_value, {}
     if name == "variables.read" and pointer.startswith("/data/items/") and pointer[len("/data/items/"):].isdecimal():
         return raw_value, {"projection": "selected_measurement_definition"}
-    if name == "analysis.measurement":
-        if pointer in {"/data", "/data/value"}:
-            view = _measurement_view(original["data"]["value"], root + "#/data/value")
-            return ({**original["data"], "value": view} if pointer == "/data" else view), {}
-        # A selected definition, derivation or array is an explicit exact read.
-        return raw_value, {}
     if attachment_kind(original) == "reduction" and pointer in {
         "/data",
         "/data/value",
@@ -507,80 +280,15 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         if any(pointer == path or pointer.startswith(path + "/") for path in containers):
             # Explicit column reads, including a whole column, are exact evidence.
             return raw_value, {}
-    predictive_reference = attachment_kind(original) == "predictive"
-    if name == "analysis.predictive" or predictive_reference:
-        base = "/data/value/value" if name == "analysis.predictive" else "/data/value/value/value"
-        if predictive_reference and pointer in {
-            "/data",
-            "/data/value",
-            "/data/value/value",
-            base,
-            base + "/extreme_probability_share",
-            base + "/probability_histogram",
-        }:
-            wrapper = compact(original)["data"]
-            owned = wrapper["value"]["value"]
-            if pointer == "/data":
-                return wrapper, {}
-            if pointer == "/data/value":
-                return wrapper["value"], {}
-            if pointer == "/data/value/value":
-                return owned, {}
-            view = owned["value"]
-            return (
-                view if pointer == base else view[pointer.rsplit("/", 1)[1]],
-                {"owned_context": {k: v for k, v in owned.items() if k != "value"}},
-            )
-        if name == "analysis.predictive" and original["data"]["value"].get("edition"):
-            base = "/original"
-        check_base = base + "/checks"
-        if pointer == check_base:
-            return [
-                predictive_check_summary(item, reference + f"/{i}")
-                for i, item in enumerate(raw_value)
-            ], {}
-        parent, _, field = pointer.rpartition("/")
-        if parent == check_base:
-            return predictive_check_summary(raw_value, reference), {}
-        if (
-            raw_value
-            and (
-                (field == "statistic" and parent.rpartition("/")[0] == check_base)
-                or (field == "event_fraction" and parent.rpartition("/")[0] == base + "/groups")
-            )
-            and "draws" in raw_value
-        ):
-            return (
-                {key: item for key, item in raw_value.items() if key != "draws"},
-                {"draws_read": evidence_read(reference + "/draws")},
-            )
-
     if name not in _PARENT_READS:
         return None
-    if name == "analysis.result" and pointer == "/data/value/input/specification":
-        # This is the overview's explicit frozen-definition reader, not another
-        # request for the result overview. Preserve all model terms and priors;
-        # only compiled classification membership uses its own exact reader.
-        return execution_receipt_view(raw_value, reference), {}
     path = pointer.removeprefix("/data/value")
-    preparation_path = path.removeprefix("/preparations/").partition("/")
-    action_preparation_container = name == "research.actions" and (
-        path == "/preparations"
-        or (
-            path.startswith("/preparations/")
-            and preparation_path[0].isdigit()
-            and ("/" + preparation_path[2] if preparation_path[1] else "")
-            in _EXECUTION_CONTAINER_PATHS
-        )
-    )
     grouped_coverage = (
         name == "exploration.read" and path.rpartition("/")[0] == "/descriptive/grouped_coverage"
     )
     if (
         pointer not in {"/data", "/data/value"}
         and path not in _INNER_OVERVIEW_PATHS.get(name, ())
-        and not (name in _EXECUTION_RECEIPTS and path in _EXECUTION_CONTAINER_PATHS)
-        and not action_preparation_container
         and not grouped_coverage
     ):
         return None
@@ -588,10 +296,6 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
     projected = compact(original)
     data = projected["data"]
     context = {key: item for key, item in projected.items() if key not in original}
-    if name in _OWNED_DATA_VIEWS or name == "analysis.result":
-        data = {"value": data}
-    if name == "analysis.result" and "binding" in projected:
-        data["binding"] = projected["binding"]
     if pointer == "/data":
         return data, context
     if path.startswith("/value/") or path == "/value":
@@ -601,102 +305,6 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
     for key in path.split("/")[1:]:
         value = value[int(key)] if isinstance(value, list) else value[key]
     return value, context
-
-
-def compact_workspace(data, result_ref):
-    """Discover saved analyses without expanding compiled membership or specifications."""
-    adopted = {plan["id"]: plan for plan in data.get("reading", {}).get("plans", [])}
-    plans, results = [], []
-    for index, plan in enumerate(data.get("relationship_plans", [])):
-        workspace = plan.get("workspace_plan") or {}
-        overview = adopted.get(workspace.get("id"))
-        if overview and overview.get("version") != workspace.get("version"):
-            overview = None
-        directory_plan = overview or workspace
-        owners = [
-            {key: analysis[key] for key in ("id", "title", "question") if key in analysis}
-            for analysis in data.get("analyses", [])
-            if plan["id"] in analysis.get("relationship_plan_ids", [])
-        ]
-        jobs = []
-        original_jobs = plan.get("jobs", [])
-        for job in original_jobs:
-            entry = {
-                **fields(job, "id", "revision", "kind", "status", "updated_at", "error",
-                         "input_job_id", "input_id", "result_handle", "content_result_id"),
-                "read": {"tool": "analysis.job", "arguments": {"job_id": job["id"]}},
-            }
-            if job.get("kind") == "run" and job.get("result_handle"):
-                result = {
-                    "plan_id": plan["id"],
-                    "run_id": job["id"],
-                    **fields(job, "revision", "input_job_id", "input_id", "content_result_id"),
-                    "read": {
-                        "tool": "analysis.result",
-                        "arguments": {"result_id": job["result_handle"], "reading": "findings"},
-                    },
-                }
-                if job.get("revision") == plan["revision"]:
-                    result.update(fields(directory_plan, "title"))
-                results.append(result)
-                for key in ("input_job_id", "input_id", "content_result_id", "result_handle"):
-                    entry.pop(key, None)
-            jobs.append(entry)
-        current_jobs = [job for job in original_jobs if job.get("revision") == plan["revision"]]
-        latest = max(current_jobs, key=lambda job: job.get("updated_at", ""), default=None)
-        plans.append(
-            {
-                **{
-                    key: plan[key]
-                    for key in (
-                        "id",
-                        "revision",
-                        "research_version",
-                        "preparation",
-                        "created_at",
-                        "updated_at",
-                    )
-                    if key in plan
-                },
-                "analysis": owners,
-                "workspace_plan": {
-                    **fields(directory_plan, "id", "version", "title", "question"),
-                    "variables": [
-                        fields(v, "id", "material_id", "name", "role") |
-                        ({"measurement": {"id": v["measurement"]["id"]}}
-                         if (v.get("measurement") or {}).get("id") else {})
-                        for v in directory_plan.get("variables", [])
-                    ],
-                },
-                "status": latest["status"]
-                if latest
-                else ("not_started" if "jobs" in plan else "not_read"),
-                "jobs": jobs,
-                "read": {
-                    "specification": {
-                        "tool": "analysis.plan",
-                        "arguments": {"plan_id": plan["id"], "revision": plan["revision"]},
-                    },
-                    **(
-                        {
-                            "workspace": {
-                                "tool": "workspace.plan.read",
-                                "arguments": {"plan_id": workspace["id"]},
-                            }
-                        }
-                        if workspace.get("id")
-                        else {}
-                    ),
-                    "captured": evidence_read(
-                        result_ref + "#/data/relationship_plans/" + str(index)
-                    ),
-                },
-            }
-        )
-    return {
-        **({"saved_results": results, "relationship_plans": plans} if "relationship_plans" in data else {}),
-        **fields(data, "analyses", "reports", "visualizations"),
-    }
 
 
 def compact(result, *, candidate_read=False, result_lookup=None):
@@ -725,15 +333,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
 
         return {**result, "data": {"items": source_directory_view(data["items"])}}
     if name == "evidence.find_passages" and "matched_passages" in data["value"]:
-        # Keep text next to its address. Handles are encoded in values, never in JSON keys.
-        page = data["value"]
-        hits = [
-            {"source_ref": ref, "location": where,
-             **({"text": page["original_text"][ref]} if "original_text" in page else {})}
-            for ref, where in zip(page["matched_passages"], page["locations"], strict=True)
-        ]
-        info = {k: v for k, v in page.items() if k not in {"matched_passages", "locations", "original_text"}}
-        return {**result, "data": {"value": {**info, "passages": hits}}}
+        return passage_matches_view(result)
     if name in sample_validation_feedback.READERS:
         view = sample_validation_feedback.overview(data["value"], result["result_ref"] + "#/data/value")
         return {**result, "data": {"value": view}}
@@ -805,72 +405,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         else:
             overview.update(document_directory(result) or {})
         return {**result, "data": {"value": overview}}
-    if name == "analysis.measurement":
-        return {
-            **result,
-            "data": {
-                **data,
-                "value": _measurement_view(data["value"], result["result_ref"] + "#/data/value"),
-            },
-        }
-    # Only actual preparation envelopes carry this basis. Avoid traversing or
-    # copying unrelated scientific tables and code artifacts on every tool call.
-    if name not in {"evidence.result", "research.record.read"}:
-
-        def preparation_basis_view(node, pointer):
-            if not isinstance(node, dict):
-                return node
-            inputs = node.get("input")
-            basis = inputs.get("operation_basis") if isinstance(inputs, dict) else None
-            if not basis or "execution_input" not in inputs:
-                return node
-            return {
-                **node,
-                "input": {
-                    **inputs,
-                    "operation_basis": {
-                        "reason": basis.get("reason", ""),
-                        "read": {
-                            "tool": "evidence.result",
-                            "arguments": {
-                                "result_ref": result["result_ref"]
-                                + pointer
-                                + "/input/operation_basis",
-                            },
-                        },
-                    },
-                },
-            }
-
-        projected = preparation_basis_view(data.get("value"), "#/data/value")
-        if isinstance(projected, dict) and "preparation" in projected:
-            projected = {
-                **projected,
-                "preparation": preparation_basis_view(
-                    projected["preparation"],
-                    "#/data/value/preparation",
-                ),
-            }
-        if projected is not data.get("value"):
-            data = {**data, "value": projected}
-        if "preparation" in data:
-            data = {
-                **data,
-                "preparation": preparation_basis_view(
-                    data["preparation"],
-                    "#/data/preparation",
-                ),
-            }
-        result = {**result, "data": data}
     value = data.get("value", {})
-    if name in _EXECUTION_RECEIPTS:
-        return {
-            **result,
-            "data": {
-                **data,
-                "value": execution_receipt_view(value, result["result_ref"] + "#/data/value"),
-            },
-        }
     if name in {"research.record.save", "research.record.read"}:
         view = dict(value)
         details = {}
@@ -987,7 +522,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 return {**result, "data": {**data, "value": selected}, **context}
         if whole and value.get("tool") in BULK_READS | sample_validation_feedback.READERS:
             return {**result, "data": {**data, "value": compact(value)}}
-        if attachment_kind(value) in {"predictive", "reduction"}:
+        if attachment_kind(value) == "reduction":
             return {**result, "data": {**data, "value": compact(value)}}
         # Rereading a saved collection gives a directory. Explicit definition
         # reads retain the measurement and its current semantic interpretation.
@@ -1027,57 +562,10 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                     "reading_note": definition_note,
                 },
             }
-        # A subtree read is still a scientific reading. Keep the same group
-        # summary when groups are reached directly or inside another saved read;
-        # explicit member/draw array reads retain their original values.
-        if is_predictive_group(value):
-            return {
-                **result,
-                "data": {**data, "value": predictive_group_summary(value, reference)},
-            }
-        if isinstance(value, list) and value and all(is_predictive_group(g) for g in value):
-            dimensions = {}
-            for group in value:
-                dimension = group["dimension"]
-                dimensions[dimension] = dimensions.get(dimension, 0) + 1
-            return {
-                **result,
-                "data": {
-                    **data,
-                    "value": {
-                        "group_count": len(value),
-                        "dimensions": dimensions,
-                        "groups": [
-                            predictive_group_summary(group, reference + f"/{i}")
-                            for i, group in enumerate(value)
-                        ],
-                    },
-                },
-            }
-        if isinstance(value, dict) and value.get("version") == "relationship-result-view-v3":
-            # The current evidence artifact saves this exact subtree at /data/value.
-            # Anchor its reads there, including when it came from a comparison or
-            # another evidence read rather than an analysis.result root.
-            projected = compact(
-                {
-                    "tool": "analysis.result",
-                    "status": "ok",
-                    "result_ref": result["result_ref"],
-                    "data": {"value": value},
-                }
-            )
-            return {
-                **result,
-                "data": {**data, "value": projected["data"]},
-                **{
-                    key: projected[key]
-                    for key in ("projection", "detail_reads", "reading_note", "source_reads")
-                },
-            }
-    if "reading" in data and name not in {"workspace.plan.read", "workspace.plan.save"}:
+    if "reading" in data:
         # Shared object reads and write receipts use the same domain directory.
         # Keep the original artifact addressable, including editable trial content.
-        directory = compact_workspace(data, result["result_ref"])
+        directory = fields(data, "analyses", "reports", "visualizations")
         reading = data["reading"]
         if "analyses" in directory and directory["analyses"] == reading.get("analyses"):
             reading = {key: value for key, value in reading.items() if key != "analyses"}
@@ -1097,7 +585,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             },
         }
     if name == "workspace.reference" and value.get("kind") == "common_sample":
-        from .object_facts import common_sample_locator
+        from .object_facts import cell_actions, common_sample_locator
 
         located = common_sample_locator("exploration.sample", value["value"])
         focus = (value.get("request") or {}).get("sample_reading")
@@ -1105,8 +593,12 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             located["sample_reading"] = focus
             if focus.get("member_index") is not None:
                 located["members"] = value["value"].get("members")
-        return {**result, "data": {"kind": "common_sample", "value": located},
-                "original_read": evidence_read(result["result_ref"] + "#/data/value")}
+        return {
+            **result,
+            "data": {"kind": "common_sample", "value": located},
+            **cell_actions(located, result["result_ref"] + "#/data/value/value"),
+            "original_read": evidence_read(result["result_ref"] + "#/data/value"),
+        }
     if name in {"workspace.reference", "workspace.visualization.read"} and value.get("kind") in {"exploration", "visualization"}:
         if value.get("members") is not None:
             from .sample_feedback import selected_exploration_reading
@@ -1118,156 +610,12 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                          **({"members_read": evidence_read(result["result_ref"] + "#/data/value/members")}
                             if not value["members"].get("missing_diagnosis") else {})},
             }
-    if name == "workspace.reference" and value.get("kind") == "predictive":
-        base = result["result_ref"] + "#/data/value/value"
-        owned = predictive_overview(value["value"], base)
-        captured = value["value"].get("value")
-        selected = None
-        if captured is not None:
-            check_id = value.get("selected_check_id")
-            if check_id is not None:
-                index = next(
-                    i
-                    for i, item in enumerate(captured.get("checks", []))
-                    if item["check_id"] == check_id
-                )
-                selected = {
-                    **predictive_check_summary(
-                        captured["checks"][index], base + f"/value/checks/{index}"
-                    ),
-                    "selection_kind": "check",
-                }
-            elif value.get("selected_group_index") is not None:
-                index = value["selected_group_index"]
-                group = captured["groups"][index]
-                selected = {
-                    "selection_kind": "group",
-                    **{
-                        k: v
-                        for k, v in group.items()
-                        if k
-                        not in {
-                            "language_object_keys",
-                            "society_object_keys",
-                            "contribution_indices",
-                            "event_fraction",
-                        }
-                    },
-                    "event_fraction": {
-                        k: v for k, v in group["event_fraction"].items() if k != "draws"
-                    },
-                    "language_count": len(group["language_object_keys"]),
-                    "society_count": len(group["society_object_keys"]),
-                    "detail_read": {
-                        "tool": "evidence.result",
-                        "arguments": {"result_ref": base + f"/value/groups/{index}"},
-                    },
-                }
-        return {
-            **result,
-            "data": {**data, "value": {**value, "value": owned, "selected": selected}},
-        }
     if name == "workspace.reference" and value.get("kind") == "reduction":
         view, context = _reduction_view(value["value"], result["result_ref"] + "#/data/value/value")
         return {**result, "data": {"value": {**value, "value": view}}, **context}
     if name == "workspace.reference" and value.get("kind") == "report":
         view = report_feedback(result, value["value"], value_ref=result["result_ref"] + "#/data/value/value")
         return {**result, "data": {"value": {**value, "value": view["data"]["value"]}}}
-    if name == "workspace.reference" and value.get("kind") == "comparison":
-        return {
-            **result,
-            "data": {"value": {"kind": value["kind"], "request": value["request"]}},
-            "expand": {
-                "tool": "evidence.result",
-                "arguments": {"result_ref": result["result_ref"] + "#/data/value"},
-            },
-        }
-    if name == "workspace.reference" and value.get("kind") == "result":
-        owned = value["value"]
-        root = result["result_ref"] + "#/data/value"
-        if owned.get("scope") == "selection":
-            from grammosaic.assistant.workflows.result_reading import selected_result_reading
-
-            return {**{k: v for k, v in result.items() if k != "input"}, "data": {"value": {
-                "kind": "result", "request": value["request"],
-                "selection": selected_result_reading(value, root),
-            }}}
-        selection = {}
-        index = value["request"].get("contrast_index")
-        if index is not None:
-            from grammosaic.assistant.workflows.result_reading import matched_probability_difference
-
-            scientific = owned["value"]
-            contrast = scientific["contrasts"][index]
-            selection["contrast"] = {
-                "value": contrast,
-                "read": evidence_read(root + f"/value/value/contrasts/{index}"),
-            }
-            probabilities = (scientific.get("category_probabilities") or {}).get("result") or {}
-            match = matched_probability_difference(probabilities, contrast["definition"])
-            if match is not None:
-                difference_index, difference = match
-                path = "/value/value/category_probabilities/result/differences"
-                selection["probability_difference"] = {
-                    "value": difference,
-                    "quantity_semantics": scientific.get("quantity_semantics", {}).get(
-                        "category_probability_difference"
-                    ),
-                    "read": evidence_read(root + path + f"/{difference_index}"),
-                }
-        if value.get("family_comparison") is not None:
-            selection["family_comparison"] = {
-                "value": value["family_comparison"],
-                "read": {
-                    "tool": "evidence.result",
-                    "arguments": {
-                        "result_ref": root + "/family_comparison",
-                    },
-                },
-            }
-        if value.get("category_differences") is not None:
-            scientific = owned["value"]
-            variable_id = value["request"]["category_difference_selection"]["variable_id"]
-            term = next(
-                term for term in scientific["input"]["terms"] if term["variable_id"] == variable_id
-            )
-            labels = {level["code_id"]: level.get("label") or level["code_id"] for level in term["levels"]}
-            from grammosaic.assistant.workflows.result_reading import saved_quantity_semantics
-
-            meaning = saved_quantity_semantics(scientific, (scientific.get("category_probabilities") or {}).get("result") or {})
-            selection["category_differences"] = {
-                "variable_id": variable_id,
-                "direction": "target (column) minus reference (row)",
-                "standardization": {
-                    key: meaning.get("category_probability_difference", {}).get(key)
-                    for key in ("aggregation", "reference_population", "direction", "display_unit", "display_multiplier")
-                },
-                "posterior_summary": meaning.get("posterior_summary"),
-                "cells": [
-                    {
-                        "value": difference,
-                        "reference_label": labels[difference["from_code_id"]],
-                        "target_label": labels[difference["to_code_id"]],
-                        "read": evidence_read(root + f"/category_differences/{index}"),
-                    }
-                    for index, difference in enumerate(value["category_differences"])
-                ],
-            }
-        return {
-            **result,
-            "data": {
-                "value": {
-                    "kind": "result",
-                    "request": value["request"],
-                    "selection": selection,
-                    "result_read": {
-                        "tool": "analysis.result",
-                        "arguments": {"result_id": owned["id"], "reading": "findings"},
-                    },
-                }
-            },
-            "expand": {"tool": "evidence.result", "arguments": {"result_ref": root}},
-        }
     if name == "workspace.reference" and value.get("kind") == "code":
         run = value["value"]
         execution = fields(run, "id", "title", "status", "artifacts")
@@ -1289,6 +637,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                         result["result_ref"] + "#/data/value/visual_selection",
                         run_id=value["request"].get("run_id"),
                         artifact_name=value["request"].get("artifact_name"),
+                        member_focus=value["request"].get("member_focus"),
                     ),
                     "execution": execution,
                 }
@@ -1307,38 +656,6 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "data": {**data, "value": view},
             "projection": "saved_reduction_overview",
             **context,
-        }
-    if name in {"workspace.plan.read", "workspace.plan.save"}:
-        from grammosaic.research.reading import plan_overview
-
-        part = result.get("input", {}).get("part", "overview")
-        overview = plan_overview(value, data["reading"])
-        selected = (
-            {
-                "plan": {key: value[key] for key in ("id", "title", "version")},
-                "method": data["method"],
-                "variables": overview["variables"],
-                "scope": overview["scope"],
-                "planned_outputs": overview["planned_outputs"],
-            }
-            if part == "method"
-            else {"value": value}
-            if part == "definition"
-            else {"value": overview}
-        )
-        return {
-            **result,
-            "data": {
-                **selected,
-                "method_readiness": data["method_readiness"],
-                **({"preparation": overview["preparation"]} if part != "overview" else {}),
-                "analysis": data.get("analysis"),
-            },
-            "projection": {"kind": "saved_plan_" + part},
-            "expand": {
-                "tool": "evidence.result",
-                "arguments": {"result_ref": result["result_ref"] + "#/data/value"},
-            },
         }
     if name in {"variables.keyword", "variables.semantic", "variables.source.search"}:
         return variable_search_feedback(result, data)
@@ -1374,7 +691,6 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         and isinstance(value, dict)
         and value.get("tool")
         in {
-            "analysis.model_comparison",
             "code.execute",
             "code.read",
             "variables.keyword",
@@ -1386,8 +702,6 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "evidence.result",
             "research.context",
             "workspace.read",
-            "workspace.plan.read",
-            "workspace.plan.save",
             "workspace.literature.add",
             "workspace.literature.remove",
             "workspace.bag.add",
@@ -1395,7 +709,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "workspace.material.exclude",
             "workspace.material.rename",
             "workspace.exclusion.restore",
-            "workspace.reduction.select",
+            "materials.reduction.select",
             "workspace.requirement.save",
             "workspace.requirement.remove",
             "workspace.goal.save",
@@ -1471,18 +785,6 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 },
             },
         }
-    elif name == "analysis.result":
-        return model_result_feedback(result, data, value)
-    elif name == "analysis.plan":
-        return model_plan_feedback(result, value)
-    elif name in {"analysis.input", "analysis.support"}:
-        return model_input_feedback(result, name, data, value)
-    elif name in {"data.wide_summary", "data.availability", "inclusion.result"}:
-        return model_sample_feedback(result, name, value)
-    elif name == "analysis.model_comparison":
-        return model_comparison_feedback(result, data, value)
-    elif name == "analysis.predictive":
-        return {**result, "data": predictive_overview(value, result["result_ref"] + "#/data/value")}
     elif name == "literature.read":
         if value["source"].get("kind") in {"web", "upload"}:
             return result

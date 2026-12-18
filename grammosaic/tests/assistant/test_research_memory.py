@@ -384,7 +384,6 @@ def test_same_turn_memory_refresh_preserves_original_read_snapshot(tools):
             operation_id=str(uuid4()),
             expected_version=current.version,
             snapshot_token=current.snapshot_token,
-            discussion_target=None,
             action="note",
             text="The expert identifies a synthetic distinction.",
         ),
@@ -401,34 +400,14 @@ def test_same_turn_memory_refresh_preserves_original_read_snapshot(tools):
 
 def test_frozen_comparison_selects_both_actual_result_records(tools):
     ctx = begin(tools)
-    left = save_record(tools, ctx, targets=[{"kind": "result", "id": "left-run"}])
-    right = save_record(tools, ctx, targets=[{"kind": "result", "id": "right-run"}])
-    save_record(tools, ctx, targets=[{"kind": "result", "id": "unrelated-run"}])
-    from grammosaic.app.research.discussion_contracts import ComparisonReference
-
-    request = ComparisonReference.model_validate(
-        {
-            "kind": "comparison",
-            "left": {
-                "result_id": "left-run",
-                "input_id": "left-input",
-                "content_result_id": "left-content",
-            },
-            "right": {
-                "result_id": "right-run",
-                "input_id": "right-input",
-                "content_result_id": "right-content",
-            },
-        }
-    ).model_dump(mode="json")
-    # OwnedResult sides carry the saved result, not another request wrapper.
-    reference = {
-        "kind": "comparison",
-        "request": request,
-        "left": {"id": "left-run", "plan": {}, "value": {}},
-        "right": {"id": "right-run", "plan": {}, "value": {}},
-    }
-    memory = current_memory(tools.service, ctx.owner, ctx.research_id, None, [reference])
+    left = save_record(tools, ctx, targets=[{"kind": "code", "id": "left-run"}])
+    right = save_record(tools, ctx, targets=[{"kind": "code", "id": "right-run"}])
+    save_record(tools, ctx, targets=[{"kind": "code", "id": "unrelated-run"}])
+    references = [
+        {"kind": "code", "request": {"kind": "code", "run_id": run}}
+        for run in ("left-run", "right-run")
+    ]
+    memory = current_memory(tools.service, ctx.owner, ctx.research_id, None, references)
     assert {e["id"] for e in memory["entries"]} == {left.id, right.id}
 
 

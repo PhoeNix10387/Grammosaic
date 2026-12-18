@@ -19,28 +19,8 @@ import { DiscussionContext } from "./DiscussionContext";
 import { discussionPosition } from "./discussionPosition";
 
 afterEach(cleanup);
-const focus = {
-  analysis_contract: "wide-additive-binary-relationship-v3",
-  analysis_plan: "original-plan",
-  analysis_revision: 3,
-  analysis_input_job: "original-job",
-  analysis_input_id: "original-input",
-  analysis_result: "original-result",
-  analysis_content_result_id: "original-content",
-};
-const predictive = {
-  kind: "predictive",
-  request: {
-    kind: "predictive",
-    input_job_id: "original-job",
-    input_id: "original-input",
-    prediction_kind: "posterior",
-    result_handle: "original-result",
-    content_result_id: "original-content",
-    group: { dimension: "family", variable_id: null, value: "original-family" },
-  },
-  value: { status: "not_performed" },
-};
+const focus={active_analysis_id:"today",code_reading:{run_id:"today",artifact_name:"other.csv"}};
+const predictive={kind:"code",request:{kind:"code",run_id:"saved",artifact_name:"checks.csv",row_indices:[7]},value:{id:"saved",research_id:"owned",title:"原预测",language:"python",code:"print(2)",status:"succeeded",artifacts:[]}};
 const task = (discussion: unknown, view: unknown = focus) =>
   ({
     id: "original-task",
@@ -49,217 +29,19 @@ const task = (discussion: unknown, view: unknown = focus) =>
     references: [discussion],
     input: { view },
   }) as unknown as Task;
-it("reopens the saved predictive group and focus while today's result differs", async () => {
-  const updateContext = vi.fn(),
-    saveContinuity = vi.fn(async (_value: { reading?: unknown }) => ({}));
-  const study = {
-    server: { id: "owned" },
-    context: {
-      ...focus,
-      analysis_plan: "today-plan",
-      continuity: { version: "research-continuity-v1" },
-    },
-    saveContinuity,
-    updateContext,
-  } as unknown as Study;
-  render(<DiscussionContext study={study} task={task(predictive)} />);
-  fireEvent.click(screen.getByRole("button", { name: /讨论时所看资料/ }));
-  expect(screen.queryByRole("button", { name: "原查询与来源身份" })).toBeNull();
-  expect(document.querySelector("dialog pre")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "回到讨论时的预测" }));
-  await waitFor(() =>
-    expect(updateContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        analysis_plan: "original-plan",
-        analysis_result: "original-result",
-      }),
-    ),
-  );
-  expect(saveContinuity.mock.calls[0][0].reading).toEqual({
-    kind: "diagnostic",
-    request: predictive.request,
-    focus,
-    scroll: 0,
-  });
+it("returns to the exact saved group instead of borrowing a newer analysis focus",()=>{
+ expect(discussionPosition(task(predictive))).toEqual({...predictive.request,scroll:0,selection_ids:null});
 });
-it("retains current wide query, pagination and scroll without borrowing a model focus", () => {
-  const request = {
-    kind: "wide",
-    preparation_job_id: "original-preparation",
-    read: {
-      source_preparation_id: "original",
-      preparation_id: "original",
-      expected_generation: 4,
-      query: {
-        variable_ids: ["Y", "X"],
-        scope: { family_roots: ["family"], society_areas: null },
-      },
-      offset: 50,
-      limit: 20,
-    },
-  };
-  const expected = { kind: "data", request, scroll: 420 };
-  expect(
-    discussionPosition(
-      task({ kind: "wide", request }, { continuity: { reading: expected } }),
-    ),
-  ).toEqual(expected);
+it("keeps a saved table row list in its original order independently of visible row filters",()=>{
+ const snapshot={...predictive,request:{...predictive.request,row_indices:[68,12,5]}};
+ expect(discussionPosition(task(snapshot))).toMatchObject({run_id:"saved",row_indices:[68,12,5]});
 });
-it("does not substitute today's model when the original predictive focus is absent or mismatched", () => {
-  expect(discussionPosition(task(predictive, {}))).toBeUndefined();
-  expect(
-    discussionPosition(
-      task(predictive, { ...focus, analysis_input_id: "different-input" }),
-    ),
-  ).toBeUndefined();
+it("does not substitute today's chart when there is no original calculation or visualization",()=>{
+ expect(discussionPosition(task({kind:"variable",request:{kind:"variable",measurement:{id:"v",sha256:"s"}}}))).toBeUndefined();
 });
-it("reopens the original result contrast using the saved owned result", () => {
-  const request = {
-    kind: "result",
-    result_handle: "original-result",
-    input_id: "original-input",
-    content_result_id: "original-content",
-    contrast_index: 1,
-  };
-  const value = {
-    id: "original-result",
-    input_job_id: "original-job",
-    plan: { id: "original-plan", revision: 3 },
-    value: {
-      input: { input_id: "original-input", contract: focus.analysis_contract },
-      result_id: "original-content",
-      contrasts: [{}, {}],
-    },
-  };
-  expect(
-    discussionPosition(task({ kind: "result", request, value }, {})),
-  ).toEqual({
-    kind: "relationship",
-    mode: "result",
-    offset: 0,
-    limit: 20,
-    scroll: 0,
-    contrast_index: 1,
-    family_comparison: undefined,
-    focus,
-  });
-  expect(
-    discussionPosition(
-      task(
-        { kind: "result", request: { ...request, contrast_index: 20 }, value },
-        {},
-      ),
-    ),
-  ).toBeUndefined();
-});
-
-it("returns the selected family direction on its original result, not today's context", () => {
-  const selection = {
-    family_root: "a",
-    comparison_family_root: "b",
-    contrast_id: "x→y",
-  };
-  const snapshot = {
-    kind: "result",
-    request: {
-      kind: "result",
-      result_handle: "original-result",
-      input_id: "original-input",
-      content_result_id: "original-content",
-      family_comparison: selection,
-    },
-    value: {
-      id: "original-result",
-      input_job_id: "original-job",
-      plan: { id: "original-plan", revision: 3 },
-      value: {
-        input: {
-          input_id: "original-input",
-          contract: focus.analysis_contract,
-        },
-        result_id: "original-content",
-        contrasts: [],
-      },
-    },
-  };
-  expect(discussionPosition(task(snapshot, {}))).toMatchObject({
-    mode: "result",
-    family_comparison: selection,
-    focus,
-  });
-});
-
-it("reopens a current wide discussion through its owned data reader after saving the original position", async () => {
-  const request = {
-    kind: "wide",
-    preparation_job_id: "original-preparation",
-    read: {
-      source_preparation_id: "source",
-      preparation_id: "source",
-      expected_generation: 3,
-      query: { variable_ids: ["Y", "X"] },
-      offset: 50,
-      limit: 20,
-    },
-  };
-  const saved = { kind: "data", request, scroll: 420 };
-  const onResume = vi.fn(),
-    saveContinuity = vi.fn(async () => ({}));
-  const study = {
-    server: { id: "owned" },
-    context: { continuity: { version: "research-continuity-v1" } },
-    saveContinuity,
-  } as unknown as Study;
-  render(
-    <DiscussionContext
-      task={task(
-        { kind: "wide", request, members: { value: { rows: [], total: 20 } } },
-        { continuity: { reading: saved } },
-      )}
-      study={study}
-      onResume={onResume}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /讨论时所看资料/ }));
-  fireEvent.click(screen.getByRole("button", { name: "回到讨论时的资料" }));
-  await waitFor(() => expect(onResume).toHaveBeenCalledWith(saved));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(saveContinuity).toHaveBeenCalledWith(
-    expect.objectContaining({ reading: saved }),
-  );
-});
-it("keeps an input discussion attached to the actual compiled input when the workspace plan changes", () => {
-  const request = {
-    kind: "input",
-    input_job_id: "original-job",
-    input_id: "original-input",
-  };
-  const value = {
-    job: { id: "original-job" },
-    plan: { id: "original-plan", revision: 3 },
-    value: { input_id: "original-input", contract: focus.analysis_contract },
-  };
-  expect(discussionPosition(task({ kind: "input", request, value }))).toEqual({
-    kind: "relationship",
-    mode: "input",
-    offset: 0,
-    limit: 20,
-    scroll: 0,
-    focus: {
-      ...focus,
-      analysis_result: null,
-      analysis_content_result_id: null,
-    },
-  });
-  expect(
-    discussionPosition(
-      task({
-        kind: "input",
-        request: { ...request, input_id: "different" },
-        value,
-      }),
-    ),
-  ).toBeUndefined();
+it.each(["from:c:to:a","first:second","second:first","family-1"])("keeps a directed selection on the exact original file for %s",id=>{
+ const original={kind:"code",run_id:"saved",artifact_name:"check.view.json",selection_ids:[id]};
+ expect(discussionPosition(task({kind:"code",request:original}))).toEqual({...original,row_indices:null,scroll:0});
 });
 it("does not append a redundant variable title after the answer", () => {
   const openCard = vi.fn();
@@ -417,7 +199,7 @@ it("returns from the frozen code discussion to the same original artifact", asyn
     }),
   );
 });
-it("restores the code display identity without changing the current model focus", async () => {
+it("restores the code display identity without changing the current analysis focus", async () => {
   const { applyReadingPosition } = await import(
     "../sources/evidenceNavigation"
   );
@@ -437,7 +219,7 @@ it("restores the code display identity without changing the current model focus"
   );
   expect(updateContext).toHaveBeenCalledWith({
     center: "analysis",
-    results_view: "code",
+
     code_reading: {
       run_id: "code-1",
       artifact_name: "figure.svg",
@@ -545,7 +327,7 @@ it("loads a task snapshot only when its summary reference is opened, retaining t
     ...presentation,
     input_question: "Original research",
     references: [
-      { kind: "predictive", request: predictive.request, label: "预测检查" },
+      { kind: "code", request: predictive.request, label: "预测检查" },
     ],
   } as unknown as import("./taskState").Task;
   const fetch = vi.fn(
@@ -564,7 +346,7 @@ it("loads a task snapshot only when its summary reference is opened, retaining t
     expect(fetch.mock.calls[0]?.[0]).toBe(
       "/api/researches/owned/tasks/original-task",
     );
-    expect(discussionPosition(saved)?.kind).toBe("diagnostic");
+    expect(discussionPosition(saved)).toMatchObject({kind:"code",run_id:"saved",row_indices:[7]});
   } finally {
     vi.unstubAllGlobals();
   }

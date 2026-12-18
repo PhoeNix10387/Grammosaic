@@ -6,6 +6,7 @@ import {
 } from "../../shared/ResearchElement";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import { copyMessage } from "./AssistantMessageActions";
+import { ApiError } from "../../shared/api/client";
 import "./assistant-message-editor.css";
 
 type MessageDraft = {
@@ -58,7 +59,7 @@ export function AssistantMessageEditor({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const submitting = useRef(false);
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState("");
   const changed = draft.text.trim() !== original.text.trim() ||
     JSON.stringify(draft.references) !== JSON.stringify(original.references);
   const canSubmit = changed && !!draft.text.trim() && !busy && !pending;
@@ -95,11 +96,13 @@ export function AssistantMessageEditor({
         }
         submitting.current = true;
         setPending(true);
-        setFailed(false);
+        setFailure("");
         try {
           await onSubmit();
-        } catch {
-          setFailed(true);
+        } catch (error) {
+          setFailure(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408
+            ? error.message + " 修改已保留。"
+            : "还不确定原消息是否已替换。修改已保留，重试同一版本不会重复发送。");
         } finally {
           submitting.current = false;
           setPending(false);
@@ -141,8 +144,8 @@ export function AssistantMessageEditor({
           })}
         </ul>
       )}
-      <p id={impactId}>本轮回复及依赖这条消息的工作将撤回，助手将根据修改后的消息重新回复。</p>
-      {failed && <p role="alert">提交失败。修改已保留，可以重试。</p>}
+      <p id={impactId}>本轮回复及依赖这条消息的工作将撤回，包括由此生成的图表和报告。助手会按新问题重新作答。</p>
+      {failure && <p role="alert">{failure}</p>}
       <div className="assistant-edit-message-actions">
         <button type="button" disabled={pending} onClick={onCancel}>取消</button>
         <button type="submit" disabled={!canSubmit} aria-describedby={impactId}>

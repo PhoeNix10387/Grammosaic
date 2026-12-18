@@ -126,6 +126,13 @@ class FoundationMeasurementSource:
         )
 
     def observations(self, measurement, binding=None, *, object_source_id=None):
+        for observation, _ in self.observation_records(
+            measurement, binding, object_source_id=object_source_id
+        ):
+            yield observation
+
+    def observation_records(self, measurement, binding=None, *, object_source_id=None):
+        """Read the measurement with its original row, including duplicate observations."""
         from grammosaic.data.measurements.store import content_reference
 
         if binding is None:
@@ -139,9 +146,6 @@ class FoundationMeasurementSource:
             raise ValueError("Binding is not a declared foundation observation query")
         reference = content_reference(measurement)
         observation_schema = self.database.schema("observations")
-        fields = list(observation_schema["columns"])
-        fields += list(observation_schema.get("derived_columns", {}))
-        fields += ["_source_row"]
         variables = list(self.database.table("variables", filters=binding.selector))
         dataset = variables[0].get("dataset_id")
         filters = dict(binding.selector)
@@ -159,12 +163,7 @@ class FoundationMeasurementSource:
                     filters=object_filters,
                 )
             }
-        # Pair by exact source row, never by object/code or observation ID: duplicates survive.
-        raw_rows = self.database.table("observations", columns=fields, filters=filters, raw=True)
-        decoded_rows = self.database.table("observations", columns=fields, filters=filters)
-        for raw, row in zip(raw_rows, decoded_rows, strict=True):
-            if raw["_source_row"] != row["_source_row"]:
-                raise ValueError("Raw and decoded source locations disagree")
+        for raw, row in self.database.table_records("observations", filters=filters):
             local_id = row[binding.object_fields[0]]
             conditions = {
                 "raw_value": raw["value_raw"],
@@ -183,14 +182,21 @@ class FoundationMeasurementSource:
                 object_id = self.object_id(local_id)
             conditions["object_id"] = object_id
             value = row["value_raw"]
-            yield Observation(
-                measurement=reference,
-                location=self._location("observations", raw, ["value_raw"]),
-                source_id=row["observation_id"],
-                object_table=binding.object_table,
-                object_key={binding.object_key_fields[0]: local_id},
-                value=value,
-                code=row["code_id"],
-                physical_state="null" if value is None else "empty" if value == "" else "present",
-                conditions=conditions,
+            yield (
+                Observation(
+                    measurement=reference,
+                    location=self._location("observations", raw, ["value_raw"]),
+                    source_id=row["observation_id"],
+                    object_table=binding.object_table,
+                    object_key={binding.object_key_fields[0]: local_id},
+                    value=value,
+                    code=row["code_id"],
+                    physical_state="null"
+                    if value is None
+                    else "empty"
+                    if value == ""
+                    else "present",
+                    conditions=conditions,
+                ),
+                raw,
             )

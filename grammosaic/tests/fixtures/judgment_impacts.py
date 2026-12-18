@@ -12,7 +12,7 @@ from tests.fixtures.workspace import create, op
 @pytest.fixture
 def lab(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     source = definition("synthetic:impact", kind="society")
     install_definitions(service, monkeypatch, {source.id: source})
     monkeypatch.setattr(service, "exploration_assets", lambda: None)

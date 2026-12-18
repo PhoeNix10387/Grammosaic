@@ -26,10 +26,8 @@
   color: var(--color-text-secondary);
   font-size: var(--text-small);
 }
-.exploration-origin span { flex: none; }
-.exploration-origin code {
-  font-size: inherit;
-  color: var(--color-primary);
+.exploration-origin span:first-child { flex: none; }
+.exploration-origin span:not(:first-child) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -69,6 +67,15 @@
 .exploration-material-chip + .exploration-material-chip {
   border-inline-start: 1px solid var(--color-border);
   padding-inline-start: 12px;
+}
+.exploration-material-caption {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.exploration-material-caption small {
+  font: normal var(--text-small)/1.4 system-ui, sans-serif;
+  color: var(--color-text-secondary);
 }
 .exploration-material-chip .research-element {
   align-items: baseline;

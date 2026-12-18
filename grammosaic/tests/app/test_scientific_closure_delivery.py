@@ -13,7 +13,7 @@ from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.claims import Claim
 from grammosaic.research.memory_contracts import ClosureReview, MemoryEntry
-from tests.fixtures.assistant.frozen_reviews import finish
+from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.autoresearch import ordinary, read_reviewed_report
 from tests.fixtures.workspace import clients
 
@@ -80,7 +80,6 @@ def generate(delivery, complete=False):
     f, service, delegation = delivery
     return reports.generate_report(
         service,
-        service.relationships,
         f.owner,
         f.research["id"],
         delegation_id=delegation["id"],
@@ -129,7 +128,6 @@ def publish(delivery, report):
     f, service, delegation = delivery
     return reports.generate_report(
         service,
-        service.relationships,
         f.owner,
         f.research["id"],
         complete=True,

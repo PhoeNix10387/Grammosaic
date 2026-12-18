@@ -12,6 +12,7 @@ from grammosaic.data.exploration.types import (
     ObservationPopulation,
 )
 from grammosaic.data.measurements.models import ContentReference
+from grammosaic.errors import InvalidInputError, SocietyCollectionRequiredError
 from grammosaic.research.materials import derive_scope
 
 
@@ -52,8 +53,30 @@ def _topology(populations):
     )
 
 
+def _shared_collection(columns):
+    """A joint design uses the intersection of source populations, never post-filter counts."""
+    domains = [
+        set(card.source_collections) for card in columns if card.unit == "original_society_record"
+    ]
+    if len(domains) < 2 or not all(domains):
+        return None
+    common = set.intersection(*domains)
+    if not common:
+        raise InvalidInputError("所选社会测量没有共同的社会集合，请分别保留样本，或提供对应依据。")
+    if len(common) > 1:
+        raise SocietyCollectionRequiredError([{"id": k, "name": k} for k in sorted(common)])
+    return common.pop()
+
+
 def read_material_population(
-    assets, catalog, request, inputs, products, *, include_formation_sources=False
+    assets,
+    catalog,
+    request,
+    inputs,
+    products,
+    *,
+    include_formation_sources=False,
+    joint_design=False,
 ):
     """Read exact adopted columns without joining, paginating or describing their rows."""
     populations, variables, observations = [], [], []
@@ -89,16 +112,42 @@ def read_material_population(
             )
         return readings[key]
 
-    for material, reading in inputs:
+    def columns():
+        for material, reading in inputs:
+            identity = reading.measurement.id
+            query = ExplorationQuery(
+                variables=[identity],
+                society_collection_id=request.society_collection_id,
+                **derive_scope([material]).model_dump(exclude_none=True),
+            )
+            population = read(reading, query)
+            variable = next(v for v in population.variables if v.variable_id == identity)
+            yield material, reading, query, population, variable
+
+    initial = list(columns())
+    if joint_design and request.society_collection_id is None:
+        collection = _shared_collection([v for *_, v in initial])
+        if collection:
+            request = request.model_copy(update={"society_collection_id": collection})
+
+    for material, reading, query, population, variable in initial:
         identity = reading.measurement.id
-        query = ExplorationQuery(
-            variables=[identity],
-            society_collection_id=request.society_collection_id,
-            **derive_scope([material]).model_dump(exclude_none=True),
-        )
-        population = read(reading, query)
+        if (
+            variable.unit == "original_society_record"
+            and request.society_collection_id
+            and variable.collection_id != request.society_collection_id
+            and query.society_collection_id is None
+        ):
+            population = read(
+                reading,
+                query.model_copy(
+                    update={
+                        "society_collection_id": request.society_collection_id,
+                    }
+                ),
+            )
+            variable = next(v for v in population.variables if v.variable_id == identity)
         populations.append(population)
-        variable = next(v for v in population.variables if v.variable_id == identity)
         included_codes = material.get("included_codes")
         rows = apply_category_selection(
             [row for row in population.observations if row.variable_id == identity], included_codes

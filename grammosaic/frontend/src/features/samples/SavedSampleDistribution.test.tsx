@@ -106,6 +106,29 @@ it("distinguishes missing identifiers from shared identifiers without dropping s
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [0, 1, 2, 3] }));
 });
 
+it("distinguishes no location from incomplete classification and references only visible original rows", async () => {
+  serve({L0:[1], L4:[3], L6:[4], L1:[5]});
+  const onReference = vi.fn();
+  render(<SavedSampleDistribution origin="图表" source={source} title="Read" path="/distribution"
+    rows={[1,3,4,5]} tableText={"id,name,value,note\nx,Out,1,\na,One,1,\ny,Other,2,\nb,Two,2,\nc,Three,3,\nd,Four,4,"}
+    onReference={onReference} back={vi.fn()}/>);
+  fireEvent.click(await screen.findByRole("button",{name:"分类不全 2 条"}));
+  const table = await screen.findByRole("table");
+  expect(screen.getByRole("button",{name:"未定位 3 条"})).toBeTruthy();
+  expect(within(table).getAllByRole("checkbox")).toHaveLength(2);
+  expect(within(table).getByText("祖先路径不完整")).toBeTruthy();
+  expect(within(table).getByText("分类节点未找到")).toBeTruthy();
+  expect(within(table).queryByText("Four")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"选取筛选结果（2 条）"}));
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[3,4]}));
+  fireEvent.click(screen.getByRole("button",{name:"未定位 3"}));
+  expect(within(table).getAllByRole("checkbox")).toHaveLength(3);
+  expect(within(table).getByText("Four")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"全部列"}));
+  expect(within(table).getByRole("columnheader",{name:"id"})).toBeTruthy();
+  expect(within(table).queryByText("Other")).toBeNull();
+});
+
 it("links a verified pair to original rows, preserves spatial readers and attaches just those rows", async () => {
   serve({ L0: [2], L1: [0] });
   const read = vi.spyOn(codeApi, "read").mockResolvedValue({
@@ -156,7 +179,7 @@ it("links a verified pair to original rows, preserves spatial readers and attach
   fireEvent.change(search, { target: { value: "" } });
   const event = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "询问助手" }));
+  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 1 条记录" }));
   expect(event.mock.calls[0][0].detail).toEqual({
     researchId: "r", intent: "ask", references: [ref], selectionLabel: "Family",
@@ -182,7 +205,7 @@ it("keeps the forest and original rows accessible when no point is located or pa
       tableText={csv(records)} companion={companion} contextReference={context} back={vi.fn()}
     />,
   );
-  await screen.findByText("配对未核实");
+  await screen.findByText("无法逐对确认");
   expect(screen.queryByRole("button", { name: /^配对/ })).toBeNull();
   expect(screen.queryByRole("group", { name: "样本地理分布" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "未定位 2 条" }));
@@ -192,7 +215,7 @@ it("keeps the forest and original rows accessible when no point is located or pa
   expect(screen.getByRole("button", { name: "高亮原语言 Original one" }).getAttribute("aria-pressed")).toBe("true");
   const event = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "询问助手" }));
+  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
   expect(event.mock.calls[0][0].detail.references).toEqual([
     { kind: "code", run_id: "original", artifact_name: "members.csv", row_indices: [2] },
     context,
@@ -225,4 +248,31 @@ it("keeps a single row narrow even if its language has two records; lists unmapp
   fireEvent.click(screen.getByRole("button", { name: "未定位 1" }));
   expect(screen.getByRole("cell", { name: "Other" })).toBeTruthy();
   expect(screen.queryByRole("cell", { name: "Alpha" })).toBeNull();
+});
+
+it("keeps row choices across coordinate changes and distinguishes a point from a shared identifier", async () => {
+  const onReference = vi.fn();
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const point = { key: "a", language_id: "L0", name: "Alpha", longitude: 12, latitude: 16, society: false };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
+    url.includes("distribution") ? {
+      records: 2, unidentified_records: 0, topology: classificationFixture(),
+      source_rows_by_language: {L0: [0, 2]}, table_coordinate_rows: [0],
+      points: url.includes("glottolog_only=true")
+        ? [{...point,row_indices:[2,0]}] : [{...point,row_indices:[0]}],
+    } : referenceBasemap,
+  ))));
+  render(<SavedSampleDistribution origin="数表" source={source} path="/distribution?glottocode_column=iso"
+    title="Rows" back={vi.fn()} rows={[0,2]} tableText={csv(records)} onReference={onReference}/>);
+  fireEvent.click(await screen.findByRole("button", { name: "未定位 1 条" }));
+  expect(await screen.findByText("有标识，无坐标")).toBeTruthy();
+  expect(screen.queryByRole("checkbox",{ name: "选择第 1 条记录" })).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:/选取筛选结果/}));
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[2]}));
+  fireEvent.click(screen.getByRole("button",{name:"核查位置"}));
+  fireEvent.change(screen.getByLabelText("坐标来源"), {target:{value:"catalog"}});
+  expect(await screen.findByText("仅用 Glottolog 坐标")).toBeTruthy();
+  expect(screen.getByText(/2 条可定位，显示为 1 个地图点/)).toBeTruthy();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[2]}));
 });

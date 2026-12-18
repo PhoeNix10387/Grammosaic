@@ -6,9 +6,16 @@ import { FindingOriginals, OriginalContent } from "./HistoryOriginal";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import { readableDate, sourceKey, type SourceRef } from "./researchHistoryProjection";
 import { branchesOf } from "./inquiryLayout";
-import { day, destinations, noteLabel, researcher, time, turnParts } from "./turnReading";
+import { FigurePreview } from "./InquiryMiniature";
+import "./inquiry-graph.css";
+import "./inquiry-reading.css";
+import { savedWork } from "./activityWork";
+import { adjacentAnalysis, day, destinations, noteLabel, researcher, time, turnParts, turnEvidence, turnState, useChanged } from "./turnReading";
 
 type Props = HistoryViewProps & {
+  cited?: string;
+  neighbours?: HistoryTurn[];
+  jump?: (turn:HistoryTurn)=>void;
   turn: HistoryTurn;
   query: string;
   inspect: (id: string) => void;
@@ -59,7 +66,7 @@ function Locations({ places, visit }: { places: Place[]; visit: NonNullable<Prop
   );
 }
 
-function TurnMessage({ source, view }: { source: HistorySource; view: Props }) {
+function TurnMessage({ source, view, lead }: { source: HistorySource; view: Props; lead?: boolean }) {
   const mine = researcher(source);
   const title = mine
     ? "研究者原话"
@@ -68,9 +75,12 @@ function TurnMessage({ source, view }: { source: HistorySource; view: Props }) {
       : "助手原回复";
   const related = source.primary_activity_id ?? source.activity_ids?.[0] ?? null;
   const key = sourceKey(source.ref);
+  const cited = source.ref.id === view.cited;
   return (
     <section
       data-turn-item={key}
+      data-cited={cited || undefined}
+      tabIndex={cited ? -1 : undefined}
       className={"turn-message" + (mine ? " from-author" : "")}
       aria-label={title}
     >
@@ -96,7 +106,7 @@ function TurnMessage({ source, view }: { source: HistorySource; view: Props }) {
           </button>
         )}
       </header>
-      <OriginalContent inline source={source.ref} research={view.research} version={view.version} />
+      <OriginalContent inline source={source.ref} research={view.research} version={view.version} lead={lead && !cited} />
     </section>
   );
 }
@@ -107,12 +117,11 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
   const single = items.length === 1 && !items[0].node.target?.artifact_name;
   const label = report
     ? "正式报告"
-    : source.ref.kind === "result"
-      ? "拟合结果"
       : source.ref.kind === "code"
         ? "分析"
         : "成果";
   const failed = ["failed", "stopped", "timed_out"].includes(source.status ?? "");
+  const finished = source.details?.finished_at;
   function labelFor(item: (typeof items)[number]) {
     const { node, category } = item;
     if (!node.target?.artifact_name) return node.title === source.title ? "查看分析" : node.title;
@@ -125,11 +134,17 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
     if (!generic) return node.title;
     return group.length === 1 ? kind : kind + " " + (group.indexOf(item) + 1);
   }
+  const matched = !!view.query && source.title.toLowerCase().includes(view.query.toLowerCase());
+  const directFigure = items.find(item => item.category === "figure" && labelFor(item) === item.node.title);
+  const compact = directFigure && !matched && !failed && !report && items.length <= 2;
   return (
-    <div className="turn-product" data-turn-item={sourceKey(source.ref)}>
-      <span>
+    <div className={"turn-product" + (compact ? " compact" : "")} data-turn-item={sourceKey(source.ref)}>
+      <span title={source.title}>
         <Icon name={report ? "book" : "chart"} size={16} />
-        {failed ? "未完成" : label}
+        {failed ? "未完成" : source.ref.kind==="code" && source.status==="succeeded" ? "已完成" : label}
+        {source.ref.kind==="code" && typeof finished==="string" && (
+          <time title={readableDate(finished)}>{new Date(finished).toLocaleTimeString("zh-CN",{hour12:false})}</time>
+        )}
       </span>
       <div>
         {single ? (
@@ -143,10 +158,10 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
           </button>
         ) : (
           <>
-            <div className="turn-work-title">
+            {!compact && <div className="turn-work-title">
               <h4>{source.title}</h4>
               {!!places.length && view.onLocate && <Locations places={places} visit={view.onLocate} />}
-            </div>
+            </div>}
             {!!items.length && (
               <div className="turn-artifacts">
                 {items.map((item) => (
@@ -181,7 +196,7 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
             )}
           </>
         )}
-        {single && !!places.length && view.onLocate && <Locations places={places} visit={view.onLocate} />}
+        {(single || compact) && !!places.length && view.onLocate && <Locations places={places} visit={view.onLocate} />}
       </div>
     </div>
   );
@@ -189,10 +204,15 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
 
 const scopeLabel = { current: "仍作依据", pending: "待复核", history: "已不再采用" };
 
-function JudgmentNote({ note, view }: { note: TurnNote; view: Props }) {
+function JudgmentNote({ note, view, sharedSubject }: { note: TurnNote; view: Props; sharedSubject?: boolean }) {
   const inquiry = view.catalog?.inquiry;
   const questions = inquiry ? branchesOf(inquiry) : [];
   const scopes = note.scopes ?? [];
+  const only = scopes.length === 1 && scopes[0];
+  const sameUse = only && only.status === "current" && !only.successor &&
+    only.question_id === note.question_id && view.turn.question_ids?.includes(only.question_id) &&
+    note.question_at_time && questions.some(q => q.id === only.question_id && q.content.text === note.question_at_time) &&
+    (!only.reason || only.reason === note.reason || only.reason === note.qualification);
   const evidence = (basis: TurnNote["basis"], label: string) =>
     basis &&
     view.onOpenFinding && (
@@ -206,7 +226,7 @@ function JudgmentNote({ note, view }: { note: TurnNote; view: Props }) {
     );
   const historical = note.status === "history";
   const pending = note.status === "pending";
-  const warning = historical || pending || scopes.some((s) => s.status !== "current");
+  const warning = useChanged(note, "history") || useChanged(note, "pending");
   const openRecord = (id: string, label: string) => (
     <button data-evidence={"record:" + id} onClick={() => view.inspect(id)}>
       {label}
@@ -218,11 +238,11 @@ function JudgmentNote({ note, view }: { note: TurnNote; view: Props }) {
       <header>
         <strong>{noteLabel(note)}</strong>
         {note.actor === "user" && <span>研究者</span>}
-        {historical ? <span>已不再采用</span> : pending ? <span>待复核</span> : null}
+        {historical ? <span>已不再采用</span> : pending ? <span>待复核</span> : sameUse ? <span>仍作依据</span> : null}
         {note.record_id && openRecord(note.record_id, "查看依据")}
       </header>
       {note.excerpt && <blockquote>{note.excerpt}</blockquote>}
-      {note.question_at_time && <p className="turn-subject">{note.question_at_time}</p>}
+      {note.question_at_time && !sharedSubject && <p className="turn-subject">{note.question_at_time}</p>}
       {note.previous && <p className="turn-prior">原判断　{note.previous}</p>}
       <p>
         {note.kind === "challenge" && <span className="turn-hint">原判断</span>}
@@ -249,7 +269,7 @@ function JudgmentNote({ note, view }: { note: TurnNote; view: Props }) {
           <Icon name="locate" size={14} />
         </button>
       )}
-      {scopes.length > 0 && (
+      {!sameUse && scopes.length > 0 && (
         <div className="turn-scopes">
           {scopes.map((scope) => {
             const q = questions.find((q) => q.id === scope.question_id);
@@ -282,10 +302,12 @@ function JudgmentNote({ note, view }: { note: TurnNote; view: Props }) {
 
 function Clarification({
   note,
+  query,
   subsequent = false,
   revisit,
 }: {
   note: TurnNote;
+  query?: string;
   subsequent?: boolean;
   revisit?: () => void;
 }) {
@@ -310,7 +332,9 @@ function Clarification({
       </header>
       <p>{note.reason || note.text}</p>
       {note.reason && (
-        <details data-finding={note.id}>
+        <details data-finding={note.id} open={!!query && [note.previous, note.text].some(
+          text => text?.toLowerCase().includes(query.toLowerCase()),
+        )}>
           <summary>查看问题表述{subsequent ? "" : "的变化"}</summary>
           {note.previous && (
             <p>
@@ -330,9 +354,15 @@ function Clarification({
 
 export function TurnArticle(view: Props) {
   const { turn, onLocate, query } = view;
-  const { question, messages, products, changes, issues, judgments, reasons } = turnParts(turn);
-  const answers = messages.filter((s) => s !== question && s.details?.event_kind !== "model_completed");
-  const steps = messages.filter((s) => s.details?.event_kind === "model_completed");
+  const { question, reply, earlier, steps, changes, issues, judgments, reasons, pending, historical } = turnParts(turn);
+  const {primary, runs, result, alternatives} = turnEvidence(turn,view.catalog);
+  const outcome = turn.outcome;
+  const openWork = outcome && turnState[outcome.status];
+  const groupRuns = runs.length > 1 || !!primary;
+  const {previous,next}=adjacentAnalysis(turn,view.neighbours??[]);
+  const limits=new Set(judgments.filter(n=>n.kind==="apply" && n.inference && n.qualification)
+    .map(n=>n.qualification));
+  const limit=limits.size===1 && new Set(judgments.map(n=>n.question_id)).size===1 && [...limits][0];
   const inquiry = view.catalog?.inquiry;
   const questions = inquiry ? branchesOf(inquiry) : [];
   const places = (turn.question_ids ?? []).flatMap((id) => {
@@ -347,12 +377,13 @@ export function TurnArticle(view: Props) {
       .map((q) => ({ question: q.id, analysis, label: q.content.text }));
   };
   const first = questions.find((q) => q.id === turn.question_ids?.[0]);
-  const different = judgments.some(
-    (n) =>
-      n.status === "history" || n.status === "pending" || n.scopes?.some((s) => s.status !== "current"),
+  const exchange = !!question && !!reply;
+  const matches = (ids: string[]) => ids.some((id) =>
+    (view.cited != null && id === "message:" + view.cited) || (!!query && turn.matches?.includes(id)),
   );
-  const matches = (ids: string[]) => !!query && ids.some((id) => turn.matches?.includes(id));
-  const [showSteps, toggleSteps] = useState(() => matches(steps.map((s) => sourceKey(s.ref))));
+  const matchedStep = matches(steps.map(s => sourceKey(s.ref)));
+  const [showSteps, toggleSteps] = useState(matchedStep);
+  const [showEarlier,toggleEarlier]=useState(matches(earlier.map(s=>sourceKey(s.ref))));
   const stages = steps.length > 0 && (
     <details
       className="turn-fold"
@@ -366,22 +397,34 @@ export function TurnArticle(view: Props) {
       {showSteps && steps.map((s) => <TurnMessage key={s.ref.id} source={s} view={view} />)}
     </details>
   );
-  const group = (title: string, notes: TurnNote[], expanded = false) =>
-    notes.length > 0 ? (
-      <details
-        className="turn-fold"
-        data-finding={title}
-        open={expanded || matches(notes.map((n) => n.id))}
-      >
-        <summary>
-          {title}
-          <span>{notes.length}</span>
-        </summary>
-        {notes.map((n) => (
-          <JudgmentNote key={n.id} note={n} view={view} />
-        ))}
-      </details>
-    ) : null;
+  const notes = turn.notes ?? [];
+  const subjects = notes.filter(n => n.question_at_time);
+  const common = subjects.length > 1 && !!subjects[0].question_id && subjects.every(n =>
+    n.question_id === subjects[0].question_id && n.question_at_time === subjects[0].question_at_time,
+  ) && subjects[0];
+  const subjectInIssue = common && issues.some(n =>
+    n.question_id === common.question_id && n.text === common.question_at_time,
+  );
+  const cues = [...new Set(changes.map(noteLabel))];
+  if (pending) cues.push("有判断待复核");
+  if (historical) cues.push("有判断已不再采用");
+  const context = (
+    <>
+      {common && !subjectInIssue && <p className="turn-shared-subject">{common.question_at_time}</p>}
+      {changes.map(n => n.kind === "clarify"
+        ? <Clarification key={n.id} note={n} query={query} />
+        : <JudgmentNote key={n.id} note={n} view={view} sharedSubject={!!common} />)}
+      {issues.map(n => (
+        <div className="turn-issue" key={n.id} data-turn-item={n.id}>
+          <Icon name="tree" size={15} />
+          <span>研究问题</span>
+          <p>{n.text}</p>
+        </div>
+      ))}
+      {[...judgments, ...reasons].map(n => <JudgmentNote key={n.id} note={n} view={view} sharedSubject={!!common} />)}
+      {stages}
+    </>
+  );
   return (
     <>
       <div className="turn-header" data-reader-controls="">
@@ -400,33 +443,73 @@ export function TurnArticle(view: Props) {
         {(turn.later ?? []).map((n) => (
           <Clarification key={n.id} note={n} subsequent revisit={view.revisit(n.id)} />
         ))}
-        {changes.map((n) =>
-          n.kind === "clarify" ? (
-            <Clarification key={n.id} note={n} />
-          ) : (
-            <JudgmentNote key={n.id} note={n} view={view} />
-          ),
+        {openWork && <aside className="turn-outcome" role="status" data-state={outcome.status}>
+          <strong>{openWork}</strong>
+          {outcome.outstanding?.map(item=><span key={item}>{item}</span>)}
+        </aside>}
+        {reply && <TurnMessage key={reply.ref.id} source={reply} view={view}
+          lead={!query && !!primary && !openWork}/>}
+        {!!limit && primary && !openWork && !reply?.excerpt?.includes(limit) && (
+          <p className="turn-qualification">{limit}</p>
         )}
-        {issues.map((n) => (
-          <div className="turn-issue" key={n.id} data-turn-item={n.id}>
-            <Icon name="tree" size={15} />
-            <span>研究问题</span>
-            <p>{n.text}</p>
-          </div>
-        ))}
-        {products.length > 0 && (
+        {primary && <section className="turn-primary reading-map" aria-label="本轮结果图">
+          <header>
+            <Icon name="chart" size={17}/><h4>{primary.figure.title}</h4>
+            {view.onLocate && <Locations places={placesFor(primary.run)} visit={view.onLocate}/>}
+          </header>
+          <FigurePreview key={JSON.stringify(primary.figure)} research={view.research}
+            figure={primary.figure} heading={primary.figure.title}
+            visit={(target,title)=>view.onOpen(savedWork(target,title))}/>
+        </section>}
+        {alternatives.length>0 && <nav className="turn-related" aria-label="本轮结果图">
+          <span>本轮结果图</span>
+          {alternatives.map(({run,figure})=>{
+            const target={kind:"code" as const,id:figure.run_id,artifact_name:figure.artifact_name};
+            const original=savedWork(target,figure.title);
+            const shared=alternatives.some(item=>item.figure!==figure && item.figure.title===figure.title);
+            return <button key={original.id} data-evidence={original.id} title={run.title}
+              onClick={()=>view.onOpen(original)}><Icon name="chart" size={15}/>{figure.title}
+              {shared && <time>{time(run.created_at)}</time>}</button>
+          })}
+        </nav>}
+        {result.length > 0 && (
           <section className="turn-works" aria-label="本轮成果">
-            {products.map((s) => (
+            {result.map((s) => (
               <Product key={sourceKey(s.ref)} source={s} view={view} places={placesFor(s)} />
             ))}
           </section>
         )}
-        {group("当时的判断与当前适用范围", judgments, !question || different)}
-        {group("当时的方法与理由", reasons, !question && !judgments.length)}
-        {stages}
-        {answers.map((s) => (
-          <TurnMessage key={s.ref.id} source={s} view={view} />
-        ))}
+        {!!view.jump && !!(previous||next) && <nav className="turn-related" aria-label="同一项分析的其他轮次">
+          <span>同一项分析</span>
+          {previous && <button type="button" title={turnParts(previous).title}
+             onClick={()=>view.jump?.(previous)}><Icon name="arrow-left" size={14}/>前一次　{time(previous.at)}</button>}
+          {next && <button type="button" title={turnParts(next).title}
+             onClick={()=>view.jump?.(next)}>后一次　{time(next.at)}<Icon name="arrow-right" size={14}/></button>}
+        </nav>}
+        {!!earlier.length && <details className="turn-fold turn-earlier" data-finding="replies"
+          open={showEarlier} onToggle={(e)=>toggleEarlier(e.currentTarget.open)}>
+          <summary>此前的答复 <span>{earlier.map(s=>time(s.created_at)).filter(Boolean).join("、")}</span></summary>
+          {showEarlier && earlier.map(s=><TurnMessage key={s.ref.id} source={s} view={view}/>)}
+        </details>}
+        {groupRuns && <details className="turn-fold turn-runs" data-finding="runs"
+          open={matches(runs.map(s=>sourceKey(s.ref))) || (!reply && !primary)}>
+          <summary>{runs.length} 次运行记录</summary>
+          <section className="turn-works" aria-label="各次运行">
+            {runs.map(s=><Product key={sourceKey(s.ref)} source={s} view={view} places={placesFor(s)}/>)}
+          </section>
+        </details>}
+        {exchange && notes.length > 0 ? (
+          <details className="turn-fold turn-basis" data-finding="basis"
+            open={matchedStep || matches(notes.map(n => n.id))}>
+            <summary>
+              本轮依据
+              {cues.length > 0 && (
+                <span className={pending || historical ? "turn-warning" : undefined}>{cues.join("、")}</span>
+              )}
+            </summary>
+            {context}
+          </details>
+        ) : context}
       </div>
     </>
   );

@@ -57,10 +57,10 @@ def test_web_receipts_keep_snippet_and_opaque_page_separate():
     }
     before = deepcopy(response)
     results = web_artifacts(
-        response, research_id="owned", evidence="evidence", resources={"literature": "version"}
+        response, research_id="owned", resources={"literature": "version"}
     )
     assert results == web_artifacts(
-        response, research_id="owned", evidence="evidence", resources={"literature": "version"}
+        response, research_id="owned", resources={"literature": "version"}
     )
     assert response == before
     assert len({r["result_ref"] for r in results}) == 3
@@ -164,7 +164,7 @@ def test_native_receipts_saved_atomically_in_owned_artifact_store(tools):
     reference = web_artifacts(response, research_id=ctx.research_id)[0]["result_ref"]
     artifact = saved_evidence(tools.service, ctx.owner, ctx.research_id, reference)
     assert artifact["research_id"] == ctx.research_id
-    assert artifact["evidence"] == research["evidence"]
+    assert artifact["result_ref"] == reference
     assert "ONLY_RAW_REPLAY" not in json.dumps(artifact)
     with store.database.session() as session:
         event = session.scalars(

@@ -1,126 +1,170 @@
+"""Native scalar and composite identity, read-only access and exact source recovery."""
+
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
-from grammosaic.data.samples.preparation_types import SourceIdentity
-from grammosaic.data.samples.readable_utils import object_key
-from grammosaic.data.sources.domain_files import read_source_table
-from tests.fixtures.data.legacy_store import Store, dump
-from grammosaic.data.sources.read_assets import ReadAssets
-from tests.fixtures.data.legacy_read_assets import build_read_assets
-from tests.fixtures.data.preparation import entity, minimal_glottolog, observation
-from tests.fixtures.data.preparation import sources as sources
+from grammosaic.data.measurements.foundation import FoundationMeasurementSource
+from grammosaic.data.sources.domain_files import read_source_table, source_schema
+from grammosaic.data.sources.foundation import FoundationData
+from grammosaic.data.sources.frozen import FrozenAssetChangedError
+from tests.fixtures.data.code_foundation import make_sources
 
 
-@pytest.fixture
-def source_assets(sources, tmp_path):
-    root, write = sources
-    write(
-        "grambank",
-        ["Y"],
-        [
-            observation(None, "Y", None, None),
-            observation("same", "Y", "l1", "0", notes=["original", None]),
-            observation("other", "Y", "l1", 0),
-            observation("same", "Y", "l1", None),
-        ],
-        [entity("l1", "lang0001")],
-    )
-    minimal_glottolog(root, ["lang0001"])
-    store = Store(root / "databases/prepared/autotyp/records.sqlite")
-    store.table("Register", [{"LID": 7}], {"metadata": {"fields": {"LID": {}}}})
-    store.table(
-        "Categories/Relations",
-        [{"LID": 7, "Parts": [{"role": "original", "value": None}]}, {"LID": 7}, {"LID": 8}],
-        {"metadata": {"fields": {"LID": {}, "Parts": {}}}},
-    )
-    store.db.execute(
-        "INSERT INTO metadata VALUES ('preparation',?)",
-        (dump({"database": "autotyp", "source": "public/autotyp/fixed"}),),
-    )
-    store.db.commit()
-    store.db.close()
-    directory = tmp_path / "reads"
-    build_read_assets(root, directory)
-    return root, ReadAssets(directory)
+@pytest.fixture(scope="module")
+def assets(tmp_path_factory):
+    return make_sources(tmp_path_factory.mktemp("source-reading"), ambiguous=True)[0]
 
 
-def test_source_directory_and_original_row_projection(source_assets):
-    root, assets = source_assets
-    directory = read_source_table(assets, "grambank")
-    assert directory["read_assets_id"] == assets.id
-    assert directory["source_database_sha256"] == assets.dependency_digest(
-        root / "databases/prepared/grambank/records.sqlite"
-    )
-    tables = {item["table"]: item for item in directory["tables"]}
-    observation_table = tables["observations.csv"]
-    assert observation_table["row_count"] == 4
-    assert observation_table["object_reference"] == {"table": "objects.csv", "column": "object"}
-    assert observation_table["columns"] == ["ID", "measure", "object", "answer", "code"]
-    assert tables["parameters.csv"]["object_reference"] is None
-
+def test_source_directory_and_original_row_projection(assets):
+    directory = source_schema(assets, "grambank")
+    exported = read_source_table(assets, "grambank")
+    assert exported["read_assets_id"] == assets.id
+    assert [e["table"] for e in directory["tables"]] == [e["table"] for e in exported["tables"]]
+    fields = source_schema(assets, "grambank", "observations")["tables"][0]
+    assert fields["record_id_column"] == "observation_id"
+    assert fields["columns"] == [*fields["field_definitions"], "_source_row"]
     result = read_source_table(
-        assets, "grambank", table="observations.csv", columns=["answer"], record_ids=["same"]
-    )
-    key = object_key(
-        "grambank", SourceIdentity.model_validate(directory["source_identity"]), "objects.csv", "l1"
+        assets,
+        "grambank",
+        table="observations",
+        columns=["value_raw", "comment"],
+        record_ids=["zero"],
     )
     assert result["rows"] == [
-        {"ordinal": 2, "source_id": "same", "object_key": key, "values": {"answer": "0"}},
-        {"ordinal": 4, "source_id": "same", "object_key": key, "values": {"answer": None}},
+        {
+            "ordinal": 1,
+            "source_id": "zero",
+            "values": {"value_raw": "0", "comment": "original"},
+        }
     ]
-    assert result["row_count"] == 2
-    assert result["columns"] == ["answer"]
-    assert result["schema"] == observation_table["schema"]
-
-    original = read_source_table(assets, "grambank", table="observations.csv")["rows"]
-    assert original[0]["source_id"] is None and original[0]["object_key"] is None
-    assert original[1]["values"]["notes"] == ["original", None]
-    assert original[2]["values"]["answer"] == 0
-    language = read_source_table(assets, "grambank", table="objects.csv", record_ids=["l1"])
-    assert language["rows"][0]["object_key"] == key
+    assert list(result["rows"][0]["values"]) == result["columns"]
+    empty = read_source_table(assets, "grambank", table="observations", record_ids=[])
+    assert empty["row_count"] == 0
 
 
-def test_auxiliary_schema_and_native_ids_preserve_nested_or_missing_fields(source_assets):
-    _, assets = source_assets
-    result = read_source_table(
-        assets, "autotyp", table="Categories/Relations", columns=["Parts"], record_ids=["7"]
+def test_unkeyed_tables_select_by_original_ordinal_and_keep_source_fields(assets):
+    selection = read_source_table(
+        assets,
+        "glottolog",
+        table="nodes",
+        columns=["glottocode", "sections"],
+        record_ids=["2"],
     )
-    assert [row["values"] for row in result["rows"]] == [
-        {"Parts": [{"role": "original", "value": None}]},
-        {},
-    ]
-    register = read_source_table(assets, "autotyp", table="Register", record_ids=["7"])
-    assert register["rows"][0]["values"]["LID"] == 7
-    assert {row["object_key"] for row in result["rows"]} == {register["rows"][0]["object_key"]}
-    dangling = read_source_table(assets, "autotyp", table="Categories/Relations", record_ids=["8"])
-    assert dangling["rows"] == [
-        {"ordinal": 3, "source_id": "8", "object_key": None, "values": {"LID": 8}}
-    ]
-
-    glottolog = read_source_table(
-        assets, "glottolog", table="languoids", columns=["sections"], record_ids=["lang0001"]
+    assert selection["record_id_column"] == "_source_row"
+    (row,) = selection["rows"]
+    assert (row["source_id"], row["ordinal"]) == ("2", 2)
+    with assets.open("glottolog") as reader:
+        raw = list(reader.table("nodes", raw=True))[1]
+        assert row["values"] == {key: raw[key] for key in ("glottocode", "sections")}
+    register = read_source_table(
+        assets,
+        "autotyp",
+        table="register",
+        record_ids=["1"],
+        columns=["LID", "Stock"],
     )
-    assert glottolog["rows"][0]["values"]["sections"]["core"]["level"] == "language"
-    assert glottolog["rows"][0]["object_key"]
+    assert register["rows"][0]["values"] == {"LID": "a", "Stock": ""}
 
 
-def test_unknown_sources_tables_fields_ids_and_revoked_dependencies_are_explicit(source_assets):
-    root, assets = source_assets
-    for source, selection, message in (
-        ("../wals", {}, "Unknown public source"),
-        ("wals", {}, "absent from the retained assets"),
-        ("grambank", {"table": "../observations.csv"}, "Unknown public source table"),
-        ("grambank", {"table": "observations.csv", "columns": ["missing"]}, "Unknown fields"),
+@pytest.mark.parametrize(
+    ("database", "variable"),
+    [
+        ("grambank", "Y1"),
+        ("wals", "Y3"),
+        ("dplace", "X1"),
+    ],
+)
+def test_exact_observations_are_recoverable_without_replacing_raw_nulls(assets, database, variable):
+    with assets.open(database) as reader:
+        source = FoundationMeasurementSource(reader)
+        definition = source.definition(variable)
+        records = list(source.observation_records(definition))
+        physical = list(reader.table("observations", filters={"variable_id": variable}, raw=True))
+        assert physical and [raw for obs, raw in records] == physical
+        for obs, raw in records:
+            assert obs.location.ordinal == raw["_source_row"]
+            assert source.read_location(obs.location) == raw["value_raw"]
+            original = obs.location.model_copy(update={"path": []})
+            assert source.read_location(original) == raw
+            assert obs.conditions["object_id"].startswith(database + ":")
+        location = records[0][0].location
+        with pytest.raises(ValueError, match="version"):
+            source.read_location(
+                location.model_copy(
+                    update={"source": source.identity.model_copy(update={"version": "different"})}
+                )
+            )
+        with pytest.raises(KeyError, match="absent"):
+            source.read_location(location.model_copy(update={"ordinal": len(physical) + 1000}))
+
+
+def test_projection_does_not_change_identity_or_add_unrequested_rows(assets):
+    def read(_):
+        return read_source_table(
+            assets,
+            "grambank",
+            table="observations",
+            columns=["value_raw"],
+            filters=[("language_id", ["l2", "l1"]), ("language_id", ["l1"])],
+        )
+
+    expected = read(None)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        readings = list(pool.map(read, range(10)))
+    assert all(item == expected for item in readings)
+    with assets.open("grambank") as reader:
+        raw = [row for row in reader.table("observations", raw=True) if row["language_id"] == "l1"]
+    assert [row["ordinal"] for row in expected["rows"]] == [row["_source_row"] for row in raw]
+    assert expected["row_count"] > 0
+    readings[0]["rows"].clear()
+    assert expected == read(None)
+
+
+def test_unknown_sources_tables_fields_and_ids_are_explicit(assets):
+    for source, selection, error, message in (
+        ("../wals", {}, KeyError, "Unknown public source"),
+        ("grambank", {"table": "../observations"}, ValueError, "Unknown table"),
+        ("grambank", {"table": "observations", "columns": ["unknown"]}, KeyError, "Unknown raw"),
         (
             "grambank",
-            {"table": "observations.csv", "record_ids": ["same", "missing"]},
-            "Unknown record IDs",
+            {"table": "observations", "record_ids": ["zero", "not-present"]},
+            KeyError,
+            "Unknown record",
         ),
+        ("grambank", {"columns": ["value_raw"]}, ValueError, "requires a table"),
     ):
-        with pytest.raises(KeyError, match=message):
+        with pytest.raises(error, match=message):
             read_source_table(assets, source, **selection)
-    with pytest.raises(ValueError, match="requires a table"):
-        read_source_table(assets, "grambank", columns=["answer"])
-    with (root / "databases/prepared/grambank/records.sqlite").open("ab") as handle:
-        handle.write(b"changed")
-    with pytest.raises(ValueError, match="revoked"):
-        read_source_table(assets, "grambank", table="observations.csv")
+    for ids in (["zero", "zero"], [""], [False], "zero"):
+        with pytest.raises(ValueError, match="unique nonempty"):
+            read_source_table(assets, "grambank", table="observations", record_ids=ids)
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_dependency_modification_invalidates_live_reader(tmp_path, monkeypatch, when):
+    assets, _ = make_sources(tmp_path)
+    pinned = FoundationData(assets.root)
+    assert pinned.id == assets.id
+    path = assets.root / "databases" / "grambank" / "prepared" / "data.sqlite"
+
+    def change():
+        with path.open("ab") as stream:
+            stream.write(b"modified")
+
+    if when == "before":
+        change()
+    else:
+        with assets.open("grambank") as reader:
+            cls = type(reader)
+            original = cls.table
+
+        def modified(self, *args, **kwargs):
+            yield from original(self, *args, **kwargs)
+            change()
+
+        monkeypatch.setattr(cls, "table", modified)
+    with pytest.raises(FrozenAssetChangedError, match="changed"):
+        read_source_table(assets, "grambank", table="observations")
+    with pytest.raises(FrozenAssetChangedError, match="changed"):
+        pinned.check()

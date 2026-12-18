@@ -21,7 +21,6 @@ from grammosaic.data.measurements.derived import (
 from grammosaic.data.measurements.models import Category
 from grammosaic.errors import InvalidInputError
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
 from tests.fixtures.transforms import source_definition
 
 
@@ -342,54 +341,16 @@ def test_component_names_and_uniform_operation_chain(monkeypatch):
     )
 
 
-def test_measurement_contributions_share_authoritative_society_objects(sources, tmp_path):
-    import json
-    import sqlite3
-
+def test_measurement_contributions_share_authoritative_society_objects(tmp_path):
     from grammosaic.data.exploration import explore_data
-    from grammosaic.data.sources.database import SourceDatabase
-    from grammosaic.data.sources.read_assets import ReadAssets
-    from grammosaic.data.variables.catalog import VariableCatalog
-    from tests.fixtures.data.legacy_read_assets import build_read_assets
-    from tests.fixtures.data.preparation import observation, society
+    from tests.fixtures.data.code_foundation import make_sources
 
-    root, write = sources
-    names = ["amphibians", "birds", "mammals", "plants"]
-    write(
-        "dplace",
-        names,
-        [
-            observation(f"{name}:{k}", name, f"s{k}", str(value))
-            for name, values in zip(
-                names, [[1, 2, 4], [4, 2, 1], [3, 7, 2], [2, 5, 9]], strict=True
-            )
-            for k, value in enumerate(values)
-        ],
-        [society(f"s{k}", collection="native") for k in range(3)],
-        parameter_extra={
-            name: {
-                "type": "continuous",
-                "Contribution_ID": "plants-source" if name == "plants" else "animals-source",
-            }
-            for name in names
-        },
-    )
-    source = SourceDatabase(root / "databases/prepared/dplace")
-    ids = ["dplace:" + name for name in names]
-    cards = source.variables(ids)
-    with sqlite3.connect(source.path) as connection:
-        connection.executemany(
-            "INSERT INTO cards VALUES (?,?)",
-            [(card.id, json.dumps(card.source_metadata)) for card in cards],
-        )
-    directory = tmp_path / "assets"
-    build_read_assets(root, directory)
-    assets, catalog = ReadAssets(directory), VariableCatalog(root / "databases/prepared")
+    assets, catalog = make_sources(tmp_path, ecology=True)
+    ids = ["dplace:Eco1", "dplace:Eco2"]
     result = explore_data(assets, catalog, {"variables": ids})
-    assert [v.coverage.units for v in result.variables] == [3] * 4
+    assert [v.coverage.units for v in result.variables] == [6, 6]
     assert all(v.collection_id is None for v in result.variables)
-    parameter = result.variables[-1].definition.source_metadata["parameter"]
-    assert parameter["Contribution_ID"] == "plants-source"
+    assert [catalog.card(i)["dataset"]["contribution_id"] for i in ids] == ["jenkins", "kreft"]
     calculation = fit_reduction(
         assets,
         catalog,
@@ -400,8 +361,8 @@ def test_measurement_contributions_share_authoritative_society_objects(sources, 
         },
         calculation_id="synthetic-richness",
     )
-    assert len(calculation.estimation_members) == 3
-    assert calculation.counts["fitted"] == 3
+    assert len(calculation.estimation_members) == 4
+    assert calculation.counts["fitted"] == 4
 
 
 def test_different_original_objects_do_not_pair_by_matching_language(monkeypatch):

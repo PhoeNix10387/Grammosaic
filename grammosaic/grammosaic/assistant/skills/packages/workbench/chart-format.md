@@ -1,5 +1,13 @@
 # Native code-chart file format
 
+State the unit of the saved y values in `chart.measure.unit` (fraction on 0–1, percent on 0–100, percentage_points, count, difference, ratio or value). Use the original precision for calculations. Optional `decimals` only affects display. For a contrast name both `focal` and `reference` in calculation order. Give the actual interval type and scope when available.
+
+For point intervals, `measure.estimate` names the point statistic. Use `interval` (credible, confidence, prediction, resampling, standard_error for ±1 SE, or range), `level` as a fraction where defined, and `scope` for the population being summarized. When standardizing existing fits, bind `fit_count_column` and `average_count_column` to the two original counts, with their shared `count_unit` if applicable. Changing the averaging population can keep the same fit. Derive joint contrasts within each draw before summarizing. A span over alternative scenarios carries no interval level.
+
+When the posterior draws are saved, `measure.posterior_draws` can bind an interval's zero-based source `row_index` to a CSV `artifact_name` and `value_column` (optional `run_id`, `draw_column`). Bind `focal_column` and `reference_column` together only for predictions from those same draws on that same population. These are model draws, not sampled members.
+
+For a grouped bar of unweighted shares, supply each class's original numerator and full denominator records. When classes partition every row group the reader can switch between the composition and one class aligned across groups. Keep weighted, overlapping or partial series separate.
+
 Read this part only when generating or repairing a native code chart. code.execute writes actual CSV files and *.view.json under outputs/, with paths relative to outputs/. The host plots the original tables and handles selections; no HTML or JavaScript bridge is needed. Replace example placeholder names and value columns with actual outputs:
 
 ```json
@@ -12,7 +20,8 @@ Read this part only when generating or repairing a native code chart. code.execu
     "x": "society",
     "y": "value",
     "x_label": "Society",
-    "y_label": "Actual measurement unit"
+    "y_label": "Actual measurement unit",
+    "measure": {"unit": "value"}
   },
   "primary": true,
   "selections": [
@@ -27,11 +36,13 @@ Read this part only when generating or repairing a native code chart. code.execu
 }
 ```
 
-Use the actual measured phenomenon in the title and axis labels. When the scope differs from the larger research question, explain the consequential limit in the description or accompanying finding, grounded in the saved source and the chart's original input.
+Use the actual measured phenomenon in the title and axis labels. Keep plotted values at calculation precision. For percentages already on a 0–100 scale, give the unit (%) in the value axis label. Label differences between percentages in percentage points. Set denominator_columns to the original columns that define each row's denominators when available. The display rounds readings without changing the saved cells or scaling a fraction.
 
 Use the original run and CSV positions when binding a selection. A null run_id identifies the current run. Row 0 is the first record after the header. The workbench makes every plotted row selectable, including aggregate estimates. A summary row establishes the plotted value.
 
 For marks with subject-level evidence, bind the member CSV and exact row_indices with sample_members=true. Set member_unit to what a member row represents when known. Keep separate source tables for different samples and units. Use member_group for labelled subsets of those records and leave general supporting sources unmarked. Members remain readable without a language identifier. A column named glottocode enables geographic and family exploration; set glottocode_column for a different column containing Glottocodes.
+
+For language proportions or a difference between two such proportions, use chart.contributions when a separate table records the actual allocation. Bind its scenario column to exact values of chart.x, one unrounded estimate per scenario. Keep one row per original language key within each scenario and group. Identify the category counted, scale, focal group for subtraction, any weights, strata and partners. This supplies the mark's member links directly. Preserve a shared language's key on both sides. Summary counts, fitted values and aggregate weights alone cannot identify individual contributions.
 
 For a proportion, use `member_role="numerator"` for its contributing records and `member_role="denominator"` for the complete eligible records, including the numerator. Cite the original row indices in both bindings. A complementary subset alone is not the complete denominator. Row counts describe records even when the estimate uses weights. Keep other descriptive member groups under their original labels. For a zero numerator, omit its empty row binding and retain the supporting count and eligible denominator.
 

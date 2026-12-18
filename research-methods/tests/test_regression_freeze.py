@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from research_methods import execution
 from research_methods.models import bayesian_regression as br
 from research_methods.models.bayesian_regression.frozen_input import freeze_language_outcome
 
@@ -153,6 +154,7 @@ def test_three_likelihoods_with_shared_dependence(tmp_path):
             package / "regression_input.R",
             *paths,
         ],
+        env=execution._r_environment(),
         check=True,
     )
     with pytest.raises(FileExistsError):

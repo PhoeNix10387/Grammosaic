@@ -2,9 +2,10 @@
 
 from uuid import uuid4
 
-from grammosaic.app.preparations.assets import DataAssets
+from grammosaic.app.assets import DataAssets
 from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tools.dispatcher import ResearchTools
+from grammosaic.data.sources.foundation import FoundationData
 from tests.fixtures.foundation import foundation_app as foundation_app  # noqa: F401
 
 
@@ -242,13 +243,8 @@ def test_http_and_assistant_read_same_saved_connections(foundation_app):
 
 def test_source_warmup_reports_seven_collections_without_old_assets(foundation_app, monkeypatch):
     _, service = foundation_app
-    assets = DataAssets(service.config)
+    assets = DataAssets(service.evidence.foundation)
 
-    def no_legacy(*args, **kwargs):
-        raise AssertionError("Foundation readiness must not read legacy assets or catalog")
-
-    for name in ("ready", "require", "catalog", "warmup_catalog"):
-        monkeypatch.setattr(assets, name, no_legacy)
     try:
         warmed = assets.warmup().result(timeout=30)
         status = assets.status()
@@ -260,32 +256,33 @@ def test_source_warmup_reports_seven_collections_without_old_assets(foundation_a
             "dplace-dataset-binford",
             "dplace-dataset-ccmc",
         }
-        assert status["readiness"]["public_sources"]["state"] == "ready"
-        assert status["readiness"]["catalog"]["state"] == "ready"
-        assert status["readiness"]["model_inputs"]["state"] == "not_prepared"
+        assert status["asset_id"] == service.evidence.foundation.id
     finally:
         assets.close()
 
 
-def test_default_runtime_uses_foundation_without_legacy_source_paths(foundation_app):
-    from grammosaic.config import PROJECT_ROOT
+def test_default_public_source_directory(monkeypatch):
+    from grammosaic.config import PROJECT_ROOT, ResourceConfig
+
+    monkeypatch.delenv("GRAMMOSAIC_RESEARCH_DATA_ROOT", raising=False)
+    assert ResourceConfig(_env_file=None).research_data_root == PROJECT_ROOT.parent / "research-data"
+
+
+def test_runtime_uses_configured_foundation_without_legacy_source_paths(
+    foundation_app, public_data_root
+):
     from grammosaic.data.variables.catalog import FoundationCatalog
 
     _, service = foundation_app
-    assert service.config.research_data_root == PROJECT_ROOT.parent / "research-data"
+    assert service.config.research_data_root == public_data_root
     assert isinstance(service.evidence, FoundationCatalog)
     assert service.evidence.cards["grambank:GB059"]
-    assets = DataAssets(service.config)
+    assets = DataAssets(service.evidence.foundation)
     try:
         assets.warmup().result(timeout=30)
-        assert assets.require().root == service.config.research_data_root
+        assert assets.foundation.root == service.config.research_data_root
         assert assets.status()["asset_version"] == "research-data-0.2"
-        import pytest
-
-        from grammosaic.errors import AssetChangedError
-
-        with pytest.raises(AssetChangedError):
-            assets.require("unrelated-frozen-release")
+        assert assets.status()["asset_id"] == service.evidence.foundation.id
     finally:
         assets.close()
 
@@ -302,7 +299,7 @@ def test_missing_foundation_never_falls_back_to_legacy_assets(tmp_path):
         runtime_root=tmp_path / "runtime",
         data_root=tmp_path / "legacy-data",
     )
-    assets = DataAssets(config)
+    assets = DataAssets(FoundationData(config.research_data_root))
     try:
         future = assets.warmup()
         with suppress(OSError, ValueError, KeyError, sqlite3.Error):

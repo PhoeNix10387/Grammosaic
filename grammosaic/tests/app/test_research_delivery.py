@@ -15,7 +15,7 @@ from tests.fixtures.workspace import clients, create
 def delivery_lab(clients):
     a, b, _ = clients
     rid = create(a)["id"]
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     closure = {
         "outcome": "evidence_limited",
         "answer": "Saved answer",
@@ -35,7 +35,6 @@ def delivery_lab(clients):
             "delegations": [
                 {
                     "id": "mandate",
-                    "deliverable": "research",
                     "status": "completed",
                     "created_at": "2026-11-01",
                     "updated_at": "2026-11-04",
@@ -48,13 +47,13 @@ def delivery_lab(clients):
                 research_id=rid,
                 payload={
                     "final_for_delegation_id": "mandate",
+                    "publication": "published",
                     "title": "Final",
                     "created_at": "2026-11-02",
                     "html": "large unused body",
                     "materials": {
                         "closure_record_id": "closure",
                         "records": [entry],
-                        "results": [],
                     },
                 },
             )
@@ -63,7 +62,12 @@ def delivery_lab(clients):
             ReportRow(
                 id="newest",
                 research_id=rid,
-                payload={"title": "New interim", "created_at": "2026-11-04", "materials": {}},
+                payload={
+                    "publication": "published",
+                    "title": "New interim",
+                    "created_at": "2026-11-04",
+                    "materials": {},
+                },
             )
         )
         s.add(MemoryRow(id="closure", research_id=rid, revision=1, payload=entry))
@@ -98,7 +102,6 @@ def test_new_mandate_suppresses_old_delivery(delivery_lab):
                 *r.payload["delegations"],
                 {
                     "id": "new",
-                    "deliverable": "research",
                     "created_at": "2026-11-03",
                     "updated_at": "2026-11-03",
                     "status": "active",
@@ -135,77 +138,6 @@ def test_no_bound_report_does_not_guess(delivery_lab):
         }
         s.commit()
     assert a.get(f"/api/researches/{rid}/delivery").json() is None
-
-
-def test_saved_artifacts_keep_original_targets(delivery_lab):
-    from grammosaic.app.storage import (
-        CodeRunRow,
-        RelationshipJobRow,
-        RelationshipPlanRow,
-        RelationshipResultRow,
-    )
-
-    a, _, rid, service, _ = delivery_lab
-    with service.database.session() as s:
-        s.add(CodeRunRow(id="code", research_id=rid, operation_id="op", payload={}))
-        s.add(RelationshipPlanRow(id="plan", research_id=rid, revision=1, payload={}))
-        s.flush()
-        seal = {"input_id": "input", "input_job_id": "source", "content_result_id": "content"}
-        s.add(RelationshipJobRow(id="source", kind="input", status="ready", generation=1, research_id=rid,
-                                 plan_id="plan", binding={}, payload={"input_id": "input"}))
-        s.add(
-            RelationshipJobRow(
-                id="run",
-                research_id=rid,
-                plan_id="plan",
-                kind="run",
-                status="succeeded",
-                generation=1,
-                payload={**seal, "result_handle": "result"},
-                binding={},
-            )
-        )
-        s.flush()
-        s.add(
-            RelationshipResultRow(
-                id="result",
-                run_id="run",
-                payload={**seal, "generation": 1},
-            )
-        )
-        row = s.get(ReportRow, "final")
-        row.payload = {
-            **row.payload,
-            "materials": {
-                **row.payload["materials"],
-                "results": [
-                    {"result_handle": "result", "input_id": "input", "content_result_id": "content"}
-                ],
-                "narrative": {
-                    "findings": [
-                        {
-                            "artifacts": [
-                                {
-                                    "run_id": "code",
-                                    "name": "figure.svg",
-                                    "caption": "Original figure",
-                                },
-                                {"run_id": "foreign", "name": "secret.svg"},
-                            ]
-                        }
-                    ]
-                },
-            },
-        }
-        s.commit()
-    artifacts = a.get(f"/api/researches/{rid}/delivery").json()["artifacts"]
-    assert artifacts == [
-        {
-            "label": "Original figure",
-            "target": {"kind": "code", "id": "code", "artifact_name": "figure.svg"},
-        },
-        {"label": "原分析结果", "target": {"kind": "job", "id": "run", "artifact_name": None}},
-    ]
 
 
 def test_superseded_closure_retains_saved_answer(delivery_lab):
@@ -252,6 +184,7 @@ def test_latest_saved_report_is_strictly_later_and_owned(delivery_lab):
                 id="same-time",
                 research_id=rid,
                 payload={
+                    "publication": "published",
                     "title": "Same timestamp",
                     "created_at": "2026-11-02",
                     "materials": {},
@@ -263,6 +196,7 @@ def test_latest_saved_report_is_strictly_later_and_owned(delivery_lab):
                 id="older",
                 research_id=rid,
                 payload={
+                    "publication": "published",
                     "title": "Old report",
                     "created_at": "2026-11-01",
                     "materials": {},
@@ -285,6 +219,7 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
                     id=identity,
                     research_id=rid,
                     payload={
+                        "publication": "published",
                         "title": identity,
                         "created_at": "2026-11-05",
                         "html": "large unpublished reading body",
@@ -308,46 +243,6 @@ def test_latest_saved_report_only_projects_identity_without_inheriting_closure(d
     assert value["closure_record_id"] == "closure"
     assert value["closure"] == closure
     assert value["artifacts"] == []
-
-
-def test_result_delivery_uses_saved_mandate_and_published_generation(delivery_lab):
-    from grammosaic.app.storage import (
-        RelationshipJobRow,
-        RelationshipPlanRow,
-        RelationshipResultRow,
-    )
-    from grammosaic.research.delivery import research_deliveries
-
-    _, _, rid, service, _ = delivery_lab
-    with service.database.session() as session:
-        research = session.get(ResearchRecord, rid)
-        research.payload = {**research.payload, "delegations": [
-            {"deliverable": "analysis_result", "task_id": task, "plan": {"title": "Frozen comparison"},
-             "result": {"kind": "result", "result_handle": handle}}
-            for task, handle in [("explainer", "published"), ("earlier", "old")]
-        ]}
-        session.add(RelationshipPlanRow(id="spec", research_id=rid, revision=1, payload={}))
-        session.flush()
-        session.add(RelationshipJobRow(id="prepared", research_id=rid, plan_id="spec", kind="input",
-                    status="ready", generation=1, binding={}, payload={"input_id": "input-id"}))
-        published = {
-            "input_job_id": "prepared", "input_id": "input-id", "content_result_id": "sealed",
-        }
-        session.add(RelationshipJobRow(id="fit", research_id=rid, plan_id="spec", kind="run",
-                    status="running", generation=2, binding={},
-                    payload={"result_handle": "published", **published}))
-        session.flush()
-        for identity, generation in [("old", 1), ("published", 2)]:
-            session.add(RelationshipResultRow(id=identity, run_id="fit",
-                        payload={"generation": generation, **published}))
-        session.flush()
-        products = research_deliveries(session, research).by_task
-        assert "earlier" not in products
-        item, = products["explainer"]
-        assert (item.label, item.target.id, item.target.result_id) == ("Frozen comparison", "fit", "published")
-        row = session.get(RelationshipResultRow, "published")
-        row.payload = {**row.payload, "input_id": "changed"}
-        assert "explainer" not in research_deliveries(session, research).by_task
 
 
 def test_corrected_finding_opens_the_cited_figure_from_an_earlier_run(delivery_lab):
@@ -402,7 +297,7 @@ def test_reply_file_citation_resolves_across_turns_without_reassigning_delivery(
     client, other, _ = clients
     study = create(client)
     rid = study["id"]
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     base = f"/api/researches/{rid}/code-runs/original/files/"
     public, private = "data/语言 名单.csv", "internal/private.csv"
     href = "\u200b" + base + quote(public)

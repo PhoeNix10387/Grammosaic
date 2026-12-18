@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import {
   filesApi,
+  type ArchiveImport,
   type FilePreview,
   type ResearchFile,
 } from "../../shared/api/files";
@@ -8,32 +9,429 @@ import type { Study } from "../../shared/study";
 import { Icon } from "../../shared/Icon";
 import { ReadingTable } from "../../shared/ReadingTable";
 import { Modal } from "../../shared/Modal";
+import { CiteSelection } from "../../shared/ResearchElement";
+import { fileReference } from "./discussionFiles";
 import { PdfReading } from "./PdfReading";
-import { FileUpload, fileSize } from "./FileUpload";
+import { useObjectRead } from "../../shared/useObjectRead";
+import type { CitedRow } from "../evidence/SourceReadings";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { FileUpload, fileSize, SkippedList } from "./FileUpload";
 import "./FileShelf.css";
 
+const sourceName = (file: ResearchFile) =>
+  file.archive
+    ? `${file.archive.filename} / ${file.archive.path}`
+    : file.filename;
 const preparedPdf = (file: ResearchFile) =>
   file.media_type === "application/pdf" && file.purpose === "literature";
+type Group = {
+  files: ResearchFile[];
+  origin?: ResearchFile["archive"];
+  ordinal?: number;
+};
+
+function groupImports(files: ResearchFile[], needle: string) {
+  const groups = new Map<string, Group>();
+  const batches = new Map<string, number>();
+  for (const file of files) {
+    const key = file.archive ? `zip:${file.archive.id}` : `file:${file.id}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { files: [], origin: file.archive };
+      if (file.archive) {
+        const name = file.archive.filename;
+        group.ordinal = (batches.get(name) ?? 0) + 1;
+        batches.set(name, group.ordinal);
+      }
+      groups.set(key, group);
+    }
+    group.files.push(file);
+  }
+  return Array.from(groups.entries())
+    .reverse()
+    .flatMap(([key, group]) => {
+      const matched = needle
+        ? group.files.filter((file) =>
+            sourceName(file).toLocaleLowerCase().includes(needle),
+          )
+        : undefined;
+      const repeated = group.origin && batches.get(group.origin.filename)! > 1;
+      return matched?.length === 0
+        ? []
+        : [
+            {
+              key,
+              ...group,
+              matched,
+              ordinal: repeated ? group.ordinal : undefined,
+            },
+          ];
+    });
+}
+
+function SkippedMembers({
+  research,
+  archive,
+  known,
+}: {
+  research: string;
+  archive: NonNullable<ResearchFile["archive"]>;
+  known?: ArchiveImport["skipped"];
+}) {
+  const [open, setOpen] = useState(false);
+  const read = useObjectRead(
+    known ? null : JSON.stringify([research, archive.id]),
+    (signal) => filesApi.skipped(research, archive.id, signal),
+    undefined,
+    { enabled: open, reuseCompleted: true },
+  );
+  const items = known ?? read.value;
+  return (
+    <details
+      className="file-upload-skipped"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>有 {archive.skipped_count} 份文件未导入，查看原因</summary>
+      {items ? (
+        <SkippedList skipped={items} />
+      ) : (
+        open && <ReadFeedback label="未导入的文件" {...read} />
+      )}
+    </details>
+  );
+}
+
+const fileKind = (file: ResearchFile) =>
+  file.purpose === "literature" ? "参考文献" : "研究数据";
+
+function FileEntry({
+  file,
+  open,
+}: {
+  file: ResearchFile;
+  open: (file: ResearchFile) => void;
+}) {
+  const folder = file.archive?.path.split("/").slice(0, -1).join(" / ");
+  return (
+    <li className="file-entry">
+      <button
+        type="button"
+        aria-label={sourceName(file)}
+        onClick={() => open(file)}
+      >
+        <span className="file-shelf-icon">
+          <Icon name={file.purpose === "literature" ? "book" : "table"} />
+        </span>
+        <span className="file-shelf-text">
+          <strong>{file.filename}</strong>
+          <small>
+            {folder && `${folder}　`}
+            {fileKind(file)}
+          </small>
+          {!file.readable && (
+            <small className="file-attention">导入时无法预览，可下载原件</small>
+          )}
+        </span>
+        <Icon name="chevron-right" size={14} />
+      </button>
+    </li>
+  );
+}
+
+function ArchiveGroup({
+  origin,
+  files,
+  matched,
+  search,
+  ordinal,
+  research,
+  receipt,
+  open,
+}: {
+  origin: NonNullable<ResearchFile["archive"]>;
+  files: ResearchFile[];
+  matched?: ResearchFile[];
+  search: string;
+  ordinal?: number;
+  research: string;
+  receipt?: ArchiveImport;
+  open: (file: ResearchFile) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const latest = receipt?.files[0]?.archive?.id === origin.id;
+  const unreadable = files.filter((file) => !file.readable);
+  const items = matched ?? [
+    ...unreadable,
+    ...files.filter((file) => file.readable),
+  ];
+  // A match opens the batch without overwriting the reader's earlier expansion.
+  const [closedSearch, setClosedSearch] = useState("");
+  const shown = matched ? closedSearch !== search : expanded;
+  return (
+    <li className="file-batch">
+      <button
+        className="file-batch-title"
+        aria-expanded={shown}
+        onClick={() =>
+          matched ? setClosedSearch(shown ? search : "") : setExpanded(!shown)
+        }
+      >
+        <Icon name={shown ? "chevron-down" : "chevron-right"} size={16} />
+        <span>
+          <strong>
+            {origin.filename}
+            {ordinal && `（第 ${ordinal} 次）`}
+          </strong>
+          <small>
+            {matched
+              ? `匹配 ${matched.length} / ${files.length} 份`
+              : `已导入 ${files.length} 份`}
+            {unreadable.length > 0 && (
+              <span className="file-attention">
+                　{unreadable.length} 份无法预览
+              </span>
+            )}
+          </small>
+        </span>
+      </button>
+      {!!origin.skipped_count && (
+        <SkippedMembers
+          archive={origin}
+          research={research}
+          known={latest ? receipt.skipped : undefined}
+        />
+      )}
+      {shown && (
+        <ul>
+          {items.map((file) => (
+            <FileEntry key={file.id} file={file} open={open} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
 export function FileShelf({ study }: { study: Study }) {
   const files = study.server.files ?? [];
+  const [query, setQuery] = useState("");
+  const [receipt, setReceipt] = useState<ArchiveImport>();
+  const needle = query.trim().toLocaleLowerCase();
+  const groups = groupImports(files, needle);
   const [reading, setReading] = useState<ResearchFile | null>(null);
+  const open = setReading;
+  return (
+    <div className="file-shelf">
+      <FileUpload
+        study={study}
+        onArchive={setReceipt}
+        onUploaded={() => setQuery("")}
+      />
+      {!files.length && (
+        <p className="bag-empty">上传文件仅用于本研究，不加入公共文献库。</p>
+      )}
+      {(files.length > 5 || files.some((file) => file.archive)) && (
+        <input
+          type="search"
+          className="file-shelf-search"
+          aria-label="查找上传文件"
+          value={query}
+          placeholder="查找文件名或压缩包内路径"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      )}
+      {files.length > 0 && !groups.length && <p>没有找到匹配的文件。</p>}
+      <ul className="file-shelf-list" aria-label="本研究上传的文件">
+        {groups.map(({ key, origin, files: batch, matched, ordinal }) =>
+          origin ? (
+            <ArchiveGroup
+              key={key}
+              origin={origin}
+              files={batch}
+              matched={matched}
+              search={needle}
+              ordinal={ordinal}
+              research={study.server.id}
+              receipt={receipt}
+              open={open}
+            />
+          ) : (
+            <FileEntry key={key} file={batch[0]} open={open} />
+          ),
+        )}
+      </ul>
+      {reading && (
+        <FileReader
+          key={reading.id}
+          research={study.server.id}
+          reading={reading}
+          close={() => setReading(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// CSV and TSV coordinates count logical rows, including the header.
+const rowOffset = (row: number) => Math.floor((row - 2) / 30) * 30;
+
+function MatchingRows({
+  research,
+  file,
+  row,
+  column,
+  go,
+  close,
+}: {
+  research: string;
+  file: string;
+  row: number;
+  column: number;
+  go: (row: number) => void;
+  close: () => void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const read = useObjectRead(
+    JSON.stringify([research, file, row, column, offset]),
+    (signal) =>
+      filesApi.sameValues(research, file, row, column, offset, signal),
+  );
+  const data = read.value;
+  const differing = data?.differing_columns ?? [];
+  const title = (index: number) =>
+    data?.columns?.[index] || "第 " + (index + 1) + " 列";
+  return (
+    <section className="matching-rows" aria-label="原表同值核查">
+      <div>
+        {data && (
+          <span>
+            {title(column)} 与第 {row} 行相同的有 {data.total_rows} 行。
+            {data.total_rows === 1
+              ? "没有其他同值行。"
+              : differing.length
+                ? differing.map(title).join("、") + "存在差异。"
+                : "各列原值均相同。"}
+          </span>
+        )}
+        <button type="button" className="text-button" onClick={close}>
+          结束核对
+        </button>
+      </div>
+      {!data && <ReadFeedback label="原表同值行" {...read} />}
+      {data && (
+        <div className="matching-list">
+          <table>
+            <thead>
+              <tr>
+                <th>原表行</th>
+                <th>{title(column)}</th>
+                {differing.map((i) => (
+                  <th key={i}>{title(i)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {data.rows?.map((cells, i) => {
+                const number = data.row_numbers![i];
+                return (
+                  <tr key={number}>
+                    <th scope="row">
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => go(number)}
+                      >
+                        第 {number} 行
+                      </button>
+                    </th>
+                    <td>{cells[column]}</td>
+                    {differing.map((j) => (
+                      <td key={j}>
+                        {cells[j] === ""
+                          ? "（空）"
+                          : (cells[j] ?? "（无此列）")}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data && (offset > 0 || data.next_offset != null) && (
+        <nav aria-label="同值行分页">
+          <button
+            type="button"
+            onClick={() => setOffset(offset - 10)}
+            disabled={offset === 0}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            onClick={() => setOffset(data.next_offset!)}
+            disabled={data.next_offset == null}
+          >
+            下一页
+          </button>
+        </nav>
+      )}
+    </section>
+  );
+}
+
+export function FileReader({
+  research,
+  reading,
+  initialSheet,
+  onSelectSheet,
+  row,
+  expected,
+  close,
+}: {
+  research: string;
+  reading: ResearchFile;
+  initialSheet?: string;
+  onSelectSheet?: (sheet: string) => void;
+  row?: number;
+  expected?: CitedRow;
+  close: () => void;
+}) {
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [readingPage, setReadingPage] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [offset, setOffset] = useState(0);
+  const [target, setTarget] = useState(row);
+  const [comparison, setComparison] = useState<{
+    row: number;
+    column: number;
+  }>();
+  const [offset, setOffset] = useState(row ? rowOffset(row) : 0);
+  const targetRow = useRef<HTMLTableRowElement>(null);
   const [page, setPage] = useState(1);
-  const [sheet, setSheet] = useState<string | undefined>();
+  const [sheet, setSheet] = useState(initialSheet);
   const [sheets, setSheets] = useState<string[]>([]);
   useEffect(() => {
-    if (!reading || !reading.readable || preparedPdf(reading)) return;
+    if (!reading.readable || preparedPdf(reading)) return;
     let active = true;
     setReadingPage(true);
     setPreviewError("");
-    filesApi.preview(study.server.id, reading.id, offset, page, sheet).then(
+    filesApi.preview(research, reading.id, offset, page, sheet).then(
       (value) => {
         if (active) {
           setReadingPage(false);
+          if (expected && (
+            expected.file_id !== value.file.id || expected.sha256 !== value.file.sha256 ||
+            (rowOffset(expected.number) === offset && (
+              JSON.stringify(value.columns)!==JSON.stringify(expected.columns) ||
+              JSON.stringify(value.rows?.[expected.number - value.offset - 2])!==JSON.stringify(expected.cells)
+            ))
+          )) {
+            setPreviewError("这份原表的版本或行序与当时的记录不一致，无法定位所引行。");
+            setPreview(null);
+            return;
+          }
           setPreview(value);
           setSheets(value.sheets ?? []);
         }
@@ -48,191 +446,302 @@ export function FileShelf({ study }: { study: Study }) {
     return () => {
       active = false;
     };
-  }, [reading, study.server.id, offset, page, sheet, attempt]);
+  }, [reading, research, offset, page, sheet, attempt, expected]);
   const visibleOffset = preview?.offset ?? 0;
   const visiblePage = preview?.page ?? 1;
+  const numbered = preview?.format === "csv" || preview?.format === "tsv";
+  const lastRow = (preview?.total_rows ?? 0) + 1;
+  function reveal() {
+    const tr = targetRow.current;
+    const viewport = tr?.closest(".file-table-scroll");
+    if (tr && viewport) {
+      viewport.scrollTop +=
+        tr.getBoundingClientRect().top -
+        viewport.getBoundingClientRect().top -
+        (viewport.clientHeight - tr.offsetHeight) / 2;
+    }
+  }
+  useLayoutEffect(reveal, [target, preview]);
   return (
-    <div className="file-shelf">
-      <FileUpload study={study} />
-      {!files.length && <p className="bag-empty">暂无上传文件</p>}
-      <ul className="file-shelf-list">
-        {files.map((file) => (
-          <li key={file.id}>
-            <button
-              type="button"
-              aria-label={file.filename}
-              onClick={() => {
-                setReading(file);
-                setOffset(0);
-                setPage(1);
-                setSheet(undefined);
-                setSheets([]);
+    <Modal
+      className="file-preview-window"
+      title={reading.filename}
+      layout="reading"
+      close={close}
+    >
+      <div
+        className="file-reading"
+        data-tabular={!!preview?.columns || undefined}
+      >
+        <p className="file-reading-source">
+          <span>
+            {reading.archive && (
+              <small className="file-archive-path">{sourceName(reading)}</small>
+            )}
+            本研究上传的{fileKind(reading)}　{fileSize(reading.size)}
+          </span>
+          {onSelectSheet && !readingPage && !previewError && preview?.sheet && (
+            <button type="button" onClick={() => onSelectSheet(preview.sheet!)}>选用这张工作表</button>
+          )}
+          {!onSelectSheet && reading.readable && !readingPage && !previewError &&
+            (preparedPdf(reading) || (preview?.file.id === reading.id &&
+              preview.file.sha256 === reading.sha256)) && (
+              <CiteSelection
+                researchId={research}
+                reference={fileReference(reading, preview?.sheet ?? undefined)}
+                label={preview?.sheet ? "引用这张工作表" : "引用整份文件"}
+              />
+            )}
+          <a
+            href={filesApi.download(research, reading.id)}
+            download={reading.filename}
+          >
+            下载原文件
+          </a>
+        </p>
+        {numbered && preview?.columns && (
+          <form
+            className="file-row-locator"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const field = event.currentTarget.elements.namedItem(
+                "row",
+              ) as HTMLInputElement;
+              const next = field.valueAsNumber;
+              setComparison(undefined);
+              setTarget(next);
+              setOffset(rowOffset(next));
+              if (next === target) reveal();
+            }}
+          >
+            <label>
+              第{" "}
+              <input
+                type="number"
+                name="row"
+                required
+                min={2}
+                max={lastRow}
+                key={target}
+                defaultValue={target}
+                aria-label="原表行号"
+              />{" "}
+              行
+            </label>
+            <button type="submit" disabled={readingPage || lastRow < 2}>
+              定位
+            </button>
+            <span>表头为第 1 行</span>
+            {!comparison && <span>点选单元格可核对同列中的相同值</span>}
+            {target && target > lastRow && !readingPage && (
+              <span role="status">
+                原表止于第 {lastRow} 行，无法定位第 {target} 行。
+                {visibleOffset > 0 && (
+                  <button type="button" onClick={() => setOffset(0)}>
+                    查看表首
+                  </button>
+                )}
+              </span>
+            )}
+          </form>
+        )}
+        {comparison && (
+          <MatchingRows
+            key={comparison.row + "-" + comparison.column}
+            {...comparison}
+            file={reading.id}
+            research={research}
+            close={() => setComparison(undefined)}
+            go={(number) => {
+              setTarget(number);
+              setOffset(rowOffset(number));
+              if (number === target) reveal();
+            }}
+          />
+        )}
+        {sheets.length > 1 && (
+          <label>
+            工作表{" "}
+            <select
+              aria-label="工作表"
+              value={sheet ?? preview?.sheet ?? sheets[0]}
+              onChange={(event) => {
                 setPreview(null);
-                setPreviewError("");
+                setSheet(event.target.value);
+                setOffset(0);
               }}
             >
-              <span className="file-shelf-icon">
-                <Icon name={file.purpose === "literature" ? "book" : "table"} />
-              </span>
-              <span className="file-shelf-text">
-                <strong>{file.filename}</strong>
-                <small>
-                  {file.purpose === "literature" ? "参考文献" : "研究数据"} ·{" "}
-                  {file.filename.split(".").pop()?.toUpperCase()} ·{" "}
-                  {fileSize(file.size)}
-                </small>
-              </span>
-              <Icon name="chevron-right" size={14} />
+              {sheets.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {previewError && (
+          <p role="alert" className="file-read-error">
+            {previewError} {preview && "仍显示原页。"}{" "}
+            <button type="button" onClick={() => setAttempt((n) => n + 1)}>
+              重试读取
             </button>
-            {!file.readable && !preparedPdf(file) && (
-              <small>{file.read_error || "暂不能预览，可下载原文件"}</small>
+          </p>
+        )}
+        {preparedPdf(reading) ? (
+          <PdfReading key={reading.id} research={research} file={reading.id} />
+        ) : !reading.readable ? (
+          <>
+            <p>无法预览，原文件已保存。可下载原件核对。</p>
+            {reading.read_error && (
+              <details>
+                <summary>查看读取错误</summary>
+                {reading.read_error}
+              </details>
             )}
-          </li>
-        ))}
-      </ul>
-      {reading && (
-        <Modal
-          className="file-preview-window"
-          title={reading.filename}
-          layout="reading"
-          close={() => setReading(null)}
-        >
-          <div className="file-reading" data-tabular={!!preview?.columns || undefined}>
-            <p className="file-reading-source">
-              <span>
-              {reading.purpose === "literature" ? "参考文献" : "研究数据"} ·{" "}
-              {reading.filename.split(".").pop()?.toUpperCase()} ·{" "}
-              {fileSize(reading.size)}</span>
-              <a
-                href={filesApi.download(study.server.id, reading.id)}
-                download={reading.filename}
+          </>
+        ) : !preview ? (
+          !previewError && <p role="status">正在读取…</p>
+        ) : (
+          <>
+            {preview.columns && (
+              <ReadingTable
+                className="file-table-scroll"
+                label="原文件数据表"
+                page={visibleOffset}
               >
-                下载原文件
-              </a>
-            </p>
-            {sheets.length > 1 && (
-              <label>
-                工作表{" "}
-                <select
-                  aria-label="工作表"
-                  value={sheet ?? preview?.sheet ?? sheets[0]}
-                  onChange={(event) => {
-                    setPreview(null);
-                    setSheet(event.target.value);
-                    setOffset(0);
-                  }}
-                >
-                  {sheets.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
+                <thead>
+                  <tr>
+                    {numbered && (
+                      <th className="file-line" scope="col">
+                        行号
+                      </th>
+                    )}
+                    {preview.columns.map((column, i) => (
+                      <th key={i} scope="col">
+                        {column}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.rows?.map((row, i) => (
+                    <tr
+                      key={i}
+                      aria-current={
+                        target === visibleOffset + i + 2
+                          ? "location"
+                          : undefined
+                      }
+                      ref={
+                        target === visibleOffset + i + 2 ? targetRow : undefined
+                      }
+                    >
+                      {numbered && (
+                        <th className="file-line" scope="row">
+                          {visibleOffset + i + 2}
+                        </th>
+                      )}
+                      {row.map((cell, j) => {
+                        const number = visibleOffset + i + 2;
+                        const text =
+                          cell == null
+                            ? ""
+                            : typeof cell === "object"
+                              ? JSON.stringify(cell)
+                              : String(cell);
+                        return (
+                          <td key={j}>
+                            {numbered && text.trim() ? (
+                              <button
+                                className="file-compare-cell"
+                                type="button"
+                                title={"核对与第 " + number + " 行这格相同的值"}
+                                onClick={() => {
+                                  setTarget(number);
+                                  setComparison({ row: number, column: j });
+                                }}
+                              >
+                                {text}
+                              </button>
+                            ) : (
+                              text
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
                   ))}
-                </select>
-              </label>
+                </tbody>
+              </ReadingTable>
             )}
-            {previewError && (
-              <p role="alert" className="file-read-error">{previewError} {preview && "仍显示原页。"} <button type="button" onClick={() => setAttempt(n => n + 1)}>重试读取</button></p>
+            {preview.text != null && (
+              <pre className="file-text">{preview.text}</pre>
             )}
-            {preparedPdf(reading) ? (
-              <PdfReading key={reading.id} research={study.server.id} file={reading.id} />
-            ) : !reading.readable ? (
-              <p>{reading.read_error || "暂不能预览此文件。"}</p>
-            ) : !preview ? (
-              !previewError && <p role="status">正在读取…</p>
-            ) : (
-              <>
-                {preview.columns && (
-                  <ReadingTable className="file-table-scroll" label="原文件数据表" page={visibleOffset}>
-                      <thead>
-                        <tr>
-                          {preview.columns.map((column, i) => (
-                            <th key={i} scope="col">{column}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {preview.rows?.map((row, i) => (
-                          <tr key={i}>
-                            {row.map((cell, j) => (
-                              <td key={j}>
-                                {cell == null
-                                  ? ""
-                                  : typeof cell === "object"
-                                    ? JSON.stringify(cell)
-                                    : String(cell)}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                  </ReadingTable>
-                )}
-                {preview.text != null && (
-                  <pre className="file-text">{preview.text}</pre>
-                )}
-                {preview.total_rows != null && preview.total_rows > 30 && (
-                  <nav aria-label="文件行分页" aria-busy={readingPage}>
-                    <button
-                      disabled={visibleOffset === 0}
-                      onClick={() => setOffset(Math.max(0, visibleOffset - 30))}
-                    >
-                      上一页
-                    </button>{" "}
-                    <span aria-live="polite">
-                      {visibleOffset + 1}–{Math.min(visibleOffset + 30, preview.total_rows)} /{" "}
-                      {preview.total_rows} 行
-                    </span>{" "}
-                    <button
-                      disabled={visibleOffset + 30 >= preview.total_rows}
-                      onClick={() => setOffset(visibleOffset + 30)}
-                    >
-                      下一页
-                    </button>
-                  </nav>
-                )}
-                {!preview.columns &&
-                  preview.format !== "pdf" &&
-                  (visibleOffset > 0 || preview.next_offset != null) && (
-                    <nav aria-label="文件文本分页" aria-busy={readingPage}>
-                      <button
-                        disabled={visibleOffset === 0}
-                        onClick={() => setOffset(Math.max(0, visibleOffset - 30))}
-                      >
-                        上一段
-                      </button>{" "}
-                      <span>第 {visibleOffset + 1} 行起</span>{" "}
-                      <button
-                        disabled={preview.next_offset == null}
-                        onClick={() => setOffset(preview.next_offset!)}
-                      >
-                        下一段
-                      </button>
-                    </nav>
-                  )}
-                {preview.page_count != null && preview.page_count > 1 && (
-                  <nav aria-label="文件页分页" aria-busy={readingPage}>
-                    <button
-                      disabled={visiblePage === 1}
-                      onClick={() => setPage(visiblePage - 1)}
-                    >
-                      上一页
-                    </button>{" "}
-                    <span>
-                      {visiblePage} / {preview.page_count} 页
-                    </span>{" "}
-                    <button
-                      disabled={visiblePage >= preview.page_count}
-                      onClick={() => setPage(visiblePage + 1)}
-                    >
-                      下一页
-                    </button>
-                  </nav>
-                )}
-              </>
+            {preview.columns &&
+              preview.total_rows != null &&
+              preview.total_rows > 30 &&
+              visibleOffset < preview.total_rows && (
+                <nav aria-label="文件行分页" aria-busy={readingPage}>
+                  <button
+                    disabled={visibleOffset === 0}
+                    onClick={() => setOffset(Math.max(0, visibleOffset - 30))}
+                  >
+                    上一页
+                  </button>{" "}
+                  <span aria-live="polite">
+                    {numbered
+                      ? `第 ${visibleOffset + 2}–${Math.min(visibleOffset + 31, lastRow)} 行，共 ${preview.total_rows} 条数据`
+                      : `${visibleOffset + 1}–${Math.min(visibleOffset + 30, preview.total_rows)} / ${preview.total_rows} 行`}
+                  </span>{" "}
+                  <button
+                    disabled={visibleOffset + 30 >= preview.total_rows}
+                    onClick={() => setOffset(visibleOffset + 30)}
+                  >
+                    下一页
+                  </button>
+                </nav>
+              )}
+            {!preview.columns &&
+              preview.format !== "pdf" &&
+              (visibleOffset > 0 || preview.next_offset != null) && (
+                <nav aria-label="文件文本分页" aria-busy={readingPage}>
+                  <button
+                    disabled={visibleOffset === 0}
+                    onClick={() => setOffset(Math.max(0, visibleOffset - 30))}
+                  >
+                    上一段
+                  </button>{" "}
+                  <span>第 {visibleOffset + 1} 行起</span>{" "}
+                  <button
+                    disabled={preview.next_offset == null}
+                    onClick={() => setOffset(preview.next_offset!)}
+                  >
+                    下一段
+                  </button>
+                </nav>
+              )}
+            {preview.page_count != null && preview.page_count > 1 && (
+              <nav aria-label="文件页分页" aria-busy={readingPage}>
+                <button
+                  disabled={visiblePage === 1}
+                  onClick={() => setPage(visiblePage - 1)}
+                >
+                  上一页
+                </button>{" "}
+                <span>
+                  {visiblePage} / {preview.page_count} 页
+                </span>{" "}
+                <button
+                  disabled={visiblePage >= preview.page_count}
+                  onClick={() => setPage(visiblePage + 1)}
+                >
+                  下一页
+                </button>
+              </nav>
             )}
-          </div>
-        </Modal>
-      )}
-    </div>
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }

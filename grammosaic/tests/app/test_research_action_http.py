@@ -1,23 +1,37 @@
 """Public visual-discussion boundary on owned saved results; no fit or provider calls."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from grammosaic.app.storage import ReceiptRecord
-from tests.fixtures.modeling.additive_saved import saved as saved  # noqa: F401
-from tests.fixtures.relationships import owned as owned  # noqa: F401
-from tests.fixtures.workspace import clients as clients  # noqa: F401
+from tests.fixtures.saved_chart import saved_csv as saved_csv
+from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import op
+
+
+@pytest.fixture
+def owned(saved_csv, clients):
+    a, service, owner, rid, run, _ = saved_csv
+    root = f"/api/researches/{rid}"
+    return SimpleNamespace(
+        a=a,
+        b=clients[1],
+        service=service,
+        owner=owner,
+        root=root,
+        research=a.get(root).json(),
+        run_id=run.id,
+    )
 
 
 def discussion(o, **changes):
     return {
-        "kind": "result",
-        "result_handle": "saved-result",
-        "input_id": o.input_id,
-        "content_result_id": o.result_id,
-        "contrast_index": 0,
+        "kind": "code",
+        "run_id": o.run_id,
+        "artifact_name": "data.csv",
+        "row_indices": [1],
         **changes,
     }
 
@@ -36,33 +50,20 @@ def test_http_discussion_retains_owned_result_after_browsing_and_retry(owned, mo
     submitted = []
     monkeypatch.setattr(runtime, "submit", lambda *args: submitted.append(args[-1]))
     root = f"/api/researches/{o.research['id']}"
-    original = o.a.get(
-        o.root + "/results/saved-result",
-        params={"input_id": o.input_id, "content_result_id": o.result_id},
-    ).json()
     body = start_body(o)
     response = o.a.post(root + "/tasks", json=body)
     assert response.status_code == 202, response.text
     task = response.json()
     frozen = task["references"][0]
-    assert frozen["request"] == {
-        **body["references"][0],
-        "family_comparison": None,
-        "category_difference_selection": None,
-    }
-    selected = frozen["value"]
-    assert selected["scope"] == "selection"
-    assert selected["contrast"] == original["value"]["contrasts"][0]
-    assert selected["binding"]["analysis_input_id"] == o.input_id
-    assert selected["binding"]["analysis_content_result_id"] == o.result_id
-    assert "contrasts" not in selected["value"]
-    assert frozen["changes_scope"] is False
-    assert task["input"]["view"]["center"] == "overview"
-    assert task["input"]["view"]["analysis_plan"] is None
+    assert frozen["request"]["run_id"] == o.run_id
+    assert frozen["request"]["artifact_name"] == "data.csv"
+    assert frozen["selection"]["row_indices"] == [1]
+    assert frozen["selection"]["rows"] == [["A", "3", "g2"]]
+    assert task["input"]["view"] == o.research["view"]
     assert o.a.get(root).json()["view"] == o.research["view"]
 
     view = deepcopy(o.research["view"])
-    view.update(center="preparation", preparation={"id": "preparation-job"})
+    view.update(center="exploration")
     changed = o.a.put(root + "/view", json=op(expected_version=1, view=view))
     assert changed.status_code == 200, changed.text
     assert o.a.get(root + "/tasks/" + task["id"]).json() == task
@@ -70,14 +71,13 @@ def test_http_discussion_retains_owned_result_after_browsing_and_retry(owned, mo
     # Retrying the original request recovers its original freeze, even after browsing changes.
     assert o.a.post(root + "/tasks", json=body).json() == task
     assert len(runtime.store.list(o.owner, o.research["id"])) == 1
-    assert len(o.service.executor.calls) == 0
     assert submitted[0]["references"] == [frozen]
     assert o.b.get(root + "/tasks/" + task["id"]).status_code == 404
 
 
 @pytest.mark.parametrize(
     "changes,status",
-    [({"contrast_index": 10000}, 409), ({"contrast_index": -1}, 422)],
+    [({"row_indices": [10000]}, 409), ({"row_indices": [-1]}, 422)],
 )
 def test_invalid_discussion_does_not_create_or_schedule_task(owned, monkeypatch, changes, status):
     o = owned

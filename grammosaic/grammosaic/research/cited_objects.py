@@ -4,23 +4,6 @@ import re
 
 from grammosaic.research.objects import RecordTarget
 
-_RESULT_METADATA = {
-    "input",
-    "id",
-    "result_id",
-    "content_result_id",
-    "run_id",
-    "research_id",
-    "created_at",
-    "status",
-    "version",
-    "read_only",
-    "new_calculation",
-    "authorization_record_matches_input",
-    "quantity_semantics",
-    "changes_relationship_model",
-}
-
 
 def _under(pointer, base):
     return pointer == base or pointer.startswith(base + "/")
@@ -33,27 +16,23 @@ def _sample(sample, part, reading=None):
     if not ref:
         return []
     table = sample.get("table") or {}
-    focus = dict(reading or {})
-    if sample.get("weighting"):
-        focus["weighting"] = sample["weighting"]
-    if table.get("axes") and (not part or _under(part, "/table") or _under(part, "/selected_cell")):
+    focus = {"weighting": sample["weighting"]} if sample.get("weighting") else {}
+    selected = sample.get("sample_reading") or reading or {}
+    if not part or _under(part, "/sample_reading"):
+        focus.update(selected)
+        if table.get("axes"):
+            focus.setdefault("axes", table["axes"])
+    elif _under(part, "/selected_cell"):
+        focus.update(selected)
+        # Citing the whole cell is independent of the particular rate displayed.
+        focus["metric"] = part.removeprefix("/selected_cell").lstrip("/") or None
+    elif table.get("axes") and _under(part, "/table"):
         focus["axes"] = table["axes"]
-        loc = re.fullmatch(r"/table/cells/(\d+)(?:/([^/]+))?", part)
-        selected = sample.get("selected_cell")
-        if selected and part.startswith("/selected_cell/"):
-            focus["metric"] = part.split("/")[2]
-        if loc:
-            selected = table["cells"][int(loc[1])]
-            focus["metric"] = loc[2]
-        if selected:
-            focus["cell"] = [selected["row"], selected["column"]]
-    if sample.get("selected_axes") and _under(part, "/selected_cell"):
-        cell = sample["selected_cell"]
-        focus.update(axes=sample["selected_axes"], cell=[cell["row"], cell["column"]])
-        if part.startswith("/selected_cell/"):
-            focus["metric"] = part.split("/")[2]
-    if loc := re.match(r"^/members/(\d+)(?:/(.*))?$", part):
-        # An offset in a filtered cell is local to that cell, not a global member key.
+        if loc := re.fullmatch(r"/table/cells/(\d+)(?:/([^/]+))?", part):
+            point = table["cells"][int(loc[1])]
+            focus.update(cell=[point["row"], point["column"]], metric=loc[2])
+    elif loc := re.match(r"^/members/(\d+)(?:/(.*))?$", part):
+        # A member is addressed in the full sample, never by a filtered page offset.
         if sample.get("selected_cell"):
             if not sample.get("member_indices"):
                 return []
@@ -194,30 +173,9 @@ def cited_objects(original, pointer=""):
         return []
     whole = pointer in {"", "/data", "/data/value"}
     args = original.get("input") or {}
-    if tool == "analysis.result" and (
-        whole
-        or _under(pointer, "/data/findings")
-        or _under(pointer, "/data/value")
-        and pointer.split("/")[3] not in _RESULT_METADATA
-    ):
-        bound = (data.get("binding") or {}).get("analysis_result")
-        requested = args.get("result_id")
-        if bound and requested and bound != requested:
-            return []
-        identity = bound or requested
-        return (
-            [RecordTarget(kind="result", id=identity, pointer=pointer if not whole else None)]
-            if identity
-            else []
-        )
     if not whole and not _under(pointer, "/data/value"):
         return []
     part = pointer.removeprefix("/data/value") if not whole else ""
-    if tool == "analysis.input" and (whole or _under(part, "/value")):
-        job = value.get("job") or {}
-        if job.get("id") and job["id"] == args.get("input_job_id") and job.get("kind") == "input":
-            return [RecordTarget(kind="job", id=job["id"])]
-        return []
     if tool in {"code.read", "code.execute"}:
         run = value.get("id")
         if (
@@ -243,16 +201,12 @@ def cited_objects(original, pointer=""):
             ref = (value.get("measurement_reading") or {}).get("measurement")
             if ref and ref.get("digest"):
                 return [RecordTarget(kind="measurement", id=ref["id"], version=ref["digest"])]
-        if kind == "input" and whole and address.get("input_job_id"):
-            return [RecordTarget(kind="job", id=address["input_job_id"])]
-        if kind in {"variable", "material", "literature", "input"}:
+        if kind in {"variable", "material", "literature"}:
             return _saved(
                 original,
                 pointer,
                 "passage"
                 if kind == "literature"
-                else "observation"
-                if kind == "input"
                 else "measurement",
             )
         if kind != "code":
@@ -281,6 +235,15 @@ def cited_objects(original, pointer=""):
             return [RecordTarget(
                 kind="record", id=value["id"], pointer="/key_comparisons/" + match[1]
             )]
+        if _under(part, "/quantity_readings"):
+            from grammosaic.research.quantity_readings import cited_quantities
+
+            # A numeric fragment retains its own manifest position even when the
+            # judgment cites several runs or reports the same value twice.
+            return [
+                RecordTarget.model_validate(q.context["target"])
+                for q in cited_quantities("", original, pointer)
+            ]
         if _record_content(pointer):
             targets = [RecordTarget.model_validate(t) for t in value.get("evidence_objects", [])]
             if value.get("id"):
@@ -293,10 +256,6 @@ def cited_objects(original, pointer=""):
             if event.get("kind") in {"message", "result"} and event.get("event_id"):
                 return [RecordTarget(kind="message", id=str(event["event_id"]))]
         return _saved(original, pointer)
-    elif tool == "analysis.model_comparison":
-        return (
-            _saved(original, pointer) if (value.get("value") or {}).get("score_semantics") else []
-        )
     elif tool in {"exploration.read", "data.read", "data.connections", "workspace.read"}:
         if (
             tool == "workspace.read"
@@ -309,9 +268,43 @@ def cited_objects(original, pointer=""):
         return []
     if not run or not file:
         return []
+    target = dict(kind="code", id=run, artifact_name=file)
+    if value.get("comparison") and _under(part, "/comparison"):
+        # One aligned change concerns two items, potentially at different
+        # original positions. A field of a specific side can name just one.
+        change = re.match(r"^/comparison/shared/(\d+)(?:/|$)", part)
+        if not change:
+            return _saved(original, pointer)
+        rows = value["comparison"]["shared"]
+        index = int(change[1])
+        if index >= len(rows):
+            return []
+        names = ("before_target", "after_target")
+        if match := re.fullmatch(
+            r"/comparison/shared/\d+/(?:values_changed|definitions_changed)/[^/]+/(before|after)(?:/.*)?",
+            part,
+        ):
+            names = (match[1] + "_target",)
+        return [RecordTarget.model_validate(rows[index][key]) for key in names]
+    if value.get("results") and (whole or _under(part, "/results")):
+        items = value["results"].get("items") or []
+        loc = re.match(r"^/results/items/(\d+)(?:/|$)", part)
+        if loc:
+            items = items[int(loc[1]) : int(loc[1]) + 1]
+        # The page may be a reordered subset. Its local index is not a file index.
+        if loc or (not part or part in {"/results", "/results/items"}):
+            addressed = [
+                RecordTarget.model_validate(row["record_target"])
+                for row in items
+                if row.get("record_target") and (loc or "values" in row)
+            ]
+            if addressed:
+                return addressed
+        return [RecordTarget(**target)]
+    if "part" in value and value.get("pointer") and (whole or _under(part, "/part")):
+        return [RecordTarget(**target, pointer=value["pointer"] + part.removeprefix("/part"))]
     marks = (value.get("visual_selection") or {}).get("items") or []
     rows = (value.get("selection") or {}).get("row_indices") or []
-    target = dict(kind="code", id=run, artifact_name=file)
     if marks and (whole or _under(part, "/visual_selection")):
         loc = re.match(r"^/visual_selection/items/(\d+)(?:/|$)", part)
         selected = marks[int(loc[1]) : int(loc[1]) + 1] if loc else marks

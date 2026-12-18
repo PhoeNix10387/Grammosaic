@@ -1,7 +1,7 @@
 """Weighted empirical distributions on explicitly supplied observations."""
 
 from collections import defaultdict
-from math import isclose, isfinite, sqrt
+from math import fsum, isclose, isfinite, sqrt
 
 
 def inverse_empirical_quantile(values, p):
@@ -108,30 +108,60 @@ def weighted_distribution(
     return result
 
 
-def weighted_contingency(rows, row_order, column_order):
-    """Return ordered cells for explicit (row code, column code, weight) records."""
-    cells, row_weights, column_weights = defaultdict(float), defaultdict(float), defaultdict(float)
-    total_weight = 0
-    for x, y, w in rows:
-        if not isfinite(w) or w < 0:
-            raise ValueError("Contingency weights must be finite and nonnegative")
-        x, y = str(x), str(y)
-        cells[x, y] += w
-        row_weights[x] += w
-        column_weights[y] += w
-        total_weight += w
-    # Ordering the axes cannot remove a cell whose weight is in the denominator.
-    row_codes = dict.fromkeys([*map(str, row_order), *row_weights])
-    column_codes = dict.fromkeys([*map(str, column_order), *column_weights])
-    return [
-        dict(
+class WeightedContingency:
+    """A cross-tabulation indexed by positions in the supplied sequence of triples."""
+
+    def __init__(self, rows):
+        weights = []
+        cells, by_row, by_column = defaultdict(list), defaultdict(list), defaultdict(list)
+        for i, (x, y, w) in enumerate(rows):
+            if not isfinite(w) or w < 0:
+                raise ValueError("Contingency weights must be finite and nonnegative")
+            x, y = str(x), str(y)
+            weights.append(w)
+            cells[x, y].append(i)
+            by_row[x].append(i)
+            by_column[y].append(i)
+        self._positions = {key: tuple(v) for key, v in cells.items()}
+        self._rows = {key: tuple(v) for key, v in by_row.items()}
+        self._columns = {key: tuple(v) for key, v in by_column.items()}
+        self._weights = {k: fsum(weights[i] for i in v) for k, v in cells.items()}
+        self.row_totals = {k: fsum(weights[i] for i in v) for k, v in by_row.items()}
+        self.column_totals = {k: fsum(weights[i] for i in v) for k, v in by_column.items()}
+        self.total = fsum(weights)
+        self._size = len(weights)
+
+    def indices(self, *, row=None, column=None):
+        """Omit either condition for a margin, or both for the full denominator."""
+        if row is None and column is None:
+            return range(self._size)
+        if row is None:
+            return self._columns.get(str(column), ())
+        if column is None:
+            return self._rows.get(str(row), ())
+        return self._positions.get((str(row), str(column)), ())
+
+    def cell(self, row, column):
+        """Read a single cell without constructing the Cartesian product."""
+        x, y = str(row), str(column)
+        numerator = self._weights.get((x, y), 0.0)
+        r, c = self.row_totals.get(x), self.column_totals.get(y)
+        return dict(
             row=x,
             column=y,
-            weight=cells[x, y],
-            joint_proportion=cells[x, y] / total_weight if total_weight else None,
-            row_proportion=cells[x, y] / row_weights[x] if row_weights[x] else None,
-            column_proportion=cells[x, y] / column_weights[y] if column_weights[y] else None,
+            weight=numerator,
+            joint_proportion=numerator / self.total if self.total else None,
+            row_proportion=numerator / r if r else None,
+            column_proportion=numerator / c if c else None,
         )
-        for x in row_codes
-        for y in column_codes
-    ]
+
+    def table(self, row_order=(), column_order=()):
+        # Presentation order cannot remove a cell from the denominator.
+        rows = dict.fromkeys([*map(str, row_order), *self.row_totals])
+        columns = dict.fromkeys([*map(str, column_order), *self.column_totals])
+        return [self.cell(x, y) for x in rows for y in columns]
+
+
+def weighted_contingency(rows, row_order, column_order):
+    """Return ordered cells for explicit (row code, column code, weight) records."""
+    return WeightedContingency(rows).table(row_order, column_order)

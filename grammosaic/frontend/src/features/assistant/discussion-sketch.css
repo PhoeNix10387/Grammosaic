@@ -1,0 +1,236 @@
+.central-stage:has(> .direction-sketch) {
+  position: relative;
+}
+.central-stage:has(> .direction-sketch) > :not(.direction-sketch) {
+  visibility: hidden;
+}
+.modal-reading > .modal-main:has(> .direction-sketch) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.modal-reading > .modal-main:has(> .direction-sketch) > .modal-body {
+  grid-area: 2 / 1;
+  visibility: hidden;
+}
+.modal-reading > .modal-main > .direction-sketch {
+  grid-area: 2 / 1;
+  position: relative;
+}
+.direction-sketch {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: sketch / inline-size;
+  color: var(--color-text);
+  background:
+    radial-gradient(
+        color-mix(in srgb, var(--color-border), transparent 38%) 0.68px,
+        transparent 0.9px
+      )
+      0 0 / 22px 22px,
+    var(--color-surface);
+  line-height: 1.7;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.direction-sketch > header,
+.sketch-paper {
+  width: min(100% - 10cqi, 1020px);
+  margin: auto;
+}
+.direction-sketch > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(16px, 3.4cqi, 40px) 0 8px;
+  color: var(--color-primary);
+  font-size: var(--text-body);
+}
+.direction-sketch > header span::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 21px;
+  background: var(--color-emphasis);
+  height: 2px;
+  margin-inline-end: 10px;
+}
+.direction-sketch > header button,
+.open-directions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 0;
+}
+.direction-sketch h2 {
+  font: 600 clamp(23px, 3cqi, 34px) / 1.45 var(--research-reading-title-font);
+  margin: 0 0 clamp(14px, 2.2cqi, 28px);
+  text-wrap: balance;
+  outline: none;
+}
+.sketch-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  gap: 28px clamp(26px, 5cqi, 64px);
+  position: relative;
+}
+.sketch-columns article {
+  border-top: 1px solid var(--color-text);
+  padding-top: 20px;
+  display: grid;
+  grid-row: span 5;
+  grid-template-rows: subgrid;
+  row-gap: 14px;
+  font-size: clamp(15px, 1.6cqi, 17px);
+  min-width: 0;
+}
+.sketch-columns h3 {
+  display: flex;
+  text-wrap: balance;
+  align-items: baseline;
+  align-content: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0;
+  color: var(--color-primary);
+  font: 600 clamp(19px, 2.2cqi, 24px) / 1.4 var(--research-reading-title-font);
+}
+.sketch-columns h3 small,
+.past-directions small {
+  color: var(--color-emphasis-ink);
+  font: 500 var(--text-control) / 1.5 var(--font-workbench);
+}
+.sketch-columns p {
+  margin: 0;
+}
+.sketch-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  justify-content: center;
+}
+.sketch-groups:empty {
+  height: 0;
+}
+.sketch-groups > span {
+  color: var(--color-primary);
+  font-size: var(--text-body);
+}
+.sketch-groups ul {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--color-surface-soft);
+}
+.sketch-groups li {
+  display: flex;
+  gap: 12px;
+  padding: 7px 16px;
+  align-items: center;
+  font-size: var(--text-reading);
+  border-bottom: 1px solid var(--color-border);
+}
+.sketch-groups li::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-primary);
+  flex-shrink: 0;
+}
+.sketch-groups li.linked::before {
+  background: var(--color-primary);
+}
+.sketch-groups li.linked,
+.sketch-groups span + ul {
+  background: var(--color-selected-surface);
+}
+.sketch-link {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: color-mix(in srgb, var(--color-primary) 65%, transparent);
+  pointer-events: none;
+}
+.sketch-reason {
+  font-size: var(--text-reading);
+}
+.sketch-reason p + p {
+  margin-top: 5px;
+  color: var(--color-text-secondary);
+}
+.sketch-draft {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--text-body);
+  border: 1px solid color-mix(in srgb, var(--color-primary), var(--color-border) 66%);
+  padding: 6px 12px;
+  border-radius: 7px;
+  color: var(--color-primary);
+  background: var(--color-surface);
+}
+.sketch-draft:hover,
+.direction-sketch > header button:hover,
+.open-directions:hover {
+  background: var(--color-selected-surface);
+}
+.sketch-paper footer {
+  margin: 26px 0;
+  padding-top: 12px;
+  font-size: var(--text-control);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+.recommendation-confirmation blockquote {
+  margin: 0;
+  padding: 5px 10px;
+  border-inline-start: 2px solid var(--color-primary);
+  font-size: var(--text-body);
+}
+.direction-sketch .recommendation-confirmation {
+  padding: 12px;
+  margin-top: 8px;
+  font-size: var(--text-control);
+  background: var(--color-surface-soft);
+}
+.past-directions {
+  font-size: var(--text-control);
+}
+.past-directions summary {
+  color: var(--color-primary);
+  cursor: pointer;
+}
+.past-directions > div {
+  margin-top: 10px;
+}
+.past-directions small {
+  margin-left: 5px;
+}
+.past-directions p {
+  margin: 4px 0;
+  line-height: 1.65;
+}
+.direction-short .recommendation-title {
+  padding-block: 7px;
+}
+.direction-short small {
+  margin-left: 5px;
+  color: var(--color-emphasis-ink);
+}
+@container sketch (max-width: 580px) {
+  .sketch-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sketch-columns article {
+    row-gap: 10px;
+  }
+}

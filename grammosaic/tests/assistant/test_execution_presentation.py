@@ -30,6 +30,8 @@ def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
     results = {item["result_ref"]: item for item in [failure, read]}
     before = deepcopy(results)
     agent = SimpleNamespace(
+        _writing_literature=[],
+        _writing_links={},
         ctx=SimpleNamespace(results=results, worker_scope=None, research={}),
         tools=SimpleNamespace(
             tools={
@@ -45,7 +47,9 @@ def test_failed_write_index_keeps_status_and_arguments_for_error_recovery():
 
 
 @pytest.mark.parametrize("cached", [True, False])
-def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_materials(tools, cached, monkeypatch):
+def test_evidence_directory_retains_original_exploration_after_permissions_and_materials_change(
+    tools, cached, monkeypatch
+):
     from grammosaic.assistant.workflows import runner
 
     calls = []
@@ -91,20 +95,16 @@ def test_evidence_directory_offers_fresh_exploration_only_for_owned_permitted_ma
     agent = ResearchAgent(tools, ctx, task)
     cache = {} if cached else None
     entry = agent.evidence_index(projection_cache=cache)[0]
-    assert entry["current_overview"]["tool"] == "exploration.read"
-    query = entry["current_overview"]["arguments"]["query"]
-    assert query["variables"] == ["original-y", "original-x"]
-    assert query["society_collection_id"] == "dplace-dataset-ea"
-    assert query["matching_language_source"] == "grambank"
-
+    assert entry["saved_scope"]["materials"] == ["original-y", "original-x"]
+    assert entry["saved_scope"]["matching"] == {
+        "language_source": "grambank",
+        "society_collection_id": "dplace-dataset-ea",
+    }
     task.discoverable_tools.clear()
-    assert "current_overview" not in agent.evidence_index(projection_cache=cache)[0]
-
+    assert agent.evidence_index(projection_cache=cache)[0] == entry
     task.discoverable_tools.append("exploration.read")
     ctx.research["materials"].pop()
-    entry = agent.evidence_index(projection_cache=cache)[0]
-    assert "current_overview" not in entry
-    assert entry["result_ref"] == "result:old"
+    assert agent.evidence_index(projection_cache=cache)[0] == entry
     assert len(calls) == (1 if cached else 3)
 
 
@@ -415,61 +415,6 @@ def test_execute_and_root_reread_do_not_echo_script_or_inline_inputs(status, exi
     reread = {"tool": "evidence.result", "data": {"value": original}}
     assert compact(reread)["data"]["value"] == shown
     assert original == before
-
-
-@pytest.mark.parametrize(
-    "tool,fields",
-    [
-        ("data.wide_summary", ("family_languages", "area_societies")),
-        ("data.availability", ("pairs", "languages")),
-        ("inclusion.result", ("by_family", "by_area")),
-    ],
-)
-def test_population_overview_survives_root_reread_with_all_detail_rows(tool, fields):
-    original = {
-        "tool": tool,
-        "status": "ok",
-        "result_ref": "result:population",
-        "data": {
-            "value": {
-                "input_id": "frozen-input",
-                "value": {
-                    "unit": "language",
-                    "common_units": 3,
-                    "limitations": ["Candidate availability is not model support"],
-                    **{field: [{"key": str(i)} for i in range(3)] for field in fields},
-                },
-            }
-        },
-    }
-    shown = compact(original)
-    reread = compact({"tool": "evidence.result", "data": {"value": original}})
-    assert reread["data"]["value"] == shown
-    assert shown["data"]["input_id"] == "frozen-input"
-    assert shown["data"]["value"]["common_units"] == 3
-    assert (
-        shown["data"]["value"]["limitations"] == original["data"]["value"]["value"]["limitations"]
-    )
-    results = {original["result_ref"]: original}
-    for pointer, expected in (
-        ("/data", {"value": shown["data"]}),
-        ("/data/value", shown["data"]),
-        ("/data/value/value", shown["data"]["value"]),
-    ):
-        parent = _parent_read(results, original, pointer)
-        assert parent["data"]["value"] == expected
-        assert parent["additional_reads"] == shown["additional_reads"]
-    assert parent["owned_context"] == {"input_id": "frozen-input"}
-    for read in shown["additional_reads"]:
-        if read["tool"] == "evidence.result":
-            assert (
-                len(resolve({original["result_ref"]: original}, read["arguments"]["result_ref"]))
-                == 3
-            )
-            pointer = read["arguments"]["result_ref"].partition("#")[2]
-            assert _parent_read(results, original, pointer)["data"]["value"] == resolve(
-                results, read["arguments"]["result_ref"]
-            )
 
 
 def test_saved_csv_numeric_ranges_only_summarize_exact_numeric_columns():

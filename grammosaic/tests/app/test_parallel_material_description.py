@@ -7,8 +7,6 @@ import pytest
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
 from tests.fixtures.parallel_materials import (  # noqa: F401
     adopt,
     duplicate,
@@ -17,7 +15,7 @@ from tests.fixtures.parallel_materials import (  # noqa: F401
     scope,
     unknown_present,
 )
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, create, op
 
 
@@ -49,7 +47,7 @@ def test_parallel_meanings_keep_two_columns_and_exact_frozen_reading(journey):
     frozen = read(f, [retained], input_materials=[retained])
     assert frozen["descriptive"]["variables"][0]["valid_units"] == 4
     assert read(f, [other])["descriptive"]["variables"][0]["valid_units"] == 2
-    tools = ResearchTools(f.service.research, f.config)
+    tools = ResearchTools(f.service, f.config)
     response = tools.call(
         tools.begin(f.owner, f.research["id"]),
         "exploration.read",
@@ -208,17 +206,17 @@ def test_discussion_retains_selected_parallel_column_after_material_edit(journey
         object_keys=[chosen],
         reading={"view": "distribution", "column_id": other["id"], "variable_id": "grambank:Y1"},
     )
-    frozen = freeze_reference(f.service.research, f.owner, f.research["id"], request)
+    frozen = freeze_reference(f.service, f.owner, f.research["id"], request)
     assert frozen["request"]["reading"]["column_id"] == other["id"]
     assert len(frozen["column_bindings"]) == 2
     assert frozen["value"]["column_ids"] == query["variables"]
     assert {r["column_id"] for r in frozen["members"]["observations"]} == set(query["variables"])
-    with f.service.research.database.session() as session:
-        record = f.service.research.owned(session, f.owner, f.research["id"])
+    with f.service.database.session() as session:
+        record = f.service.owned(session, f.owner, f.research["id"])
         register_discussion_references(record, [frozen])
         session.commit()
     scope(f, other, {"kind": "language", "family_roots": []})
-    retained = f.service.research.read_exploration(
+    retained = f.service.read_exploration(
         f.owner,
         f.research["id"],
         ResearchExplorationQuery.model_validate(frozen["read_query"]),
@@ -249,12 +247,12 @@ def test_coverage_selection_requires_specific_column_for_parallel_readings(journ
         dimension="family", group_key="fami0001", variable_id="grambank:Y1", status="usable"
     )
     request = ExplorationReference(query=query, coverage={**selection, "column_id": other["id"]})
-    frozen = freeze_reference(f.service.research, f.owner, f.research["id"], request)
+    frozen = freeze_reference(f.service, f.owner, f.research["id"], request)
     assert frozen["members"]["coverage"]["count"] == 2
     assert frozen["members"]["coverage"]["selection"]["column_id"] == other["id"]
     with pytest.raises(ConflictError, match="具体材料列"):
         freeze_reference(
-            f.service.research,
+            f.service,
             f.owner,
             f.research["id"],
             ExplorationReference(query=query, coverage=selection),
@@ -269,18 +267,18 @@ def test_discussion_keeps_separate_columns_with_identical_content(journey):
     original = adopt(f, "grambank:Y1")
     other = duplicate(f, original)
     snapshot = freeze_reference(
-        f.service.research,
+        f.service,
         f.owner,
         f.research["id"],
         ExplorationReference(query={"variables": [original["id"], other["id"]]}),
     )
     assert len(set(snapshot["read_query"]["variables"])) == 2
     assert len(snapshot["materials"]) == 2
-    with f.service.research.database.session() as session:
-        record = f.service.research.owned(session, f.owner, f.research["id"])
+    with f.service.database.session() as session:
+        record = f.service.owned(session, f.owner, f.research["id"])
         register_discussion_references(record, [snapshot])
         session.commit()
-    value = f.service.research.read_exploration(
+    value = f.service.read_exploration(
         f.owner,
         f.research["id"],
         ResearchExplorationQuery.model_validate(snapshot["read_query"]),

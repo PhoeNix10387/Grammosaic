@@ -21,30 +21,21 @@ class NoApplication(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, NoApplication())
 from research_methods.reduction import fit_reduction_values, project_reduction_values
 from research_methods.transforms import formula, numerical_value
-from research_methods.models.binary import design, execution, schema
-from research_methods.dependence.phylogeny import bm_branch_basis
-assert callable(execution.prepare_input) and callable(execution.fit_input)
-assert execution.RUNNER.is_file()
-request = schema.ConstructionRequest(y_id='Y', y_codes={'0': 0, '1': 1}, terms=[],
-    intercept_prior=schema.GaussianPrior(center=0, sd=1.5))
-rows = [schema.CandidateRow(language_object_key=str(i), society_object_key='s'+str(i),
-    cells={'Y': schema.CandidateCell(status='usable', value=str(i), code_id=str(i))})
-    for i in (0, 1)]
-assert design.construct_preview(request, rows).status == 'candidate'
-from research_methods.models.binary import (
-    posterior, probabilities, predictive, predictive_summaries, inclusion_predictive,
-    decomposition_results, inclusion, ess, loo, comparison,
+from research_methods.models.bayesian_regression import (
+    BernoulliLogit, GaussianIdentity, OrdinalLogit, build_predictors, freeze_regression_input,
+    decomposition_results,
 )
+from research_methods.bernoulli import predictive, predictive_summaries, inclusion_predictive
+from research_methods.evaluation import compare_scores
+from research_methods.dependence.phylogeny import bm_branch_basis
+assert all(callable(c) for c in (BernoulliLogit, GaussianIdentity, OrdinalLogit))
+assert callable(build_predictors) and callable(freeze_regression_input)
 from research_methods.missing import pool_scalar_estimates
-assert callable(posterior.read_shared_posterior)
-assert callable(probabilities.summarize_joint_draws)
 assert callable(predictive.summarize_predictive_review)
 assert callable(predictive_summaries.derive_checks)
 assert callable(inclusion_predictive.summarize_inclusion_predictive)
 assert callable(decomposition_results.derive_decomposition)
-assert callable(inclusion.prepare_input) and callable(inclusion.fit_input)
-assert callable(ess.run_saved_ess) and callable(loo.run_saved_loo)
-assert callable(comparison.paired_elpd_difference)
+assert callable(compare_scores)
 assert callable(pool_scalar_estimates)
 assert callable(bm_branch_basis)
 assert callable(fit_reduction_values) and callable(project_reduction_values)

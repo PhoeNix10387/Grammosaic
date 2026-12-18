@@ -1,26 +1,29 @@
 import { SpatialWorkbench, type SpatialLayout } from "./SpatialWorkbench";
-import { useEffect, useMemo, useState } from "react";
+import {AreaComparison} from "./AreaComparison";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import {
-  askAboutSelection,
-  ResearchElement,
-  requestResearchAttachment,
+  CiteSelection,
 } from "../../shared/ResearchElement";
 import { availabilityColors, categoricalColors, plotColors } from "../../shared/scientificVisuals";
 import { request } from "../../shared/api/client";
-import type { BoundTable } from "../code/chartMemberTables";
+import {focusRows, type BoundTable, type TableExploration, type FigureReference} from "../code/chartMemberTables";
+import { ModalAssistantContext } from "../../shared/ModalAssistant";
+import { Modal } from "../../shared/Modal";
 import { Icon } from "../../shared/Icon";
-import { PairReading, RecordReading } from "./SampleReading";
+import { PairReading, RecordReading, type RecordFilter } from "./SampleReading";
+import { classificationStateLabel } from "./ClassificationForest";
 import { useSamplePreview } from "./useSamplePreview";
 import {
   rowLanguages,
+  originalRowLabel,
   updateSelection,
   useSampleTable,
   verifiedPairs,
   type Sample,
   type SampleSource,
 } from "./sampleRecords";
-import { useRelationshipRead } from "../analysis/useRelationships";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
 import "./saved-sample.css";
@@ -30,13 +33,15 @@ export function tableDistributionPath(
   run: string,
   name: string,
   glottocodeColumn = "glottocode",
+  languageKeyColumn?: string,
 ) {
   const column =
-    glottocodeColumn === "glottocode" ? "" : `?glottocode_column=${encodeURIComponent(glottocodeColumn)}`;
+    languageKeyColumn ? "?language_key_column=" + encodeURIComponent(languageKeyColumn) :
+      glottocodeColumn === "glottocode" ? "" : `?glottocode_column=${encodeURIComponent(glottocodeColumn)}`;
   return `/researches/${encodeURIComponent(research)}/code-runs/${encodeURIComponent(run)}/distribution/${name.split("/").map(encodeURIComponent).join("/")}${column}`;
 }
 
-type Reading = "space" | "pairs" | "members";
+type Reading = "space" | "pairs" | "members" | "areas";
 type Choice = { ids: string[]; rows?: number[] };
 const groupColors = [
   availabilityColors.usable,
@@ -79,6 +84,8 @@ function Distribution({
   scopeLabel,
   memberUnit,
   contextReference,
+  chartReference,
+  compare,
   companion,
   tableText,
 }: {
@@ -89,6 +96,8 @@ function Distribution({
   scopeLabel?: string;
   memberUnit?: string;
   contextReference?: ResearchObjectReference;
+  chartReference?: FigureReference;
+  compare?: TableExploration["compare"];
   initialGroup?: string;
   onReference?: (ref: ResearchObjectReference | null) => void;
   rows?: number[];
@@ -100,15 +109,18 @@ function Distribution({
   const [group, setGroup] = useState(initialGroup ?? "");
   const scope = group === "" ? undefined : groups?.[Number(group)];
   const rows = scope?.rows ?? initialRows;
-  const read = useRelationshipRead(JSON.stringify([path, rows]), (signal) =>
-    request<Sample>(path, rows ? { signal, method: "POST", body: JSON.stringify(rows) } : { signal }),
+  const [inspect, setInspect] = useState(false);
+  const [catalogOnly, setCatalogOnly] = useState(false);
+  const url = catalogOnly ? path + (path.includes("?") ? "&" : "?") + "glottolog_only=true" : path;
+  const read = useObjectRead(JSON.stringify([url, rows]), (signal) =>
+    request<Sample>(url, rows ? { signal, method: "POST", body: JSON.stringify(rows) } : { signal }),
   );
   const [viewport, setViewport] = useState(worldViewport);
   const [choice, setChoice] = useState<Choice>({ ids: [] });
   const [reading, setReading] = useState<Reading>("space");
   const [direction, setDirection] = useState("");
   const [visitedRecords, setVisitedRecords] = useState(false);
-  const [recordsFilter, setRecordsFilter] = useState<"all" | "selected" | "missing">("all");
+  const [recordsFilter, setRecordsFilter] = useState<RecordFilter>("all");
   const [view, setView] = useState<SpatialLayout>("split");
   const [mode, setMode] = useState<"dim" | "isolate">("dim");
   const sample = read.value;
@@ -119,7 +131,7 @@ function Distribution({
   const sourceLabel = selectedTitle
     ? title
     : rows
-      ? "选中的记录"
+      ? "当前查看的记录"
       : {
           结果: "冻结模型输入",
           数表: "保存的数表",
@@ -135,10 +147,11 @@ function Distribution({
   const selectedRows = new Set(choice.rows);
   const memberRows = hasSelection ? choice.rows : rows;
   const reference: ResearchObjectReference | null =
-    source && sample?.records && (!hasSelection || memberRows?.length)
-      ? { kind: "code", run_id: source.runId, artifact_name: source.name, row_indices: memberRows }
+    source && sample?.records && (memberRows == null ? !hasSelection : memberRows.length > 0)
+      ? focusRows(chartReference,memberRows ?? []) ??
+        { kind: "code", run_id: source.runId, artifact_name: source.name, row_indices: memberRows }
       : null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (source) onReference?.(reference);
   }, [JSON.stringify(reference)]);
   const clear = () => {
@@ -180,7 +193,8 @@ function Distribution({
     }
   };
   const canCompare = !scope && !!companion && !!source;
-  const table = useSampleTable(canCompare || visitedRecords ? source : undefined, tableText);
+  const table = useSampleTable(canCompare || visitedRecords || (memberRows?.length === 1 && tableText !== undefined)
+    ? source : undefined, tableText);
   const other = useSampleTable(canCompare ? { ...companion!, researchId: source!.researchId } : undefined);
   const valid =
     table.value &&
@@ -193,12 +207,39 @@ function Distribution({
         : undefined,
     [valid, table.value, indices, other.value, companion],
   );
-  const located = new Set(sample?.points.map((p) => p.language_id));
-  const missing = new Set(
-    sample?.source_rows_by_language
-      ? indices.filter((index) => !located.has(languages.get(index) ?? ""))
-      : [],
-  );
+  // One identifier can cover different sites. Only tree operations act on
+  // the whole identifier. Map operations follow the recorded point membership.
+  const rowsAtPoint = (p: Sample["points"][number]) =>
+    p.row_indices ?? sample?.source_rows_by_language?.[p.language_id] ?? [];
+  const mappedRows = new Set(sample?.points.flatMap(rowsAtPoint));
+  const tablePositions = new Set(sample?.table_coordinate_rows);
+  const catalogPositions = new Set(sample?.catalog_coordinate_rows);
+  const catalogNames = Object.keys(sample?.language_sources ?? {}).map(name => name === "wals" ? "WALS" : "Grambank").join("、");
+  const missing = new Set(sample?.source_rows_by_language
+    ? indices.filter(index => !mappedRows.has(index))
+    : []);
+  // Position and classification are independent. Count original rows in both
+  // filters, even when several rows share one language or a location.
+  const classificationById = new Map(sample?.topology.languages.map(l => [l.language_id, l.state]));
+  const stateAt = (i: number) => classificationById.get(languages.get(i) ?? "");
+  const incomplete = new Set(sample?.source_rows_by_language
+    ? indices.filter(i => stateAt(i) !== "mapped")
+    : []);
+  const classification = (i: number) => {
+    const state = stateAt(i);
+    if (!languages.has(i)) return "缺少语言标识";
+    return state ? classificationStateLabel[state] : "无分类记录";
+  };
+  const coordinate = (index: number) => !languages.has(index) ? "缺少语言标识"
+    : missing.has(index) ? "有标识，无坐标"
+    : !catalogOnly && tablePositions.has(index) ? "原表坐标"
+    : !catalogOnly && catalogPositions.has(index) ? catalogNames : "Glottolog";
+  const choosePoints = (keys: string[], operation: "toggle" | "replace") => {
+    const keySet = new Set(keys);
+    const matches = sample?.points.filter(p => keySet.has(p.key)) ?? [];
+    if (sample?.source_rows_by_language) selectRows(matches.flatMap(rowsAtPoint), operation);
+    else selectLanguages(matches.map(p => p.language_id), operation);
+  };
   const selectedPair =
     selectedRows.size === 2
       ? pairs?.find((p) => p.sides.every((side) => selectedRows.has(side.row)))
@@ -215,33 +256,33 @@ function Distribution({
     });
     return { colors, labels };
   }, [groups]);
-  const segments = new Map<string, { color: string; label: string }[]>();
-  for (const { language_id: id } of sample?.topology.languages ?? []) {
-    const records = sample?.source_rows_by_language?.[id] ?? [];
-    const labels = new Map<string, string>();
+  const groupsForRows = (records: number[]) => {
+    const colors = new Map<string, string>();
     for (const i of records) {
-      const label = groupIndex.labels.get(i);
-      if (label) labels.set(label, groupIndex.colors.get(i)!);
+      colors.set(groupIndex.labels.get(i) ?? "纳入", groupIndex.colors.get(i) ?? availabilityColors.usable);
     }
-    segments.set(
-      id,
-      labels.size
-        ? [...labels].map(([label, color]) => ({ label, color }))
-        : [{ color: availabilityColors.usable, label: "纳入" }],
-    );
-  }
+    if (!colors.size) colors.set("纳入", availabilityColors.usable);
+    return [...colors].map(([label, color]) => ({ label, color }));
+  };
+  const segments = new Map(
+    (sample?.topology.languages ?? []).map(({ language_id: id }) => [
+      id, groupsForRows(sample?.source_rows_by_language?.[id] ?? []),
+    ]),
+  );
   const points =
     sample?.points.map((point) => {
-      const groups = segments.get(point.language_id);
+      const pointRows = rowsAtPoint(point);
+      const groups = groupsForRows(pointRows);
+      const linked = pointRows.length ? pointRows.some(i => selectedRows.has(i)) : selected.has(point.language_id);
       return {
         ...point,
         role: point.society ? "society" : "language",
         color:
-          groups && groups.length > 1 ? plotColors.axis : (groups?.[0]?.color ?? availabilityColors.usable),
+          groups.length > 1 ? plotColors.axis : groups[0].color,
         state: "usable",
-        stateLabel: groups?.map((g) => g.label).join(" / ") ?? "纳入",
-        selected: selected.has(point.language_id),
-        muted: hasSelection && !selected.has(point.language_id),
+        stateLabel: groups.map((g) => g.label).join(" / "),
+        selected: linked,
+        muted: hasSelection && !linked,
       };
     }) ?? [];
   const openRecords = (filter: typeof recordsFilter) => {
@@ -250,7 +291,12 @@ function Distribution({
     setReading("members");
   };
   const detail =
-    reading === "pairs" && pairs && companion ? (
+    reading === "areas" && compare && chartReference && source ? (
+      <AreaComparison source={source} chart={chartReference} comparison={compare} path={path}
+        unit={memberUnit} selected={selectedRows}
+        select={rows => {selectRows(rows,"replace");setReading("space");}}
+        show={rows => {selectRows(rows,"replace");openRecords("selected");}}/>
+    ) : reading === "pairs" && pairs && companion ? (
       <PairReading
         pairs={pairs}
         file={companion.name}
@@ -269,10 +315,13 @@ function Distribution({
           key={recordsFilter}
           data={table.value}
           indices={indices}
-          file={source.name}
+          source={source}
           selected={selectedRows}
           selectRows={selectRows}
           missing={missing}
+          incomplete={incomplete}
+          classification={classification}
+          coordinate={sample.source_rows_by_language ? coordinate : undefined}
           initialFilter={recordsFilter}
         />
       ) : (
@@ -320,28 +369,56 @@ function Distribution({
       {read.error && (
         <p role="alert">
           {read.error} <button onClick={read.retry}>重新读取</button>
+          {catalogOnly && <button onClick={() => setCatalogOnly(false)}>恢复原表优先</button>}
         </p>
       )}
       {sample && (
         <>
           <div className="saved-sample-count">
             <span>
-              {sample.records} 条{rows ? "选中" : origin === "结果" ? "输入" : "原表"}记录
-              {memberUnit && `（${memberUnit}）`}中，
-              {sample.unidentified_records > 0 && `${sample.unidentified_records} 条缺少语言标识，`}
+              {sample.records} 条{origin === "结果" ? "输入" : "原表"}记录{memberUnit && `（${memberUnit}）`}
               {sample.source_rows_by_language
-                ? `有 ${sample.topology.language_count} 个不同的语言标识`
-                : `涉及 ${sample.topology.language_count} 种语言`}
-              {sharedIdentifiers.length > 0 &&
-                `（${sharedIdentifiers.reduce((n, indices) => n + indices.length, 0)} 条记录共用 ${sharedIdentifiers.length} 个标识）`}
+                ? `中，${mappedRows.size} 条可定位，显示为 ${sample.points.length} 个地图点，${sample.records-incomplete.size} 条有完整谱系`
+                : `中，涉及 ${sample.topology.language_count} 种语言`}
             </span>
+            {sample.source_rows_by_language && (
+              <button className="text-button" type="button" onClick={() => setInspect(true)}>核查位置</button>
+            )}
+            {inspect && <ModalAssistantContext.Provider value={null}><Modal title="地图位置与原表" close={() => setInspect(false)}>
+              <div className="sample-location-check">
+                <p>共 {sample.records} 条记录，有 {Object.keys(sample.source_rows_by_language ?? {}).length} 个不同的语言标识。
+                  {sharedIdentifiers.length > 0 &&
+                    `${sharedIdentifiers.reduce((n, group) => n + group.length, 0)} 条记录共用 ${sharedIdentifiers.length} 个标识。`}
+                  同一标识在同一坐标的记录共用一个点。点选地图只取该点的原行，点选谱系会取该标识的全部原行。</p>
+                <p>{!catalogOnly && tablePositions.size > 0 && `${tablePositions.size} 条使用原表坐标，`}
+                  {!catalogOnly && catalogPositions.size > 0 && `${catalogPositions.size} 条来自 ${catalogNames}，`}
+                  {mappedRows.size - (catalogOnly ? 0 : tablePositions.size+catalogPositions.size)} 条按语言标识使用 Glottolog 坐标。
+                  {missing.size > 0 && `另有 ${sample.unidentified_records} 条缺少语言标识，${missing.size - sample.unidentified_records} 条有标识但没有坐标。未定位的记录仍在原表中。`}</p>
+                {!!incomplete.size && <p>另按谱系核查，{incomplete.size} 条记录缺少标识、分类节点或完整的上级路径。
+                  {missing.size > 0 && `其中 ${[...incomplete].filter(i => missing.has(i)).length} 条也未定位。`}
+                  可在成员表逐条查看原因。</p>}
+                {(!!tablePositions.size || !!catalogPositions.size || catalogOnly) && <label>坐标来源
+                  <select aria-label="坐标来源" value={catalogOnly ? "catalog" : "table"}
+                    onChange={e => { setCatalogOnly(e.target.value === "catalog"); setInspect(false); }}>
+                    <option value="table">优先原表{catalogNames && "与 " + catalogNames}，缺少时用 Glottolog</option>
+                    <option value="catalog">仅用 Glottolog</option>
+                  </select>
+                </label>}
+              </div>
+            </Modal></ModalAssistantContext.Provider>}
+            {catalogOnly && <span>仅用 Glottolog 坐标</span>}
             {source && !!missing.size && (
               <button
                 className="text-button"
                 onClick={() => openRecords("missing")}
-                title="所属语言没有任何地图点的原行，包括缺少语言标识的记录"
+                title="查看缺少语言标识或无法确定坐标的原行"
               >
                 未定位 {missing.size} 条
+              </button>
+            )}
+            {source && !!incomplete.size && (
+              <button type="button" className="text-button" onClick={() => openRecords("incomplete")}>
+                分类不全 {incomplete.size} 条
               </button>
             )}
             <span ref={preview.readout} className="sample-preview" aria-hidden="true" />
@@ -366,6 +443,8 @@ function Distribution({
             controls={
               source && (
                 <div className="sample-views" role="group" aria-label="核对原行">
+                  {compare && chartReference && (catalogNames || Object.keys(sample.macroarea_by_row??{}).length>0) &&
+                    <button type="button" aria-pressed={reading==="areas"} onClick={()=>setReading("areas")}>地区对照</button>}
                   {pairs && (
                     <button
                       type="button"
@@ -384,9 +463,9 @@ function Distribution({
                   </button>
                   {canCompare && !table.pending && !other.pending && !pairs && (
                     <span
-                      title={other.error || table.error || "表中没有能唯一对应到本次全部成员的两侧标识"}
+                      title={other.error || table.error || "关联表无法与本组成员逐对核实，可在成员表查看原行。"}
                     >
-                      配对未核实
+                      {other.error || table.error ? "配对表读取失败" : "无法逐对确认"}
                     </span>
                   )}
                 </div>
@@ -396,40 +475,15 @@ function Distribution({
               <div className="sample-selection" role="group" aria-label="样本选区">
                 {hasSelection && (
                   <span role="status">
-                    {selectedPair && <strong>{selectedPair.label} · </strong>}
+                    {selectedPair && <strong>{selectedPair.label}　</strong>}
                     {selectionSummary(selected.size, selectedRows, languages)}
                   </span>
                 )}
                 {source && reference && (hasSelection || rows) && (
-                  <>
-                    <ResearchElement
-                      researchId={source.researchId}
-                      reference={reference}
-                      contextReferences={contextReference ? [contextReference] : undefined}
-                      label={hasSelection ? "引用选区" : "讨论这组样本"}
-                      onOpen={() =>
-                        requestResearchAttachment(
-                          source.researchId,
-                          reference,
-                          ...(contextReference ? [contextReference] : []),
-                        )
-                      }
-                    />
-                    {hasSelection && (
-                      <button
-                        type="button"
-                        className="primary"
-                        onClick={() =>
-                          askAboutSelection(source.researchId, reference, {
-                            context: contextReference,
-                            label: selectedPair?.label,
-                          })
-                        }
-                      >
-                        <Icon name="chat" size={14} /> 询问助手
-                      </button>
-                    )}
-                  </>
+                  <CiteSelection researchId={source.researchId} reference={reference}
+                    selectionLabel={selectedPair?.label ?? originalRowLabel(table.value, memberRows)}
+                    contextReferences={contextReference ? [contextReference] : undefined}
+                    label={hasSelection || rows ? "引用所选" : "引用这组样本"} />
                 )}
                 {hasSelection && (
                   <button className="icon-button" title="清除选择" aria-label="清除选择" onClick={clear}>
@@ -447,17 +501,8 @@ function Distribution({
                   selectionMode={hasSelection ? mode : "dim"}
                   viewport={viewport}
                   onViewport={setViewport}
-                  onSelection={(keys, operation) => {
-                    const chosen = new Set(keys);
-                    selectLanguages(
-                      points.filter((point) => chosen.has(point.key)).map((point) => point.language_id),
-                      operation,
-                    );
-                  }}
-                  onChoose={(key) => {
-                    const point = points.find((item) => item.key === key);
-                    if (point) selectLanguages([point.language_id], "replace");
-                  }}
+                  onSelection={choosePoints}
+                  onChoose={(key) => choosePoints([key], "replace")}
                 />
               )
             }

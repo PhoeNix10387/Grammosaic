@@ -53,13 +53,13 @@ def test_original_run_input_explains_selected_and_unmatched_societies(foundation
 
     _, service = foundation_app
     run_id, collection = "saved", "dplace-dataset-sccs"
-    files_dir = tmp_path / "code-runs" / run_id / "files"
+    files_dir = tmp_path / "code-runs" / "study" / run_id / "files"
     files_dir.parent.mkdir(parents=True)
     receipt, payload = export(service, MatchingInput(
         kind="matching", name="societies", language_source="grambank",
         society_collection_id=collection,
     ), files_dir)
-    run = SimpleNamespace(id=run_id, title="Frozen decisions", resolved_files=[receipt])
+    run = SimpleNamespace(research_id="study", id=run_id, title="Frozen decisions", resolved_files=[receipt])
     # No live foundation available to this reader.
     original = SimpleNamespace(config=SimpleNamespace(runtime_root=tmp_path))
     unmatched = next(r for r in payload["matches"] if r["state"] != "matched")
@@ -205,11 +205,11 @@ def test_frozen_matching_summary_preserves_record_units_and_exact_examples(tmp_p
         ],
     }
 
-    path = tmp_path / "code-runs" / "run" / "files" / "match_frozen"
+    path = tmp_path / "code-runs" / "study" / "run" / "files" / "match_frozen"
     path.parent.mkdir(parents=True)
     service = SimpleNamespace(config=SimpleNamespace(runtime_root=tmp_path))
     descriptor = SimpleNamespace(name=path.name, kind="matching")
-    run = SimpleNamespace(id="run", title="Frozen", resolved_files=[descriptor])
+    run = SimpleNamespace(research_id="study", id="run", title="Frozen", resolved_files=[descriptor])
 
     def save():
         body = json.dumps(payload).encode()

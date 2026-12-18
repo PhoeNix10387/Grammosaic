@@ -6,15 +6,14 @@ from unittest.mock import Mock
 import pytest
 
 from grammosaic.assistant.tasks.autoresearch import permitted
-from grammosaic.assistant.tools.handlers.analysis import AnalysisTools, PredictiveRetry
 from grammosaic.assistant.tools.handlers.workspace import (
-    ReportProgress,
     ReportRead,
     ScopeOptionsRead,
     WorkspaceTools,
 )
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.research.material_scope import MaterialScopeOptions
+from grammosaic.research.objects import Operation
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -37,7 +36,7 @@ def test_scope_options_pages_authoritative_children_and_search(monkeypatch):
     monkeypatch.setattr("grammosaic.research.material_scope.research_scope_options", shared)
     reader = WorkspaceTools()
     assets = NS(ready=Mock(return_value=object()))
-    reader.service = NS(preparations=NS(assets=assets))
+    reader.service = NS(evidence=NS(foundation=object()), assets=assets)
     roots = reader.workspace_scope_options(context(), ScopeOptionsRead(kind="language", limit=1))[
         "value"
     ]
@@ -67,10 +66,8 @@ def test_report_tools_keep_original_and_use_shared_generation(monkeypatch):
     monkeypatch.setattr("grammosaic.app.reports.generate_report", generate)
     monkeypatch.setattr("grammosaic.app.reports.read_report_preview", read)
     reader = WorkspaceTools()
-    reader.service = NS(relationships=object())
-    reader.workspace_report_progress(
-        context(), ReportProgress(operation_id="operation", plan_id="plan")
-    )
+    reader.service = NS()
+    reader.workspace_report_progress(context(), Operation(operation_id="operation"))
     assert generate.call_args.kwargs == {
         "task_context": {"task_id": "task", "generation": 3},
         "operation_id": "operation",
@@ -86,26 +83,6 @@ def test_report_tools_keep_original_and_use_shared_generation(monkeypatch):
     report.model_dump.assert_called_with(mode="json")
 
 
-def test_predictive_retry_passes_original_and_user_excerpt_to_owned_service():
-    reader = AnalysisTools()
-    retry = Mock(return_value={"id": "original-run", "generation": 4})
-    reader.service = NS(relationships=NS(retry_predictive=retry))
-    reader.check = Mock()
-    args = PredictiveRetry(
-        operation_id="retry-operation",
-        expected_generation=4,
-        job_id="original-run",
-        kind="prior",
-        excerpt="retry prior check",
-    )
-    reader.analysis_predictive_retry(context(), args)
-    assert retry.call_args.args[:4] == ("owner", "research", "original-run", "prior")
-    assert retry.call_args.kwargs == {
-        "task_context": {"task_id": "task", "generation": 3},
-        "authorization_excerpt": "retry prior check",
-    }
-
-
 def test_report_writing_and_reading_are_available_in_ordinary_tasks(tools):
     allowed = permitted(tools.tools, None)
     assert {
@@ -113,12 +90,12 @@ def test_report_writing_and_reading_are_available_in_ordinary_tasks(tools):
         "workspace.report.progress",
         "workspace.report.generate",
         "workspace.report.read",
-        "analysis.predictive.retry",
+        "code.artifact",
     } <= allowed
     assert "workspace.plan.start" not in allowed
 
 
-def test_explicit_tool_discovery_exposes_readers_and_bound_retry_without_skill_permissions(tools):
+def test_explicit_tool_discovery_exposes_readers_and_artifact_without_skill_permissions(tools):
     from uuid import uuid4
 
     from grammosaic.app.research.contracts import CreateResearch
@@ -139,7 +116,7 @@ def test_explicit_tool_discovery_exposes_readers_and_bound_retry_without_skill_p
             "workspace.scope_options",
             "workspace.report.progress",
             "workspace.report.read",
-            "analysis.predictive.retry",
+            "code.artifact",
         ]
     )
     functions, _, _ = agent.native_surface()
@@ -150,35 +127,4 @@ def test_explicit_tool_discovery_exposes_readers_and_bound_retry_without_skill_p
         "workspace__report__read",
     } <= names
     assert "workspace__report__generate" not in names
-    assert "analysis__predictive__retry" in names
-    ctx.results["job"] = {
-        "status": "ok",
-        "tool": "analysis.job",
-        "data": {
-            "value": {
-                "id": "original-run",
-                "generation": 4,
-                "status": "succeeded",
-                "kind": "run",
-                "result_handle": "original-fit",
-                "predictive": {"prior": "failed", "posterior": "available"},
-            }
-        },
-    }
-    functions, _, _ = agent.native_surface()
-    retry = next(value for value in functions if value["name"] == "analysis__predictive__retry")
-    assert "enum" not in retry["parameters"]["properties"]["job_id"]
-    assert retry["parameters"]["properties"]["kind"]["enum"] == ["prior", "posterior"]
-    assert "expected_generation" not in retry["parameters"]["properties"]
-    assert "analysis.ess.calculate" not in tools.tools
-    arguments = agent.trusted_arguments(
-        "analysis.predictive.retry",
-        {"job_id": "original-run", "kind": "prior", "excerpt": "retry prior check"},
-    )
-    assert arguments["expected_generation"] == 4
-    assert "operation_id" in arguments
-    with pytest.raises(ValueError, match="failed or stopped"):
-        agent.trusted_arguments(
-            "analysis.predictive.retry",
-            {"job_id": "original-run", "kind": "posterior", "excerpt": "retry prior check"},
-        )
+    assert "code__artifact" in names

@@ -3,6 +3,77 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 afterEach(cleanup);
+it("keeps explicitly bound denominators in the grouped chart's summary and full table", () => {
+  const table = {columns: ["x", "group", "n", "y", "other"], rows: [["A","East","51","50","note"]]};
+  render(<CodeArtifactPreview researchId="s" runId="run" name="counts.csv" url="/csv"
+    mediaType="text/csv" text="x,group,n,y,other\nA,East,51,50,note"
+    review={{table,chart: {
+      kind:"bar", source:{artifact_name:"counts.csv"}, x:"x", y:"y", group:"group",
+      measure:{unit:"percent"}, denominator_columns:["n"], show_legend:true
+    }}} />);
+  expect(screen.getByText("图例分组")).toBeTruthy();
+  expect(screen.getByText("分母（n）")).toBeTruthy();
+  expect(screen.getByText("51")).toBeTruthy();
+  expect(screen.getByText("比例（%）")).toBeTruthy();
+  expect(screen.queryByText("other")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"全部列"}));
+  expect(screen.getByText("n")).toBeTruthy();
+  expect(screen.getByText("other")).toBeTruthy();
+});
+it("does not carry the chart label onto a manual selection of different original records", () => {
+  const read = vi.fn();
+  render(<CodeArtifactPreview researchId="s" runId="run" name="raw.csv" url="/csv"
+    mediaType="text/csv" text={"a\nA\nB\nC"} rowIndices={[1]}
+    rowCaption={{ label:"共有样本", fixed:true }} onReference={read} />);
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[1]}), {label:"共有样本", fixed:true});
+  fireEvent.click(screen.getAllByRole("checkbox").find(n => !(n as HTMLInputElement).checked &&
+    (n as HTMLElement).closest("tbody"))!);
+  expect(read.mock.calls.at(-1)).toHaveLength(1);
+  expect(read.mock.calls.at(-1)?.[0].row_indices).toHaveLength(2);
+});
+it("remembers original row numbers only on manual selection", () => {
+  const save = vi.fn();
+  render(<CodeArtifactPreview name="original.csv" url="/csv" mediaType="text/csv"
+    text={"a\nA\nB\nC\nD"} visibleRowIndices={[0,2,3]} researchId="s" runId="run" onSelectReading={save} />);
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole("checkbox")[1]);
+  expect(save).toHaveBeenCalledWith({kind:"code",run_id:"run",artifact_name:"original.csv",row_indices:[2]});
+  fireEvent.click(screen.getByRole("button",{name:"清除选择"}));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:null}));
+});
+
+it("navigates the visible rows without changing the original selection or reference", () => {
+  const onReference = vi.fn();
+  render(<CodeArtifactPreview name="original.csv" url="/csv" mediaType="text/csv"
+    text={"a\nA\nB\nC\nD"} visibleRowIndices={[0, 2, 3]}
+    researchId="study" runId="run" onReference={onReference} />);
+  const [first, middle, last] = screen.getAllByRole("checkbox");
+  fireEvent.click(first);
+  const calls = onReference.mock.calls.length;
+  for (const [from, key, to] of [
+    [first, "ArrowDown", middle], [middle, "End", last], [last, "Home", first],
+    [first, "PageDown", middle], [middle, "PageUp", first],
+  ] as const) {
+    fireEvent.keyDown(from, {key});
+    expect(document.activeElement).toBe(to);
+  }
+  expect(onReference).toHaveBeenCalledTimes(calls);
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices: [0]}));
+});
+it("uses the filtered pairing rows until explicitly checked, including when a check moves out of view", () => {
+  const onReference = vi.fn();
+  render(<CodeArtifactPreview name="pairs.csv" url="/pairs" mediaType="text/csv"
+    text={"source_id,pairing_status\nA,usable\nB,pending\nC,usable"}
+    researchId="study" runId="run" pairingCounts={{ usable: 2, pending: 1 }} onReference={onReference} />);
+  fireEvent.click(screen.getByRole("button", { name: "已取值 2" }));
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [0, 2] }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择第 3 条记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "待判对应 1" }));
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [2] }));
+  expect(screen.getByText("有 1 条已勾选记录在筛选范围外")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [1] }));
+});
 it("keeps intermediate HTML available as a file without embedding a page", () => {
   render(
     <CodeArtifactPreview
@@ -94,7 +165,7 @@ it("selects original CSV records, drags exact indices and clears on file changes
   expect(screen.getByRole("columnheader", { name: "name" })).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 2 条记录" }));
   const element = screen
-    .getByText("已勾选 1 条")
+    .getByRole("button", { name: "引用所选" })
     .closest("[draggable]")!;
   const saved: Record<string, string> = {};
   fireEvent.dragStart(element, {
@@ -167,7 +238,7 @@ it("reports unavailable original selections without silently dragging a reduced 
     "原选择中的记录不在这份数表中",
   );
   expect(screen.queryByText(/已勾选/)).toBeNull();
-  expect(screen.queryByRole("button", { name: "询问助手" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "引用所选" })).toBeNull();
   expect(onReference).toHaveBeenLastCalledWith(null);
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
   expect(onReference).toHaveBeenLastCalledWith({

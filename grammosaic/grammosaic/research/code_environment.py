@@ -1,0 +1,295 @@
+"""Content-addressed records of the numerical runtime and each invocation."""
+
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import tempfile
+from functools import lru_cache
+from pathlib import Path
+
+import research_methods
+
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.platform.contracts import Model
+
+_PYTHON = """import importlib.metadata, json, platform
+packages = {}
+for dist in importlib.metadata.distributions():
+    metadata = dist.metadata
+    if metadata["Name"]:
+        packages[metadata["Name"]] = metadata["Version"]
+print(json.dumps(dict(
+    version=platform.python_version(),
+    packages=packages,
+)))"""
+_R = """cat(as.character(getRversion()),'\\n',sep='')
+p <- utils::installed.packages(noCache=TRUE)
+write.table(p[!duplicated(p[,'Package']),c('Package','Version'),drop=FALSE],
+            col.names=FALSE,row.names=FALSE,quote=FALSE,sep='\\t')"""
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json(value):
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")
+    ).encode()
+
+
+def _stamp(path):
+    stat = path.stat()
+    return path.name, stat.st_size, stat.st_mtime_ns, stat.st_ino
+
+
+@lru_cache(maxsize=8)
+def _packages(language, executable, stamp):
+    """Query the fixed interpreter, isolated from profiles, study files and credentials."""
+    args = (
+        [executable, "-I", "-c", _PYTHON]
+        if language == "python"
+        else [
+            executable,
+            "--vanilla",
+            "-e",
+            _R,
+        ]
+    )
+    result = subprocess.run(
+        args,
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=120,
+        env={
+            "PATH": str(Path(executable).parent) + ":/usr/bin:/bin",
+            "HOME": "/nonexistent",
+            "LANG": "C.UTF-8",
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+        },
+        cwd="/",
+    ).stdout
+    if language == "python":
+        inventory = json.loads(result)
+    else:
+        version, *entries = result.splitlines()
+        inventory = {
+            "version": version,
+            "packages": dict(row.split("\t") for row in entries if row),
+        }
+    inventory["executable_sha256"] = _digest(Path(executable).read_bytes())
+    return inventory
+
+
+def _manifest(language, executable):
+    prefix = Path(executable).parent.parent
+    if language == "r":
+        roots = [prefix / "lib/R/library", prefix / "lib/R/site-library"]
+    else:
+        roots = sorted((prefix / "lib").glob("python*/site-packages"))
+    stamp = tuple(_stamp(p) for p in [Path(executable), *roots] if p.exists())
+    package = Path(research_methods.__file__).parent
+    methods = {
+        str(p.relative_to(package)): _digest(p.read_bytes())
+        for p in package.rglob("*")
+        if p.suffix in {".py", ".R", ".json"} and p.is_file()
+    }
+    if language == "r":
+        wrapper = Path(__file__).with_name("regression_view.R")
+        if wrapper.exists():
+            methods["workbench/" + wrapper.name] = _digest(wrapper.read_bytes())
+    return {
+        "language": language,
+        "architecture": platform.machine(),
+        "os": platform.system(),
+        "threads": {"OPENBLAS_NUM_THREADS": 1, "OMP_NUM_THREADS": 1},
+        "locale": "C.UTF-8",
+        "methods": methods,
+        **_packages(language, executable, stamp),
+    }
+
+
+def _store(directory, manifest):
+    data = _json(manifest)
+    identity = _digest(data)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (identity + ".json")
+    if not path.exists() or _digest(path.read_bytes()) != identity:
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as handle:
+            handle.write(data)
+        os.replace(handle.name, path)
+    return identity
+
+
+def record(root, run, executable, scripts, serialized):
+    manifest = _manifest(run.language, executable)
+    if run.assessment:
+        helper = "prediction_worker.R" if run.language == "r" else "prediction_worker.py"
+        for name in ("assessment.py", "assessment_views.py", helper):
+            manifest["methods"]["workbench/" + name] = _digest(
+                Path(__file__).with_name(name).read_bytes()
+            )
+    key = _store(root.parent.parent / "environments", manifest)
+    invoked = {
+        "entry": run.workspace_snapshot.entry if run.workspace_snapshot else None,
+        "scripts": {name: _digest(text.encode()) for name, text in scripts.items()}
+        or {"<inline>": _digest(run.code.encode())},
+        "entry_sha256": _digest(run.code.encode()),
+        "helpers": {
+            name: _digest(text.encode())
+            for name, text in scripts.items()
+            if name != run.workspace_snapshot.entry
+        },
+        "files": {item.name: item.sha256 for item in run.resolved_files},
+        "file_manifest_sha256": _digest((root / "files.json").read_bytes()),
+        "input_json_sha256": _digest(serialized.encode()),
+        "values": {name: _digest(_json(value)) for name, value in run.inputs.items()},
+        "references_sha256": _digest(_json(run.source_refs)),
+        "assessment": run.assessment.model_dump(mode="json") if run.assessment else None,
+    }
+    (root / "invocation.json").write_bytes(_json(invoked))
+    return {
+        "executable": executable,
+        "sandbox": "bubblewrap",
+        "network": False,
+        f"{run.language}_version": manifest["version"],
+        "runtime_sha256": key,
+        "invocation_sha256": _digest(_json(invoked)),
+    }
+
+
+def _checked(path, expected):
+    if not expected or not path.is_file():
+        raise NotFoundError("这次计算没有完整的执行记录")
+    data = path.read_bytes()
+    if _digest(data) != expected:
+        raise ConflictError("执行记录与保存时不一致")
+    return json.loads(data)
+
+
+def describe(service, owner, research_id, run_id):
+    from grammosaic.research.code import _root, read_run_fields
+
+    fields = read_run_fields(
+        service,
+        owner,
+        research_id,
+        run_id,
+        "environment",
+        "workspace_snapshot",
+        "science_choices",
+        "inherit_inputs_from_run_id",
+        "timeout_seconds",
+    )
+    root = _root(service, research_id, run_id)
+    environment = fields["environment"] or {}
+    key = environment.get("runtime_sha256")
+    return {
+        "run_id": run_id,
+        **fields,
+        "runtime": _checked(root.parent.parent / "environments" / f"{key}.json", key),
+        "invocation": _checked(root / "invocation.json", environment.get("invocation_sha256")),
+    }
+
+
+def _changes(left, right):
+    result = {}
+    for name in sorted(left.keys() | right.keys()):
+        if left.get(name) != right.get(name) or (name in left) != (name in right):
+            a, b = left.get(name), right.get(name)
+            result[name] = (
+                _changes(a, b)
+                if isinstance(a, dict) and isinstance(b, dict)
+                else {"previous": a, "current": b}
+            )
+    return result
+
+
+class ExecutionRecord(Model):
+    interpreter: str
+    version: str
+    packages: dict[str, str]
+    runtime_sha256: str
+    invocation_sha256: str
+    previous_title: str | None = None
+    entry_changed: bool | None = None
+    runtime_changed: bool | None = None
+    changed_inputs: list[str]
+    changed_helpers: list[str]
+    source_references_changed: bool | None = None
+
+
+def execution_record(service, owner, research_id, run_id):
+    from grammosaic.research.code import read_run_fields
+
+    here = describe(service, owner, research_id, run_id)
+    runtime = here["runtime"]
+    env = here["environment"]
+    record = ExecutionRecord(
+        interpreter=runtime["language"],
+        version=runtime["version"],
+        packages=runtime["packages"],
+        runtime_sha256=env["runtime_sha256"],
+        invocation_sha256=env["invocation_sha256"],
+        changed_inputs=[],
+        changed_helpers=[],
+    )
+    if previous_id := here["inherit_inputs_from_run_id"]:
+        fields = read_run_fields(service, owner, research_id, previous_id, "title", "environment")
+        if not (fields["environment"] or {}).get("invocation_sha256"):
+            return record
+        original = describe(service, owner, research_id, previous_id)
+        a, b = original["invocation"], here["invocation"]
+        record.previous_title = fields["title"]
+        record.entry_changed = a["entry_sha256"] != b["entry_sha256"]
+        record.runtime_changed = runtime != original["runtime"]
+        record.source_references_changed = a["references_sha256"] != b["references_sha256"]
+        record.changed_helpers = list(_changes(a["helpers"], b["helpers"]))
+        for section in ("files", "values"):
+            record.changed_inputs.extend(_changes(a[section], b[section]))
+        if a["assessment"] != b["assessment"]:
+            record.changed_inputs.append("assessment")
+        if not record.changed_inputs and a["input_json_sha256"] != b["input_json_sha256"]:
+            record.changed_inputs.append("input.json")
+        if not record.changed_inputs and a["file_manifest_sha256"] != b["file_manifest_sha256"]:
+            record.changed_inputs.append("files.json")
+    return record
+
+
+def compare(service, owner, research_id, run_id, previous_id):
+    before, after = [describe(service, owner, research_id, r) for r in (previous_id, run_id)]
+    return {
+        "run_id": run_id,
+        "previous_run_id": previous_id,
+        "runtime_changes": _changes(before["runtime"], after["runtime"]),
+        "invocation_changes": _changes(before["invocation"], after["invocation"]),
+        "revision_changes": _changes(
+            (before["workspace_snapshot"] or {}).get("files", {}),
+            (after["workspace_snapshot"] or {}).get("files", {}),
+        ),
+        "declaration_changes": _changes(
+            before["science_choices"] or {}, after["science_choices"] or {}
+        ),
+        "time_limits": [before["timeout_seconds"], after["timeout_seconds"]],
+        "scope": (
+            "Frozen inputs, programs and runtime. "
+            "No assertion of identical statistical use or results."
+        ),
+    }
+
+
+def check_repeat(service, owner, research_id, root, run):
+    previous = describe(service, owner, research_id, run.repeat_run_id)
+    saved = previous["invocation"]
+    current = _checked(root / "invocation.json", run.environment["invocation_sha256"])
+    if saved != current:
+        raise ConflictError(
+            "Exact repeat blocked by a change in " + ", ".join(_changes(saved, current))
+        )
+    run.environment["runtime_matches_original"] = (
+        previous["environment"]["runtime_sha256"] == run.environment["runtime_sha256"]
+    )

@@ -4,14 +4,11 @@ import re
 from html import escape, unescape
 from uuid import uuid4
 
-from sqlalchemy import JSON, and_, func, or_, select
+from sqlalchemy import JSON, func, select
 from sqlalchemy import text as sql_text
 
-from grammosaic.app.relationships.contracts import JobOut
-from grammosaic.app.relationships.published import published_result_matches
 from grammosaic.app.report_contracts import (
     ProgressReport,
-    ReportAnalysis,
     ReportDiscussion,
     ReportMaterials,
     ReportPreview,
@@ -20,7 +17,8 @@ from grammosaic.app.report_contracts import (
     ReportSummary,
 )
 from grammosaic.app.report_judgments import (
-    ReportCitation,
+    DeliveredCitations,
+    affected_passages,
     bind_citations,
     check_current,
     judgment_updates,
@@ -33,47 +31,42 @@ from grammosaic.app.report_narrative import (
 from grammosaic.app.report_rendering import render_report
 from grammosaic.app.storage import (
     ReceiptRecord,
-    RelationshipJobRow,
-    RelationshipResultRow,
     ReportRow,
     TaskRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
-from grammosaic.research.memory_contracts import MemoryBinding
 
 
 def _report_projection(model):
-    fields = [field for field in model.model_fields if field != "judgment_updates"]
+    fields = [
+        field
+        for field in model.model_fields
+        if field not in {"judgment_updates", "affected_passages"}
+    ]
     if model is ReportPreview:
         fields.append("judgment_citations")
     paths = [
         f"$.materials.{field}"
-        if field in {"narrative", "results", "records", "closure_record_id", "judgment_citations"}
+        if field in {"narrative", "records", "closure_record_id", "judgment_citations"}
         else f"$.{field}"
         for field in fields
     ]
     return fields, func.json_extract(ReportRow.payload, *paths, type_=JSON)
 
 
-def visible_report():
-    """Select published editions and legacy reports with no marker of interim work."""
-    publication = ReportRow.payload["publication"].as_string()
-    narrative_kind = func.json_type(ReportRow.payload, "$.materials.narrative")
-    title = func.coalesce(ReportRow.payload["title"].as_string(), "")
-    return or_(
-        publication == "published",
-        and_(
-            publication.is_(None),
-            or_(
-                ReportRow.payload["final_for_delegation_id"].as_string().is_not(None),
-                and_(
-                    ReportRow.payload["authored_for_delegation_id"].as_string().is_(None),
-                    func.coalesce(narrative_kind, "") != "null",
-                    or_(narrative_kind.is_not(None), ~title.endswith(" · 研究进度报告")),
-                ),
-            ),
-        ),
+def report_origin():
+    """Only the live generation that delivered this edition may complete its scope."""
+    return (
+        (TaskRow.id == ReportRow.payload["source_task_id"].as_string())
+        & (TaskRow.generation == ReportRow.payload["source_task_generation"].as_integer())
+        & (TaskRow.research_id == ReportRow.research_id)
+        & (func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False))
     )
+
+
+def visible_report():
+    """A draft or a progress snapshot never appears as a delivered report."""
+    return ReportRow.payload["publication"].as_string() == "published"
 
 
 def list_reports(researches, owner, research_id, *, include_drafts=True):
@@ -109,14 +102,17 @@ def read_report_updates(researches, owner, research_id, report_id):
     with researches.database.session() as session:
         study = researches.owned(session, owner, research_id)
         row = session.execute(
-            select(ReportRow.payload["materials"]["judgment_citations"]).where(
+            select(
+                ReportRow.payload["materials"]["judgment_citations"],
+                TaskRow.id,
+            ).select_from(ReportRow).outerjoin(TaskRow, report_origin()).where(
                 ReportRow.id == report_id, ReportRow.research_id == research_id, visible_report()
             )
         ).one_or_none()
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
-        citations = [ReportCitation.model_validate(item) for item in row[0] or []]
-        return _report_changes(session, study, citations)
+        citations = DeliveredCitations(session, research_id).read(*row)
+        return affected_passages(_report_changes(session, study, citations))
 
 
 def read_report_preview(
@@ -134,51 +130,36 @@ def read_report_preview(
     fields, projection = _report_projection(model)
     with researches.database.session() as session:
         study = researches.owned(session, owner, research_id)
-        query = select(projection).where(
+        query = select(projection, TaskRow.id).select_from(ReportRow).outerjoin(
+            TaskRow, report_origin()
+        ).where(
             ReportRow.id == report_id, ReportRow.research_id == research_id
         )
-        row = session.scalar(query if include_drafts else query.where(visible_report()))
+        row = session.execute(
+            query if include_drafts else query.where(visible_report())
+        ).one_or_none()
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
-        value = dict(zip(fields, row, strict=True))
-        locations = value.pop("judgment_citations")
-        citations = [ReportCitation.model_validate(c) for c in locations or []]
-        value["judgment_updates"] = _report_changes(session, study, citations)
+        projected, origin = row
+        value = dict(zip(fields, projected, strict=True))
+        citations = DeliveredCitations(session, research_id).read(
+            value.pop("judgment_citations"), origin
+        )
+        changes = _report_changes(session, study, citations)
         if discussion:
             value["judgment_citations"] = citations
-            for field in ("results", "records"):
-                if value[field] is None:
-                    value[field] = []
+            value["judgment_updates"] = changes
+        else:
+            value["affected_passages"] = affected_passages(changes)
         return model.model_validate(value)
-
-
-def _cited_result_job(session, research_id, binding):
-    result = session.get(RelationshipResultRow, binding.analysis_result)
-    run = session.get(RelationshipJobRow, result.run_id) if result else None
-    if (
-        run is None
-        or run.research_id != research_id
-        or run.plan_id != binding.analysis_plan
-        or not published_result_matches(session, run, result)
-        or run.binding["plan"]["revision"] != binding.analysis_revision
-        or run.binding["plan"]["specification"]["version"] != binding.analysis_contract
-        or result.payload.get("input_job_id") != binding.analysis_input_job
-        or result.payload.get("input_id") != binding.analysis_input_id
-        or result.payload.get("content_result_id") != binding.analysis_content_result_id
-    ):
-        raise ConflictError("报告引用了本次研究之外的结果或已改变的原身份。")
-    return run
 
 
 def collect_materials(
     researches,
-    relationships,
     owner,
     research_id,
-    plan_id=None,
     *,
     delegation_id=None,
-    cited_bindings=(),
     cited_record_ids=(),
     cited_only=False,
 ):
@@ -200,95 +181,34 @@ def collect_materials(
             from grammosaic.research.delegations import find
 
             delegation = find(record, delegation_id)
-            if delegation["deliverable"] != "research":
-                raise ConflictError("这项委托不是研究报告委托。")
             delegated_tasks = {
-                row.id
-                for row in session.scalars(
-                    select(TaskRow).where(TaskRow.research_id == research_id)
+                identity
+                for identity in session.scalars(
+                    select(TaskRow.id).where(
+                        TaskRow.research_id == research_id,
+                        TaskRow.payload["delegation_id"].as_string() == delegation_id,
+                    )
                 )
-                if row.payload.get("delegation_id") == delegation_id
             }
-    plans = research["plans"]
-    selected_plan_ids = (
-        (
-            {target["id"] for target in delegation["targets"] if target["kind"] == "plan"}
-            | ({delegation["plan"]["id"]} if delegation.get("plan") else set())
-        )
-        if delegation is not None
-        else set()
-        if cited_only
-        else {plan_id}
-        if plan_id is not None
-        else None
-    )
-    if selected_plan_ids is not None:
-        plans = [plan for plan in plans if plan["id"] in selected_plan_ids]
-        if not plans and selected_plan_ids:
-            raise NotFoundError("研究中找不到选中的方案。")
     if delegation is not None:
         research = {
             **research,
             "question": delegation["request"],
         }
-    analyses = [
-        ReportAnalysis(
-            plan=plan,
-            jobs=relationships.jobs(owner, research_id, plan["id"]),
-        )
-        for plan in (relationships.plans(owner, research_id) if not cited_only else [])
-        if selected_plan_ids is None
-        or (plan.get("workspace_plan") or {}).get("id") in selected_plan_ids
-        or any(current["analysis_plan_id"] == plan["id"] for current in plans)
-    ]
-    if cited_bindings:
-        # Report reuse is read authority, independent of the plans this delegation
-        # may edit. Add only exact original results actually cited in this turn.
-        selected = {analysis.plan.id for analysis in analyses}
-        extra = {}
-        with researches.database.session() as session:
-            researches.owned(session, owner, research_id)
-            for binding in cited_bindings:
-                if binding.analysis_plan in selected or binding.analysis_result is None:
-                    continue
-                run = _cited_result_job(session, research_id, binding)
-                saved = run.binding["plan"]
-                original = saved.get("workspace_plan")
-                if delegation is not None and (not original or not original["variables"]):
-                    raise ConflictError("解释引用了本次委托材料范围之外的原结果。")
-                key = (run.plan_id, binding.analysis_revision)
-                if key not in extra:
-                    extra[key] = ReportAnalysis(plan=saved, jobs=[])
-                if run.id not in {job.id for job in extra[key].jobs}:
-                    extra[key].jobs.append(JobOut.model_validate(run.payload))
-        analyses.extend(extra.values())
-        for analysis in extra.values():
-            original = analysis.plan.workspace_plan
-            if original is not None and original.id not in {plan["id"] for plan in plans}:
-                plans.append(original.model_dump(mode="json"))
-    analysis_ids = {analysis.plan.id for analysis in analyses}
     records = [
         item
         for item in records
         if item.id in cited_record_ids
+        or (
+            item.concern is not None
+            and item.status != "superseded"
+            and item.action != "retire"
+            and any(identity in cited_record_ids for identity in item.challenges_record_ids)
+        )
         or not cited_only
         and item.status != "superseded"
         and (item.content is not None or item.kind == "researcher_note")
-        and (
-            selected_plan_ids is None
-            or (
-                all(
-                    binding.analysis_plan in analysis_ids
-                    for binding in item.bindings
-                    if binding.analysis_plan is not None
-                )
-                and (
-                    delegation is None
-                    or item.source_task in delegated_tasks
-                    or any(binding.analysis_plan in analysis_ids for binding in item.bindings)
-                )
-            )
-        )
+        and (delegation is None or item.source_task in delegated_tasks)
     ]
     return ReportMaterials(
         research=ReportResearch.model_validate(
@@ -300,20 +220,11 @@ def collect_materials(
                 ],
             }
         ),
-        plans=plans,
-        analyses=analyses,
         records=records,
         delegations=[
             value
             for value in research.get("delegations", [])
-            if not cited_only
-            and (
-                value["id"] == delegation_id
-                if delegation_id is not None
-                else selected_plan_ids is None
-                or value["plan"] is not None
-                and value["plan"]["id"] in selected_plan_ids
-            )
+            if not cited_only and (not delegation_id or value["id"] == delegation_id)
         ],
     )
 
@@ -349,7 +260,7 @@ def closure_record(records, identity, *, complete):
     return entry
 
 
-def _closure_delivery_basis(research, records, review, plan_ids):
+def _closure_delivery_basis(research, records, review):
     from grammosaic.assistant.tasks.reviewers import record_stamp
 
     return {
@@ -358,19 +269,6 @@ def _closure_delivery_basis(research, records, review, plan_ids):
             [item.model_dump(mode="json") for item in records],
             review.model_dump(mode="json"),
         ),
-        "scopes": [
-            {
-                "id": plan["id"],
-                "definition": plan.get("definition"),
-                "scope": plan.get("scope"),
-                "variables": [
-                    {key: value.get(key) for key in ("id", "measurement", "scope")}
-                    for value in plan.get("variables", [])
-                ],
-            }
-            for plan in research.payload.get("plans", [])
-            if plan["id"] in plan_ids
-        ],
     }
 
 
@@ -422,9 +320,8 @@ def _mandate_closure_limitations(
         or source.payload.get("delegation_id") != delegation_id
     ):
         raise InvalidInputError("The closure review belongs to a different research mandate.")
-    plan_ids = {plan.id for plan in report.materials.plans}
     if row.payload.get("closure_delivery_basis") != _closure_delivery_basis(
-        current, records, review, plan_ids
+        current, records, review
     ):
         raise InvalidInputError(
             "The scientific basis changed; save and review an updated report."
@@ -483,9 +380,8 @@ def _require_bounded_report_request(session, current, task, row, report):
     )
     if (
         not belongs
-        or (delegation is not None and delegation["deliverable"] == "research")
+        or delegation is not None
         or report.authored_for_delegation_id is not None
-        or report.publication is None
         or report.materials.narrative is None
     ):
         raise ConflictError("Publish an authored draft saved for this report request.")
@@ -625,15 +521,12 @@ def rendered_caption_delta(original, original_date, revised, revised_date, befor
 
 def generate_report(
     researches,
-    relationships,
     owner,
     research_id,
-    plan_id=None,
     *,
     delegation_id=None,
     task_context=None,
     operation_id=None,
-    cited_bindings: list[MemoryBinding] | None = None,
     cited_record_ids: set[str] | None = None,
     narrative: ReportDraft | None = None,
     evidence: list[ReportEvidence] | None = None,
@@ -661,7 +554,7 @@ def generate_report(
         )
     if report_id is not None:
         raise InvalidInputError("report_id is only used to finalize a reviewed saved report.")
-    receipt_digest = request_digest("progress_report", research_id, plan_id, {})
+    receipt_digest = request_digest("progress_report", research_id, None, {})
     if operation_id is not None and (narrative is not None or delegation_id is not None):
         raise ConflictError("进度报告操作不能用于叙述报告。")
     if task_context is not None or operation_id is not None:
@@ -674,10 +567,9 @@ def generate_report(
             )
             if previous is not None:
                 return read_report(researches, owner, research_id, previous["report_id"])
-    cited_bindings = cited_bindings or []
     cited_record_ids = cited_record_ids or set()
     bounded = narrative is not None and task_context is not None and delegation_id is None
-    if (cited_bindings or cited_record_ids) and delegation_id is None and not bounded:
+    if cited_record_ids and delegation_id is None and not bounded:
         raise ConflictError("报告引用需要来自当前助手任务或研究委托。")
     if bounded and closure_record_id is not None:
         raise InvalidInputError(
@@ -694,19 +586,14 @@ def generate_report(
                 raise ConflictError("报告必须来自当前研究委托。")
         if narrative is None:
             raise ConflictError("研究委托交付需要围绕研究问题撰写报告。")
-        if plan_id is not None:
-            raise ConflictError("委托报告按整个委托汇集方案，不单独切换方案范围。")
     cited_record_ids = cited_record_ids | {
         item.judgment_id for item in evidence or [] if item.judgment_id is not None
     }
     materials = collect_materials(
         researches,
-        relationships,
         owner,
         research_id,
-        plan_id,
         delegation_id=delegation_id,
-        cited_bindings=cited_bindings,
         cited_record_ids=cited_record_ids
         | (narrative.judgment_record_ids() if narrative else set()),
         cited_only=bounded,
@@ -715,7 +602,6 @@ def generate_report(
     # memory through research.record.save; cited records retain their own identity.
     review = closure_record(materials.records, closure_record_id, complete=complete)
     materials.closure_record_id = closure_record_id
-    delivery_plan_ids = {plan.id for plan in materials.plans}
     delivery_basis = None
     if delegation_id is not None and review is not None:
         from grammosaic.research.records import read_records
@@ -723,10 +609,11 @@ def generate_report(
         with researches.database.session() as session:
             current = researches.owned(session, owner, research_id)
             delivery_basis = _closure_delivery_basis(
-                current, read_records(session, current), review, delivery_plan_ids
+                current, read_records(session, current), review
             )
     materials.evidence = list(evidence or [])
     if narrative is not None:
+        from grammosaic.app import report_science
         from grammosaic.app.code_reports import collect_artifacts
         from grammosaic.app.report_narrative import cited_method_evidence
 
@@ -737,15 +624,11 @@ def generate_report(
         materials.code_artifacts = collect_artifacts(
             researches, owner, research_id, narrative, evidence=materials.evidence
         )
-    materials.fulfilled_result_ids = sorted(
-        {
-            binding.analysis_result
-            for binding in cited_bindings
-            if binding.analysis_result is not None
-        }
-    )
+        materials.science = report_science.collect(
+            researches, owner, research_id, narrative, materials
+        )
     report_id = str(uuid4())
-    report = render_report(materials, relationships, owner, plan_id=plan_id, report_id=report_id)
+    report = render_report(materials, report_id=report_id)
     with researches.database.session() as session:
         session.execute(sql_text("BEGIN IMMEDIATE"))
         record = researches.owned(session, owner, research_id)
@@ -794,9 +677,7 @@ def generate_report(
                         "The closure review changed while rendering; reread it."
                     )
                 if (
-                    _closure_delivery_basis(
-                        record, current_records, current_review, delivery_plan_ids
-                    )
+                    _closure_delivery_basis(record, current_records, current_review)
                     != delivery_basis
                 ):
                     raise InvalidInputError(
@@ -810,12 +691,6 @@ def generate_report(
             report._checked_caption_changes = checked_caption_revision(
                 session, task, report, caption_revision
             )
-        selected_analysis_ids = {analysis.plan.id for analysis in materials.analyses}
-        for binding in cited_bindings:
-            if delegation_id is not None and binding.analysis_plan not in selected_analysis_ids:
-                raise ConflictError("解释引用了本次委托之外的方案。")
-            if binding.analysis_result is not None:
-                _cited_result_job(session, research_id, binding)
         session.add(
             ReportRow(
                 id=report.id,

@@ -1,8 +1,6 @@
 """General task discovery and questions reuse authoritative host contracts."""
 
-import json
 from copy import deepcopy
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +8,6 @@ from pydantic import ValidationError
 
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tools.handlers.actions import AskInput
-from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.capabilities import (
     discoverable_tools,
 )
@@ -18,8 +15,8 @@ from grammosaic.assistant.workflows.runner import (
     Decision,
     Report,
 )
-from grammosaic.research.claims import Claim
-from tests.fixtures.assistant.advice import context, driver, tools
+from grammosaic.research.claims import ReplyClaim as Claim
+from tests.fixtures.assistant.advice import driver, tools
 from tests.fixtures.assistant.native import native_parameters
 
 
@@ -86,9 +83,8 @@ def test_discovery_exposes_owned_readers_without_selecting_a_global_target():
     t = tools()
     available = discoverable_tools(t.tools, actions=True)
     permitted = available
-    assert {"research.actions", "analysis.job", "analysis.input", "analysis.result"} <= permitted
-    assert set(t.tools["analysis.input"].input.model_fields) == {"input_job_id"}
-    assert set(t.tools["analysis.result"].input.model_fields) == {"result_id", "reading", "variable_id"}
+    assert {"research.actions", "code.list", "code.read", "code.artifact"} <= permitted
+    assert {"run_id", "name"} <= set(t.tools["code.artifact"].input.model_fields)
 
 
 def test_advice_requires_basis_and_unique_identities():
@@ -112,8 +108,8 @@ def test_new_skill_hash_loads_all_parts():
     assert entry["version"] == next(
         skill["version"] for skill in registry.manifest["skills"] if skill["id"] == "analysis"
     )
-    registry.load("analysis", "binary-results")
-    assert "tools" not in registry.load("analysis", "binary-design")
+    registry.load("analysis", "interpretation")
+    assert "tools" not in registry.load("analysis", "design")
     for part in registry.parts("analysis"):
         assert registry.load("analysis", part)["part"] == part
 
@@ -138,19 +134,19 @@ def test_memory_refresh_remains_offered_and_earlier_snapshot_stays_addressable()
     assert "result:memory" in d.handles.references
 
 
-def test_owned_specification_proposal_completes_delivery_without_adoption():
+def test_owned_measurement_proposal_completes_delivery_without_adoption():
     d = driver()
     d.requirements.proposals = True
     d.ctx.results["result:proposal"] = {
         "status": "ok",
-        "tool": "workspace.plan.save",
+        "tool": "workspace.proposal.create",
         "result_ref": "result:proposal",
         "data": {"value": {"id": "actual-saved-candidate"}},
     }
     report = Report(text="Candidate saved; no analysis started", proposals=["result:proposal"])
     d.complete(report)
-    assert d.delivery.status == "complete" and report.fit_executed is False
-    d.ctx.results["result:proposal"]["tool"] = "analysis.plan"
+    assert d.delivery.status == "complete"
+    d.ctx.results["result:proposal"]["tool"] = "workspace.proposals.read"
     with pytest.raises(ValueError, match="committed proposal"):
         d.complete(report)
 
@@ -255,93 +251,31 @@ def test_single_skill_reader_offers_packages_then_sections_on_demand():
     assert "sections" not in receipt
 
 
-def test_only_issued_locations_are_candidates_without_resolving_sources():
-    from grammosaic.assistant.tools.handlers.analysis import issued_locations
-
-    location = {"input_id": "fixed", "result_id": None, "artifact": "codebooks", "pointer": "/X"}
-    results = {
-        "result:source": {
-            "tool": "analysis.measurement",
-            "status": "ok",
-            "data": {"value": {"source": location}},
-        }
-    }
-    assert issued_locations(results) == [location]
-    results["result:source"]["status"] = "error"
-    assert issued_locations(results) == []
-
-
-def test_invented_locator_does_not_reach_the_owned_reader_or_become_stale():
-    from grammosaic.assistant.tools.handlers.analysis import AnalysisTools, LocationInput
-
-    calls = []
-
-    class Tools(AnalysisTools):
-        service = SimpleNamespace(
-            relationships=SimpleNamespace(
-                location=lambda *args, **kwargs: calls.append(args) or {"read_only": True},
-                owned_input_reference=lambda *args: {"input_id": "fixed"},
-            )
-        )
-
-    ctx = context()
-    location = {"input_id": "fixed", "result_id": None, "artifact": "codebooks", "pointer": "/X"}
-    ctx.results["result:source"] = {
-        "tool": "analysis.measurement",
-        "status": "ok",
-        "data": {"value": {"source": location}},
-    }
-    tool = Tools()
-    with pytest.raises(ToolFailure, match="invalid_reference"):
-        tool.analysis_location(
-            ctx,
-            LocationInput(input_job_id="job", location={**location, "pointer": "/"}),
-        )
-    assert not calls
-    assert tool.analysis_location(ctx, LocationInput(input_job_id="job", location=location))[
-        "value"
-    ]["read_only"]
-    assert len(calls) == 1
-
-
-def test_saved_empty_support_ids_remain_invalid_native_arguments():
-    from grammosaic.assistant.tools.handlers.frozen_reviews import SupportInput
-
-    fixture = json.loads(
-        (
-            Path(__file__).parents[1] / "fixtures/assistant/live_invalid_support_arguments.json"
-        ).read_text()
-    )
-    arguments = json.loads(fixture["raw"])["step"]["arguments"]
-    with pytest.raises(ValidationError):
-        SupportInput.model_validate(arguments, strict=True)
-
-
-def test_execution_choice_requires_explicit_workspace_object_and_version():
+def test_adoption_requires_an_explicit_saved_proposal():
     from grammosaic.app.research.action_contracts import ActionTarget
     from grammosaic.assistant.workflows.advice import native_choice_schema
 
     definition = AskInput.model_json_schema()["$defs"]["ResearchChoiceOption"]
     schema = native_choice_schema(definition, ActionTarget.model_json_schema())
     actions = {v["properties"]["action"]["const"] for v in schema["anyOf"]}
-    assert actions == {"read", "defer", "execute", "adopt_proposal"}
+    assert actions == {"read", "defer", "adopt_proposal"}
     valid = {
         "operation_id": "next-choice",
         "question": "Next?",
         "options": [
             {
                 "id": "run",
-                "label": "Run A",
+                "label": "Adopt A",
                 "reason": "Design saved",
-                "consequence": "Start the chosen plan",
-                "action": "execute",
-                "target": {"workspace_plan_id": "A", "workspace_plan_version": 2},
+                "consequence": "Add the measurements",
+                "action": "adopt_proposal",
+                "target": {"proposal_id": "A"},
                 "gaps": ["Read actual support"],
             }
         ],
     }
     question = AskInput.model_validate(valid)
-    assert question.options[0].target.workspace_plan_id == "A"
+    assert question.options[0].target.proposal_id == "A"
     for target in ({}, {"workspace_plan_id": "A"}, {"plan_id": "old-global-target", "revision": 1}):
         invalid = deepcopy(valid)
         invalid["options"][0]["target"] = target

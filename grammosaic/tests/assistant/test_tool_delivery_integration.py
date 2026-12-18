@@ -14,7 +14,7 @@ def test_long_assistant_request_queues_without_shortening_timeout(clients, monke
 
     client, _, config = clients
     rid = create(client)["id"]
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     queue = ManualExecutor()
     monkeypatch.setattr(service, "numerical_executor", queue)
     tools = ResearchTools(service, config)
@@ -28,7 +28,7 @@ def test_long_assistant_request_queues_without_shortening_timeout(clients, monke
     assert len(queue.jobs) == 1
 
 
-def saved_report(agent, results):
+def saved_report(agent, publication):
     agent.ctx.results.clear()
     agent.ctx.results["report-receipt"] = {
         "tool": "workspace.report.generate",
@@ -36,18 +36,17 @@ def saved_report(agent, results):
         "data": {
             "value": {
                 "report_id": "report",
-                "publication": "published",
-                "complete": True,
-                "fulfilled_result_ids": results,
+                "publication": publication,
+                "complete": publication == "published",
             }
         },
     }
 
 
-def test_saved_report_fulfils_original_results_without_duplicate_interpretation():
+def test_saved_report_fulfils_document_request_without_duplicate_interpretation():
     agent = driver()
-    agent.requirements.result_ids = ["result-one", "result-two"]
-    saved_report(agent, ["result-one", "result-two"])
+    agent.requirements.requested_output = "report"
+    saved_report(agent, "published")
     agent.complete(Report(text="The report is ready."))
     assert agent.delivery.status == "complete"
     assert any(item.id == "report:report" for item in agent.delivery.items)
@@ -61,17 +60,21 @@ def test_saved_report_fulfils_original_results_without_duplicate_interpretation(
     assert answer["delivery"]["status"] == "complete"
 
 
-@pytest.mark.parametrize("status,results", [("ok", ["other-result"]), ("error", ["required"])])
-def test_report_receipt_cannot_substitute_for_missing_original_result(status, results):
+@pytest.mark.parametrize(
+    "status,publication", [("ok", "draft"), ("error", "published"), ("ok", "previous")]
+)
+def test_report_delivery_requires_actual_publication_by_this_task(status, publication):
     agent = driver()
-    agent.requirements.result_ids = ["required"]
-    saved_report(agent, results)
+    agent.requirements.requested_output = "report"
+    saved_report(agent, "published" if publication == "previous" else publication)
     agent.ctx.results["report-receipt"]["status"] = status
-    agent.complete(Report(text="Partial work."))
-    assert agent.delivery.status == "partial"
+    if publication == "previous":
+        agent.ctx.loaded_evidence_refs.add("report-receipt")
+    with pytest.raises(ValueError, match="published"):
+        agent.finish_turn(Report(text="Partial work."), disposition="deliver")
 
 
-def test_authorized_delegation_opens_execution_discovery_in_same_turn():
+def test_authorized_delegation_opens_mandate_discovery_in_same_turn():
     agent = driver()
     agent.requirements.discoverable_tools = [
         "workspace.delegation.start",
@@ -81,37 +84,37 @@ def test_authorized_delegation_opens_execution_discovery_in_same_turn():
         {
             "id": "delegation",
             "task_id": "another-task",
-            "deliverable": "research",
             "status": "active",
         }
     ]
     agent.refresh_delegated_tools()
-    assert "workspace.plan.start" not in agent.requirements.discoverable_tools
+    assert "workspace.delegation.materials" not in agent.requirements.discoverable_tools
     assert (
         "workspace.report.generate"
         in agent.open_tools(["workspace.report.generate"])["available_tools"]
     )
     agent.ctx.research["delegations"][0]["task_id"] = agent.ctx.task_id
     agent.refresh_delegated_tools()
-    assert {"workspace.plan.start", "workspace.report.generate"} <= set(
+    assert {"workspace.delegation.materials", "workspace.report.generate"} <= set(
         agent.requirements.discoverable_tools
     )
-    assert "workspace.plan.start" not in agent.requirements.allowed_tools
+    assert "workspace.delegation.materials" not in agent.requirements.allowed_tools
 
 
-def test_delegated_execution_rejection_explains_actual_request_prerequisite():
+def test_delegated_materials_rejection_explains_actual_request_prerequisite():
     agent = driver()
     agent.requirements.discoverable_tools = ["workspace.delegation.start"]
     original_allowed = list(agent.requirements.allowed_tools)
     with pytest.raises(ValueError, match="Tool outside host task scope") as error:
-        agent.open_tools(["workspace.plan.start"])
+        agent.open_tools(["workspace.delegation.materials"])
     message = str(error.value)
     assert (
-        "workspace.plan.start" in message and "active research delegation for this task" in message
+        "workspace.delegation.materials" in message
+        and "active research delegation for this task" in message
     )
     assert "workspace.delegation.start only if the researcher explicitly delegated" in message
     assert "Reuse an existing mandate" in message
-    assert "standalone document uses workspace.report.generate" in message
+    assert "standalone document use workspace.report.generate" in message
     assert "Tool availability does not expand the user's request" in message
     assert agent.requirements.allowed_tools == original_allowed
     assert agent.requirements.discoverable_tools == ["workspace.delegation.start"]
@@ -126,8 +129,8 @@ def test_catalogue_separates_discovery_from_full_call_contract():
     tool = agent.tools.tools["code.execute"]
     catalogue = tool_catalogue(agent.tools.tools, {tool.name})
     assert catalogue == [{"name": tool.name, "description": tool.discovery_summary}]
-    assert "model_input" not in catalogue[0]["description"]
-    assert "model_input" in tool.descriptor()["description"]
+    assert "workspace_snapshot" not in catalogue[0]["description"]
+    assert "workspace_snapshot" in tool.descriptor()["description"]
 
 
 def test_catalogue_uses_native_presence_independently_of_description():
@@ -215,17 +218,14 @@ def test_discovery_metadata_does_not_change_native_functions_or_permissions():
     [
         ("variables.read", "before adoption"),
         ("measurement.read", "adopted definition"),
-        ("analysis.measurement", "frozen"),
         ("variables.source.search", "full source documentation"),
-        ("exploration.read", "without a model plan"),
-        ("analysis.input", "final sample formation"),
-        ("data.wide_summary", "distinct from a final model sample"),
-        ("inclusion.result", "distinct from the relationship model"),
+        ("exploration.read", "original material observations"),
+        ("exploration.form", "without fitting"),
+        ("exploration.diagnose", "overlapping exclusions"),
+        ("exploration.sample", "joint membership"),
         ("code.execute", "binary, continuous and ordered"),
-        ("workspace.plan.freeze_observations", "different outcomes"),
-        ("workspace.plan.compare_start", "same binary event"),
-        ("analysis.model_comparison", "two saved fits"),
-        ("analysis.result", "saved binary relationship fit"),
+        ("code.artifact", "estimates and diagnostics"),
+        ("code.read", "exact input provenance"),
     ],
 )
 def test_discovery_retains_scientific_capability_distinctions(name, distinction):

@@ -4,29 +4,6 @@ import json
 from math import isfinite
 
 from grammosaic.data.measurements.semantics import numeric_measurement as numeric_definition
-from grammosaic.data.measurements.source import MeasurementSource
-
-
-def source_measurement(source, identifier, parameter_id, *, society=False, reader=None):
-    reader = reader or MeasurementSource(source)
-    # Declaration names belong to the prepared source schema, not inferred labels.
-    table = reader._role("ParameterTable")
-    key = reader._column(table, "id")["name"]
-    parameters = [
-        r["payload"] for r in reader.definition_rows(table) if r["payload"].get(key) == parameter_id
-    ]
-    if len(parameters) != 1:
-        raise ValueError("Expected one source parameter")
-    parameter = parameters[0]
-    definition = reader.cldf_measurement(
-        parameter_id,
-        measurement_id=identifier,
-        object_kind="society" if society else "language",
-        observation_unit="original_society_record" if society else "original_language_record",
-        unit_field="unit" if "unit" in parameter else None,
-        scale_field=next((f for f in ("type", "data") if parameter.get(f)), None),
-    )
-    return reader, definition
 
 
 def measurement_value(definition, *, value, code, physical_state, semantic, interpretations=()):
@@ -109,22 +86,5 @@ def source_code_counts(observations, definition=None, interpretations=()):
 
 def load_measurement(read_assets, identifier):
     """Read one declared definition without scanning its observation table."""
-    from pathlib import Path
-
-    from grammosaic.data.sources.database import SourceDatabase
-    from grammosaic.data.sources.foundation import FoundationData
-
     read_assets.check()
-    if isinstance(read_assets, FoundationData):
-        return read_assets.definition(identifier)
-    card = read_assets.variables([identifier])[0]
-    source = SourceDatabase(
-        Path(read_assets.manifest["data_root"]) / "databases/prepared" / card.database
-    )
-    read_assets.dependency_digest(source.path)
-    parameter_id = next(iter(card.reading.selector.values()))
-    _, definition = source_measurement(
-        source, identifier, parameter_id, society=card.database == "dplace"
-    )
-    read_assets.check()
-    return definition
+    return read_assets.definition(identifier)

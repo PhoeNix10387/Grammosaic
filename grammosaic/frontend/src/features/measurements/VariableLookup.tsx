@@ -56,6 +56,7 @@ export function VariableLookup({
     }
     return [counts, exact.concat(other)] as const;
   }, [index, query, source]);
+  const total = [...sources.values()].reduce((a, b) => a + b, 0);
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   const current = Math.min(page, pages - 1);
   const start = current * pageSize;
@@ -75,8 +76,10 @@ export function VariableLookup({
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0;
   }, [current, source, query]);
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
+    setError("");
     setChosen((before) => before.includes(id) ? before.filter((v) => v !== id) : [...before, id]);
+  };
   const submit = async () => {
     if (!selected.length || saving) return;
     setError("");
@@ -106,7 +109,7 @@ export function VariableLookup({
       <div className="lookup-filters">
         <div className="lookup-sources" role="group" aria-label="按数据库筛选">
           {[
-            ["", [...sources.values()].reduce((a, b) => a + b, 0)] as const,
+            ["", total] as const,
             ...sources,
           ].map(([db, count]) => (
             <button
@@ -124,9 +127,7 @@ export function VariableLookup({
         </div>
         <div className="lookup-summary">
           <span role="status">
-            {matches.length
-              ? `${start + 1}–${start + visible.length} / ${matches.length}`
-              : "0 项"}
+            {pages > 1 ? `${start + 1}–${start + visible.length} / ${matches.length}` : `${matches.length} 项`}
           </span>
           {pages > 1 && (
             <nav aria-label="变量检索翻页">
@@ -150,7 +151,17 @@ export function VariableLookup({
       </div>
       <ul className="lookup-list" ref={list}>
         {!visible.length && <li className="lookup-none">
-          没有匹配的变量。可试试来源编号、英文名称，或切到「按研究问题」描述概念。
+          {source && total ? <>
+            <p role="status">{databaseName(source)} 没有匹配项，其他数据库有 {total} 项。</p>
+            <button type="button" className="text-button" onClick={() => {
+              setSource("");
+              setPage(0);
+              field.current?.focus();
+            }}>查看其他数据库的结果</button>
+          </> : <>
+            <p role="status">没有匹配的变量</p>
+            <span>试试英文名称或编号，也可以在「按研究问题」里描述你关心的现象。</span>
+          </>}
         </li>}
         {visible.map(({ card, key: id }) => {
           const state = saved.has(id) ? "已在架上" : blocked.has(card.id) ? "已排除" : "";
@@ -177,7 +188,7 @@ export function VariableLookup({
                 {state ? (
                   <small>{state}</small>
                 ) : (
-                  <Icon name="book" size={15} />
+                  <span className="lookup-read"><Icon name="book" size={15} /> 定义</span>
                 )}
               </button>
             </li>
@@ -187,11 +198,6 @@ export function VariableLookup({
       {error && (
         <p role="alert" className="candidate-error">
           {error}
-        </p>
-      )}
-      {selected.length === 0 && visible.length > 0 && (
-        <p className="lookup-instructions">
-          点变量名读原定义，勾选后可一起加入材料架。
         </p>
       )}
       {selected.length > 0 && (

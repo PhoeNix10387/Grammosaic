@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.assistant.tasks.actions import saved_plan_results
 from grammosaic.assistant.tasks.context import research_content
 from grammosaic.assistant.tools.handlers.materials import MaterialsTools, ScopeMaterials
 from grammosaic.assistant.tools.handlers.workspace import ExplorationRead, WorkspaceTools
@@ -16,9 +15,9 @@ class _MaterialWorkspaceTools(MaterialsTools, WorkspaceTools):
     pass
 
 
-def test_publication_calls_shared_service_and_is_not_plan_save():
+def test_publication_calls_shared_service():
     calls = []
-    research = {"id": "research", "bag": [], "materials": [], "plans": [], "trial": None}
+    research = {"id": "research", "bag": [], "materials": [], "trial": None}
 
     class Tools(_MaterialWorkspaceTools):
         service = SimpleNamespace(
@@ -31,10 +30,10 @@ def test_publication_calls_shared_service_and_is_not_plan_save():
         operation_id="publish-operation", material_ids=["saved"], scope={"kind": "language"}
     )
     receipt = Tools().material_scope(ctx, command)
+    assert receipt == {"value": {"materials": []}}
+    assert ctx.research == research
     assert calls[0][0] == ("owner", "research", command)
     assert calls[0][1] == {"task_context": {"task_id": "task", "generation": 2}}
-    result = {"status": "ok", "tool": "materials.scope", "data": receipt}
-    assert saved_plan_results(SimpleNamespace(results={"publish": result})) == []
     assert research_content(research)["materials"] == []
 
 
@@ -57,7 +56,7 @@ def test_measurement_and_material_references_keep_distinct_identities():
     }
     loop = object.__new__(ResearchAgent)
     loop.ctx = SimpleNamespace(
-        research={"bag": [material["id"]], "materials": [material], "plans": [], "products": []},
+        research={"bag": [material["id"]], "materials": [material], "products": []},
         results={},
     )
     assert loop.measurement_references() == {measurement["id"]: measurement}
@@ -78,11 +77,10 @@ def test_material_publication_requires_durable_task():
 def test_reference_consumer_delivers_sent_trial_and_selected_records():
     from copy import deepcopy
 
+    from grammosaic.app.research.discussion_contracts import TrialReference
     from grammosaic.assistant.tasks.actions import read_discussion
     from grammosaic.assistant.tools.types import Invocation
     from grammosaic.assistant.workflows.tool_feedback import compact
-
-    from grammosaic.app.research.discussion_contracts import TrialReference
     from tests.fixtures.workspace import trial_item
 
     request = TrialReference(
@@ -115,7 +113,7 @@ def test_reference_consumer_delivers_sent_trial_and_selected_records():
     ctx = Invocation(
         "owner",
         "research",
-        {"evidence": None, "trial": {"id": "other", "version": 9}},
+        {"trial": {"id": "other", "version": 9}},
         references=references,
     )
     reads = read_discussion(None, ctx)

@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.data.exploration.formation import LANGUAGE, SOCIETY
+from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.research import imputation_population as population
 from tests.fixtures.foundation import foundation_app as foundation_app
@@ -145,7 +145,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
     scope = _record("lang:scope", None)
     category = _record("lang:category", 3, eligible=False)
     ledger = {
-        ("applicable_population", "y"): [
+        ("enumerated_population", "y"): [
             _unit("lang:obs", observed),
             missing,
             _unit("lang:undefined", undefined),
@@ -155,7 +155,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
             {**record, "exclusions": []} for record in [observed, structural, undefined, category]
         ]
         + [{**scope, "exclusions": [{"column_id": "y", "reason": "outside_material_scope"}]}],
-        ("applicable_population", "x"): [_unit("soc:1", society_one), _unit("soc:2", society_two)],
+        ("enumerated_population", "x"): [_unit("soc:1", society_one), _unit("soc:2", society_two)],
         ("source_records", "x"): [
             {**record, "exclusions": []} for record in [society_one, society_two]
         ],
@@ -182,7 +182,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
     monkeypatch.setattr(population, "materialize", lambda *args, **kwargs: sample)
     monkeypatch.setattr(
         population,
-        "_selection_rows",
+        "formation_rows",
         lambda service, study, sample, stage, column: ledger[stage, column],
     )
     result = population.read_imputation_population(

@@ -2,13 +2,12 @@
 
 from uuid import uuid4
 
-from grammosaic.app.storage import MemoryRow
 from grammosaic.research.code_views import save_chart
-from grammosaic.research.memory_contracts import MemoryEntry, record_reading
-from grammosaic.research.records import read, revision
+from grammosaic.research.memory_contracts import record_reading
+from grammosaic.research.records import read
 from tests.fixtures.foundation import foundation_app as foundation_app
 from tests.fixtures.foundation import setup_study
-from tests.fixtures.inquiry import decide, ok, save
+from tests.fixtures.inquiry import answers, decide, ok, save, seed
 from tests.fixtures.saved_chart import command
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -30,11 +29,6 @@ def finding(client, root, title, **fields):
             ),
         )
     )["id"]
-
-
-def answers(client, root, question, mode="current"):
-    view = ok(client.get(f"{root}/inquiry/{question}/judgments", params={"mode": mode}))
-    return {a["record_id"]: a for a in view["answers"]}
 
 
 def test_independent_adoption_local_revision_and_alternatives(saved_csv):
@@ -219,28 +213,6 @@ def test_distinguish_name_change_clarification_and_specific_objection(clients):
         ).status_code
         == 404
     )
-
-
-def seed(service, study, identity, addresses, parents=(), scope_basis="frozen"):
-    entry = MemoryEntry(
-        id=identity,
-        kind="evidence",
-        text=identity,
-        record_type="finding",
-        scope_basis=scope_basis,
-        summary=identity,
-        related_record_ids=list(parents),
-    )
-    with service.database.session() as s:
-        s.add(
-            MemoryRow(
-                id=identity,
-                research_id=study,
-                revision=revision(s, study) + 1,
-                payload={**entry.model_dump(mode="json"), "cited_locations": addresses},
-            )
-        )
-        s.commit()
 
 
 def test_shared_fact_hits_overlapping_rows_and_chart_but_not_siblings_or_unread_files(saved_csv):
@@ -449,7 +421,7 @@ def test_shared_claim_can_have_a_local_challenge_and_multiple_levels_of_support(
     assert {s["question_id"]: s["status"] for s in note["scopes"]} == {a: "pending", b: "current"}
     assert "claim" not in (global_view["research_path"].get("pending_judgments") or {})
     assert not any(row["id"] == "claim" for row in global_view["research_path"]["findings"])
-    snapshot = ok(client.post(root + "/memory/snapshot", json={}))
+    snapshot = ok(client.get(root + "/memory"))
     assert (
         client.post(
             root + "/memory",

@@ -16,7 +16,7 @@ from grammosaic.data.exploration.sampling import UNRESOLVED_REASONS
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.common_samples import CommonSampleRead, _formation_rows, materialize
+from grammosaic.research.common_samples import formation_rows, materialize
 
 _PAGE_SIZE = 128
 _LANGUAGE = "original_language_record"
@@ -37,12 +37,9 @@ class PairingChange(Model):
 
 class PairingScenarioEvaluate(Model):
     sample_ref: str = Field(min_length=1, description="Original unrestricted paired sample.")
-    kind: Literal["alternative", "expert_correction"] = "alternative"
-    decision_ref: str | None = Field(
+    based_on: str | None = Field(
         default=None,
-        min_length=1,
-        max_length=4000,
-        description="Verbatim researcher decision authorizing the proposed expert corrections.",
+        description="Inherit other assignments from this alternative for the same sample.",
     )
     exact_only: bool = Field(
         default=False,
@@ -54,12 +51,10 @@ class PairingScenarioEvaluate(Model):
     def selection(self):
         if "/" in self.sample_ref:
             raise ValueError("Select the original unrestricted paired sample.")
+        if self.based_on and self.exact_only:
+            raise ValueError("An exact-only comparison uses the original sample.")
         if bool(self.changes) == self.exact_only:
             raise ValueError("Select explicit changes or a fixed exact-only comparison.")
-        if self.kind == "expert_correction" and (not self.decision_ref or not self.changes):
-            raise ValueError("Expert corrections need explicit changes and a researcher decision.")
-        if self.kind == "alternative" and self.decision_ref is not None:
-            raise ValueError("A researcher decision is used for expert corrections.")
         if len({c.society_key for c in self.changes}) != len(self.changes):
             raise ValueError("Specify at most one change per society.")
         if any(not c.basis.strip() for c in self.changes):
@@ -69,34 +64,9 @@ class PairingScenarioEvaluate(Model):
 
 class PairingScenarioRead(Model):
     scenario_ref: str = Field(min_length=1)
-    view: Literal["overview", "members", "changes", "groups"] = "overview"
+    view: Literal["overview", "members", "changes", "groups", "reweighted"] = "overview"
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=100)
-
-
-def _selection_rows(service, study, sample, stage, column=None):
-    count = next(
-        (
-            row["count"]
-            for row in sample["formation"]["stages"]
-            if row["stage"] == stage and row.get("column_id") == column
-        ),
-        0,
-    )
-    for offset in range(0, count, 1000):
-        yield from _formation_rows(
-            service,
-            study,
-            CommonSampleRead(
-                sample_ref=sample["sample_ref"],
-                view="formation",
-                stage=stage,
-                column_id=column,
-                offset=offset,
-                limit=1000,
-            ),
-            sample["formation"],
-        )
 
 
 class _Endpoints:
@@ -111,10 +81,11 @@ class _Endpoints:
         for column, definition in self.columns.items():
             applicable = self.applicable[column] = {
                 row["object_key"]: row
-                for row in _selection_rows(service, study, sample, "applicable_population", column)
+                for row in formation_rows(service, study, sample, "enumerated_population", column)
+                if row.get("applicability") != "not_applicable"
             }
             source = self.source[column] = defaultdict(list)
-            for row in _selection_rows(service, study, sample, "source_records", column):
+            for row in formation_rows(service, study, sample, "source_records", column):
                 source[row["object_key"]].append(row)
             self.sources[column] = {
                 key.partition(":")[0] for key in applicable.keys() | source.keys()
@@ -333,7 +304,7 @@ def _groups(endpoints, baseline, scenario, language_source):
                     dimension=dimension,
                     group=group,
                     population_unit=unit,
-                    applicable_population=len(eligible),
+                    enumerated_population=len(eligible),
                     baseline=rows[0],
                     scenario=rows[1],
                     changed=rows[0] != rows[1],
@@ -491,14 +462,27 @@ def evaluate_scenario(service, owner, study, query):
     sample = materialize(service, owner, study, query.sample_ref, weighting="equal_language")
     if not sample["matching"] or not sample.get("formation"):
         raise InvalidInputError("Select a paired sample with a saved formation ledger.")
-    decision = None
-    if query.kind == "expert_correction":
-        from grammosaic.research.pairing_authority import verify_pairing_decision
+    if query.based_on:
+        from grammosaic.research.pairing_review import scenario_data
 
-        decision = verify_pairing_decision(service, owner, study, query.decision_ref)
+        previous, changes = scenario_data(service, owner, study, query.based_on, "changes")
+        if previous["sample_ref"] != query.sample_ref or previous["exact_only"]:
+            raise InvalidInputError("只能从同一原样本的逐项改配方案接着改。")
+        edits = {c.society_key: c for c in query.changes}
+        for row in changes:
+            society = row["society_key"]
+            if society not in edits:
+                edits[society] = PairingChange(
+                    society_key=society, language_key=row["after_language_key"], basis=row["basis"]
+                )
+            elif edits[society].language_key == row["before_language_key"]:
+                del edits[society]
+        if not edits:
+            raise InvalidInputError("已全部还原为固定配对，可直接使用原样本。")
+        query = query.model_copy(update={"changes": [edits[key] for key in sorted(edits)]})
     endpoints = _Endpoints(service, study, sample)
     language_source = sample["matching"]["language_source"]
-    rows = list(_selection_rows(service, study, sample, "candidate_pairs"))
+    rows = list(formation_rows(service, study, sample, "candidate_pairs"))
     by_society = {row["society_key"]: row for row in rows if row["society_key"]}
     edits = {change.society_key: change for change in query.changes}
     for society, change in edits.items():
@@ -549,6 +533,9 @@ def evaluate_scenario(service, owner, study, query):
         change_rows.append(
             dict(
                 society_key=society,
+                society_name=(endpoints.locations.get(society) or {}).get("label"),
+                before_language_name=(endpoints.originals.get(key[0]) or {}).get("label"),
+                after_language_name=(endpoints.originals.get(after_key[0]) or {}).get("label"),
                 before_language_key=key[0],
                 after_language_key=after_key[0],
                 before_included=before["member"] is not None,
@@ -579,6 +566,23 @@ def evaluate_scenario(service, owner, study, query):
             )
         )
     groups = _groups(endpoints, baseline, scenario, language_source)
+    positions = {key: i for i, key in enumerate(baseline)}
+    for item in change_rows:
+        item["original_index"] = positions.get((item["before_language_key"], item["society_key"]))
+    weight_changes = [
+        {
+            "society_key": society,
+            "language_key": language,
+            "language_name": (endpoints.originals.get(language) or {}).get("label"),
+            "society_name": (endpoints.locations.get(society) or {}).get("label"),
+            "original_index": positions[language, society],
+            "values": baseline[language, society]["values"],
+            "before": baseline[language, society]["weight"],
+            "after": scenario[language, society]["weight"],
+        }
+        for language, society in sorted(baseline.keys() & scenario.keys())
+        if baseline[language, society]["weight"] != scenario[language, society]["weight"]
+    ]
     before_status = Counter(
         state["status"] for (_, society), state in before_states.items() if society
     )
@@ -589,15 +593,20 @@ def evaluate_scenario(service, owner, study, query):
         and (state := changed_states.get(key, before_states.get(key))) is not None
         and state["status"] != "retired_assignment"
     )
-    pages = {"members": comparisons, "changes": change_rows, "groups": groups}
+    pages = {
+        "members": comparisons,
+        "changes": change_rows,
+        "groups": groups,
+        "reweighted": weight_changes,
+    }
     overview = dict(
-        version="pairing-scenario-v1",
+        version="pairing-scenario-v2",
         sample_ref=sample["sample_ref"],
         read_assets_id=sample["read_assets_id"],
         matching=sample["matching"],
-        kind=query.kind,
+        kind="alternative",
         exact_only=query.exact_only,
-        researcher_decision=decision,
+        based_on=query.based_on,
         weighting="equal_language",
         candidate_societies=len(by_society),
         baseline={**_counts(baseline.values()), "society_status_counts": dict(before_status)},

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 198" fill="none" stroke="#2e594f" stroke-linecap="round" stroke-linejoin="round">
+  <title>转写卡片与田野笔记</title>
+  <defs>
+    <pattern id="shade" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(36)">
+      <path d="M0 0V4" stroke="#72988c" stroke-width="1.25"/>
+    </pattern>
+    <pattern id="edges" width="5" height="3" patternUnits="userSpaceOnUse">
+      <path d="M0 1h5" stroke="#9e875e" stroke-width=".8"/>
+    </pattern>
+    <path id="ink" d="M0 0q4-6 6 0l4-2 3 1 4-4-1 5 5-2 3 1 4-3 2 1 2-1m6 1 5-3-1 4 5-2 7-1" stroke-width="1.3"/>
+  </defs>
+
+  <!-- The cards carry transcription marks, with no reference to a place or population. -->
+  <path d="M18 164q113-35 275-40l158 23q-168 22-220 36L18 164Z" fill="url(#shade)" stroke="none" opacity=".56"/>
+  <g transform="translate(275 12) rotate(6)">
+    <path d="M0 5h100V93H0Z" fill="#f4e7cd"/>
+    <path d="M0 0h101v90H0Z" fill="#fffdf6" stroke-width="1.6"/>
+    <path d="M12 13h19m7 0h7M12 21h64M12 50h32m-32 9h24" stroke="#7f9e90"/>
+    <path d="M81 0v22l6-4 6 4V0Z" fill="#ce7645" stroke="#a75629"/>
+  </g>
+  <g transform="translate(326 27) rotate(15)">
+    <path d="M0 0h99v85H0Z" fill="#fffdf6" stroke-width="1.6"/>
+    <path d="M9 48h80M9 57h62M9 66h76" stroke="#8da69c"/>
+    <path d="M22 34h-5V12h5m42 0h5v22h-5" stroke-width="1.8"/>
+    <path d="M31 17v13m0-9q10-10 10 1v12q0 6-6 3m18-14q-5-6-7 2t8 1m0-7v10h3" stroke-width="2"/>
+  </g>
+
+  <!-- Bound notebook, endpapers and bookmark. -->
+  <g stroke-width="1.6">
+    <path d="M31 158 81 54l120-3 109-4 51 100q-77-1-141 23-15 12-33 3-69-20-156-15Z" fill="#265448"/>
+    <path d="M36 152 82 48l119 8 102-16 51 101q-75 0-137 24-19 9-31 2-63-22-150-15Z" fill="#f4e8c9"/>
+    <path d="M36 153l6-12 140 7 34 4 131-25 7 14q-75 0-137 24-17 9-31 2-63-22-150-14Z" fill="url(#edges)" stroke-width=".8"/>
+    <path d="M42 145 86 43q70-10 114 15 51-29 102-22l47 100q-73-3-147 27-66-26-160-18Z" fill="#fff8e8"/>
+    <path d="M55 137 93 37q69-7 107 21 45-33 96-28l39 99q-69-3-133 34-62-34-147-26Z" fill="#fffdf6"/>
+    <path d="M200 58q-6 47 2 105m5-108q-5 46 0 104M194 54q-8 46 2 105" stroke-width=".8"/>
+    <path d="M200 162q8 12 33 18l-10 2-2 7q-14-7-21-25Z" fill="#c77341" stroke="#985631" stroke-width="1"/>
+    <path d="M82 48 43 143m8-4 13-34m236-69 41 96" stroke-width=".75"/>
+  </g>
+  <g stroke-width="1.5">
+    <path d="M107 52q23-3 52 6m-54 0 17 1" stroke="#b36c3d"/>
+    <path d="m98 85 5-1 4-5 3 8 5-19 2 25 7-31 1 35 5-25 3 17 5-8 2 6 4-13 1 17 5-11 2 17 5-13 2 8 12 1"/>
+    <path d="M85 102q49-1 89 12m-92-3q39 1 69 9m-73-1 29 2m12 1 9 2" stroke="#8ca59a"/>
+    <use href="#ink" transform="translate(228 65) rotate(-10)"/>
+    <path d="M239 122v-10l13-4m17 6v-10l-13 3m-3 0-1-15 19-5m18 20V94l18-4m-36-3 19-5v12m-21-9v-9"/>
+    <g fill="#2e594f" stroke="none">
+      <circle cx="239" cy="122" r="2.8"/><circle cx="269" cy="114" r="2.8"/>
+      <circle cx="289" cy="107" r="2.8"/><circle cx="307" cy="90" r="2.8"/>
+    </g>
+  </g>
+  <g transform="translate(268 176) rotate(-11)">
+    <path d="M-4 7h164l-21 5H9Z" fill="url(#shade)" stroke="none"/>
+    <path d="M0 0 24-7l12 2v10L24 7Z" fill="#f3ce91"/>
+    <path d="M0 0h16m0-1a1 1 0 1 1 0 2a1 1 0 1 1 0-2" stroke-width="1.4"/>
+    <path d="M26-6h124q10 6 0 12H26l3-6Z" fill="#26584e" stroke-width="1.5"/>
+    <path d="M38-7h5V7h-5zm66 0h5V7h-5Z" fill="#df955f"/>
+    <path d="M45-3h55m10 0h38m-28 3h28" stroke="#d4e4d5"/>
+  </g>
+</svg>

@@ -17,24 +17,24 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 def test_evidence_keeps_original_identity_without_nested_reports_or_predictions():
     reference = "result:original"
     artifact = {
-        "tool": "analysis.predictive",
+        "tool": "code.artifact",
         "status": "ok",
         "research_id": "study",
-        "evidence": "scope-v1",
         "resource_versions": {"catalog": "original"},
-        "input": {"kind": "posterior", "result_id": "fit"},
+        "input": {"run_id": "fit", "name": "data.json"},
         "data": {
-            "binding": {"analysis_result": "fit", "analysis_input_id": "input"},
-            "value": {"draws": [[1, 2, 3]] * 1000},
+            "value": {"run_id": "fit", "name": "data.json", "draws": [[1, 2, 3]] * 1000},
         },
     }
     artifacts = {reference: artifact}
     before = deepcopy(artifacts)
     evidence = report_evidence(reference, artifact, resolve(artifacts, reference))
-    assert evidence.value is None
+    assert evidence.value == {"run_id": "fit", "name": "data.json"}
     assert evidence.reference == reference
-    assert evidence.binding == artifact["data"]["binding"]
-    assert evidence.evidence == "scope-v1"
+    assert [(o.kind, o.id, o.artifact_name) for o in evidence.workbench_objects] == [
+        ("code", "fit", "data.json")
+    ]
+    assert evidence.research_id == "study"
     assert "input" not in evidence.model_dump()
     scalar = report_evidence(reference + "#/data/value/draws/0/0", artifact, 1)
     assert scalar.value == 1
@@ -50,32 +50,10 @@ def test_evidence_keeps_original_identity_without_nested_reports_or_predictions(
     assert resolve(artifacts, reference + "#/data/value/draws/0") == [1, 2, 3]
 
 
-def test_comparison_and_literature_keep_only_report_consumed_values():
-    specification = {
-        "parameters": {"phylogeny": None, "spatial": None},
-        "family_heterogeneity": None,
-        "family_decomposition": None,
-    }
-    comparison = {
-        "elpd_new_minus_old": 1.25,
-        "paired_se": 0.5,
-        "reasons": [],
-        "limitations": ["original limit"],
-        "old": {"input": {"specification": specification}, "draws": [1] * 1000},
-        "new": {"input": {"specification": specification}, "draws": [2] * 1000},
-    }
-    artifact = {
-        "tool": "analysis.model_comparison",
-        "status": "ok",
-        "data": {"value": {"value": comparison}},
-        "input": {"left": {"result_id": "old"}, "right": {"result_id": "new"}},
-    }
-    item = report_evidence("result:comparison", artifact, artifact)
-    assert item.value["old"] == {"input": {"specification": specification}}
-    assert item.value["elpd_new_minus_old"] == 1.25
+def test_literature_keep_only_report_consumed_values():
     literature = report_evidence(
         "result:source",
-        {**artifact, "tool": "literature.read"},
+        {"tool": "literature.read"},
         {"value": {"title": "Original source", "page": 17, "text": "body", "draws": [1, 2]}},
     )
     assert literature.value["value"]["title"] == "Original source"
@@ -89,7 +67,8 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
     payload = {
         "id": "original-report",
         "research_id": study["id"],
-        "plan_id": None,
+        "publication": "published",
+        "final_review_limitations": [],
         "title": "Original title",
         "created_at": "2026-10-25T00:00:00Z",
         "html": "<p>Original conclusion</p>",
@@ -97,8 +76,6 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
             "research": {
                 key: study[key] for key in ("id", "title", "question", "notes", "version", "bag")
             },
-            "plans": [],
-            "analyses": [],
             "records": [
                 {
                     "id": "original-record",
@@ -109,15 +86,6 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
                 }
             ],
             "delegations": [],
-            "results": [
-                {
-                    "kind": "result",
-                    "result_handle": "original-handle",
-                    "input_id": "frozen-input",
-                    "content_result_id": "original-content",
-                    "contrast_index": 2,
-                }
-            ],
             "narrative": {
                 "title": "Original narrative",
                 "answer": {
@@ -130,12 +98,10 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
                     {
                         "title": "Original authored finding",
                         "claim": {"text": "Original interpretation", "basis": "inference"},
-                        "figures": [
+                        "artifacts": [
                             {
-                                "result_handle": "original-handle",
-                                "variable_id": "X",
-                                "kind": "probability_difference",
-                                "estimand": "overall",
+                                "run_id": "fit",
+                                "name": "data.view.json",
                                 "title": "Original authored title",
                                 "caption": "Original authored caption",
                             }
@@ -177,7 +143,6 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
         assert set(preview.model_dump()) == {
             "id",
             "research_id",
-            "plan_id",
             "title",
             "created_at",
             "final_review_limitations",
@@ -205,7 +170,7 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
             discussion.narrative["answer"]["text"]
             == payload["materials"]["narrative"]["answer"]["text"]
         )
-        assert discussion.results[0].result_handle == "original-handle"
+        assert discussion.narrative["findings"][0]["artifacts"][0]["run_id"] == "fit"
         assert "html" not in discussion.model_dump() and "materials" not in discussion.model_dump()
         assert len(statements) == 1
         assert statements[0].lower().split("from")[0].count("json_extract(") == 1
@@ -218,40 +183,6 @@ def test_report_readers_project_saved_values_and_never_rewrite_them(tools):
     assert original.materials.evidence[0].value == payload["materials"]["evidence"][0]["value"]
     with service.database.session() as session:
         assert session.get(ReportRow, payload["id"]).payload == payload
-
-
-def test_legacy_publication_recognizes_original_reports_and_progress_snapshots(tools):
-    service = tools.service
-    study = service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
-    research_id = study["id"]
-    payloads = {
-        "legacy-authored": {"materials": {"narrative": {"title": "Original narrative"}}},
-        "legacy-progress": {"materials": {"narrative": None}},
-        "legacy-titled-progress": {"title": "Original · 研究进度报告"},
-        "legacy-mandate-draft": {"authored_for_delegation_id": "mandate"},
-        "legacy-final": {
-            "authored_for_delegation_id": "mandate",
-            "final_for_delegation_id": "mandate",
-        },
-    }
-    with service.database.session() as session:
-        for identity, payload in payloads.items():
-            session.add(ReportRow(
-                id=identity,
-                research_id=research_id,
-                payload={
-                    "id": identity,
-                    "research_id": research_id,
-                    "title": "Original report",
-                    "created_at": "2026-10-25T00:00:00Z",
-                    **payload,
-                },
-            ))
-        session.commit()
-    assert {row.id for row in list_reports(service, "alice", research_id)} == set(payloads)
-    assert {
-        row.id for row in list_reports(service, "alice", research_id, include_drafts=False)
-    } == {"legacy-authored", "legacy-final"}
 
 
 def test_nested_literature_passage_retains_only_its_source_and_selected_page():
@@ -465,43 +396,6 @@ def test_variable_document_title_and_text_have_distinct_support():
         item = report_evidence(root + suffix, receipt, "metadata")
         assert item.reading_scope == "citation_only" and not report_source_reading(item)
         assert item.value["source"] == details["bibliography"]
-
-
-def test_located_probability_readings_separate_mean_median_interval_and_direction():
-    from research_methods.models.binary.probabilities import posterior_summary
-
-    from grammosaic.app.report_quantities import quantity_text
-    from grammosaic.modeling.methods.result_semantics import result_quantity_semantics
-
-    # Unequal posterior mean and median expose any silent statistic substitution.
-    posterior = posterior_summary([-0.9, 0, 0]).model_dump()
-    row = {"variable_id": "x", "from_code_id": "r", "to_code_id": "t", "posterior": posterior}
-    scientific = {
-        "quantity_semantics": result_quantity_semantics(),
-        "input": {"sample": {"languages": 3}, "outcome": {"name": "Outcome", "event": {"label": "present"}},
-                  "terms": [{"variable_id": "x", "levels": [
-                      {"code_id": "r", "label": "Reference"}, {"code_id": "t", "label": "Target"}]}]},
-        "category_probabilities": {"result": {"input_id": "frozen", "result_id": "fit", "differences": [row]}},
-    }
-    root = "result:fit"
-    artifact = {"status": "ok", "tool": "analysis.result", "result_ref": root, "data": {"value": scientific}}
-    base = root + "#/data/value/category_probabilities/result/differences/0"
-    def quantity(suffix, value):
-        return report_evidence(base + suffix, artifact, value).quantity_readings[0]
-
-    mean = quantity("/posterior/mean", posterior["mean"])
-    assert mean.values == {"mean": posterior["mean"]}
-    assert mean.semantics["selected_statistic"] == "posterior_mean" and "point_statistic" not in mean.semantics
-    assert mean.context["content_result_id"] == "fit" and mean.context["input_id"] == "frozen"
-    assert "Target 减 Reference" in quantity_text(mean)
-    assert "后验均值为 -30 个百分点" in quantity_text(mean)
-    assert "后验中位数" not in quantity_text(mean)
-    median = quantity("/posterior/median", 0)
-    assert "后验中位数为 0 个百分点" in quantity_text(median)
-    assert "区间" not in quantity_text(median)
-    assert "后验区间下端" in quantity_text(quantity("/posterior/q025", posterior["q025"]))
-    assert "95% 等尾后验区间" in quantity_text(quantity("", row))
-    assert not report_evidence(root, artifact, artifact).quantity_readings
 
 
 @pytest.mark.parametrize("html", [True, False])

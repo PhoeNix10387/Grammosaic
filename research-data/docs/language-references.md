@@ -225,4 +225,4 @@ Aghu Tharnggalu 的补枝接到 `STATE_0:10691`，长度为 `1.53393512260592500
 
 读取六源 `prepared/data.sqlite` 的原对象字段、Glottolog nodes 和 EDGE languages／leaves／nodes。精确叶核对以源代码等值连接；层级核对保留两份声明；原始拓扑核查使用原叶到根路径及原枝长。新增补枝独立标识，验证结果在本文件更新。
 
-来源说明：[D-PLACE](dplace.md)、[Grambank](grambank.md)、[WALS](wals.md)、[AUTOTYP](autotyp.md)、[Glottolog](glottolog.md)、[EDGE](edge.md)。现行应用算法供后续复用审阅：[分类对应](../../grammosaic/grammosaic/data/samples/alignment.py)、[计算参考补全](../../grammosaic/grammosaic/data/samples/catalog_context.py)。
+来源说明：[D-PLACE](dplace.md)、[Grambank](grambank.md)、[WALS](wals.md)、[AUTOTYP](autotyp.md)、[Glottolog](glottolog.md)、[EDGE](edge.md)。应用通过[来源关联读取](../../grammosaic/grammosaic/data/sources/connections.py)使用对象关系，另行确定[计算所用的参照与范围](../../grammosaic/grammosaic/research/code_inputs.py)。

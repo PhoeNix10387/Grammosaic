@@ -39,7 +39,7 @@ export function graphDirectory(
   analyses: ResearchAnalysis[] = [],
   draftCount = 0,
 ) {
-  const { methodsByActivity, workByActivity, entries } = activityWork(catalog);
+  const { workByActivity, entries } = activityWork(catalog);
   const inquiry = catalog?.inquiry;
   const questions = inquiry ? branchesOf(inquiry) : [];
   const uses = inquiry && analysisQuestions(inquiry, questions);
@@ -145,7 +145,7 @@ export function graphDirectory(
     findings: findings.length + pending.length,
   } as Partial<Record<Section, number>>;
   const available = (Object.keys(sections) as Section[]).filter((key) => counts[key]);
-  return { available, counts, groups, methodsByActivity, workByActivity, other };
+  return { available, counts, groups, workByActivity, other };
 }
 
 function entriesByRun(rows: Entry[], runs: CodeRunSummary[]) {
@@ -191,7 +191,7 @@ export function GraphDirectory({
   onResume?: () => void;
   onDiscussion?: () => void;
 }) {
-  const { available, counts, groups, other, methodsByActivity, workByActivity } = directory;
+  const { available, counts, groups, other, workByActivity } = directory;
   const section = available.includes(place.section) ? place.section : available[0];
   const heading = useRef<HTMLHeadingElement>(null);
   const target = useRef<HTMLButtonElement>(null);
@@ -289,7 +289,6 @@ export function GraphDirectory({
           <InquiryActivities
             research={research}
             activities={catalog.activities}
-            methods={methodsByActivity}
             work={workByActivity}
             titles={catalog.finding_titles}
             select={activity}

@@ -3,7 +3,6 @@
 import re
 from uuid import uuid4
 
-from grammosaic.app.relationships.service import RelationshipService
 from grammosaic.app.reports import read_report
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.research.choices import SaveRequirement
@@ -31,7 +30,6 @@ def test_report_uses_local_and_web_sources_expert_guidance_and_saved_analysis(to
         "status": "ok",
         "result_ref": "source:local",
         "research_id": ctx.research_id,
-        "evidence": ctx.research["evidence"],
         "resource_versions": {"literature": "saved-release"},
         "input": {"document_id": "book", "identity": "unit:definition"},
         "data": {
@@ -162,12 +160,6 @@ def test_report_uses_local_and_web_sources_expert_guidance_and_saved_analysis(to
             )
         ],
     }
-    tools.service.relationships = RelationshipService(
-        tools.service,
-        tools.config,
-        tools.service.preparations,
-        executor=None,
-    )
     saved = call(tools, ctx, "workspace.report.generate", report=draft)
     report = read_report(tools.service, ctx.owner, ctx.research_id, saved.data["value"]["id"])
     narrative = report.materials.narrative

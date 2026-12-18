@@ -4,10 +4,14 @@
 import hashlib
 import json
 import threading
+from contextlib import ExitStack
 from uuid import uuid4
 
+import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from grammosaic.app.http import create_app
 from grammosaic.app.storage import ArtifactRow, CodeRunRow, EventRow, TaskRow
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.research.code import read_artifact, read_run
@@ -56,8 +60,13 @@ def feedback(request, call_id):
     return value["data"]["value"]
 
 
-def test_real_background_code_native_tools_resume_original_request_once(clients):
-    client, _, _ = clients
+@pytest.mark.parametrize("pause", ["live", "exit", "registered", "notified", "closing"])
+def test_real_background_code_native_tools_resume_original_request_once(
+    clients, monkeypatch, pause
+):
+    from grammosaic.research import code
+
+    client, _, config = clients
     research = create(client)
     runtime = client.app.state.assistant
     service = runtime.store.service
@@ -71,10 +80,8 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
     shared = {}
     clients_created = []
     child_closed = threading.Event()
-    release_numerical = threading.Event()
-    # Use the actual shared numerical executor. Occupying its sole slot makes
-    # the visible queued receipt deterministic without stubbing execution.
-    blocker = service.numerical_executor.submit(release_numerical.wait, 10)
+    stopped_at_boundary = threading.Event()
+    restarted = ExitStack()
 
     class ScriptedNativeClient:
         client = None
@@ -178,6 +185,17 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
         async def close(self):
             if self.turn == 1:
                 child_closed.set()
+                if pause == "closing":
+                    raise ConnectionError("Lost connection closing the completed client")
+
+    def restart():
+        app = create_app(config, assistant_client_factory=ScriptedNativeClient)
+        monkeypatch.setattr(app.state.assets, "warmup", lambda: None)
+        restarted.enter_context(TestClient(app))
+        return app.state.assistant
+
+    def pause_here(*args, **kwargs):
+        stopped_at_boundary.set()
 
     runtime.client_factory = ScriptedNativeClient
     source = runtime.store.command(
@@ -188,6 +206,10 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
             operation_id=uuid4().hex, expected_version=research["version"], question=original
         ),
     )
+    # Keep the long-calculation lane occupied until the queued state has been
+    # observed, even on a cold filesystem. The finally block always releases it.
+    release_numerical = threading.Event()
+    blocker = service.numerical_executor.long.submit("other-study", release_numerical.wait)
     try:
         # Run the actual foreground worker synchronously. Its background code
         # receipt returns before the numerical executor is released.
@@ -199,13 +221,31 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
         run_id = shared["receipt"]["id"]
         visible = client.get(f"/api/researches/{research['id']}/code-runs/{run_id}")
         assert visible.status_code == 200 and visible.json()["status"] == "queued"
-        release_numerical.set()
-        assert blocker.result(timeout=5)
+        with monkeypatch.context() as patch:
+            if pause == "exit":
+                patch.setattr(code, "_publish", pause_here)
+            if pause == "registered":
+                patch.setattr(service, "code_completed", pause_here)
+            if pause == "notified":
+                patch.setattr(runtime, "submit", pause_here)
+            release_numerical.set()
+            assert blocker.result(timeout=5)
+            if pause in {"exit", "registered", "notified"}:
+                assert stopped_at_boundary.wait(10)
+                runtime.close()
+                service.numerical_executor.shutdown()
+                code.recover(service, shutting_down=True)
+        if stopped_at_boundary.is_set():
+            assert len(clients_created) == 1
+            runtime = restart()
         assert child_closed.wait(15), "Background completion did not reach its real child turn"
         with runtime.lock:
             futures = list(runtime.active.values())
         for future in futures:
             future.result(timeout=10)
+        if pause != "live":
+            restarted.close()
+            assert not restart().active
         with service.database.session() as session:
             tasks = list(
                 session.scalars(select(TaskRow).where(TaskRow.research_id == research["id"]))
@@ -250,6 +290,10 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
             assert all(
                 event.payload["data"]["source"] == "host_continuation" for event in child_messages
             )
+            assert [
+                e.payload["kind"] for e in events
+                if e.task_id == child.id and e.payload["kind"] in {"result", "error", "interrupted"}
+            ] == ["result"]
             artifacts = list(
                 session.scalars(
                     select(ArtifactRow).join(TaskRow).where(TaskRow.research_id == research["id"])
@@ -275,5 +319,6 @@ def test_real_background_code_native_tools_resume_original_request_once(clients)
         assert chart.json()["rows"] == [["a", "2"]]
     finally:
         release_numerical.set()
+        restarted.close()
         runtime.close()
-        service.numerical_executor.shutdown(wait=True, cancel_futures=True)
+        service.numerical_executor.shutdown()

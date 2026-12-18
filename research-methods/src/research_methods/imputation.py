@@ -203,10 +203,13 @@ def fit_donor_model(
     donor_group="none",
     selection="prespecified",
     selection_seed=0,
+    required_predictors=(),
 ):
     """Fit support and donor cells using observed training rows only."""
     kind, predictors, units = _configuration(rows, target_kind, predictor_kinds, donor_group)
-    model, _ = _select_model(units, kind, predictors, donor_group, selection, selection_seed)
+    model, _ = _select_model(
+        units, kind, predictors, donor_group, selection, selection_seed, required_predictors
+    )
     return model
 
 
@@ -220,8 +223,28 @@ def _joint_overlap(model, cell, predictors):
     ]
     point = tuple(value for value, _, _ in varying)
     donors = model.numeric_support[cell]
+    return in_numeric_hull(donors, point, bounds=[(low, high) for _, low, high in varying])
+
+
+def in_numeric_hull(donors, point, *, bounds=None):
+    """Training support for one numeric vector, using the joint convex hull."""
+    if not donors:
+        return False
+    if bounds is None:
+        bounds = [(min(column), max(column)) for column in zip(*donors, strict=True)]
+    if len(bounds) != len(point) or any(
+        not lo <= value <= hi for (lo, hi), value in zip(bounds, point, strict=True)
+    ):
+        return False
     if len(point) < 2 or point in donors:
         return True
+    varying = [(v, lo, hi) for (lo, hi), v in zip(bounds, point, strict=True) if lo < hi]
+    if len(varying) < len(point):
+        active = [j for j, (lo, hi) in enumerate(bounds) if lo < hi]
+        point = tuple(point[j] for j in active)
+        donors = [tuple(row[j] for j in active) for row in donors]
+        if len(point) < 2:
+            return True
     coordinates = np.asarray([*donors, point], dtype=float)
     # Half the range remains representable even across opposite float extremes.
     low = np.asarray([low for _, low, _ in varying]) / 2
@@ -308,14 +331,18 @@ def _predictive_loss(model, unit, forecasts):
     return max(0.0, 1 + squared_mass - 2 * probabilities.get(_category(unit.target), 0))
 
 
-def _select_model(units, kind, predictors, group, selection, seed):
+def _select_model(units, kind, predictors, group, selection, seed, required_predictors):
     if selection not in ("prespecified", "training_ranked"):
         raise ValueError("selection must be prespecified or training_ranked")
     if type(seed) is not int or seed < 0:
         raise ValueError("selection_seed must be a nonnegative integer")
     indices = tuple(range(len(predictors)))
+    if isinstance(required_predictors, str) or set(required_predictors) - dict(predictors).keys():
+        raise ValueError("Name the required predictors among the nominated columns")
+    locked = tuple(i for i, (name, _) in enumerate(predictors) if name in required_predictors)
     audit = {
         "procedure": selection,
+        "required_predictors": [predictors[i][0] for i in locked],
         "candidate_scores": [],
         "held_out_count": 0,
         "baseline_supported_count": 0,
@@ -324,11 +351,17 @@ def _select_model(units, kind, predictors, group, selection, seed):
     }
     if selection == "training_ranked":
         training, held_out = _ranking_holdout(units, seed)
-        baseline = _fit(_project(training, ()), kind, (), group)
+
+        def fit(columns):
+            return _fit(
+                _project(training, columns), kind, tuple(predictors[i] for i in columns), group
+            )
+
+        baseline = fit(locked)
         assessed = []
         baseline_forecasts = {}
-        for unit in held_out:
-            loss = _predictive_loss(baseline, replace(unit, predictors=()), baseline_forecasts)
+        for unit, projected in zip(held_out, _project(held_out, locked), strict=True):
+            loss = _predictive_loss(baseline, projected, baseline_forecasts)
             if loss is not None:
                 assessed.append((unit, loss))
         baseline_loss = mean(loss for _, loss in assessed) if assessed else None
@@ -338,16 +371,17 @@ def _select_model(units, kind, predictors, group, selection, seed):
             baseline_loss=baseline_loss,
             loss="absolute_error" if kind == "numeric" else "multiclass_brier",
         )
-        indices = ()
+        indices = locked
         best = baseline_loss
         for index, predictor in enumerate(predictors):
-            candidate = _fit(_project(training, (index,)), kind, (predictor,), group)
+            if index in locked:
+                continue
+            candidate_indices = tuple(sorted((*locked, index)))
+            candidate = fit(candidate_indices)
             forecasts = {}
             outcomes = [
-                _predictive_loss(
-                    candidate, replace(unit, predictors=(unit.predictors[index],)), forecasts
-                )
-                for unit, _ in assessed
+                _predictive_loss(candidate, row, forecasts)
+                for row in _project([unit for unit, _ in assessed], candidate_indices)
             ]
             supported = sum(loss is not None for loss in outcomes)
             score = (
@@ -363,7 +397,7 @@ def _select_model(units, kind, predictors, group, selection, seed):
             )
             if supported >= 2 and score < best:
                 best = score
-                indices = (index,)
+                indices = candidate_indices
     selected = tuple(predictors[index] for index in indices)
     audit["selected_predictors"] = [name for name, _ in selected]
     projected = _project(units, indices)
@@ -449,15 +483,12 @@ def _summarize(values, groups):
 
 def _draw_scenario(
     matches,
-    observed_values,
-    groups,
     *,
     imputations,
     seed,
     shift,
     log_odds,
     event,
-    estimand,
     analysis_id,
 ):
     name = "mar" if not (shift or log_odds) else "mnar"
@@ -486,43 +517,17 @@ def _draw_scenario(
             donor = match.donors[np.searchsorted(cumulative, rng.random(), side="right")]
             value = _finite(donor.target + shift, "shifted target") if shift else donor.target
             draws.append({"unit_id": unit.unit_id, "value": value, "donor_unit_id": donor.unit_id})
-        imputed_values = [draw["value"] for draw in draws]
-        if event is not None:
-            imputed_values = [int(_category(value) == event) for value in imputed_values]
-        summary = _summarize(observed_values + imputed_values, groups)
-        datasets.append({"dataset_id": f"{scenario_id}/{number}", "draws": draws, **summary})
-    estimates = [result["estimate"] for result in datasets]
-    within = [result["within_variance"] for result in datasets]
-    if all(value is not None for value in within):
-        pooled = pool_scalar_estimates(
-            estimates,
-            within,
-            estimand=estimand,
-            complete_df=datasets[0]["independent_cluster_count"] - 1,
-        )
-        pooled["uncertainty_status"] = "estimated"
-    else:
-        pooled = {
-            "estimand": estimand,
-            "imputations": imputations,
-            "estimate": mean(estimates) if estimates[0] is not None else None,
-            "between_variance": variance(estimates) if estimates[0] is not None else None,
-            "within_variance": None,
-            "total_variance": None,
-            "interval": None,
-            "uncertainty_status": "incomplete_within_variance",
-        }
+        datasets.append({"dataset_id": f"{scenario_id}/{number}", "draws": draws})
     return {
         "scenario_id": scenario_id,
         "scenario_kind": name,
         "sensitivity_shift": shift,
         "sensitivity_log_odds": log_odds,
         "datasets": datasets,
-        "pooled": pooled,
     }
 
 
-def multiple_imputation(
+def donor_sets(
     rows,
     *,
     target_kind,
@@ -533,12 +538,11 @@ def multiple_imputation(
     seed=0,
     sensitivity_shift=0.0,
     sensitivity_log_odds=0.0,
-    variance_cluster=None,
+    variance_cluster="none",
     selection="prespecified",
+    required_predictors=(),
 ):
-    """Impute supported missing targets and pool one supported-population scalar."""
-    if variance_cluster is None:
-        variance_cluster = donor_group
+    """Draw once per original unit without assuming a downstream analysis."""
     kind, predictors, units = _configuration(
         rows,
         target_kind,
@@ -557,7 +561,9 @@ def multiple_imputation(
     if kind != "numeric" and (event is None or shift):
         raise ValueError("Categorical target proportions require a fixed event and accept log odds")
     event_key = None if event is None else _category(_value(event, kind, "event"))
-    model, projected = _select_model(units, kind, predictors, donor_group, selection, seed)
+    model, projected = _select_model(
+        units, kind, predictors, donor_group, selection, seed, required_predictors
+    )
     observed = [unit for unit in units if unit.target is not None]
     matches = []
     unsupported = []
@@ -569,12 +575,23 @@ def multiple_imputation(
             matches.append((unit, match))
         else:
             unsupported.append({"unit_id": unit.unit_id, "reason": match.reason})
-    observed_values = [
-        unit.target if event_key is None else int(_category(unit.target) == event_key)
-        for unit in observed
-    ]
-    supported = observed + [unit for unit, _ in matches]
-    groups = _analysis_groups(supported)
+    # A cheaper predictor can win on known labels while discarding a coverage boundary.
+    # This audit is computed after selection and never informs the training loss.
+    bypassed = {}
+    for index, (name, predictor_kind) in enumerate(predictors):
+        if name in model.selection["selected_predictors"] or not matches:
+            continue
+        single = _project(units, (index,))
+        single_model = _fit(single, kind, ((name, predictor_kind),), donor_group)
+        supported_ids = {unit.unit_id for unit, _ in matches}
+        reasons = Counter(
+            match.reason
+            for entry in single
+            if entry.unit_id in supported_ids
+            if not (match := _match(single_model, entry)).donors
+        )
+        if reasons:
+            bypassed[name] = dict(reasons)
     event_overlap_ids = None
     if event_key is not None:
         event_overlap_ids = []
@@ -585,11 +602,6 @@ def multiple_imputation(
                 varying_event[match.cell] = len(states) == 2
             if varying_event[match.cell]:
                 event_overlap_ids.append(unit.unit_id)
-    estimand = (
-        "Mean of the target among supported original target units"
-        if event is None
-        else f"Proportion of supported original target units at fixed event {event!r}"
-    )
     identity = dumps(
         [
             kind,
@@ -600,6 +612,7 @@ def multiple_imputation(
             seed,
             imputations,
             selection,
+            model.selection["required_predictors"],
             model.selection["selected_predictors"],
             [
                 (unit.unit_id, unit.target, unit.predictors, unit.groups, unit.clusters)
@@ -618,24 +631,15 @@ def multiple_imputation(
     scenarios = [
         _draw_scenario(
             matches,
-            observed_values,
-            groups,
             imputations=imputations,
             seed=seed,
             shift=adjustment,
             log_odds=tilt,
             event=event_key,
-            estimand=estimand,
             analysis_id=analysis_id,
         )
         for adjustment, tilt in adjustments
     ]
-    complete_case = _summarize(observed_values, _analysis_groups(observed))
-    for scenario in scenarios:
-        estimate = scenario["pooled"]["estimate"]
-        scenario["point_difference_from_complete_case"] = (
-            estimate - complete_case["estimate"] if estimate is not None else None
-        )
     return {
         "analysis_id": analysis_id,
         "target_kind": kind,
@@ -647,26 +651,119 @@ def multiple_imputation(
         ),
         "selection": model.selection,
         "assumptions": {
-            "unit_weighting": "equal_original_target_unit",
             "donor_model": "within_cell_bayesian_bootstrap",
             "minimum_cell_donors": _MIN_DONORS,
             "numeric_overlap": "training_only_median_cell_and_convex_hull",
             "ordered_categories": "exact_labels",
             "mar": "exchangeability_of_observed_and_missing_outcomes_within_donor_cell",
-            "analysis_dependence": "independent_components_under_selected_variance_cluster",
-            "supported_population": "observed_units_and_supported_missing_units",
         },
         "support": {
+            "without_support_on_omitted_predictors": bypassed,
             "observed_unit_ids": [unit.unit_id for unit in observed],
             "supported_missing_unit_ids": [unit.unit_id for unit, _ in matches],
             "unsupported_missing": unsupported,
             "attempted_missing_count": len(matches) + len(unsupported),
             "eligible_unit_count": len(units),
-            "supported_unit_count": len(supported),
+            "supported_unit_count": len(observed) + len(matches),
             "covers_all_eligible_units": not unsupported,
             "same_units_as_complete_case": not matches,
             "missing_with_both_event_states_unit_ids": event_overlap_ids,
         },
-        "complete_case": complete_case,
         "scenarios": scenarios,
     }
+
+
+def _summarize_draws(datasets, observed_values, groups, event, estimand):
+    for dataset in datasets:
+        imputed_values = [draw["value"] for draw in dataset["draws"]]
+        if event is not None:
+            imputed_values = [int(_category(value) == event) for value in imputed_values]
+        summary = _summarize(observed_values + imputed_values, groups)
+        dataset.update(summary)
+    estimates = [result["estimate"] for result in datasets]
+    within = [result["within_variance"] for result in datasets]
+    if all(value is not None for value in within):
+        pooled = pool_scalar_estimates(
+            estimates,
+            within,
+            estimand=estimand,
+            complete_df=datasets[0]["independent_cluster_count"] - 1,
+        )
+        pooled["uncertainty_status"] = "estimated"
+    else:
+        pooled = {
+            "estimand": estimand,
+            "imputations": len(datasets),
+            "estimate": mean(estimates) if estimates[0] is not None else None,
+            "between_variance": variance(estimates) if estimates[0] is not None else None,
+            "within_variance": None,
+            "total_variance": None,
+            "interval": None,
+            "uncertainty_status": "incomplete_within_variance",
+        }
+    return pooled
+
+
+def multiple_imputation(
+    rows,
+    *,
+    target_kind,
+    predictor_kinds,
+    event=None,
+    donor_group="none",
+    imputations=30,
+    seed=0,
+    sensitivity_shift=0.0,
+    sensitivity_log_odds=0.0,
+    variance_cluster="none",
+    selection="prespecified",
+    required_predictors=(),
+):
+    """Impute supported missing targets and pool one supported-population scalar."""
+    rows = tuple(rows)
+    result = donor_sets(
+        rows,
+        target_kind=target_kind,
+        predictor_kinds=predictor_kinds,
+        event=event,
+        donor_group=donor_group,
+        imputations=imputations,
+        seed=seed,
+        sensitivity_shift=sensitivity_shift,
+        sensitivity_log_odds=sensitivity_log_odds,
+        variance_cluster=variance_cluster,
+        selection=selection,
+        required_predictors=required_predictors,
+    )
+    group = _GROUPS[result["variance_cluster"]]
+    units = {r["unit_id"]: _unit(r, result["target_kind"], (), (), group) for r in rows}
+    observed = [units[k] for k in result["support"]["observed_unit_ids"]]
+    supported = observed + [units[k] for k in result["support"]["supported_missing_unit_ids"]]
+    event_key = None if event is None else _category(event)
+    observed_values = [
+        unit.target if event_key is None else int(_category(unit.target) == event_key)
+        for unit in observed
+    ]
+    groups = _analysis_groups(supported)
+    estimand = (
+        "Mean of the target among supported original target units"
+        if event is None
+        else f"Proportion of supported original target units at fixed event {event!r}"
+    )
+    result["assumptions"].update(
+        unit_weighting="equal_original_target_unit",
+        analysis_dependence="independent_components_under_selected_variance_cluster",
+        supported_population="observed_units_and_supported_missing_units",
+    )
+    complete_case = result["complete_case"] = _summarize(
+        observed_values, _analysis_groups(observed)
+    )
+    for scenario in result["scenarios"]:
+        scenario["pooled"] = _summarize_draws(
+            scenario["datasets"], observed_values, groups, event_key, estimand
+        )
+        estimate = scenario["pooled"]["estimate"]
+        scenario["point_difference_from_complete_case"] = (
+            estimate - complete_case["estimate"] if estimate is not None else None
+        )
+    return result

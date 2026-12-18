@@ -26,7 +26,7 @@ def continued(tools):
     )
     store = TaskStore(tools.service, tools.config)
     tools.service.actions = ResearchActionService(
-        tools.service, None, SimpleNamespace(store=store, submit=lambda *args: None)
+        tools.service, SimpleNamespace(store=store, submit=lambda *args: None)
     )
     task = store.command(
         "alice",

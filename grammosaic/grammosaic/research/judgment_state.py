@@ -90,9 +90,26 @@ class ReviewCause(Model):
     source: RecordTarget | None = None
 
 
+class PairingChoice(Model):
+    """A researcher's disposition of a specific frozen scenario, local to a question."""
+
+    kind: Literal["pairing"]
+    question_id: Text
+    expected_question_version: int = Field(ge=1)
+    sample_ref: Text
+    scenario_ref: Text
+    disposition: Literal["adopt", "reject", "defer", "compare"]
+    previous_id: str | None
+
+
+class DecidePairing(Operation):
+    decision: PairingChoice
+    reason: Text
+
+
 class QuestionChange(Model):
     id: str
-    decision: Decision
+    decision: Decision | PairingChoice
     reason: str
     origin: ChoiceOrigin
     created_at: str

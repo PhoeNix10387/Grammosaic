@@ -59,7 +59,6 @@ def install_routes(app, runtime, user, config):
     from grammosaic.app.research.memory_contracts import (
         MemoryCorrection,
         MemorySnapshot,
-        MemorySnapshotRequest,
     )
 
     memory = HostMemoryService(store.service)
@@ -70,10 +69,6 @@ def install_routes(app, runtime, user, config):
     def read_memory(research_id: str, current: CurrentUser):
         return memory.read(current.id, research_id)
 
-    @app.post("/api/researches/{research_id}/memory/snapshot", response_model=MemorySnapshot)
-    def snapshot_memory(research_id: str, body: MemorySnapshotRequest, current: CurrentUser):
-        return memory.read(current.id, research_id, discussion_target=body.discussion_target)
-
     @app.post("/api/researches/{research_id}/memory", response_model=MemorySnapshot)
     def correct_memory(research_id: str, body: MemoryCorrection, current: CurrentUser):
         return memory.correct(current.id, research_id, body)
@@ -83,19 +78,13 @@ def install_routes(app, runtime, user, config):
         research_id: str, current: CurrentUser, request: Request, response: Response,
         view: Literal["workbench"] | None = None,
     ):
-        tag = store.poll_tag(current.id, research_id, view=view)
-        headers = {"Cache-Control": "private, no-store"}
-        if tag:
-            headers["ETag"] = tag
-            if request.headers.get("if-none-match") == tag:
-                store.check_poll_owner(current.id, research_id)
-                return Response(status_code=304, headers=headers)
+        tag, values = store.poll(current.id, research_id, view, request.headers.get("if-none-match"))
+        headers = {"Cache-Control": "private, no-store", "ETag": tag}
+        if values is None:
+            return Response(status_code=304, headers=headers)
         response.headers.update(headers)
-        values = store.summaries(current.id, research_id, workbench=view == "workbench")
         if view == "workbench" and not assistant.MULTI_AGENT_ENABLED:
             values = [row for row in values if not row.worker or row.status not in ACTIVE]
-        if reason := runtime.usage.pause_reason(research_id):
-            response.headers["X-Grammosaic-Assistant-Paused"] = reason
         return values
 
     @app.post("/api/researches/{research_id}/tasks", response_model=TaskOut, status_code=202)

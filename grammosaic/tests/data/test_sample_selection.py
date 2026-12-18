@@ -1,17 +1,16 @@
 """Sample inspection uses synthetic original records, without descriptive work."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from grammosaic.data.exploration import explore_data
 from grammosaic.data.exploration.descriptive import describe
-from grammosaic.data.exploration.sample_comparison import compare_samples, sample_from_model_input
+from grammosaic.data.exploration.sample_comparison import compare_samples
 from grammosaic.data.exploration.sampling import select_population_sample, select_sample
 from grammosaic.errors import InvalidInputError
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
+from tests.fixtures.data.exploration import with_pairs
 
 
 def population(exploration, variables):
@@ -57,29 +56,12 @@ def test_cross_source_ambiguity_is_visible_and_sources_are_not_repaired(explorat
     assert any(c["language_key"].startswith("unmapped:") for c in sample["candidates"])
 
 
-def test_fixed_pairs_language_weights_and_existing_description_agree(exploration):
+def test_fixed_pairs_language_weights_and_existing_description_agree(exploration, monkeypatch):
     result, cards = population(exploration, ["grambank:Y1", "dplace:X1"])
     language = next(o.object_key for o in result.observations if o.object_id == "l1")
     societies = {o.object_key for o in result.observations if o.object_id in {"s1", "s2"}}
-    population_binding, installed = exploration[0].matching_profile("grambank", "sample")
-    fixed = SimpleNamespace(
-        check=exploration[0].check,
-        manifest=exploration[0].manifest,
-        metadata=exploration[0].metadata,
-        dependency_digest=exploration[0].dependency_digest,
-        matching_profile=lambda *_: (
-            population_binding,
-            SimpleNamespace(
-                id="synthetic-two-society-matching",
-                societies=[
-                    m.model_copy(update={"language_object_key": language, "state": "matched"})
-                    if m.society_object_key in societies
-                    else m
-                    for m in installed.societies
-                ],
-            ),
-        ),
-    )
+    fixed = exploration[0]
+    with_pairs(monkeypatch, fixed, language, societies)
     observations = [
         o.model_copy(update={"unit_usable": True, "status": "usable", "value": 30.0})
         if o.variable_id == "dplace:X1" and o.object_id == "s2"
@@ -88,6 +70,22 @@ def test_fixed_pairs_language_weights_and_existing_description_agree(exploration
     ]
     sample = select_sample(cards, observations, result.query.variables, fixed)
     summary = describe(cards, observations, result.query, fixed)
+    coverage = summary.pair_coverage
+    assert coverage.pairs == 3
+    assert coverage.paired_languages == 2
+    assert (coverage.unpaired_languages, coverage.unpaired_societies) == (3, 0)
+    assert (
+        coverage.pairs + coverage.unpaired_languages + coverage.unpaired_societies
+        == summary.candidate_units
+    )
+    # An unavailable observation is still a correspondence.
+    incomplete = describe(cards, result.observations, result.query, fixed)
+    assert incomplete.pair_coverage == coverage
+    assert incomplete.common_units < summary.common_units
+    outside = describe(
+        cards, [o for o in observations if o.object_key != language], result.query, fixed
+    ).pair_coverage
+    assert (outside.pairs, outside.unpaired_societies, outside.unpaired_languages) == (1, 2, 3)
     assert sample["basis"] == "language_equal_paired"
     assert sample["counts"]["total_weight"] == 1
     assert [p["weight"] for p in sample["members"]] == [0.5, 0.5]
@@ -115,41 +113,10 @@ def test_fixed_pairs_language_weights_and_existing_description_agree(exploration
     assert comparison.left_only[0].identity.society_key == second_society
     assert comparison.left_only[0].right_reasons == {"__sample__": "outside_candidate_population"}
 
-    sealed = sample_from_model_input(
-        {
-            "input": {
-                "input_id": "input-one",
-                "specification": {
-                    "y_id": "grambank:Y1",
-                    "society_collection_id": "sample",
-                    "terms": [{"variable_id": "dplace:X1"}],
-                },
-                "bindings": {
-                    "population_id": sample["matching"]["population_id"],
-                    "matching_id": sample["matching"]["matching_id"],
-                },
-            },
-            "artifacts": {
-                "contributions.json": {
-                    "value": [
-                        {
-                            "language_object_key": comparison.shared[0].identity.language_key,
-                            "society_object_key": comparison.shared[0].identity.society_key,
-                            "weight": 1.0,
-                        }
-                    ]
-                }
-            },
-        }
-    )
-    frozen_comparison = compare_samples(sample, sealed)
-    assert frozen_comparison.counts == comparison.counts
-    assert frozen_comparison.right.model_input_id == "input-one"
-    assert frozen_comparison.right.matching.selection == "frozen"
-    assert frozen_comparison.right.counts.candidate_units is None
-    assert frozen_comparison.left_only[0].right_reasons == {
-        "__sample__": "not_in_frozen_model_sample"
-    }
+    # A saved support uses the complete ledger, including nonmembers.
+    sealed = json.loads(json.dumps(smaller))
+    assert compare_samples(sample, sealed) == comparison
+    assert compare_samples(sealed, sample).counts.right_only == 1
 
 
 def test_society_sample_stays_on_original_society_keys(exploration):
@@ -171,7 +138,7 @@ def test_environmental_measurements_keep_society_identity_and_explicit_collectio
     variables = ["dplace:E1", "dplace:E2"]
     society = explore_data(assets, catalog, {"variables": variables}, full_population=True)
     assert society.descriptive.common_units == 2
-    assert {o.object_id for o in society.observations} == {"s1", "s4"}
+    assert {o.object_id for o in society.observations} == {"s1", "s2", "s3", "s4"}
     scoped = explore_data(
         assets,
         catalog,
@@ -185,7 +152,7 @@ def test_environmental_measurements_keep_society_identity_and_explicit_collectio
         "s3",
     }
     assert [
-        v.definition.source_metadata["parameter"]["Contribution_ID"] for v in scoped.variables
+        catalog.card(v.variable_id)["dataset"]["contribution_id"] for v in scoped.variables
     ] == ["jenkins", "kreft"]
     mixed = ["grambank:Y1", *variables]
     with pytest.raises(InvalidInputError, match="unambiguous society collection") as ambiguity:
@@ -193,27 +160,7 @@ def test_environmental_measurements_keep_society_identity_and_explicit_collectio
     assert {option["id"] for option in ambiguity.value.collections} == {"sample", "other"}
     language, _ = population(exploration, ["grambank:Y1"])
     language_key = next(o.object_key for o in language.observations if o.object_id == "l1")
-    calls = []
-
-    installed = assets.matching_profile
-
-    def fixed_matching(source, collection):
-        calls.append((source, collection))
-        population_binding, matching = installed(source, collection)
-        key = scoped.observations[0].object_key
-        return population_binding, matching.model_copy(
-            update={
-                "id": "synthetic-environmental-matching",
-                "societies": tuple(
-                    m.model_copy(update={"language_object_key": language_key, "state": "matched"})
-                    if m.society_object_key == key
-                    else m
-                    for m in matching.societies
-                ),
-            }
-        )
-
-    monkeypatch.setattr(assets, "matching_profile", fixed_matching)
+    calls = with_pairs(monkeypatch, assets, language_key, {scoped.observations[0].object_key})
     result = explore_data(
         assets,
         catalog,
@@ -229,7 +176,7 @@ def test_environmental_measurements_keep_society_identity_and_explicit_collectio
     assert any(
         site.reasons.get("__link__") == "no_fixed_pair" for site in result.descriptive.sample_sites
     )
-    with pytest.raises(InvalidInputError, match="Unknown society collection"):
+    with pytest.raises(InvalidInputError, match="conflicts with variable coverage"):
         explore_data(assets, catalog, {"variables": variables, "society_collection_id": "jenkins"})
 
 

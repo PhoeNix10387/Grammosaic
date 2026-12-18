@@ -11,25 +11,19 @@ from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.accounts.records import UserRecord
 from grammosaic.app.evidence.navigation import NavigationService
 from grammosaic.app.evidence.navigation_contracts import NavigationRequest
-from grammosaic.app.relationships.assistance import freeze_focus
 from grammosaic.app.research.continuity import ContinuityService, preserve_view_continuity
 from grammosaic.app.research.contracts.continuity import ResearchContinuity, SaveContinuity
 from grammosaic.app.storage import (
     TABLES,
     ArtifactRow,
-    PreparationRow,
-    RelationshipPlanRow,
-    RelationshipRevisionRow,
     ResearchRecord,
     RevisionRecord,
     TaskRow,
 )
 from grammosaic.assistant.tasks.store import TaskStore
 from grammosaic.errors import ConflictError, NotFoundError
-from grammosaic.modeling.methods.additive_contracts import CONTRACT
 from grammosaic.platform.database import Base, Database
 from grammosaic.research.workspace import ResearchService
-from tests.fixtures.modeling.additive import reader_and_spec
 
 
 @pytest.fixture
@@ -39,18 +33,15 @@ def owned(tmp_path):
     Base.metadata.create_all(database.engine, tables=TABLES)
     research = ResearchService(database, SimpleNamespace())
 
-    class Relationships:
-        def validate_focus(self, session, owner, identity, view):
-            research.owned(session, owner, identity)
-            freeze_focus(session, identity, view)
-
-    relationships = Relationships()
     tasks = TaskStore(research)
-    navigation = NavigationService(research, tasks, relationships, SimpleNamespace())
-    continuity = ContinuityService(research, relationships, navigation)
-    _, current_spec = reader_and_spec(("nominal",))
-    specification = current_spec.model_dump(mode="json")
-    focus = {"analysis_contract": CONTRACT, "analysis_plan": "plan", "analysis_revision": 1}
+    navigation = NavigationService(research, tasks, SimpleNamespace())
+    continuity = ContinuityService(research, navigation)
+    focus = {
+        "kind": "reference",
+        "task_id": "task",
+        "reference": "original#/data/value/nested/a~1b",
+        "scroll": 23,
+    }
     with database.session() as session:
         for owner in ("owner", "other"):
             session.add(
@@ -72,7 +63,7 @@ def owned(tmp_path):
                 owner_id="owner",
                 version=2,
                 view_version=1,
-                payload={"bag": [], "excluded_variables": [], "exploration": {}, "plans": []},
+                payload={"bag": [], "excluded_variables": [], "exploration": {}, "analyses": []},
                 view={},
                 updated_at="test",
             )
@@ -90,18 +81,6 @@ def owned(tmp_path):
                 },
             )
         )
-        session.add(RelationshipPlanRow(id="plan", research_id="study", revision=2, payload={}))
-        session.flush()
-        session.add(
-            RelationshipRevisionRow(
-                plan_id="plan", revision=1, payload={"specification": specification}
-            )
-        )
-        session.add(
-            RelationshipRevisionRow(
-                plan_id="plan", revision=2, payload={"specification": specification}
-            )
-        )
         session.add(
             TaskRow(
                 id="task",
@@ -113,37 +92,13 @@ def owned(tmp_path):
                 payload={
                     "input": {"id": "study", "view": {}},
                     "result": {
-                        "plan_reviews": [
+                        "claims": [
                             {
-                                "plan_ref": "original",
-                                "claims": [
-                                    {
-                                        "text": "original",
-                                        "evidence_refs": ["original#/data/value/nested/a~1b"],
-                                    }
-                                ],
+                                "text": "original",
+                                "basis": "inference",
+                                "evidence_refs": [focus["reference"]],
                             }
                         ]
-                    },
-                },
-            )
-        )
-        session.add(
-            PreparationRow(
-                id="prepared",
-                owner_id="owner",
-                research_id="study",
-                status="ready",
-                generation=1,
-                binding={},
-                payload={
-                    "preparation_id": "readable",
-                    "source_preparation_id": "ordinary",
-                    "catalog_context_id": "catalog",
-                    "input": {
-                        "bag": [],
-                        "response_variable_id": "y",
-                        "variables": ["y", "x"],
                     },
                 },
             )
@@ -153,17 +108,11 @@ def owned(tmp_path):
             "result_ref": "original",
             "research_id": "study",
             "status": "ok",
-            "tool": "analysis.plan",
-            "input": {"plan_id": "plan"},
+            "tool": "workspace.reduction.read",
+            "input": {"calculation_id": "revision-1"},
             "data": {
                 "value": {
-                    "plan": {
-                        "id": "plan",
-                        "revision": 1,
-                        "research_id": "study",
-                        "specification": specification,
-                    },
-                    "input_binding": None,
+                    "id": "revision-1",
                     "nested": {"a/b": 3},
                 }
             },
@@ -187,12 +136,10 @@ def save(continuity, value, version=1, operation=None):
 
 
 def reading(focus):
-    return ResearchContinuity.model_validate(
-        {"reading": {"kind": "relationship", "mode": "plan", "focus": focus, "scroll": 23}}
-    )
+    return ResearchContinuity.model_validate({"reading": focus})
 
 
-def test_reading_roundtrip_preserves_original_revision_without_content_change(owned):
+def test_reading_roundtrip_preserves_original_pointer_without_content_change(owned):
     database, continuity, _, focus = owned
     value = reading(focus)
     result = save(continuity, value)
@@ -201,7 +148,10 @@ def test_reading_roundtrip_preserves_original_revision_without_content_change(ow
     with database.session() as session:
         research = session.get(ResearchRecord, "study")
         assert (research.version, research.view_version) == (2, 2)
-        assert session.get(RelationshipPlanRow, "plan").revision == 2
+        assert (
+            session.get(ArtifactRow, ("task", "original")).payload["data"]["value"]["id"]
+            == "revision-1"
+        )
 
 
 def test_retry_receipt_and_cas_do_not_overwrite(owned):
@@ -216,14 +166,14 @@ def test_retry_receipt_and_cas_do_not_overwrite(owned):
     assert continuity.read("owner", "study")["value"] == first["value"]
 
 
-def test_owner_method_and_missing_original_plan_rejected(owned):
+def test_owner_and_missing_original_rejected(owned):
     _, continuity, _, focus = owned
     with pytest.raises(NotFoundError):
         continuity.read("other", "study")
     with pytest.raises(ValidationError):
-        reading({**focus, "analysis_contract": "unsupported-retired-method"})
+        reading({**focus, "scroll": -1})
     with pytest.raises(NotFoundError):
-        save(continuity, reading({**focus, "analysis_plan": "absent"}))
+        save(continuity, reading({**focus, "task_id": "absent"}))
 
 
 def test_ordinary_view_omission_preserves_explicit_change_rejected(owned):
@@ -237,27 +187,19 @@ def test_ordinary_view_omission_preserves_explicit_change_rejected(owned):
     assert preserve_view_continuity(existing, existing, continuity_explicit=True) == existing
 
 
-def test_original_reference_uses_original_revision_and_pointer(owned):
-    _, _, navigation, _ = owned
-    result = navigation.resolve(
-        "owner",
-        "study",
-        NavigationRequest(
-            task_id="task",
-            reference="original#/data/value/nested/a~1b",
-        ),
+def test_selected_receipt_pointer_roundtrip_and_invalid_locations(owned):
+    _, continuity, navigation, focus = owned
+    command = NavigationRequest(task_id="task", reference=focus["reference"])
+    delivery = navigation.resolve("owner", "study", command)
+    assert delivery["value"] == 3
+    assert delivery["target"]["reference"] == command.reference
+    linked = ResearchContinuity(
+        reading=delivery["target"], return_to={**focus, "reference": "original"}
     )
-    assert result["status"] == "resolved"
-    assert result["value"] == 3
-    assert result["target"]["focus"]["analysis_revision"] == 1
-    assert result["target"]["focus"]["analysis_contract"] == CONTRACT
+    assert save(continuity, linked)["value"] == linked.model_dump(mode="json")
     with pytest.raises(ConflictError):
         navigation.resolve(
-            "owner", "study", NavigationRequest(task_id="task", reference="original#/a~2b")
-        )
-    with pytest.raises(ConflictError):
-        navigation.resolve(
-            "owner", "study", NavigationRequest(task_id="task", reference="original#/absent")
+            "owner", "study", command.model_copy(update={"reference": "original#/absent"})
         )
 
 
@@ -269,114 +211,6 @@ def test_alias_unknown_and_ownership_precedes_reference(owned):
         navigation.resolve("other", "study", command)
     with pytest.raises(NotFoundError):
         navigation.resolve("owner", "study", NavigationRequest(task_id="absent", reference="E1"))
-
-
-def test_interpretation_and_original_return_roundtrip(owned):
-    _, continuity, navigation, focus = owned
-    reading = {
-        "kind": "interpretation",
-        "task_id": "task",
-        "pointer": "/result/plan_reviews/0/claims/0",
-        "scroll": 42,
-    }
-    back = {"kind": "relationship", "focus": focus, "mode": "plan", "scroll": 17}
-    value = ResearchContinuity.model_validate({"reading": reading, "return_to": back})
-    result = save(continuity, value)
-    assert result["value"]["reading"]["scroll"] == 42
-    assert result["value"]["return_to"]["focus"]["analysis_revision"] == 1
-    resolve = navigation.resolve(
-        "owner",
-        "study",
-        NavigationRequest(
-            task_id="task",
-            reference="original",
-            return_to=back,
-        ),
-    )
-    assert resolve["return_to"] == result["value"]["return_to"]
-    invalid = {**reading, "pointer": "/result/plan_reviews/0/claims/9"}
-    with pytest.raises(ConflictError):
-        save(continuity, ResearchContinuity.model_validate({"reading": invalid}), version=2)
-
-
-def test_strict_continuity_and_incomplete_position_shapes():
-    with pytest.raises(ValidationError):
-        ResearchContinuity.model_validate({"arbitrary": {"authorization": True}})
-    with pytest.raises(ValidationError):
-        ResearchContinuity.model_validate(
-            {
-                "reading": {
-                    "kind": "relationship",
-                    "mode": "result",
-                    "focus": {
-                        "analysis_contract": CONTRACT,
-                        "analysis_plan": "p",
-                        "analysis_revision": 1,
-                    },
-                }
-            }
-        )
-
-
-def test_snapshot_and_artifact_binding_cannot_be_reinterpreted(owned):
-    database, _, navigation, _ = owned
-    with database.session() as session:
-        artifact = session.get(ArtifactRow, ("task", "original"))
-        artifact.payload = {**artifact.payload, "research_id": "other-study"}
-        session.commit()
-    with pytest.raises(ConflictError):
-        navigation.resolve(
-            "owner", "study", NavigationRequest(task_id="task", reference="original")
-        )
-    with database.session() as session:
-        artifact = session.get(ArtifactRow, ("task", "original"))
-        artifact.payload = {
-            **artifact.payload,
-            "research_id": "study",
-            "input": {"plan_id": "other"},
-        }
-        session.commit()
-    with pytest.raises(ConflictError):
-        navigation.resolve(
-            "owner", "study", NavigationRequest(task_id="task", reference="original")
-        )
-    with database.session() as session:
-        task = session.get(TaskRow, "task")
-        task.payload = {**task.payload, "input": {**task.payload["input"], "id": "other-study"}}
-        session.commit()
-    with pytest.raises(ConflictError):
-        navigation.resolve("owner", "study", NavigationRequest(task_id="task", reference="E1"))
-
-
-def test_nested_interpretation_refs_are_checked_in_original_task(owned):
-    database, continuity, _, _ = owned
-    with database.session() as session:
-        task = session.get(TaskRow, "task")
-        task.payload = {
-            **task.payload,
-            "result": {
-                "plan_reviews": [
-                    {
-                        "plan_ref": "original",
-                        "claims": [{"text": "saved", "evidence_refs": ["E1"]}],
-                    }
-                ]
-            },
-        }
-        session.commit()
-    with pytest.raises(ConflictError):
-        save(
-            continuity,
-            ResearchContinuity.model_validate(
-                {
-                    "reading": {
-                        "kind": "interpretation",
-                        "task_id": "task",
-                        "pointer": "/result/plan_reviews/0/claims/0",
-                    }
-                }
-            ),
-        )
 
 
 def test_task_generation_change_during_resolution_is_rejected(owned, monkeypatch):
@@ -451,115 +285,6 @@ def test_source_locator_requires_original_saved_source_and_exact_identity(owned,
         )
 
 
-def test_contribution_filters_page_and_measurement_source_roundtrip(owned, monkeypatch):
-    database, continuity, navigation, focus = owned
-    from grammosaic.app.storage import RelationshipJobRow
-
-    focus = {**focus, "analysis_input_job": "input-job", "analysis_input_id": "input-content"}
-    location = {
-        "input_id": "input-content",
-        "result_id": None,
-        "artifact": "codebooks",
-        "pointer": "/variables/0",
-    }
-    with database.session() as session:
-        session.add(
-            RelationshipJobRow(
-                id="input-job",
-                research_id="study",
-                plan_id="plan",
-                kind="input",
-                status="ready",
-                generation=1,
-                binding={},
-                payload={"revision": 1, "input_id": "input-content"},
-            )
-        )
-        task = session.get(TaskRow, "task")
-        task.payload = {**task.payload, "input": {**task.payload["input"], "view": {}}}
-        for ref, tool, args, value in (
-            (
-                "contributions",
-                "analysis.contributions",
-                {
-                    "offset": 40,
-                    "limit": 20,
-                    "scope": {"family_roots": ["family"], "society_areas": None},
-                },
-                {
-                    "input_id": "input-content",
-                    "offset": 40,
-                    "limit": 20,
-                    "scope": {"family_roots": ["family"], "society_areas": None},
-                },
-            ),
-            (
-                "measurement",
-                "analysis.measurement",
-                {"variable_id": "x"},
-                {"input_id": "input-content", "variable_id": "x", "source": location},
-            ),
-        ):
-            session.add(
-                ArtifactRow(
-                    task_id="task",
-                    ref=ref,
-                    payload={
-                        "result_ref": ref,
-                        "research_id": "study",
-                        "status": "ok",
-                        "tool": tool,
-                        "input": {"input_job_id": "input-job", "input_id": "input-content", **args},
-                        "data": {"value": value},
-                    },
-                )
-            )
-        session.commit()
-    calls = []
-    monkeypatch.setattr(
-        navigation.relationships,
-        "contributions",
-        lambda owner, study, job, request: calls.append(request.model_dump()),
-        raising=False,
-    )
-    monkeypatch.setattr(navigation.relationships, "measurement", lambda *args: None, raising=False)
-    monkeypatch.setattr(
-        navigation.relationships, "location", lambda *args, **kwargs: None, raising=False
-    )
-    result = navigation.resolve(
-        "owner", "study", NavigationRequest(task_id="task", reference="contributions")
-    )
-    reading = result["target"]
-    assert (
-        reading["offset"],
-        reading["limit"],
-        reading["scope"],
-    ) == (
-        40,
-        20,
-        {
-            "family_roots": ["family"],
-            "society_areas": None,
-            "excluded_family_roots": None,
-            "excluded_society_areas": None,
-            "glottocodes": None,
-        },
-    )
-    saved = save(continuity, ResearchContinuity.model_validate({"reading": reading}))
-    assert saved["value"]["reading"] == reading
-    assert calls[-1] == {
-        "input_id": "input-content",
-        "offset": 40,
-        "limit": 20,
-        "scope": reading["scope"],
-    }
-    measurement = navigation.resolve(
-        "owner", "study", NavigationRequest(task_id="task", reference="measurement")
-    )
-    assert measurement["source"] == location
-    assert measurement["target"]["variable_id"] == "x"
-
-
 def test_source_page_bound_checked_by_host(owned, monkeypatch):
     _, _, navigation, _ = owned
     from research_literature.search import knowledge_base
@@ -594,41 +319,6 @@ def test_source_page_bound_checked_by_host(owned, monkeypatch):
     )
     with pytest.raises(ConflictError):
         navigation._validate_source_page(position)
-
-
-def test_reference_reading_validates_known_analysis_and_allows_generic_artifact(owned):
-    database, continuity, _, _ = owned
-    reading = {"kind": "reference", "task_id": "task", "reference": "original"}
-    saved = save(continuity, ResearchContinuity.model_validate({"reading": reading}))
-    assert saved["value"]["reading"]["reference"] == "original"
-    with database.session() as session:
-        artifact = session.get(ArtifactRow, ("task", "original"))
-        artifact.payload = {**artifact.payload, "input": {"plan_id": "wrong-plan"}}
-        session.add(
-            ArtifactRow(
-                task_id="task",
-                ref="generic",
-                payload={
-                    "result_ref": "generic",
-                    "research_id": "study",
-                    "status": "ok",
-                    "tool": "data.context",
-                    "data": {"value": {"saved": "original context"}},
-                },
-            )
-        )
-        session.commit()
-    with pytest.raises(ConflictError):
-        save(continuity, ResearchContinuity.model_validate({"reading": reading}), version=2)
-    with database.session() as session:
-        artifact = session.get(ArtifactRow, ("task", "original"))
-        artifact.payload = {**artifact.payload, "data": {"value": None}}
-        session.commit()
-    with pytest.raises(ConflictError):
-        save(continuity, ResearchContinuity.model_validate({"reading": reading}), version=2)
-    generic = {**reading, "reference": "generic#/data/value/saved"}
-    result = save(continuity, ResearchContinuity.model_validate({"reading": generic}), version=2)
-    assert result["value"]["reading"]["reference"] == "generic#/data/value/saved"
 
 
 @pytest.mark.parametrize("generation", [1, 2])

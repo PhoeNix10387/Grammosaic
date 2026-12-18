@@ -2,7 +2,8 @@ from grammosaic.config import PROJECT_ROOT, ResourceConfig
 
 
 def test_shared_weights_are_independent_of_data_root_and_cwd(tmp_path, monkeypatch):
-    monkeypatch.delenv("GRAMMOSAIC_MODELS_ROOT", raising=False)
+    for name in ("MODELS_ROOT", "LITERATURE_ROOT", "DATABASE_URL_OVERRIDE"):
+        monkeypatch.delenv(f"GRAMMOSAIC_{name}", raising=False)
     monkeypatch.chdir(tmp_path)
     config = ResourceConfig(
         _env_file=None, data_root=tmp_path / "data", runtime_root=tmp_path / "runtime"

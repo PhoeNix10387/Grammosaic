@@ -10,7 +10,7 @@ from grammosaic.config import ResourceConfig
 
 
 def test_current_collections_preserve_the_shared_reader_value_without_preparing():
-    ctx = Invocation("owner", "study", {"evidence": None, "view": {}})
+    ctx = Invocation("owner", "study", {"view": {}})
     value = {
         "available": True,
         "state": "ready",
@@ -23,15 +23,14 @@ def test_current_collections_preserve_the_shared_reader_value_without_preparing(
         return value
 
     tools = ResearchTools(
-        SimpleNamespace(evidence=None, get=lambda *a: ctx.research),
+        SimpleNamespace(evidence=None, assets=SimpleNamespace(status=status), get=lambda *a: ctx.research),
         ResourceConfig(),
-        preparations=SimpleNamespace(assets=SimpleNamespace(status=status)),
     )
     tools.resource_versions = lambda: {}
     skills = SkillRegistry()
     permitted = discoverable_tools(tools.tools)
     assert "data.assets" in permitted
-    assert "tools" not in skills.load("analysis", "binary-design")
+    assert "tools" not in skills.load("analysis", "design")
     result = tools.call(ctx, "data.assets", {})
     assert result.status == "ok"
     assert result.data["value"]["collections"] == value["collections"]
@@ -41,13 +40,10 @@ def test_current_collections_preserve_the_shared_reader_value_without_preparing(
 
 
 def test_loading_and_stopped_source_read_do_not_claim_ready_or_publish_late_value():
-    ctx = Invocation("owner", "study", {"evidence": None, "view": {}})
+    ctx = Invocation("owner", "study", {"view": {}})
     tools = ResearchTools(
-        SimpleNamespace(evidence=None, get=lambda *a: ctx.research),
+        SimpleNamespace(evidence=None, assets=SimpleNamespace(status=lambda: {"available": False, "state": "loading"}), get=lambda *a: ctx.research),
         ResourceConfig(),
-        preparations=SimpleNamespace(
-            assets=SimpleNamespace(status=lambda: {"available": False, "state": "loading"})
-        ),
     )
     tools.resource_versions = lambda: {}
     result = tools.call(ctx, "data.assets", {})
@@ -58,7 +54,7 @@ def test_loading_and_stopped_source_read_do_not_claim_ready_or_publish_late_valu
         ctx.cancel()
         return {"available": True, "state": "ready"}
 
-    tools.preparations.assets.status = stop
+    tools.service.assets.status = stop
     before = dict(ctx.results)
     assert tools.call(ctx, "data.assets", {}).status == "error"
     assert ctx.results == before

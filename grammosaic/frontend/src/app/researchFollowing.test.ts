@@ -1,15 +1,27 @@
 import { describe, expect, it } from "vitest";
 import type { Task } from "../features/assistant/taskState";
 import type { CodeArtifact, CodeRunSummary } from "../shared/api/code";
-import type { RelationshipJob } from "../shared/api/relationships";
 import type { VisualizationSummary } from "../shared/api/visualizations";
 import type { ResearchAnalysis } from "../shared/api/workspace";
 import {
   selectResearchFollowingTargets,
+  deliveredReading,
   type ResearchFollowingInput,
 } from "./researchFollowing";
 
 const earlier = "2026-10-24T01:00:00Z";
+
+it("confirms only the actual edition or file on screen", () => {
+  const report = { kind:"report", id:"second" } as const;
+  expect(deliveredReading(report)).toBe(false);
+  expect(deliveredReading(report, {kind:"report",report_id:"first"})).toBe(false);
+  expect(deliveredReading(report, {kind:"report",report_id:"second"})).toBe(true);
+  const file = {kind:"code", id:"run",artifact_name:"share.view.json"} as const;
+  const selected = {kind:"code" as const, run_id:"run",artifact_name:file.artifact_name, selection_ids:["b"]};
+  expect(deliveredReading(file, selected)).toBe(true);
+  expect(deliveredReading(file, {...selected,artifact_name:"counts.csv"})).toBe(false);
+  expect(deliveredReading({...file,id:"rerun"}, selected)).toBe(false);
+});
 const later = "2026-10-24T02:00:00Z";
 const latest = "2026-10-24T03:00:00Z";
 const artifact = (
@@ -58,31 +70,11 @@ const visualization = (
   view: "phylogeny",
   ...patch,
 });
-const job = (patch: Partial<RelationshipJob> = {}): RelationshipJob => ({
-  version: "owned-wide-relationship-job-v1",
-  id: "run-job",
-  research_id: "research-1",
-  plan_id: "original-plan",
-  revision: 2,
-  kind: "run",
-  status: "succeeded",
-  generation: 1,
-  created_at: earlier,
-  updated_at: later,
-  input_job_id: "original-input-job",
-  input_id: "original-input-id",
-  result_handle: "original-result-handle",
-  content_result_id: "original-result-id",
-  run_requested: true,
-  ess_status: "not_computed",
-  ...patch,
-});
 const analysis: ResearchAnalysis = {
   id: "analysis-1",
   title: "实际所属分析",
   question: "研究问题",
-  workspace_plan_ids: [],
-  relationship_plan_ids: ["original-plan"],
+  common_sample_refs: [],
   code_run_ids: ["code-1"],
   visualization_ids: ["domain-1"],
 };
@@ -114,23 +106,47 @@ const select = (patch: Partial<ResearchFollowingInput> = {}) =>
     tasks: [],
     codeRuns: [],
     visualizations: [],
-    relationshipJobs: [],
     ...patch,
   });
 
 describe("saved research presentations", () => {
-  it("opens one group presentation for its own frozen members while another model stays independent", () => {
+  it("links a ready comparison to its actual analysis while another calculation still runs", () => {
+    const saved = run({ artifacts: [artifact("comparison.view.json")] });
     const product = {
-      label: "查看共同样本比较图", target: {kind: "comparison_group" as const, id: "preparation"},
-      comparison_progress: {baseline_readable: true, result_ids: ["original-result-handle", "candidate-result"], total: 5, presented_at: later, read_version: "first"},
+      label: "查看共同样本比较图",
+      target: {
+        kind: "code" as const,
+        id: saved.id,
+        artifact_name: "comparison.view.json",
+      },
     };
-    const presentations = select({
-      tasks: [task({products: [product], partial_candidate_groups: []}),
-        task({id: "interpretation", products: [product], partial_candidate_groups: []})],
-      relationshipJobs: [job(), job({result_handle: "candidate-result"}), job({result_handle: "other"})],
+    const ready = select({
+      analyses: [{ ...analysis, code_run_ids: [saved.id, "pending"] }],
+      tasks: [
+        task({ products: [product], partial_candidate_groups: [] }),
+        task({
+          id: "interpretation",
+          products: [product],
+          partial_candidate_groups: [],
+        }),
+      ],
+      codeRuns: [
+        saved,
+        run({
+          id: "pending",
+          status: "running",
+          finished_at: null,
+          artifacts: [],
+        }),
+      ],
     });
-    expect(presentations.map(item => item.kind)).toEqual(["comparison_group", "model"]);
-    expect(presentations[0]).toMatchObject({preparationId: "preparation"});
+    expect(ready).toMatchObject([
+      {
+        kind: "code",
+        analysisId: analysis.id,
+        position: { run_id: saved.id, artifact_name: "comparison.view.json" },
+      },
+    ]);
   });
 
   it("filters every inventory to the current research", () => {
@@ -139,7 +155,6 @@ describe("saved research presentations", () => {
         tasks: [task({ research_id: "other" })],
         codeRuns: [run({ research_id: "other" })],
         visualizations: [visualization({ research_id: "other" })],
-        relationshipJobs: [job({ research_id: "other" })],
       }),
     ).toEqual([]);
   });
@@ -156,7 +171,6 @@ describe("saved research presentations", () => {
       analyses: [analysis],
       codeRuns: [run()],
       visualizations: [visualization()],
-      relationshipJobs: [job()],
     });
     expect(owned.every((value) => value.analysisId === analysis.id)).toBe(true);
     expect(
@@ -189,23 +203,45 @@ describe("saved research presentations", () => {
   });
 
   it("follows one saved table by exact run and file, leaving the choice between multiple tables to the reader", () => {
-    const csv = (name: string) => ({...artifact(name), view: null, media_type: "text/csv"});
+    const csv = (name: string) => ({
+      ...artifact(name),
+      view: null,
+      media_type: "text/csv",
+    });
     const link = (name: string, id = "code-1") => ({
-      label: name, target: {kind: "code" as const, id, artifact_name: name},
+      label: name,
+      target: { kind: "code" as const, id, artifact_name: name },
     });
-    const codeRuns = [run({artifacts: [csv("intervals.csv"), csv("members.csv")]})];
-    const linked = (products: NonNullable<Task["products"]>) => select({
-      tasks: [task({products, partial_candidate_groups: []})], codeRuns,
-    });
+    const codeRuns = [
+      run({ artifacts: [csv("intervals.csv"), csv("members.csv")] }),
+    ];
+    const linked = (products: NonNullable<Task["products"]>) =>
+      select({
+        tasks: [task({ products, partial_candidate_groups: [] })],
+        codeRuns,
+      });
     expect(linked([link("intervals.csv", "other-run")])).toEqual([]);
-    expect(linked([link("intervals.csv")])).toMatchObject([{
-      kind: "code", position: {run_id: "code-1", artifact_name: "intervals.csv"},
-    }]);
+    expect(linked([link("intervals.csv")])).toMatchObject([
+      {
+        kind: "code",
+        position: { run_id: "code-1", artifact_name: "intervals.csv" },
+      },
+    ]);
     expect(linked([link("intervals.csv"), link("members.csv")])).toEqual([]);
-    expect(select({
-      tasks: [task({products: [link("intervals.csv")], partial_candidate_groups: []})],
-      codeRuns: [run({artifacts: [csv("intervals.csv"), artifact()]})],
-    })[0]).toMatchObject({kind: "code", position: {artifact_name: "figure.view.json"}});
+    expect(
+      select({
+        tasks: [
+          task({
+            products: [link("intervals.csv")],
+            partial_candidate_groups: [],
+          }),
+        ],
+        codeRuns: [run({ artifacts: [csv("intervals.csv"), artifact()] })],
+      })[0],
+    ).toMatchObject({
+      kind: "code",
+      position: { artifact_name: "figure.view.json" },
+    });
   });
 
   it("selects the declared primary view before other files and preserves all native figures", () => {
@@ -331,43 +367,28 @@ describe("saved research presentations", () => {
     ).toHaveLength(2);
   });
 
-  it("reads sealed model results with their original input, including postprocessing failure", () => {
-    const values = select({ relationshipJobs: [job({ status: "failed" })] });
-    expect(values[0]).toMatchObject({
-      kind: "model",
-      position: {
-        mode: "result",
-        focus: {
-          analysis_plan: "original-plan",
-          analysis_revision: 2,
-          analysis_input_job: "original-input-job",
-          analysis_input_id: "original-input-id",
-          analysis_result: "original-result-handle",
-          analysis_content_result_id: "original-result-id",
-        },
-      },
+  it("retains a sealed reading even if a later diagnostic failed or is incomplete", () => {
+    const saved = run({ artifacts: [artifact("comparison.view.json")] });
+    const before = select({ codeRuns: [saved] });
+    const after = select({
+      codeRuns: [
+        saved,
+        run({ id: "post", status: "failed", finished_at: latest }),
+        run({ id: "other", status: "queued", finished_at: null }),
+      ],
     });
-    expect(
-      select({
-        relationshipJobs: [
-          job({ kind: "input" }),
-          job({ status: "queued" }),
-          job({ result_handle: null }),
-          job({ input_id: null }),
-        ],
-      }),
-    ).toEqual([]);
+    expect(after).toEqual(before);
+    expect(after[0]).toMatchObject({
+      position: { run_id: saved.id, artifact_name: "comparison.view.json" },
+    });
   });
-
-  it("does not reorder an unchanged model result after a later status update", () => {
-    const before = select({ codeRuns: [run()], relationshipJobs: [job()] });
-    expect(before[0].kind).toBe("code");
-    expect(
-      select({
-        codeRuns: [run()],
-        relationshipJobs: [job({ updated_at: latest, ess_status: "running" })],
-      }),
-    ).toEqual(before);
+  it("does not reorder a saved result when only discussion is updated", () => {
+    const first = task({ partial_candidate_groups: [] });
+    const second = { ...first, updated_at: latest };
+    const runs = [run(), run({ id: "independent", finished_at: earlier })];
+    expect(select({ codeRuns: runs, tasks: [second] })).toEqual(
+      select({ codeRuns: runs, tasks: [first] }),
+    );
   });
 
   it("offers candidate groups before figures exist with a stable key across task updates", () => {
@@ -421,7 +442,7 @@ describe("saved research presentations", () => {
 it("keeps saved candidates discoverable after completion with an empty final candidate list", () => {
   const saved = task({
     status: "succeeded",
-    result: { candidate_groups: [], fit_executed: false },
+    result: { candidate_groups: [] },
   });
   expect(select({ tasks: [saved] })).toMatchObject([
     { kind: "candidates", taskId: saved.id, groupId: "social" },

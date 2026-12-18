@@ -69,6 +69,13 @@ def author(clients):
             self.run(GENERATE, report_id=rid, complete=True)
             return reports.read_report(*self.args, rid)
 
+        def finish(self, update):
+            return store.write(
+                ctx.task_id, ctx.task_generation, "result",
+                {"text": "The report is available.", "disposition": "answer"},
+                status="succeeded", reply_direction=(update, {}),
+            )
+
     writer = Author()
     writer.client = client
     writer.source = writer.run("research.context").result_ref
@@ -130,7 +137,7 @@ def test_delivery_at_each_correction_boundary(author, source, when):
     assert doc["process"][0]["text"] in final.html
     assert final.publication == "published"
     if when == "after_publication":
-        assert not author.preview(rid).judgment_updates
+        assert not author.preview(rid).affected_passages
         new = author.amend()
         assert author.preview(rid).html == final.html
         assert ORIGINAL in final.html and REVISED not in final.html
@@ -142,15 +149,17 @@ def test_delivery_at_each_correction_boundary(author, source, when):
         assert not reading.get("judgment_updates")
     else:
         assert REVISED in final.html
-    changes = author.preview(rid).judgment_updates
+    changes = author.preview(rid).affected_passages
     if when == "after_read":
         assert not changes and ORIGINAL not in final.html
     else:
         historical = when == "before_draft"
         path = "introduction[0]" if historical else "answer"
         assert ("回顾当时的判断" in final.html) == historical
-        assert list(changes) == [f"{path}:{author.old}"]
-        (change,) = changes.values()
+        assert list(changes) == [path]
+        assert changes[path].status == "revised"
+        assert list(changes[path].citations) == [f"{path}:{author.old}"]
+        (change,) = changes[path].citations.values()
         assert change.current_id == new.data["value"]["id"]
         assert change.summary == REVISED and change.historical == historical
         assert REVISED in str(author.check(rid)["judgment_updates"])
@@ -184,10 +193,12 @@ def test_affected_question_only_and_unrelated_mutations(author):
     challenge = decide(
         a.client, a.root, "challenge", question_id=right, record_id=a.old, previous_id=applied["id"]
     )
-    (change,) = a.preview(mixed).judgment_updates.values()
+    part, = a.preview(mixed).affected_passages.values()
+    assert part.status == "review"
+    (change,) = part.citations.values()
     assert change.claim_path == "process[0]" and change.needs_review and change.question_id == right
     a.release(independent)
-    assert not a.preview(independent).judgment_updates
+    assert not a.preview(independent).affected_passages
     revised = a.finding(REVISED).data["value"]["id"]
     decide(
         a.client,
@@ -198,17 +209,158 @@ def test_affected_question_only_and_unrelated_mutations(author):
         previous_id=challenge["id"],
         resulting_record_id=revised,
     )
-    (change,) = a.preview(mixed).judgment_updates.values()
+    part, = a.preview(mixed).affected_passages.values()
+    assert part.status == "revised"
+    (change,) = part.citations.values()
     assert (change.claim_path, change.current_id, change.summary, change.reason) == (
         "process[0]",
         revised,
         REVISED,
         "revise理由",
     )
-    assert not a.preview(independent).judgment_updates
+    assert not a.preview(independent).affected_passages
     assert a.client.get(a.root + f"/reports/{mixed}/judgments").json() == {
-        f"process[0]:{a.old}": change.model_dump(mode="json")
+        "process[0]": {"status": "revised", "citations": {
+            f"process[0]:{a.old}": change.model_dump(mode="json")
+        }}
     }
+
+
+def test_same_reply_application_completes_the_report_scope_before_later_changes(author):
+    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.research.discussion import DiscussionUpdate
+    from grammosaic.research.inquiry import published_reports
+    from grammosaic.research.records import read_records
+
+    a = author
+    rid = a.write(report=draft(reference(a, "save")))
+    a.check(rid)
+    original = a.release(rid)
+    assert original.materials.judgment_citations[0].question_id is None
+    assert a.finish(DiscussionUpdate(
+        action="open", text="Is there a group difference?",
+        judgments=[{"action": "apply", "finding": a.old, "reason": "Pooled comparison."}],
+    ))
+
+    def edition():
+        with a.args[0].database.session() as session:
+            records = read_records(session, session.get(ResearchRecord, a.args[2]))
+            item, = published_reports(session, a.args[2], records)
+            return item
+
+    def updates():
+        actual = reports.read_report_updates(*a.args, rid)
+        assert actual == a.preview(rid).affected_passages
+        return actual
+
+    current = reports.read_report_preview(*a.args, rid, discussion=True, include_html=False)
+    citation, = current.judgment_citations
+    assert citation.question_id and citation.decision_id
+    assert not updates() and edition().passages_to_review == 0
+    assert edition().judgments[0].question_id == citation.question_id
+    other = save(a.client, a.root, dict(kind="question", text="Within each group?"))["id"]
+    later = decide(a.client, a.root, "apply", record_id=a.old, question_id=other)
+    decide(a.client, a.root, "narrow", record_id=a.old, question_id=other, previous_id=later["id"])
+    assert not updates() and edition().passages_to_review == 0
+    decide(a.client, a.root, "narrow", record_id=a.old, question_id=citation.question_id,
+           previous_id=citation.decision_id)
+    note, = updates()["answer"].citations.values()
+    assert note.needs_review and note.question_id == citation.question_id
+    assert edition().passages_to_review == 1
+    archived = reports.read_report(*a.args, rid)
+    assert archived.materials.judgment_citations == original.materials.judgment_citations
+    assert a.preview(rid).html == original.html
+
+
+def test_later_application_is_not_inferred_as_the_reports_own_scope(author):
+    a = author
+    rid = a.write(report=draft(reference(a, "save")))
+    a.check(rid)
+    a.release(rid)
+    other = save(a.client, a.root, dict(kind="question", text="A new question"))["id"]
+    decide(a.client, a.root, "apply", record_id=a.old, question_id=other)
+    part, = a.preview(rid).affected_passages.values()
+    change, = part.citations.values()
+    assert part.status == "unresolved" and change.unresolved
+    assert not change.needs_review and change.question_id is None
+    assert "暂时无法确定" in change.reason
+
+
+def test_two_causes_on_one_paragraph_are_individually_addressable(author):
+    from grammosaic.app.storage import ResearchRecord
+    from grammosaic.research.inquiry import published_reports
+    from grammosaic.research.records import read_records
+
+    a = author
+    q = save(a.client, a.root, {"kind": "question", "text": "Does the direction hold?"})["id"]
+    second = a.finding("A second comparison.").data["value"]["id"]
+    uses = {i: decide(a.client, a.root, "apply", record_id=i, question_id=q)
+            for i in (a.old, second)}
+    doc = draft(a.source)
+    doc["answer"]["judgment_uses"] = [dict(record_id=i, question_id=q) for i in uses]
+    rid = a.write(report=doc)
+    a.check(rid)
+    archived = a.release(rid)
+
+    def check(ids):
+        preview = a.preview(rid)
+        assert preview.html == archived.html
+        assert reports.read_report_updates(*a.args, rid) == preview.affected_passages
+        with a.args[0].database.session() as session:
+            records = read_records(session, session.get(ResearchRecord, a.args[2]))
+            edition, = published_reports(session, a.args[2], records)
+        assert edition.passages_to_review == len(preview.affected_passages) == int(bool(ids))
+        if ids:
+            passage = preview.affected_passages["answer"]
+            assert passage.status == "review"
+            assert {n.record_id for n in passage.citations.values()} == ids
+            assert {c.id for n in passage.citations.values() for c in n.causes} == {
+                objections[i]["id"] for i in ids
+            }
+
+    check(set())
+    objections = {
+        i: decide(a.client, a.root, "challenge", question_id=q, record_id=i, previous_id=use["id"])
+        for i, use in uses.items()
+    }
+    check(set(uses))
+    for i, pending in ((a.old, {second}), (second, set())):
+        decision = objections[i]["id"]
+        decide(a.client, a.root, "retain", question_id=q, record_id=i, previous_id=decision,
+               addressed=[decision])
+        check(pending)
+
+
+def test_report_origin_cannot_cross_task_generations(author):
+    from grammosaic.app.storage import ReportRow, ResearchRecord
+    from grammosaic.research.discussion import DiscussionUpdate
+    from grammosaic.research.inquiry import published_reports
+    from grammosaic.research.records import read_records
+
+    a = author
+    rid = a.write(report=draft(reference(a, "save")))
+    a.check(rid)
+    delivered = a.release(rid)
+    assert a.finish(DiscussionUpdate(
+        action="open", text="What does the overlap tell us?",
+        judgments=[{"action":"apply", "finding":a.old, "reason":"Pooled sample."}],
+    ))
+    assert not a.preview(rid).affected_passages
+    with a.args[0].database.session() as session:
+        row = session.get(ReportRow, rid)
+        row.payload = {
+            **row.payload,
+            "source_task_generation": row.payload["source_task_generation"] + 1,
+        }
+        session.commit()
+        records = read_records(session, session.get(ResearchRecord, a.args[2]))
+        edition, = published_reports(session, a.args[2], records)
+        assert edition.task_id is None and not edition.passages_to_review
+        assert edition.unresolved_passages == 1
+    opened = a.preview(rid)
+    assert opened.html == delivered.html
+    assert opened.affected_passages == reports.read_report_updates(*a.args, rid)
+    assert opened.affected_passages["answer"].status == "unresolved"
 
 
 def test_direct_citation_tracks_only_the_named_use_and_edition(author):
@@ -250,23 +402,26 @@ def test_direct_citation_tracks_only_the_named_use_and_edition(author):
     assert {c.claim_path for c in original.materials.judgment_citations} == {
         "answer", "process[1]", "process[2]"
     }
-    assert "查看原判断" in original.html
+    assert "查看原判断《Reported contrast》" in original.html
     decide(
         a.client, a.root, "narrow", question_id=right, record_id=a.old, previous_id=applied["id"]
     )
     changed = a.preview(rid)
     assert changed.html == original.html
-    alerts = [u for u in changed.judgment_updates.values() if u.needs_review]
+    links = [u for p in changed.affected_passages.values() for u in p.citations.values()]
+    alerts = [u for u in links if u.needs_review]
     assert [(u.claim_path, u.question_id) for u in alerts] == [("answer", right)]
     assert "narrow理由" in alerts[0].reason
     assert editions()[0].passages_to_review == 1
-    assert all(u.question_id == right for u in changed.judgment_updates.values())
+    assert all(u.question_id == right for u in links)
     new_id = a.write(report=doc)
     a.check(new_id)
     new = a.release(new_id)
-    assert not a.preview(new_id).judgment_updates
+    assert not a.preview(new_id).affected_passages
     assert {r.id: r.passages_to_review for r in editions()} == {rid: 1, new_id: 0}
     assert new.materials.judgment_citations[0].scope_limit == "narrow理由"
+    assert new.html.count("适用范围　narrow理由") == 1
+    assert "narrow理由" not in original.html
 
 
 def test_direct_citation_requires_an_available_finding(author):

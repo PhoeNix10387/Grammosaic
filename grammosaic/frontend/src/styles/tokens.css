@@ -4,31 +4,36 @@
   --text-control: 13px;
   --text-body: 14px;
   --text-title: 15px;
-  --text-reading: 14px;
-  --text-prose: 15px;
+  --text-reading: 15px;
+  --text-prose: 16px;
   --text-section: 18px;
   --leading-control: 1.5;
   --leading-prose: 1.8;
-  --research-reading-title-font: "Noto Serif SC", "Songti SC", SimSun, Georgia, serif;
+  --font-workbench: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-imprint: Georgia, "Times New Roman", serif;
+  --research-reading-title-font: Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", SimSun, serif;
   --research-reading-title-size: clamp(25px, 3.5cqi, 39px);
   --research-reading-inset: clamp(16px, 2.8cqi, 38px);
   /* Basic interface colors; scientific encodings and status cues stay local. */
-  --color-page: #f4f1eb;
-  --color-surface: #fffefa;
-  --color-surface-soft: #f8f6f1;
-  --color-emphasis: #cc8543;
-  --color-primary: #904621;
-  --color-primary-hover: #723517;
-  --color-selected-surface: #f8eadc;
-  --color-text: #302a25;
-  --color-text-secondary: #6f655c;
-  --color-border: #e2dcd2;
-  --color-focus: var(--color-emphasis);
-  --color-rail: #e9e2d8;
-  --color-rail-text: #685b4e;
+  --color-page: #f2f1ea;
+  --color-surface: #fffdf8;
+  --color-surface-soft: #f7f5ef;
+  --color-chrome: #fbfaf6;
+  --color-primary: #14695f;
+  --color-primary-hover: #0d514a;
+  --color-selected-surface: #e4efe9;
+  --color-text: #203532;
+  --color-text-secondary: #53625f;
+  --color-border: #dadcd3;
+  --color-focus: #ad5e10;
+  --color-emphasis: #e19125;
+  --color-emphasis-surface: #fff1d6;
+  --color-emphasis-ink: #914b13;
+  --color-rail: #edede4;
+  --color-rail-text: #4c5f5b;
   --color-danger: #a33e49;
   --color-attention: #8a621f;
-  --color-decoration-line: #cbbcaa;
+  --color-decoration-line: #bfcac1;
   /* Scientific marks retain their previous encoding independently of the UI. */
   --color-data-primary: #236b66;
   --color-plot-surface: #ffffff;
@@ -39,11 +44,11 @@
   --color-plot-ink: #333333;
   --color-plot-muted: #666666;
   --color-on-primary: #ffffff;
-  --color-shadow-rgb: 61, 46, 32;
+  --color-shadow-rgb: 32, 53, 50;
   --text-muted: var(--color-text-secondary);
   --workbench-gutter: clamp(14px, 1.85vw, 28px);
-  --workbench-rail: 56px;
-  --workbench-header: 52px;
+  --workbench-rail: clamp(62px, 5vw, 74px);
+  --workbench-header: clamp(52px, 6.6vh, 64px);
   --workbench-toolbar-height: 44px;
   --workbench-panel-padding: 14px;
   --space: 16px;
@@ -55,10 +60,14 @@
   --radius-panel: 12px;
   --shadow-panel: 0 16px 48px rgba(var(--color-shadow-rgb), .14), 0 2px 8px rgba(var(--color-shadow-rgb), .06);
 
-  font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font-workbench);
   color: var(--color-text);
   background: var(--color-page);
   font-synthesis: none;
   font-size: var(--text-body);
   line-height: var(--leading-control);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root { --reading-motion: 160ms ease-out; }
 }

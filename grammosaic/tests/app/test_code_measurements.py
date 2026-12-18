@@ -6,12 +6,9 @@ import json
 import pytest
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from tests.fixtures.code_measurement_journey import prepare_model_input
+from tests.fixtures.code_measurement_journey import assert_frozen, freeze_input
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
-from tests.fixtures.modeling.additive import reader_and_spec
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, create, op
 
 
@@ -63,7 +60,7 @@ declaration=dict(inputs=[dict(file='source.json',variable_ids=['dplace:X1'])],
     return run, state
 
 
-def test_code_save_reopen_select_prepare_and_model_input(journey):
+def test_code_save_reopen_select_and_mount_frozen_input(journey):
     f = journey
     run, _ = emit(f)
     endpoint = f.root + "/code-runs/" + run["id"] + "/measurements"
@@ -71,7 +68,7 @@ def test_code_save_reopen_select_prepare_and_model_input(journey):
     assert (preview["usable_count"], preview["missing_count"]) == (3, 2), preview["error"]
     assert preview["error"] is None and preview["material_id"] is None
     state = ok(f.a.post(endpoint, json={"name": "twice.measurement.json"}))
-    assert state["plans"] == [] and state["trial"] is None
+    assert "plans" not in state and state["trial"] is None
     material = next(m for m in state["materials"] if m["name"] == "Twice X1")
     derived = material["measurement"]
     assert derived["id"].startswith("derived:")
@@ -83,7 +80,7 @@ def test_code_save_reopen_select_prepare_and_model_input(journey):
     assert ok(f.a.get(f.root))["materials"] == state["materials"]
     preview = ok(f.a.get(endpoint))[0]
     assert preview["material_id"] == material["id"] and preview["in_bag"]
-    tools = ResearchTools(f.service.research, f.config)
+    tools = ResearchTools(f.service, f.config)
     ctx = tools.begin(f.owner, f.research["id"])
     read = tools.call(ctx, "code.measurements", {"run_id": run["id"]})
     assert read.status == "ok", read
@@ -171,76 +168,16 @@ def test_code_save_reopen_select_prepare_and_model_input(journey):
         == 404
     )
 
-    _, template = reader_and_spec(["continuous"])
     response = next(m for m in state["materials"] if m["measurement"]["id"] == "grambank:Y1")
-    plan = ok(
-        f.a.post(
-            f.root + "/plans",
-            json=op(
-                title="Use code measurement",
-                variables=[response, material],
-                definition=dict(
-                    y_id="grambank:Y1",
-                    y_codes={"Y1-0": 0, "Y1-1": 1},
-                    intercept_prior=template.intercept_prior.model_dump(mode="json"),
-                    parameters=template.parameters.model_dump(mode="json"),
-                    terms=[
-                        dict(
-                            variable_id=derived["id"],
-                            kind="continuous",
-                            representation_reason="Synthetic scale",
-                            unit="synthetic units",
-                            scale={"kind": "language_weighted_sd"},
-                            prior={"center": 0.0, "sd": 1.0},
-                        )
-                    ],
-                ),
-            ),
-        )
-    )
-    job = prepare_model_input(f, plan)
-    measurement = ok(
-        f.a.get(
-            f.root + "/relationships/inputs/" + job["id"] + "/measurement",
-            params={"input_id": job["input_id"], "variable_id": derived["id"]},
-        )
-    )
-    assert measurement["variable"] == product["definition"]
-    assert measurement["interpretations"] == [product["interpretation"]]
-    assert measurement["variable"]["id"] == derived["id"]
-    assert measurement["derivation"]["input_variable_ids"] == ["dplace:X1"]
-    assert measurement["derivation"]["command"]["method"]["kind"] == "code"
-    rows = ok(
-        f.a.post(
-            f.root + "/relationships/inputs/" + job["id"] + "/contributions",
-            json={"input_id": job["input_id"]},
-        )
-    )["rows"]
-    assert {r["original_society_id"]: r["values"][derived["id"]] for r in rows} == {
+    rows = freeze_input(f, response, material)
+    assert f.sample["columns"][material["id"]]["measurement_id"] == derived["id"]
+    assert {r["society_key"].split(":")[-1]: r["values"][material["id"]] for r in rows} == {
         "s1": 25.0,
         "s4": 8.0,
         "s5": 10.0,
     }
     ok(f.a.patch(f.root + "/materials/" + material["id"], json=op(name="My renamed measure")))
-    assert f.input_path.read_bytes() == f.input_bytes
-    assert (
-        ok(
-            f.a.post(
-                f.root + "/relationships/inputs/" + job["id"] + "/contributions",
-                json={"input_id": job["input_id"]},
-            )
-        )["rows"]
-        == rows
-    )
-    assert (
-        ok(
-            f.a.get(
-                f.root + "/relationships/inputs/" + job["id"] + "/measurement",
-                params={"input_id": job["input_id"], "variable_id": derived["id"]},
-            )
-        )
-        == measurement
-    )
+    assert_frozen(f)
     ok(f.a.delete(f.root + "/bag/" + material["id"]))
     preview = ok(f.a.get(endpoint))[0]
     assert preview["name"] == "My renamed measure" and not preview["in_bag"]
@@ -306,7 +243,11 @@ def test_saved_artifact_bytes_cannot_change_measurement_identity(journey):
     f = journey
     run, state = emit(f)
     artifact = (
-        f.config.runtime_root / "code-runs" / run["id"] / "work/outputs/twice.measurement.json"
+        f.config.runtime_root
+        / "code-runs"
+        / run["research_id"]
+        / run["id"]
+        / "work/outputs/twice.measurement.json"
     )
     artifact.write_text(artifact.read_text() + " ")
     endpoint = f.root + "/code-runs/" + run["id"] + "/measurements"
@@ -367,7 +308,9 @@ Path('outputs/score.measurement.json').write_text(json.dumps(declaration))
         1,
         1,
     )
-    named_file = f.config.runtime_root / "code-runs" / run["id"] / "files/language.json"
+    named_file = (
+        f.config.runtime_root / "code-runs" / run["research_id"] / run["id"] / "files/language.json"
+    )
     frozen = named_file.read_bytes()
     permissions = named_file.stat().st_mode
     named_file.chmod(0o600)
@@ -426,7 +369,7 @@ def test_stopped_assistant_cannot_adopt_finished_code_output(journey):
     f = journey
     run, state = emit(f)
     task_id = uuid4().hex
-    with f.service.research.database.session() as session:
+    with f.service.database.session() as session:
         session.add(
             TaskRow(
                 id=task_id,
@@ -441,7 +384,7 @@ def test_stopped_assistant_cannot_adopt_finished_code_output(journey):
         session.commit()
     with pytest.raises(ConflictError):
         code_measurements.save(
-            f.service.research,
+            f.service,
             f.owner,
             f.research["id"],
             run["id"],
@@ -501,62 +444,26 @@ Path('outputs/response.measurement.json').write_text(json.dumps(declaration))
         "l4": "absent",
     }
     predictor = next(m for m in state["materials"] if m["measurement"]["id"] == "dplace:X1")
-    _, template = reader_and_spec(["continuous"])
     # Reverse the intuitive event ordering to detect any inherited original source-code mapping.
     mapping = {"absent": 1, "present": 0}
-    plan = ok(
-        f.a.post(
-            f.root + "/plans",
-            json=op(
-                title="Code-defined binary event",
-                variables=[response, predictor],
-                definition=dict(
-                    y_id=vid,
-                    y_codes=mapping,
-                    intercept_prior=template.intercept_prior.model_dump(mode="json"),
-                    parameters=template.parameters.model_dump(mode="json"),
-                    terms=[
-                        dict(
-                            variable_id="dplace:X1",
-                            kind="continuous",
-                            representation_reason="Synthetic",
-                            unit="source",
-                            scale={"kind": "language_weighted_sd"},
-                            prior={"center": 0.0, "sd": 1.0},
-                        )
-                    ],
-                ),
-            ),
-        )
-    )
-    job = prepare_model_input(f, plan)
-    measurement = ok(
-        f.a.get(
-            f.root + "/relationships/inputs/" + job["id"] + "/measurement",
-            params={"input_id": job["input_id"], "variable_id": vid},
-        )
-    )
+    rows = freeze_input(f, response, predictor)
+    measurement = ok(f.a.get(f.root + "/materials/" + response["id"] + "/interpretation"))
     product = ok(f.a.get(f.root + "/transforms/" + vid))
-    assert measurement["variable"] == product["definition"]
+    assert measurement["measurement"] == product["definition"]
     assert measurement["interpretations"] == [product["interpretation"]]
-    assert {c["code"] for c in measurement["variable"]["value_domain"]["categories"]} == {
+    assert {c["code"] for c in measurement["measurement"]["value_domain"]["categories"]} == {
         "absent",
         "present",
     }
-    rows = ok(
-        f.a.post(
-            f.root + "/relationships/inputs/" + job["id"] + "/contributions",
-            json={"input_id": job["input_id"]},
-        )
-    )["rows"]
-    assert {r["original_society_id"]: r["original_cells"][vid]["value"] for r in rows} == {
+    events = {r["society_key"].split(":")[-1]: r["values"][response["id"]] for r in rows}
+    assert events == {
         "s1": "present",
         "s3": "absent",
         "s4": "present",
         "s5": "absent",
     }
 
-    assert {r["original_society_id"]: r["y"] for r in rows} == {
+    assert {key: mapping[event] for key, event in events.items()} == {
         "s1": 0,
         "s3": 1,
         "s4": 0,
@@ -573,7 +480,7 @@ Path('outputs/response.measurement.json').write_text(json.dumps(declaration))
                 "measurement": previous["measurement_ref"],
                 "expected_interpretations": previous["interpretation_refs"],
                 "statement": "Exclude absent events in the current material",
-                "basis": "Synthetic expert revision after preparation",
+                "basis": "Synthetic expert revision after freezing",
                 "category_rules": [
                     {
                         "code": "absent",
@@ -593,25 +500,7 @@ Path('outputs/response.measurement.json').write_text(json.dumps(declaration))
         "l3": "present",
         "l4": None,
     }
-    assert (
-        ok(
-            f.a.post(
-                f.root + "/relationships/inputs/" + job["id"] + "/contributions",
-                json={"input_id": job["input_id"]},
-            )
-        )["rows"]
-        == rows
-    )
-    assert f.input_path.read_bytes() == f.input_bytes
-    assert (
-        ok(
-            f.a.get(
-                f.root + "/relationships/inputs/" + job["id"] + "/measurement",
-                params={"input_id": job["input_id"], "variable_id": vid},
-            )
-        )
-        == measurement
-    )
+    assert_frozen(f)
 
 
 @pytest.mark.parametrize("variant", ["scope", "interpretation"])
@@ -630,7 +519,7 @@ def test_code_product_uuid_material_reopens_and_repeated_save_reuses_identity(
     from tests.fixtures.measurements import definition
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     study = create(client)
     research_id = study["id"]
     owner = client.get("/api/auth/me").json()["id"]
@@ -810,7 +699,7 @@ def test_delegation_shelf_uses_exact_derivation_and_expert_revision(journey):
 
     f = journey
     run, state = emit(f)
-    service = f.service.research
+    service = f.service
     research_id = f.research["id"]
     task_id = "shelf-delivery-task"
     request = "Carry out this study through delivery. Save Twice X1 for reuse."

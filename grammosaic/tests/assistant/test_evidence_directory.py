@@ -214,61 +214,12 @@ def exploration(ref, scope, collection, *, current=False):
     )
 
 
-def test_old_overviews_keep_exact_original_material_and_collection_for_current_reads():
-    first = exploration("result:first", "first", "dplace-dataset-ea")
-    second = exploration("result:second", "second", "dplace-dataset-sccs")
-    saved = deepcopy([first, second])
-    results = {item["result_ref"]: item for item in (first, second)}
-    for original in (first, second):
-        view = evidence_reading(original, results)
-        assert view["reading_kind"] == "exploration_overview"
-        assert view["saved_counts"]["common_units"] == 584
-        assert view["saved_counts"]["contribution_count"] == 620
-        assert view["saved_scope"]["basis"] == "language_equal_paired"
-        assert view["saved_scope"]["glottolog_table_content_id"] == "glottolog:original"
-        assert view["saved_scope"]["matching"]["matching_id"].startswith("matching:")
-        assert (
-            view["saved_scope"]["society_collection_id"]
-            == original["input"]["query"]["society_collection_id"]
-        )
-        read = view["current_overview"]
-        assert read["tool"] == "exploration.read"
-        assert read["arguments"]["query"] == {
-            **original["input"]["query"],
-            "offset": 0,
-            "limit": 1,
-        }
-        assert "common_language_categories" in read["answers"]
-        assert "mixed_family_roots" in read["answers"]
-        assert "cite the new result" in read["note"]
-        assert "common_language_categories" not in view["saved_counts"]
-        assert "fami0001" not in repr(view)
-    assert [first, second] == saved
-
-
-def test_fresh_overview_reuses_saved_defaults_for_collection_and_matching_anchor():
-    original = exploration("result:old", "first", "dplace-dataset-ea")
-    original["input"]["query"].pop("society_collection_id")
-    original["input"]["query"]["matching_language_source"] = None
-    saved = deepcopy(original)
-    read = evidence_reading(original, {})["current_overview"]
-    assert read["arguments"]["query"] == {
-        **original["input"]["query"],
-        "society_collection_id": "dplace-dataset-ea",
-        "matching_language_source": "grambank",
-        "offset": 0,
-        "limit": 1,
-    }
-    assert original == saved
-
-
 @pytest.mark.parametrize("categorical", [True, False])
 def test_current_overview_indexes_saved_category_counts_without_family_lists(categorical):
     original = exploration("result:current", "first", "dplace-dataset-ea", current=True)
     if not categorical:
         original["data"]["value"]["descriptive"]["common_language_categories"] = []
     view = evidence_reading(original, {})
-    assert "current_overview" not in view
     categories = view["saved_counts"]["common_language_categories"]
     if categorical:
         assert categories[0]["language_counts_by_code"] == {"0": 468, "1": 116}
@@ -297,11 +248,8 @@ def test_grouped_coverage_wrapper_points_to_original_overview_and_keeps_exact_ro
     assert "within-family category variation" in entry["answers"]
     assert entry["overview_ref"] == ref
     assert entry["original_ref"] == group + "/rows"
-    assert "current_overview" not in entry
     assert (
-        evidence_reading(results[entry["overview_ref"]], results)["current_overview"]["arguments"][
-            "query"
-        ]["variables"]
+        evidence_reading(results[entry["overview_ref"]], results)["saved_scope"]["materials"]
         == original["input"]["query"]["variables"]
     )
     assert compact(nested, result_lookup=results.__getitem__)["data"]["value"] == rows
@@ -336,11 +284,10 @@ def test_stdout_wrapper_carries_location_without_copying_process_output():
     ("tool", "kind"),
     [
         ("variables.read", "source_definition"),
-        ("analysis.measurement", "source_definition"),
+        ("code.read", "execution_receipt"),
         ("literature.read", "source_text"),
-        ("analysis.predictive", "predictive_check"),
         ("workspace.reduction.read", "reduction"),
-        ("analysis.result", "model_result"),
+        ("code.artifact", "execution_output"),
     ],
 )
 def test_known_readers_keep_distinct_reading_scopes(tool, kind):
@@ -415,18 +362,4 @@ def test_parallel_reading_directory_preserves_adoptions_and_exact_detail_locatio
     for column, expected in zip(entry["saved_columns"], value["variables"], strict=True):
         assert resolve(results, column["column_read"]["arguments"]["result_ref"]) == expected
         assert "adopted_interpretations" not in column
-    assert "current_overview" not in entry
     assert original == before
-
-
-def test_located_probability_read_distinguishes_levels_from_differences_without_loading_fit():
-    base = "result:saved#/data/value/category_probabilities/result/"
-    difference = receipt("result:diff", "evidence.result", [
-        {"variable_id": "v", "from_code_id": "a", "to_code_id": "b", "posterior": {}}
-    ], result_ref=base+"differences")
-    level = receipt("result:prob", "evidence.result", [
-        {"variable_id": "v", "code_id": "a", "posterior": {}}
-    ], result_ref=base+"categories")
-    assert evidence_reading(difference, {})["reading_kind"] == "category_probability_differences"
-    assert evidence_reading(level, {})["reading_kind"] == "category_probability_levels"
-    assert evidence_reading({**level, "input": difference["input"]}, {})["reading_kind"] == "located_receipt"

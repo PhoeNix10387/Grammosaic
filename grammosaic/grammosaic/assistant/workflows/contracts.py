@@ -18,19 +18,22 @@ class LookupObject(Model):
     value: str = Field(min_length=1)
 
 
-class VariableRead(Model):
+class VariableSelection(Model):
     ids: list[str] = Field(min_length=1)
+
+
+class VariableRead(VariableSelection):
     lookup_objects: list[LookupObject] = Field(
         default_factory=list,
-        description="For a named sample, resolve each requested name (source spelling) or supplied "
-        "ISO/Glottocode to candidate source row keys alongside the table layout. ISO resolution "
-        "uses linked source identities even when the native ISO field is empty. Keep ambiguous "
-        "and unmatched objects distinct. Implies for_table.",
+        description="Resolve names (source spelling) or identifiers to source objects. "
+        "Each candidate has a direct read of the requested observations. "
+        "ISO can come from linked records. "
+        "Keep ambiguous and unmatched objects distinct.",
     )
     for_table: bool = Field(
         default=False,
-        description="For a source-row lookup or saved table, request the native table directory "
-        "together with the definitions and open the available table execution contract.",
+        description="Set true to prepare an export or computation. Adds native table schemas "
+        "and opens table execution when permitted. Leave false for reading records.",
     )
 
 
@@ -49,6 +52,28 @@ class Delivery(Model):
     items: list[DeliveryItem]
 
 
+class ComparisonSketch(Model):
+    scope: str = Field(
+        min_length=1,
+        description="Who or what enters this comparison and which cases it leaves out.",
+    )
+    groups: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional conceptual group names for this question, without counts. Omit if not useful."
+        ),
+    )
+    from_group: str | None = Field(
+        default=None,
+        description=(
+            "If this comparison focuses on one group of another option, copy that group name here."
+        ),
+    )
+    preferred: bool = Field(
+        default=False, description="Highlight a recommendation without changing the order."
+    )
+
+
 class NextStepText(Model):
     title: str = Field(min_length=1, description="Short name of the research choice")
     reason: str = Field(min_length=1, description="What uncertainty in the current evidence motivates this choice, in plain language.")
@@ -59,8 +84,13 @@ class NextStepText(Model):
     message: str = Field(
         min_length=1,
         max_length=20000,
-        description="A short editable message the researcher can send to the assistant. Write from the researcher’s perspective and ask for one immediate action the assistant can take with the available materials. Keep rationale in reason and carry settings through saved context and references.",
+        description=(
+            "An editable first-person request for one action within the researcher's "
+            "current instructions. Preserve limits such as discussion only. Carry "
+            "settings through saved context and references."
+        ),
     )
+    sketch: ComparisonSketch | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("title", "reason", "message")
     @classmethod
@@ -86,6 +116,8 @@ class SearchPlan(Model):
 
 
 class Candidate(Model):
+    definition_status: Literal["unread", "codes_only", "definition", "source_text"] = "unread"
+    applicability: str | None = None
     source_summary: str
     match_note: str
     data_gaps: list[str] = Field(default_factory=list)

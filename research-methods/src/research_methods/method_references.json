@@ -9,6 +9,21 @@
     "url": "https://doi.org/10.1017/CBO9780511802843",
     "supports": "Resampling and bootstrap uncertainty. The study specifies which units are exchangeable and which comparisons are paired."
   },
+  "ranked-probability": {
+    "citation": "Epstein (1969). A Scoring System for Probability Forecasts of Ranked Categories. Journal of Applied Meteorology 8, 985–987.",
+    "url": "https://journals.ametsoc.org/view/journals/apme/8/6/1520-0450_1969_008_0985_assfpf_2_0_co_2.xml",
+    "supports": "Evaluate ordered class probabilities across cumulative thresholds. Report the category order and scaling convention."
+  },
+  "nested-selection": {
+    "citation": "Varma & Simon (2006). Bias in error estimation when using cross-validation for model selection. BMC Bioinformatics 7, 91.",
+    "url": "https://doi.org/10.1186/1471-2105-7-91",
+    "supports": "Repeat selection and tuning in training. Use separate outer observations to evaluate the selection procedure."
+  },
+  "prediction-leakage": {
+    "citation": "Kapoor & Narayanan (2023). Leakage and the reproducibility crisis in machine-learning-based science. Patterns 4, 100804.",
+    "url": "https://doi.org/10.1016/j.patter.2023.100804",
+    "supports": "Audit what was observable at prediction time, the sources of candidate features and the scope of the test population."
+  },
   "blocked-validation": {
     "citation": "Roberts et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure.",
     "url": "https://doi.org/10.1111/ecog.02881",
@@ -19,6 +34,16 @@
     "url": "https://doi.org/10.1198/016214506000001437",
     "supports": "Proper probability scoring, including the quadratic score for categorical forecasts."
   },
+  "partial-identification": {
+    "citation": "Manski (2005). Partial identification with missing data: concepts and findings. International Journal of Approximate Reasoning.",
+    "url": "https://doi.org/10.1016/j.ijar.2004.10.006",
+    "supports": "Vary admissible missing outcomes to characterize what the data and stated restrictions identify. The frame, domain and restrictions are study assumptions."
+  },
+  "fractional-optimization": {
+    "citation": "Dinkelbach (1967). On Nonlinear Fractional Programming. Management Science, 13, 492–498.",
+    "url": "https://doi.org/10.1287/mnsc.13.7.492",
+    "supports": "A parametric difference can locate a ratio extremum with positive denominator. Separability and the allowed alternatives must be justified independently."
+  },
   "missing-mechanism": {
     "citation": "Rubin (1976). Inference and missing data.",
     "url": "https://doi.org/10.1093/biomet/63.3.581",
@@ -28,6 +53,26 @@
     "citation": "Andridge & Little (2010). A Review of Hot Deck Imputation for Survey Non-response.",
     "url": "https://doi.org/10.1111/j.1751-5823.2010.00103.x",
     "supports": "Donor-based imputation, donor selection and uncertainty. The study must justify its donor groups."
+  },
+  "simulation-performance": {
+    "citation": "Morris, White & Crowther (2019). Using simulation studies to evaluate statistical methods. Statistics in Medicine 38, 2074–2102.",
+    "url": "https://doi.org/10.1002/sim.8086",
+    "supports": "Define the data-generating process, target and performance measures, and quantify Monte Carlo uncertainty across replications."
+  },
+  "observation-weighting": {
+    "citation": "Seaman & White (2013). Review of inverse probability weighting for dealing with missing data. Statistical Methods in Medical Research 22, 278–295.",
+    "url": "https://doi.org/10.1177/0962280210395740",
+    "supports": "Inclusion probability models, overlap and the assumptions behind inverse observation weighting. Specify whether probabilities are known or estimated."
+  },
+  "delta-adjustment": {
+    "citation": "Leacy et al. (2017). Analyses of sensitivity to the missing-at-random assumption using multiple imputation with delta adjustment. American Journal of Epidemiology 185, 304–315.",
+    "url": "https://doi.org/10.1093/aje/kww107",
+    "supports": "Sensitivity analysis with an assumed difference in conditional log odds for missing outcomes. For multiple classes the study defines the event and the redistribution over other labels."
+  },
+  "posterior-completion": {
+    "citation": "Gelman et al. (2013). Bayesian Data Analysis, 3rd edition. Chapters 10, 11, 14–16 and 18.",
+    "url": "https://sites.stat.columbia.edu/gelman/book/",
+    "supports": "Posterior simulation, checking importance weights, conditional regression and predictive draws. The working design, support rules and priors are specified by the analyst."
   },
   "imputation-practice": {
     "citation": "Sterne et al. (2009). Multiple imputation for missing data in epidemiological and clinical research: potential and pitfalls.",

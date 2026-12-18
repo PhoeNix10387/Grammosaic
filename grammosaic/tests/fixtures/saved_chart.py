@@ -11,11 +11,21 @@ from grammosaic.research.workspace import now
 from tests.fixtures.workspace import create
 
 
+def record_invocation(service, run):
+    import sys
+
+    from grammosaic.research.code_environment import record
+
+    root = _root(service, run.research_id, run.id)
+    (root / "files.json").write_text("[]")
+    run.environment = record(root, run, sys.executable, {}, "{}")
+
+
 @pytest.fixture
 def saved_csv(clients, request):
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     raw = getattr(request, "param", b"category,value,group\nB,2,g1\nA,3,g2\n")
     run = CodeRun(
@@ -37,9 +47,10 @@ def saved_csv(clients, request):
             )
         ],
     )
-    path = _root(service, run.id) / "work" / "outputs"
+    path = _root(service, run.research_id, run.id) / "work" / "outputs"
     path.mkdir(parents=True)
     (path / "data.csv").write_bytes(raw)
+    record_invocation(service, run)
     with service.database.session() as session:
         session.add(
             CodeRunRow(

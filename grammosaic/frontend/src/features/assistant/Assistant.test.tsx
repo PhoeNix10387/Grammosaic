@@ -15,6 +15,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Assistant, currentConversationTask } from "./Assistant";
+import { ReplyReading } from "./ReplyReading";
+import type { InquiryOverview } from "../../shared/api/workspace";
 import { useAssistant } from "./useAssistant";
 import { type Task } from "./taskState";
 import { ApiError, request } from "../../shared/api/client";
@@ -43,6 +45,42 @@ const study = {
   saveContinuity: vi.fn(async () => ({})),
   snapshot: () => ({ id: "r", version: 2, view_version: 3 }),
 } as unknown as Study;
+
+it("keeps the old answer and focus while a background result arrives, then returns to the new answer", () => {
+  mock.mockResolvedValue([]);
+  const earlier = { id: "early", research_id: "r", generation: 1, status: "succeeded", origin: "user",
+    question: "当时覆盖了多少种语言？", references: [],
+    result: { text: "当时有二十种。", direction: {id: "branch", version: 1, text: "最初的范围"} } } as unknown as Task;
+  const last = { ...earlier, id: "last", question: "分区再看呢？", result: { text: "正在核查。" } } as Task;
+  const done = { ...last, id: "later", origin: "host_continuation", parent_id: last.id, result: { text: "分成三个区。" } } as Task;
+  const inquiry = { items: [{ id: "branch", version: 2, content: {kind: "question", text: "收窄后的范围"} }],
+    findings: [{ positions: [{ question_id: "other", status: "current" }, { question_id: "branch", status: "pending" }] }]
+  } as unknown as InquiryOverview;
+  const graph = vi.fn();
+  function view(tasks: Task[]) {
+    return <ReplyReading.Provider value={{research:"r", tasks, inquiry, openTable: vi.fn(), openTarget: vi.fn()}}>
+      <Assistant study={study} prompt="" setPrompt={vi.fn()} openCard={vi.fn()} onOpenDirection={graph}
+        assistance={{tasks, busy:false} as ReturnType<typeof useAssistant>} />
+    </ReplyReading.Provider>;
+  }
+  const panel = render(view([earlier, last]));
+  fireEvent.click(screen.getByRole("button", {name: "查看上一轮"}));
+  const question = screen.getByRole("button", {name: /在研究图中查看问题/});
+  question.focus();
+  panel.rerender(view([earlier, last, done]));
+  expect(document.activeElement).toBe(question);
+  expect(screen.queryByRole("button", { name: "返回当前讨论" })).toBeNull();
+  expect(screen.getByText("当时有二十种。")).toBeTruthy();
+  expect(screen.getByText("最初的范围")).toBeTruthy();
+  expect(screen.getByText(/收窄后的范围/)).toBeTruthy();
+  expect(screen.queryByText("查看当前判断")).toBeNull();
+  fireEvent.click(question);
+  expect(graph).toHaveBeenCalledWith("branch");
+  fireEvent.click(screen.getByRole("button", {name:"回到本轮"}));
+  expect(screen.getByText("分成三个区。")).toBeTruthy();
+  expect(screen.queryByText("当时有二十种。")).toBeNull();
+  panel.unmount();
+});
 
 it("keeps the same assistant and limits expansion to its home across nested modals", () => {
   mock.mockResolvedValue([]);
@@ -326,7 +364,7 @@ it("syncs assistant writes during a running task and once when it finishes", asy
   await act(async () => {
     await result.current.refresh();
   });
-  // Saving a plan need not change the enclosing assistant task's version.
+  // Saving a measurement need not change the enclosing assistant task's version.
   expect(study.refresh).toHaveBeenCalledTimes(2);
   mock.mockResolvedValue([{ ...task, status: "succeeded", version: 3 }]);
   await act(async () => {
@@ -448,21 +486,7 @@ it("replies to the waiting task with its original query reference and saves firs
   const beforeSend = vi.fn(async () => {});
   const { result, unmount } = renderHook(() => useAssistant(study, beforeSend));
   await act(async () => {});
-  const discussion = {
-    kind: "wide" as const,
-    preparation_job_id: "original-preparation",
-    read: {
-      source_preparation_id: "ordinary",
-      preparation_id: "readable",
-      expected_generation: 7,
-      offset: 50,
-      limit: 20,
-      query: {
-        variable_ids: ["Y", "X"],
-        scope: { family_roots: [], society_areas: null },
-      },
-    },
-  };
+const discussion={kind:"code" as const,run_id:"run",artifact_name:"sample.csv",row_indices:[50,51]};
   await act(async () => {
     await result.current.command(waiting, "reply", "请审阅这个临时视图", [
       discussion,
@@ -493,11 +517,7 @@ it("keeps the original result discussion in a pending start when later viewing c
   const { result, unmount } = renderHook(() => useAssistant(study));
   await act(async () => {});
   const original = {
-    kind: "result" as const,
-    result_handle: "original-run",
-    input_id: "original-input",
-    content_result_id: "original-result",
-    contrast_index: 2,
+kind:"code" as const,run_id:"original-run",artifact_name:"result.csv",row_indices:[2],
   };
   await act(async () => {
     await expect(
@@ -507,12 +527,42 @@ it("keeps the original result discussion in a pending start when later viewing c
   await act(async () => {
     await expect(
       result.current.send("解释原结果", {
-        references: [{ ...original, contrast_index: 0 }],
+        references: [{ ...original, row_indices: [0] }],
       }),
     ).rejects.toThrow("当前草稿已保留");
   });
   expect(bodies).toHaveLength(1);
   expect(bodies[0].references).toEqual([original]);
+  unmount();
+});
+
+it("reconciles the original request only, even after changing a viewing range with the same size", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  mock.mockImplementation(async (_path, options) => {
+    if (!options) return [];
+    bodies.push(JSON.parse(String(options.body)));
+    if (bodies.length === 1) throw Error("unknown");
+    return { id: "received" };
+  });
+  const { result, unmount } = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  const original = { kind: "code" as const, run_id: "a", artifact_name: "x.csv", row_indices: [4, 8] };
+  await act(async () => {
+    await expect(result.current.send("解释这两行", { viewing: original })).rejects.toThrow();
+  });
+  const retry = result.current.unconfirmed!;
+  expect(retry.question).toBe("解释这两行");
+  expect(retry.references).toEqual([original]);
+  await act(async () => {
+    await expect(result.current.send("解释这两行", { viewing: { ...original, row_indices: [4, 9] } }))
+      .rejects.toThrow("当前草稿已保留");
+  });
+  expect(bodies).toHaveLength(1);
+  await act(async () => { await retry.reconcile(); });
+  expect(result.current.unconfirmed).toBeUndefined();
+  expect(result.current.acceptedMessage?.taskId).toBe("received");
+  await act(async () => { await retry.reconcile(); });
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
   unmount();
 });
 
@@ -621,10 +671,7 @@ it("follows a fast action only through its actual receipt, preserving the origin
       const body = JSON.parse(String(options?.body));
       return {
         questions: [],
-        choices: [],
-        authorizations: [],
-        proposals: [],
-        receipts:
+choices:
           body.task_id === linked.id
             ? [
                 {
@@ -941,8 +988,7 @@ it("sends several explicit objects without stopping an existing task", async () 
   });
   const { result, unmount } = renderHook(() => useAssistant(study));
   const references = [
-    { kind: "plan" as const, plan_id: "first" },
-    { kind: "plan" as const, plan_id: "second" },
+{kind:"code" as const,run_id:"first"},{kind:"code" as const,run_id:"second"},
   ];
   await act(async () => {
     await result.current.send("比较这两个方案", { references });
@@ -953,7 +999,7 @@ it("sends several explicit objects without stopping an existing task", async () 
   expect(posts[0].body).not.toHaveProperty("discussion");
   unmount();
 });
-it("saves visible plan edits before freezing a new referenced message", async () => {
+it("saves visible research edits before freezing a new referenced message", async () => {
   let savedVersion = 2;
   const beforeSend = vi.fn(async () => {
     savedVersion = 4;
@@ -973,7 +1019,7 @@ it("saves visible plan edits before freezing a new referenced message", async ()
   );
   await act(async () => {
     await result.current.send("讨论这个方案", {
-      references: [{ kind: "plan", plan_id: "current" }],
+references:[{kind:"code",run_id:"current"}],
     });
   });
   expect(beforeSend).toHaveBeenCalledOnce();
@@ -1387,7 +1433,7 @@ it("opens a named table while the reply is pending and retains one link when the
   expect(pages.getByText("5 张数表可查看")).toBeTruthy();
   fireEvent.click(pages.getByRole("button", {name: "比较 1"}));
   expect(open).toHaveBeenLastCalledWith(products[0].target);
-  fireEvent.click(pages.getByText("其余 1 张数表"));
+  fireEvent.click(pages.getByText("其余 4 张数表"));
   fireEvent.click(pages.getByRole("button", {name: "比较 5"}));
   expect(open).toHaveBeenLastCalledWith(products[4].target);
   view.rerender(renderTurn("succeeded"));
@@ -1397,10 +1443,7 @@ it("opens a named table while the reply is pending and retains one link when the
   view.unmount();
 });
 
-it.each([
-  ["usage-limit", "本研究的助手调用已达用量上限"],
-  ["usage-unavailable", "本研究有一次调用的用量暂时无法核对"],
-])("reads %s on opening the assistant and keeps saved discussion readable", async (reason, message) => {
+it.each(["usage-limit", "usage-unavailable"])("keeps the composer usable even with a stale %s header", async (reason) => {
   mock.mockImplementation(async (path, init, decode) => {
     if (path === "/researches/r/tasks?view=workbench" && decode)
       return decode(new Response("[]", { headers: { "X-Grammosaic-Assistant-Paused": reason } }));
@@ -1408,16 +1451,80 @@ it.each([
   });
   const hook = renderHook(() => useAssistant(study));
   await act(async () => {});
-  expect(hook.result.current.usagePaused).toBe(true);
   const old = { id: "prior", kind: "assistant", status: "succeeded", question: "原来的问题",
     references: [], result: { text: "已保存的回答" } } as unknown as Task;
   const view = render(<Assistant study={study} assistance={{ ...hook.result.current, tasks: [old] }}
     openCard={vi.fn()} prompt="我的草稿" setPrompt={vi.fn()} />);
   expect(screen.getByText("已保存的回答")).toBeTruthy();
-  expect(screen.getByText(new RegExp(message))).toBeTruthy();
-  expect(within(view.container).getByRole("textbox", { name: "助手消息" })).toHaveProperty("disabled", true);
+  expect(screen.queryByText(/用量.*暂停/)).toBeNull();
+  expect(within(view.container).getByRole("textbox", { name: "助手消息" })).toHaveProperty("disabled", false);
   view.unmount();
   hook.unmount();
+});
+
+it("wakes an idle page on submit and reads new products without waiting for a task version", async () => {
+  const task = { id: "turn", generation: 1, version: 1, status: "running", created_at: "now" };
+  const headersSeen: (string | null)[] = [];
+  let sent = false;
+  let saved = false;
+  mock.mockImplementation(async (_path, init, decode) => {
+    if (init?.method === "POST") {
+      sent = true;
+      return task;
+    }
+    const validator = new Headers(init?.headers).get("If-None-Match");
+    headersSeen.push(validator);
+    const tag = !sent ? '"empty"' : saved ? '"table"' : '"working"';
+    if (validator === tag) return decode!(new Response(null, { status: 304 }));
+    const products = saved ? [{ label: "语序分布" }] : [];
+    return decode!(new Response(JSON.stringify(sent ? [{ ...task, products }] : []), {
+      headers: { ETag: tag },
+    }));
+  });
+  const view = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => { await view.result.current.send("核对语序"); });
+  expect(headersSeen).toEqual([null, null]);
+  saved = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(view.result.current.tasks[0]).toMatchObject({ products: [{ label: "语序分布" }] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(headersSeen).toEqual([null, null, '"working"', '"table"']);
+  expect(study.refresh).toHaveBeenCalledTimes(2);
+  view.unmount();
+});
+
+it("rechecks a settled run once, reconnects and then parks the idle timer", async () => {
+  const headersSeen: (string | null)[] = [];
+  mock.mockImplementation(async (_path, init, decode) => {
+    headersSeen.push(new Headers(init?.headers).get("If-None-Match"));
+    if (headersSeen.length === 2) throw new Error("offline");
+    if (headersSeen.length > 3) return decode!(new Response(null, { status: 304 }));
+    const done = headersSeen.length === 3;
+    const task = { id: "turn", generation: 1, version: 2, status: "succeeded", created_at: "now",
+      result: { disposition: "wait_background" }, products: done ? [{ label: "结果表" }] : [] };
+    return decode!(new Response(JSON.stringify([task]), { headers: { ETag: done ? '"table"' : '"wait"' } }));
+  });
+  const view = renderHook(() => useAssistant(study));
+  await act(async () => {});
+  await act(async () => {
+    view.result.current.productSettled();
+    view.result.current.productSettled();
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(headersSeen).toEqual([null, '"wait"']);
+  expect(view.result.current.connectionError).toContain("重连");
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(view.result.current.connectionError).toBe("");
+  expect(view.result.current.tasks[0].products).toEqual([{ label: "结果表" }]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(9998); });
+  expect(headersSeen).toHaveLength(3);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2); });
+  expect(headersSeen).toEqual([null, '"wait"', '"wait"', '"table"']);
+  view.unmount();
 });
 
 it("skips an unchanged running workspace and publishes a subsequent completion", async () => {

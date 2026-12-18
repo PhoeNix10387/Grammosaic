@@ -1,0 +1,43 @@
+dialog.browser-drafts-dialog {
+  width: min(490px, 94vw);
+  max-height: 92vh;
+}
+dialog.browser-drafts-dialog[open] {
+  height: auto;
+  min-height: 0;
+}
+.draft-notice {
+  padding: 20px 26px;
+  line-height: 1.8;
+  max-width: 52ch;
+}
+.draft-notice p {
+  margin: 0 0 14px;
+}
+.draft-notice > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.draft-notice [role="status"] {
+  font-size: var(--text-small);
+}
+.account-menu[open] > div {
+  display: grid;
+  gap: 6px;
+}
+.account-menu .draft-settings {
+  font-size: var(--text-small);
+}
+.draft-settings {
+  color: var(--color-text-secondary);
+}
+.draft-restored {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  margin: 0;
+}
+.assistant-output .draft-restored {
+  color: var(--color-primary);
+}

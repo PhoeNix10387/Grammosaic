@@ -11,6 +11,10 @@ from grammosaic.assistant.workflows.contracts import Candidate, CandidateGroup, 
 
 
 class CandidateDescription(Model):
+    applicability: str | None = Field(default=None, min_length=1, description=(
+        "If assessed, say which distinction this measurement supports for this question "
+        "and where it falls short. Leave unset when only reporting a search hit."
+    ))
     measurement_id: str = Field(min_length=1)
     source_summary: str = Field(
         min_length=1,
@@ -180,6 +184,11 @@ def review_groups(reviews, results, *, measurement_references=None):
                         else ["Source definition not provided"]
                     ),
                     evidence_refs=[ref, *source_refs],
+                    definition_status=(
+                        "source_text" if source_refs else "unread" if not read
+                        else "definition" if description_text.strip() else "codes_only"
+                    ),
+                    applicability=description.applicability,
                     read_status="read" if read else "unread",
                     matched_queries=[query] if query else [],
                 )
@@ -199,8 +208,6 @@ def review_groups(reviews, results, *, measurement_references=None):
             )):
                 continue
             gaps.extend(f"{gap}: {candidate.measurement.id}" for gap in candidate.data_gaps)
-        if not candidates:
-            gaps.insert(0, "No direct candidate recorded for the requested concept")
         groups.append(
             CandidateGroup(
                 branch=QueryBranch(
@@ -211,7 +218,7 @@ def review_groups(reviews, results, *, measurement_references=None):
                 ),
                 candidates=candidates,
                 adjacent_candidates=adjacent,
-                status="partial" if gaps else "available",
+                status="partial" if gaps else ("available" if candidates or adjacent else "no_matches"),
                 gaps=gaps,
             )
         )

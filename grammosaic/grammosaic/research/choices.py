@@ -1,10 +1,9 @@
-"""Current research choices and proposals that adopt the same editable plan values."""
+"""Research requirements and proposals for adopting measurements."""
 
-from copy import deepcopy
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field, JsonValue, StrictInt, model_validator
+from pydantic import Field
 from sqlalchemy import select
 
 from grammosaic.app.evidence.references import resolve_owned
@@ -13,86 +12,12 @@ from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import (
     ChoiceOrigin,
-    ContinuousPlanTerm,
-    IndexPlanTerm,
-    Material,
     Measurement,
     Operation,
-    PlanGaussianPrior,
-    PlanObjective,
-    PlanOutputs,
-    PlanParameters,
     RequirementRevision,
     ResearchRequirement,
     ResearchTarget,
-    SaveWorkspacePlan,
 )
-
-
-class TextUpdate(Model):
-    field: Literal["title", "question"]
-    value: str
-
-
-class ObjectiveUpdate(Model):
-    field: Literal["objective"]
-    value: PlanObjective
-
-
-class VariablesUpdate(Model):
-    field: Literal["variables"]
-    value: list[Material]
-
-
-class IdentityUpdate(Model):
-    field: Literal["definition.y_id", "definition.society_collection_id"]
-    value: str | None
-
-
-class CodesUpdate(Model):
-    field: Literal["definition.y_codes"]
-    value: dict[str, Annotated[StrictInt, Field(ge=0, le=1)]]
-
-
-class TermUpdate(Model):
-    field: Literal["definition.terms"]
-    variable_id: str
-    value: Annotated[IndexPlanTerm | ContinuousPlanTerm, Field(discriminator="kind")] | None
-
-    @model_validator(mode="after")
-    def same_variable(self):
-        if self.value is not None and self.variable_id != self.value.variable_id:
-            raise ValueError("建议中的表示必须属于指定变量")
-        return self
-
-
-class InterceptUpdate(Model):
-    field: Literal["definition.intercept_prior"]
-    value: PlanGaussianPrior | None
-
-
-class ParametersUpdate(Model):
-    field: Literal["definition.parameters"]
-    value: PlanParameters
-
-
-class OutputsUpdate(Model):
-    field: Literal["outputs"]
-    value: PlanOutputs
-
-
-PlanUpdate = Annotated[
-    TextUpdate
-    | ObjectiveUpdate
-    | VariablesUpdate
-    | IdentityUpdate
-    | CodesUpdate
-    | TermUpdate
-    | InterceptUpdate
-    | ParametersUpdate
-    | OutputsUpdate,
-    Field(discriminator="field"),
-]
 
 
 class SaveRequirement(Operation):
@@ -114,46 +39,19 @@ class ProposeMeasurements(Operation):
     evidence_refs: list[str] = Field(default_factory=list)
 
 
-class ProposePlan(Operation):
-    plan_id: str
-    expected_version: int = Field(ge=1)
-    updates: list[PlanUpdate] = Field(default_factory=list)
-    rationale: str = Field(min_length=1, max_length=20000)
-    evidence_refs: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def one_candidate(self):
-        if not self.updates:
-            raise ValueError("提供局部改动，或引用当前试验中的候选内容")
-        keys = [(u.field, getattr(u, "variable_id", None)) for u in self.updates]
-        if len(keys) != len(set(keys)):
-            raise ValueError("同一建议不能重复修改同一选择")
-        return self
-
-
 class ResolveProposal(Operation):
     outcome: Literal["adopt", "dismiss"]
-
-
-class ChoiceBasis(Model):
-    field: str
-    variable_id: str | None = None
-    value: JsonValue
 
 
 class ProposalOut(Model):
     id: str
     research_id: str
-    kind: Literal["measurements", "plan"]
+    kind: Literal["measurements"]
     status: Literal["pending", "adopted", "dismissed", "outdated"]
     rationale: str
     evidence_refs: list[str]
     measurements: list[Measurement] = Field(default_factory=list)
-    plan_id: str | None = None
-    updates: list[PlanUpdate] = Field(default_factory=list)
-    based_on: list[ChoiceBasis] = Field(default_factory=list)
     origin: ChoiceOrigin
-    adopted_plan_version: int | None = None
 
 
 def validate_references(session, research_id, references, *, service=None, owner=None):
@@ -179,121 +77,21 @@ def validate_references(session, research_id, references, *, service=None, owner
     return records
 
 
-def choice_value(plan, field, variable_id=None):
-    if field == "plan":
-        return {
-            key: choice_value(plan, key)
-            for key in ("title", "question", "objective", "variables", "definition", "outputs")
-        }
-    value = plan
-    for part in field.split("."):
-        value = (value or {}).get(part)
-    if field == "variables":
-        # Display names do not change the scientific choice a proposal targets.
-        return [{key: item[key] for key in ("id", "measurement", "scope")} for item in value]
-    if field == "definition.terms":
-        value = next((term for term in value if term["variable_id"] == variable_id), None)
-    return value
-
-
-def apply_updates(plan, updates):
-    """Only the named choices change; the full plan validator remains authoritative."""
-    value = deepcopy(plan)
-    for update in updates:
-        if update["field"] == "definition.terms":
-            terms = value["definition"]["terms"]
-            index = next(
-                (i for i, t in enumerate(terms) if t["variable_id"] == update["variable_id"]), None
-            )
-            if update["value"] is None:
-                if index is not None:
-                    terms.pop(index)
-            elif index is None:
-                terms.append(update["value"])
-            else:
-                terms[index] = update["value"]
-        else:
-            parts = update["field"].split(".")
-            target = value
-            for part in parts[:-1]:
-                target = target[part]
-            target[parts[-1]] = update["value"]
-    return value
-
-
-CHOICE_FIELDS = (
-    "title",
-    "question",
-    "objective",
-    "variables",
-    "definition.y_id",
-    "definition.y_codes",
-    "definition.society_collection_id",
-    "definition.intercept_prior",
-    "definition.parameters",
-    "outputs",
-)
-
-
-def update_reasons(old, current, reason, references, origin, *, fields=CHOICE_FIELDS):
-    notes = (
-        [
-            note
-            for note in old.get("choice_reasons", [])
-            if choice_value(old, note["field"], note["variable_id"])
-            == choice_value(current, note["field"], note["variable_id"])
-        ]
-        if old
-        else []
-    )
-    if not reason.strip():
-        return notes
-    keys = [(field, None) for field in fields]
-    keys += [("definition.terms", term["variable_id"]) for term in current["definition"]["terms"]]
-    keys = [key for key in keys if old and choice_value(old, *key) != choice_value(current, *key)]
-    # A reason entered without changing values describes the current whole plan.
-    # It ceases to be current if that plan is subsequently changed.
-    if not keys:
-        keys = [("plan", None)]
-    for field, variable in keys:
-        notes = [
-            note for note in notes if (note["field"], note["variable_id"]) != (field, variable)
-        ]
-        notes.append(
-            dict(
-                field=field,
-                variable_id=variable,
-                reason=reason,
-                evidence_refs=references,
-                origin=origin.model_dump(mode="json"),
-            )
-        )
-    return notes
-
-
 def proposal_applicable(proposal, record):
-    if proposal["kind"] == "measurements":
-        for measurement in proposal["measurements"]:
-            identities = {
-                item["id"]
-                for item in record.payload["materials"]
-                if item["measurement"] == measurement
-                and not any(value for key, value in item["scope"].items() if key != "kind")
-            }
-            if any(
-                (entry["kind"] == "measurement" and entry["id"] == measurement["id"])
-                or (entry["kind"] == "material" and entry["id"] in identities)
-                for entry in record.payload["exclusions"]
-            ):
-                return False
-        return True
-    plan = next((p for p in record.payload["plans"] if p["id"] == proposal["plan_id"]), None)
-    if plan is None:
-        return False
-    return all(
-        choice_value(plan, basis["field"], basis["variable_id"]) == basis["value"]
-        for basis in proposal["based_on"]
-    )
+    for measurement in proposal["measurements"]:
+        identities = {
+            item["id"]
+            for item in record.payload["materials"]
+            if item["measurement"] == measurement
+            and not any(value for key, value in item["scope"].items() if key != "kind")
+        }
+        if any(
+            (entry["kind"] == "measurement" and entry["id"] == measurement["id"])
+            or (entry["kind"] == "material" and entry["id"] in identities)
+            for entry in record.payload["exclusions"]
+        ):
+            return False
+    return True
 
 
 def proposal_view(row, record):
@@ -313,53 +111,8 @@ def create_proposal(service, session, record, command, origin):
         evidence_refs=command.evidence_refs,
         origin=origin,
     )
-    if isinstance(command, ProposeMeasurements):
-        service.validate_measurements(record, [m.model_dump() for m in command.measurements])
-        value = ProposalOut(**values, kind="measurements", measurements=command.measurements)
-    else:
-        plan = service.plan_from_record(record, command.plan_id)
-        if plan["version"] != command.expected_version:
-            raise ConflictError("方案已经修改，请按当前内容提出建议。")
-        updates = [u.model_dump(mode="json") for u in command.updates]
-        candidate = apply_updates(plan, updates)
-        # Shape validation, not an execution check or a second adopted copy.
-        SaveWorkspacePlan.model_validate(
-            {
-                **{
-                    key: candidate[key]
-                    for key in (
-                        "title",
-                        "question",
-                        "objective",
-                        "variables",
-                        "definition",
-                        "outputs",
-                    )
-                },
-                "operation_id": command.operation_id,
-            }
-        )
-        keys = {(u["field"], u.get("variable_id")) for u in updates}
-        if any(field.startswith("definition.") or field == "variables" for field, _ in keys):
-            keys.update(
-                (field, None)
-                for field in (
-                    "variables",
-                    "definition.y_id",
-                    "definition.y_codes",
-                    "definition.society_collection_id",
-                )
-            )
-        value = ProposalOut(
-            **values,
-            kind="plan",
-            plan_id=plan["id"],
-            updates=updates,
-            based_on=[
-                dict(field=field, variable_id=var, value=choice_value(plan, field, var))
-                for field, var in sorted(keys, key=lambda key: (key[0], key[1] or ""))
-            ],
-        )
+    service.validate_measurements(record, [m.model_dump() for m in command.measurements])
+    value = ProposalOut(**values, kind="measurements", measurements=command.measurements)
     result = value.model_dump(mode="json")
     session.add(ProposalRecord(id=value.id, research_id=record.id, payload=result))
     return result
@@ -371,42 +124,11 @@ def resolve_proposal(service, session, owner, record, row, command, *, readings=
         raise ConflictError("这条建议已经处理，请读取当前状态。")
     if command.outcome == "adopt" and not proposal_applicable(value, record):
         raise ConflictError("建议依据的变量或有关选择已改变，请重新讨论该建议。")
-    version = None
     if command.outcome == "adopt":
-        if value["kind"] == "measurements":
-            service._add_variables(record, value["measurements"], readings=readings)
-        else:
-            plan = service.plan_from_record(record, value["plan_id"])
-            candidate = apply_updates(plan, value["updates"])
-            saved = service.save_plan_in_session(
-                session,
-                owner,
-                record.id,
-                SaveWorkspacePlan(
-                    **{
-                        key: candidate[key]
-                        for key in (
-                            "title",
-                            "question",
-                            "objective",
-                            "variables",
-                            "definition",
-                            "outputs",
-                        )
-                    },
-                    operation_id=command.operation_id,
-                    expected_version=plan["version"],
-                    reason=value["rationale"],
-                    evidence_refs=value["evidence_refs"],
-                ),
-                plan["id"],
-                origin=ChoiceOrigin.model_validate(value["origin"]),
-            )
-            version = saved["version"]
+        service._add_variables(record, value["measurements"], readings=readings)
     row.payload = {
         **value,
         "status": "adopted" if command.outcome == "adopt" else "dismissed",
-        "adopted_plan_version": version,
     }
 
 
@@ -414,7 +136,7 @@ def validate_targets(record, targets):
     """Resolve scope at the research boundary, without reading scientific data."""
     known = {
         "material": {item["id"] for item in record.payload["materials"]},
-        "plan": {item["id"] for item in record.payload["plans"]},
+        "analysis": {item["id"] for item in record.payload["analyses"]},
         "trial": {record.payload["trial"]["id"]} if record.payload.get("trial") else set(),
     }
     seen = set()

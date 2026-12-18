@@ -218,7 +218,7 @@ def main():
     parser.add_argument("--draft", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
-        "--data-root", type=Path, required=True, help="Root of the historical source snapshot"
+        "--data-root", type=Path, required=True, help="Root of the installed research-data release"
     )
     args = parser.parse_args()
     config = ResourceConfig()
@@ -228,7 +228,7 @@ def main():
         baseline = read_global_evaluation(args.baseline)
         draft = json.loads(args.draft.read_text())
         source_map = (
-            args.data_root / "public/autotyp/snapshot-a8f294f4810e/upstream/figures/areas.jpg"
+            args.data_root / "databases/autotyp/original/snapshot-a8f294f4810e/upstream/figures/areas.jpg"
         )
         if hashlib.sha256(source_map.read_bytes()).hexdigest() != draft["source"]["sha256"]:
             raise ValueError("Fixed map checksum mismatch")

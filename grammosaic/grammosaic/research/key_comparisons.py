@@ -1,6 +1,6 @@
 """Opt-in proportions and contrasts backed by exact saved CSV records."""
 
-from decimal import Decimal, DecimalException, Inexact, localcontext
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, Inexact, localcontext
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, StringConstraints, model_validator
@@ -100,13 +100,25 @@ class KeyComparison(Model):
         return self
 
 
+def percent_text(rate: float, *, signed=False) -> str:
+    """Round only the reading. Keep a nonzero change or non-unanimous share visible."""
+    points = Decimal(str(rate)) * 100
+    rounded = points.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    if points and not rounded:
+        return f"{points.normalize():+.3g}" if signed else f"{points.normalize():.3g}"
+    if abs(rounded) == 100 and abs(points) < 100:
+        return "<-99.9" if points < 0 else ">99.9"
+    return f"{rounded:+.1f}" if signed else f"{rounded:.1f}"
+
+
 class ResolvedComparisonGroup(ComparisonGroup):
     numerator_count: int
     denominator_count: int
     rate: float
 
     def rate_text(self):
-        return f"{self.label} {self.numerator_count}/{self.denominator_count} ({self.rate:.1%})"
+        counts = f"{self.numerator_count}/{self.denominator_count}"
+        return f"{self.label} {counts} ({percent_text(self.rate)}%)"
 
 
 class ResolvedWeightCell(ComparisonCell):
@@ -122,7 +134,21 @@ class ResolvedWeightedComparisonGroup(ComparisonGroup):
 
     def rate_text(self):
         sums = f"{self.numerator_weight}/{self.denominator_weight}"
-        return f"{self.label}的加权比例为 {self.rate:.1%}（权重和 {sums}）"
+        return f"{self.label}的加权比例为 {percent_text(self.rate)}%（权重和 {sums}）"
+
+
+def _rate_difference(focal, reference) -> float:
+    # Subtract before division, so close rates do not cancel as binary floats.
+    def terms(group):
+        if isinstance(group, ResolvedWeightedComparisonGroup):
+            return group.numerator_weight, group.denominator_weight
+        return Decimal(group.numerator_count), Decimal(group.denominator_count)
+
+    a, b = terms(focal)
+    c, d = terms(reference)
+    with localcontext() as context:
+        context.prec = max(context.prec, sum(len(x.as_tuple().digits) for x in (a, b, c, d)) + 1)
+        return float((a * d - c * b) / (b * d))
 
 
 class ResolvedKeyComparison(KeyComparison):
@@ -286,18 +312,25 @@ def resolve_key_comparisons(comparisons, read_table):
             resolve(comparison.reference, weighted) if comparison.reference is not None else None
         )
         difference = None
-        caption = f"{comparison.scope}，{comparison.outcome}。{focal.rate_text()}"
+        scope = comparison.scope.rstrip()
+        outcome = comparison.outcome.rstrip().rstrip("。，；：")
+        if not scope.endswith(("。", "！", "？", "，", "；", "：")):
+            scope += "。" if weighted else "，"
         if weighted:
             caption = (
-                f"{comparison.scope}。加权规则为“{comparison.weighting}”。"
-                f"{comparison.outcome}：{focal.rate_text()}"
+                f"{scope}加权规则为“{comparison.weighting}”。"
+                f"{outcome}：{focal.rate_text()}"
             )
+        else:
+            caption = f"{scope}{outcome}。{focal.rate_text()}"
         if reference is not None:
-            difference = focal.rate - reference.rate
+            difference = _rate_difference(focal, reference)
+            change = percent_text(difference, signed=True)
             if weighted:
-                caption += f"，{reference.rate_text()}，两者相差 {difference * 100:+.1f} 个百分点。"
+                caption += f"，{reference.rate_text()}，前者减后者为 {change} 个百分点。"
             else:
-                caption += f" − {reference.rate_text()} = {difference * 100:+.1f} 个百分点"
+                op = "" if change.startswith(("<", ">")) else "= "
+                caption += f" − {reference.rate_text()} {op}{change} 个百分点"
         resolved.append(
             ResolvedKeyComparison(
                 kind=comparison.kind,

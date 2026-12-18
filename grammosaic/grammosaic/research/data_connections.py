@@ -48,7 +48,8 @@ class ConnectionQuery(Model):
     measurement_ids: list[str] | None = Field(
         default=None,
         description=(
-            "Public measurement IDs. Required for coverage. Optional for object_features, "
+            "Public measurement.id values from variable search or variables.read. "
+            "Required for coverage. Optional for object_features, "
             "where they select exact measurements from the canonical object's source."
         ),
     )
@@ -134,7 +135,7 @@ def _object_matches(row, field, value):
     return row[field] == value
 
 
-def lookup_object_keys(foundation, source, selectors):
+def lookup_object_keys(foundation, source, selectors, *, measurement_ids):
     """Resolve requested identities without conflating a key match with an observation."""
     if source not in OBJECT_SOURCES:
         return {"available": False, "reason": "Use the native source table for this database."}
@@ -149,12 +150,31 @@ def lookup_object_keys(foundation, source, selectors):
         query = {"kind": "objects", "source": source, item.field: item.value}
         results.append({
             **item.model_dump(), "candidate_count": len(matches),
-            "candidates": [{key: row[key] for key in fields} for row in matches[:8]],
+            "candidates": [
+                {
+                    **{key: row[key] for key in fields},
+                    "read": {
+                        "tool": "data.connections",
+                        "arguments": {
+                            "kind": "object_features",
+                            "object_ids": [row["object_id"]],
+                            "measurement_ids": measurement_ids,
+                        },
+                    },
+                }
+                for row in matches[:8]
+            ],
             **({"all_matches": {"tool": "data.connections", "arguments": query}}
                if len(matches) > 8 else {}),
         })
-    return {"available": True, "objects": results,
-            "scope": "Exact source identities. Read the observation table for recorded values."}
+    return {
+        "available": True,
+        "objects": results,
+        "scope": (
+            "Candidate identity only. Use its read for actual records, including absent "
+            "or multiple observations."
+        ),
+    }
 
 
 def read_connections(service, query, *, owner=None, research_id=None):

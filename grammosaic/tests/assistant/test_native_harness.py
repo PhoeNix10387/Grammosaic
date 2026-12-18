@@ -10,9 +10,14 @@ from jsonschema import Draft202012Validator
 
 from grammosaic.assistant.schema import strict_schema
 from grammosaic.assistant.tools.types import ToolFailure
-from grammosaic.assistant.workflows.runner import Decision, Report, TaskRequirements
+from grammosaic.assistant.workflows.runner import Decision, TaskRequirements
 from tests.fixtures.assistant.advice import driver
-from tests.fixtures.assistant.native import current_frame, native_parameters, tool_receipts, user_text
+from tests.fixtures.assistant.native import (
+    current_frame,
+    native_parameters,
+    tool_receipts,
+    user_text,
+)
 from tests.fixtures.assistant.native import response as native_response
 
 
@@ -73,7 +78,7 @@ def test_skill_materials_keep_identity_and_full_knowledge_without_replacing_syst
     d.ctx.results.clear()
     d.requirements.allowed_tools = ["research.context"]
     if preloaded:
-        d.activate("analysis", "binary-results")
+        d.activate("analysis", "interpretation")
     requests = []
 
     async def respond(**kwargs):
@@ -81,7 +86,7 @@ def test_skill_materials_keep_identity_and_full_knowledge_without_replacing_syst
         if not preloaded and len(requests) == 1:
             assert json.loads(kwargs["input"][1]["content"])["active_skills"] == []
             return native_response(
-                {"step": {"kind": "skill", "name": "analysis", "part": "binary-results"}}
+                {"step": {"kind": "skill", "name": "analysis", "part": "interpretation"}}
             ), {}
         return native_response({"step": {"kind": "answer", "text": "Requested explanation."}}), {}
 
@@ -103,10 +108,10 @@ def test_skill_materials_keep_identity_and_full_knowledge_without_replacing_syst
     ]
     assert user_text(messages) == "Explain this choice"
     assert d.requirements.allowed_tools == ["research.context"]
-    assert "workspace.plan.save" not in d.requirements.allowed_tools
+    assert "code.execute" not in d.requirements.allowed_tools
     if not preloaded:
         [feedback] = tool_receipts(messages)
-        assert feedback["part"] == "binary-results"
+        assert feedback["part"] == "interpretation"
 
 
 @pytest.mark.parametrize("code", ["internal_error", "cancelled", "stale_version"])
@@ -115,6 +120,9 @@ def test_service_errors_do_not_request_model_parameter_repair(monkeypatch, code,
     d = driver()
     d.ctx.results.clear()
     calls = []
+
+    events = []
+    d.emit = lambda kind, data: events.append((kind, data))
 
     def fail(*args, **kwargs):
         raise ToolFailure(code, "Saved service failure")
@@ -160,7 +168,7 @@ def test_service_errors_do_not_request_model_parameter_repair(monkeypatch, code,
         )
     assert error.value.code == code
     assert len(calls) == 1
-    assert not any("feedback" in record for record in d.records)
+    assert not any("feedback" in data for kind, data in events if kind == "decision")
 
 
 def test_screening_keeps_original_question_and_clarification_separate(monkeypatch):
@@ -306,15 +314,21 @@ def test_distinct_parameter_failures_each_reach_model_before_correction(monkeypa
         tries.append(decision.step.name)
         raise ValueError("Different missing choice: " + decision.step.name)
 
+    events = []
+    d.emit = lambda kind, data: events.append((kind, data))
     monkeypatch.setattr(d, "apply", apply)
     saved = [
         native_response({"step": {"kind": "tool", "name": "research.context", "arguments": {}}}),
-        native_response({"step": {"kind": "tool", "name": "analysis.result", "arguments": {}}}),
+        native_response({"step": {"kind": "tool", "name": "code.read", "arguments": {}}}),
         native_response({"step": {"kind": "answer", "text": "Both missing choices reported."}}),
     ]
     result = asyncio.run(d.run(SimpleNamespace(), {}, saved=saved))
     assert result["text"] == "Both missing choices reported."
-    assert len([r for r in d.records if "feedback" in r]) == 2
+    failures = [
+        data["feedback"] for kind, data in events if kind == "decision" and "feedback" in data
+    ]
+    assert [f["submitted_function"] for f in failures] == ["research__context", "code__read"]
+    assert all(f["status"] == "invalid_parameters" for f in failures)
 
 
 def test_composite_tool_service_failure_is_original_error_feedback(monkeypatch):
@@ -372,46 +386,26 @@ def test_unpairable_native_calls_remain_fatal(identities):
     assert error.value.code == "provider_schema_violation"
 
 
-@pytest.mark.parametrize("tool", ["analysis.result", "analysis.plan"])
+@pytest.mark.parametrize("tool", ["code.read", "code.artifact"])
 def test_local_analysis_read_keeps_plain_answer_and_optional_formal_delivery(tool):
     d = driver()
     d.ctx.results.clear()
     identity = "read-object"
-    value = {"plan": {"id": identity}} if tool == "analysis.plan" else {"facts": []}
+    value = (
+        {"id": identity, "status": "succeeded"} if tool == "code.read" else {"part": {"point": 2}}
+    )
     d.ctx.results["result:read"] = {
         "status": "ok",
         "result_ref": "result:read",
         "tool": tool,
-        "input": {"plan_id" if tool == "analysis.plan" else "result_id": identity},
+        "input": {"run_id": identity},
         "data": {"value": value},
     }
     before = d.requirements.model_dump()
     d.observed()
     assert d.requirements.model_dump() == before
     schema = native_parameters(d, "finish")["properties"]["report"]["anyOf"][0]["properties"]
-    field = "plan_reviews" if tool == "analysis.plan" else "result_interpretations"
-    assert field in schema
-    assert schema[field].get("minItems", 0) == 0
-    if tool == "analysis.plan":
-        d.complete(
-            Report(
-                plan_reviews=[
-                    {
-                        "plan_ref": "result:read",
-                        "claims": [
-                            {
-                                "text": "The saved plan is the read object",
-                                "basis": "program_fact",
-                                "evidence_refs": ["result:read"],
-                                "qualification": "Saved synthetic plan",
-                            }
-                        ],
-                        "unresolved": [],
-                    }
-                ]
-            )
-        )
-        assert d.delivery.status == "complete"
+    assert "claims" in schema and schema["claims"].get("minItems", 0) == 0
     result = asyncio.run(
         d.run(
             SimpleNamespace(),
@@ -426,9 +420,6 @@ def test_local_analysis_read_keeps_plain_answer_and_optional_formal_delivery(too
 @pytest.mark.parametrize(
     "requirements",
     [
-        {"result_ids": ["required-result"]},
-        {"plan_ids": ["required-plan"]},
-        {"input_bindings": [{"input_job_id": "original-job", "input_id": "original-input"}]},
         {"variable_read_ids": ["variable"]},
         {"proposals": True},
         {"measurements": ["variable"]},
@@ -455,10 +446,10 @@ def test_background_marker_alone_does_not_require_a_formal_report():
 
 def test_reloading_skill_reuses_content_and_permissions():
     d = driver()
-    d.activate("analysis", "binary-results")
+    d.activate("analysis", "interpretation")
     materials = list(d.active_skills)
     allowed = list(d.requirements.allowed_tools)
-    receipt = d.activate("analysis", "binary-results")
+    receipt = d.activate("analysis", "interpretation")
     assert receipt["already_loaded"] is True
     assert d.active_skills == materials
     assert d.requirements.allowed_tools == allowed
@@ -470,10 +461,10 @@ def test_write_index_keeps_readback_and_failed_arguments():
     d = driver()
     d.ctx.results.clear()
     value = {
-        "tool": "workspace.plan.save",
+        "tool": "workspace.analysis.save",
         "status": "ok",
         "result_ref": "result:write",
-        "input": {"title": "A", "definition": {"actual": "settings"}},
+        "input": {"title": "A", "question": "What is the distribution?"},
         "data": {},
     }
     d.ctx.results[value["result_ref"]] = value

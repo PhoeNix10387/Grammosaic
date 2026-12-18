@@ -8,8 +8,6 @@ from grammosaic.app.research.discussion_contracts import ExplorationReference, M
 from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
 from grammosaic.research.objects import ResearchExplorationQuery
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
 from tests.fixtures.material_exports import export
 from tests.fixtures.parallel_materials import (
     adopt,
@@ -19,7 +17,7 @@ from tests.fixtures.parallel_materials import (
     scope,
     unknown_present,
 )
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, create, op
 
 
@@ -33,7 +31,7 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
     before = read(f, working)
     assert [v["valid_units"] for v in before["descriptive"]["variables"]] == [4, 2]
     frozen = freeze_reference(
-        f.service.research,
+        f.service,
         f.owner,
         f.research["id"],
         ExplorationReference(
@@ -45,8 +43,8 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
             },
         ),
     )
-    with f.service.research.database.session() as session:
-        record = f.service.research.owned(session, f.owner, f.research["id"])
+    with f.service.database.session() as session:
+        record = f.service.owned(session, f.owner, f.research["id"])
         register_discussion_references(record, [frozen])
         session.commit()
     payload, manifests = export(f, tmp_path / "retained", working)
@@ -71,7 +69,7 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
     newest_files, _ = export(f, tmp_path / "current", working)
     assert newest_files["sample"]["counts"]["common_units"] == 0
 
-    retained = f.service.research.read_exploration(
+    retained = f.service.read_exploration(
         f.owner,
         f.research["id"],
         ResearchExplorationQuery.model_validate(frozen["read_query"]),
@@ -83,7 +81,7 @@ def test_parallel_reading_lifecycle_retains_discussion_files_and_working_copy(jo
     assert frozen["request"]["reading"]["column_id"] == other["id"]
 
     again = freeze_reference(
-        f.service.research,
+        f.service,
         f.owner,
         f.research["id"],
         ExplorationReference(
@@ -115,7 +113,7 @@ def test_plain_material_attachment_reopens_original_adoption_after_edits_and_bag
     before = read(f, [material])
     assert before["descriptive"]["variables"][0]["valid_units"] == 2
     snapshot = freeze_reference(
-        f.service.research,
+        f.service,
         f.owner,
         f.research["id"],
         MaterialReference(material_id=material["id"]),

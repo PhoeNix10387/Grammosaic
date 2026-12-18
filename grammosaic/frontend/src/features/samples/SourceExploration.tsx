@@ -19,11 +19,12 @@ import {
   type ResearchObjectReference,
   type ExplorationResult,
 } from "../../shared/api/workspace";
-import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
-import { useRelationshipRead } from "../analysis/useRelationships";
+import { CiteSelection, dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
 import { availabilityLabel } from "./sampleReasons";
+import { selectedSampleReading } from "./spatialOverview";
 import { CommonSampleDialog } from "./CommonSampleDialog";
 import { ExplorationDescription } from "./ExplorationDescription";
 import type { GroupCoverageSelection } from "./GroupCoverageView";
@@ -134,7 +135,7 @@ export function SourceExploration({
   const materialFor = (id: string) =>
     selectedMaterials.find((item) => item.id === id) ??
     selectedMaterials.find((item) => item.measurement.id === id);
-  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; formation: boolean }>();
+  const [sampleDialog, setSampleDialog] = useState<{ ref: string; axes?: string[]; paired: boolean; formation: boolean; focus?: ReturnType<typeof selectedSampleReading> }>();
   const [page, setPage] = useState<{ focus: string; offset: number }>();
   // The matrix unmounts while the same sample is being inspected on the map.
   const [matrixBase, setMatrixBase] = useState<{ focus: string; value: string }>();
@@ -174,6 +175,7 @@ export function SourceExploration({
   const [active, setActive] = useState<string>();
   const selectedCoverage = reference.coverage;
   const selectedPattern = reference.missing_pattern;
+  const missingScope = reference.missing_scope;
   const [inspectedLanguage, setInspectedLanguage] = useState<string | null>(
     null,
   );
@@ -221,7 +223,7 @@ export function SourceExploration({
       : (study.server.measurement_readings?.[id] ?? null),
   ]);
   const scopeQuery = query ? { ...query, offset: 0, limit: 1000 } : null;
-  const fullMap = useRelationshipRead(
+  const fullMap = useObjectRead(
     readingActive && scopeQuery ? JSON.stringify([study.server.id, scopeQuery, adoptedReadings]) : null,
     (signal) => readExplorationMap(study.server.id, scopeQuery!, signal),
     undefined,
@@ -229,7 +231,7 @@ export function SourceExploration({
   );
   // Both endpoints return the same whole-sample description. Only their observation pages differ.
   const useWholePopulation = fullReading || !!fullMap.value;
-  const read = useRelationshipRead(
+  const read = useObjectRead(
     readingActive && !useWholePopulation && query ? JSON.stringify([study.server.id, query, adoptedReadings]) : null,
     (signal) => workspaceApi.explore(study.server.id, query!, signal),
     undefined,
@@ -371,10 +373,10 @@ export function SourceExploration({
       });
     } else if (next !== reading) setMode(next);
   };
-  const openSample = (formation = false) => {
+  const openSample = (formation = false, audit = false) => {
     const d = overview?.descriptive;
     if (!d?.sample_ref) return;
-    setSampleDialog({ref: d.sample_ref, axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
+    setSampleDialog({ref: d.sample_ref, ...(audit && overview && {focus: selectedSampleReading(overview,selectedPattern,selectedCoverage,missingScope?.group ? selectedObjects : undefined)}), axes: d.pair?.kind === "category_category" ? d.pair.column_ids : undefined,
       paired: d.basis === "language_equal_paired", formation: formation || (d.sample_column_ids ?? d.sample_variables).length === 1});
   };
   const selectedSample = readingReference.common_sample_ref && selectedPattern && Object.keys(selectedPattern).length === 0
@@ -450,6 +452,7 @@ export function SourceExploration({
     publish({
       ...readingReference,
       object_keys: next.length ? next : null,
+      ...(missingScope ? { missing_scope: null } : {}),
       ...(pattern && Object.keys(pattern).length === 0 && overview?.descriptive?.sample_ref
         ? { common_sample_ref: overview.descriptive.sample_ref }
         : readingReference.common_sample_ref ? { common_sample_ref: null } : {}),
@@ -487,10 +490,11 @@ export function SourceExploration({
             groupCoverage ? null : (displayedVariable ?? null),
             groupCoverage ? "availability" : colorMode,
             selectedObjects, usableOnly,
-            selectedCoverageSites(overview, selectedPattern, selectedCoverage),
+            selectedCoverageSites(overview, selectedPattern, selectedCoverage, missingScope?.group ? selectedObjects : undefined),
+            missingScope,
           )
         : undefined,
-    [needSpatialProjection, overview, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage],
+    [needSpatialProjection, overview, groupCoverage, displayedVariable, colorMode, selectedObjects, usableOnly, selectedPattern, selectedCoverage, missingScope],
   );
   const points = spatialProjection?.points ?? [];
   const mapObjectKeys = (keys: string[]) => [
@@ -679,9 +683,7 @@ export function SourceExploration({
           {mode === "missing" && (usableOnly || points.length > 0 || overview.topology.languages.length > 0) && (
             <button className="text-button" onClick={() => showSpatial("split")}>查看空间分布</button>
           )}
-          <button className="text-button" onClick={() => requestResearchAttachment(study.server.id, selectedSample ?? readingReference)}>
-            讨论选区
-          </button>
+          <CiteSelection researchId={study.server.id} reference={selectedSample ?? readingReference} />
         </div>
         {fullReading &&
           fullMap.value &&
@@ -718,6 +720,17 @@ export function SourceExploration({
           mode={mode}
           name={name}
           selectedPattern={selectedPattern ?? null}
+          patternContext={{
+            observations: overview.observations, scope: missingScope,
+            change: (pattern, scope, keys, label) => {
+              setMapSelectionMode(undefined);
+              publish({
+                ...readingReference, missing_scope: scope, missing_pattern: pattern,
+                object_keys: keys.length ? keys : null, selection_label: label ?? null,
+                common_sample_ref: null, coverage: null,
+              });
+            },
+          }}
           selectedObjects={selectedObjects}
           selectedCoverage={selectedCoverage}
           variableId={
@@ -735,6 +748,7 @@ export function SourceExploration({
           }}
           onCommonSelection={selectCommonSample}
           onOpenSample={() => openSample()}
+          onOpenMissing={() => setMode("missing")}
           onPatternSelection={(reasons) => {
             selectObjects(
               explorationPatternObjects(
@@ -902,6 +916,7 @@ export function SourceExploration({
           selection={selectionBar}
           controls={
             <div className="spatial-canvas-controls">
+              {spatialProjection?.scopeLabel && <small>{spatialProjection.scopeLabel}</small>}
               <label className="spatial-usable-only" title="仅显示当前读法下可用的记录"><input type="checkbox" checked={usableOnly} onChange={event => setUsableOnly(event.target.checked)} />隐藏缺失值</label>
               {(groupAvailable || displayedColumns.length > 1) && <select
                 aria-label="地图着色变量"
@@ -996,7 +1011,12 @@ export function SourceExploration({
         </div>
       )}
       {mode === "missing" && overview?.descriptive?.sample_ref && (
-        <button className="text-button" onClick={() => openSample(true)}>查看样本形成</button>
+        <>
+          <button className="text-button" onClick={() => openSample(true)}>查看样本形成</button>
+          <button className="text-button" onClick={() => openSample(false,true)}>
+            {selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
+          </button>
+        </>
       )}
       {showEncoding && (
         <button type="button" className="icon-button" title="编码解释" aria-label="编码解释"
@@ -1276,7 +1296,7 @@ export function SourceExploration({
         </Modal>
       )}
       {sampleDialog && <CommonSampleDialog research={study.server.id} sampleRef={sampleDialog.ref}
-        paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} startWithFormation={sampleDialog.formation}
+        focus={sampleDialog.focus} paired={sampleDialog.paired} axes={sampleDialog.axes ?? undefined} startWithFormation={sampleDialog.formation}
         close={() => setSampleDialog(undefined)} />}
       {window === "selected" && (
         <Modal

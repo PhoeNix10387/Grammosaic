@@ -88,14 +88,12 @@ def test_multiple_societies_require_every_selected_value_and_reweight(assets):
         select_sample(cards, rows, ["y", "x", "z"], assets, society_collection_id="absent")
 
 
-def test_saved_foundation_common_sample_and_authoritative_collection():
-    from pathlib import Path
-
+def test_saved_foundation_common_sample_and_authoritative_collection(public_data_root):
     from grammosaic.data.exploration.reader import read_observations
     from grammosaic.data.sources.foundation import FoundationData
 
     pytest.importorskip("research_data.access")
-    root = Path(__file__).resolve().parents[3] / "research-data"
+    root = public_data_root
     if not (root / "associations/language-society/prepared/data.sqlite").exists():
         pytest.skip("saved foundation associations unavailable")
     data = FoundationData(root)

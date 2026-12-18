@@ -129,16 +129,23 @@
 
 .research-pending {
   min-width: 0;
-  padding: 15px 16px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface-soft);
 }
+.research-pending summary, .research-answered summary {
+  padding: 5px 0;
+  cursor: pointer;
+  font-size: var(--text-small);
+  color: var(--color-primary);
+}
+.research-answered summary { color: var(--color-text-secondary); }
+.research-pending .pending-reason { margin: 3px 0 0; line-height: 1.6; font-size: var(--text-body); }
+.research-pending details[open] .pending-reason,
+.research-pending details:not([open]) .pending-close,
+.research-pending details[open] + .pending-reason { display: none; }
+.research-pending details[open] > summary { margin-bottom: 8px; }
 .research-pending .research-question {
   padding: 0;
   border: 0;
 }
-.research-pending > h3 { margin-bottom: 10px; }
 .research-pending .research-question-list > li + li {
   margin-top: 15px;
   padding-top: 15px;

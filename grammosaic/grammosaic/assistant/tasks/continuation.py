@@ -1,9 +1,8 @@
 """Project a resumed research turn around the work it can still act on."""
 
-from .followup import focus_ids
-
-
 from grammosaic.research.memory_contracts import routine_operation
+
+from .followup import focus_ids
 
 
 def _history(entries, selected, refs):
@@ -37,54 +36,6 @@ def _history(entries, selected, refs):
 
 def _state(state, focus):
     state = dict(state)
-    plans = state.get("plans") or []
-    # Indices in a shared model or adoption pointer refer to the original plan order.
-    full = {
-        i
-        for i, p in enumerate(plans)
-        if not p.get("read")
-        or p.get("id") in focus
-        or (p.get("preparation") or {}).get("id") in focus
-        or any(
-            v.get("id") in focus or v.get("material_id") in focus for v in p.get("variables", [])
-        )
-    }
-    shared = {
-        pointer.rsplit("/", 1)[0]
-        for i in full
-        for variable in plans[i].get("variables", [])
-        for key, pointer in variable.items()
-        if key.endswith("_ref") and isinstance(pointer, str) and pointer.startswith("#/plans/")
-    }
-    if plans:
-        directory = []
-        for i, plan in enumerate(plans):
-            if i in full:
-                directory.append(plan)
-                continue
-            item = {
-                k: v
-                for k, v in plan.items()
-                if k
-                not in {
-                    "objective",
-                    "planned_outputs",
-                    "method_readiness",
-                }
-            }
-            if "variables" in item:
-                item["variables"] = [
-                    v
-                    if f"#/plans/{i}/variables/{j}" in shared
-                    else {
-                        k: v[k]
-                        for k in ("id", "material_id", "role", "included_codes", "event_codes")
-                        if k in v
-                    }
-                    for j, v in enumerate(item["variables"])
-                ]
-            directory.append(item)
-        state["plans"] = directory
     if "delegations" in state:
         state["delegations"] = [
             {k: v for k, v in d.items() if k in {"id", "status", "targets", "message_event_id"}}
@@ -107,11 +58,8 @@ def continuation_frame(frame):
             "review_stage",
             "worker_task",
             "background_delivery_scope",
-            "preparation_overview",
-            "comparison_delivery",
             "saved_report_draft",
             "report_review_resume",
-            "fit_explanation",
         )
     ):
         return frame
@@ -128,7 +76,7 @@ def continuation_frame(frame):
         refs.append(screen)
     focus = focus_ids(refs) | {r["id"] for r in refs if isinstance(r.get("id"), str)}
     focus.update(t["id"] for t in (frame.get("delegation") or {}).get("targets", []) if t.get("id"))
-    focus.update(r[k] for r in refs for k in ("record_id", "preparation_job_id") if r.get(k))
+    focus.update(r["record_id"] for r in refs if r.get("record_id"))
     frame["recent_conversation"] = _history(
         frame.get("recent_conversation", []), frame.get("selected_recommendation"), refs
     )

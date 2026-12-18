@@ -1,20 +1,16 @@
 """Verify source classification, exact records and read-only subtree access."""
 
-import os
 import hashlib
 import sqlite3
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from research_data.glottolog import GlottologReader
 from research_data.preprocessing.glottolog import prepare
+from snapshot_paths import original_source
 
-SOURCE = (
-    Path(os.environ["RESEARCH_DATA_GLOTTOLOG_SOURCE"])
-    if os.environ.get("RESEARCH_DATA_GLOTTOLOG_SOURCE")
-    else None
-)
+SOURCE = original_source("glottolog")
 
 
 class GlottologTests(unittest.TestCase):

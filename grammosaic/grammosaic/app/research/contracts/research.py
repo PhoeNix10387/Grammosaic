@@ -21,7 +21,6 @@ from grammosaic.research.objects import (
     ResearchRequirement,
     ResearchTrial,
     TransformSummary,
-    WorkspacePlan,
 )
 
 
@@ -57,6 +56,9 @@ class ResearchSummary(Model):
     updated_at: str
     available: bool
     unavailable_reason: str | None = None
+    questions: list[str] = Field(default_factory=list)
+    file_names: list[str] = Field(default_factory=list)
+    report_titles: list[str] = Field(default_factory=list)
 
 
 class ResearchOut(Model):
@@ -76,12 +78,10 @@ class ResearchOut(Model):
     pending_shelf_item_ids: list[str] = Field(default_factory=list)
     delegations: list[ResearchDelegation] = Field(default_factory=list)
     exploration: ResearchExplorationQuery | None
-    plans: list[WorkspacePlan]
     analyses: list[ResearchAnalysis] = Field(default_factory=list)
     trial: ResearchTrial | None = None
     products: list[TransformSummary] = Field(default_factory=list)
     reductions: list[ReductionSummary] = Field(default_factory=list)
-    evidence: str | None
     version: int
     view_version: int
     view: ViewState

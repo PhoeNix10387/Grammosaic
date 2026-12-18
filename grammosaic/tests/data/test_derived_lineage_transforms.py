@@ -5,12 +5,8 @@ import pytest
 from grammosaic.data.exploration.reader import read_observations
 from grammosaic.data.exploration.transforms import execute_transform
 from grammosaic.data.measurements.derived import product_dependencies
-from grammosaic.data.samples.analysis_wide import WideHeader
-from grammosaic.data.samples.analysis_wide_reader import AnalysisWideReader
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
 from tests.fixtures.data.code_measurements import build_code_measurement, declaration, frozen
-from tests.fixtures.data.derived_preparation import derived_preparation as derived_preparation
-from tests.fixtures.data.measurement_readings import prepare_selected
-from tests.fixtures.data.preparation import sources  # noqa: F401
 
 
 def chain(assets, catalog):
@@ -36,42 +32,37 @@ def chain(assets, catalog):
     return original, transformed
 
 
-def test_frozen_wide_keeps_shared_direct_dependencies(derived_preparation):
-    assets, variables, catalog = derived_preparation
+def test_frozen_sample_keeps_shared_direct_dependencies(code_foundation):
+    assets, variables = code_foundation
     original, transformed = chain(assets, variables)
     products = {p.variable_id: p for p in (original, transformed)}
-    header, table = prepare_selected(
-        assets.manifest["data_root"],
-        ["grambank:Y1", transformed.variable_id],
-        response_variable_id="grambank:Y1",
-        society_collection_id="sample",
-        catalog=catalog,
-        read_assets=assets,
-        products=products,
-    )
-    saved = WideHeader.model_validate(header.model_dump(mode="json"))
-    assert set(saved.derived_products) == set(products)
-    assert len(saved.derived_products[transformed.variable_id].operation_chain) == 1
+    from grammosaic.data.exploration.types import TransformProduct
+
+    saved = {
+        k: TransformProduct.model_validate_json(p.model_dump_json()) for k, p in products.items()
+    }
+    assert set(saved) == set(products)
+    assert len(saved[transformed.variable_id].operation_chain) == 1
     assert all(
         "raw_record" not in record
-        for row in saved.derived_products[transformed.variable_id].observations
+        for row in saved[transformed.variable_id].observations
         for records in row.raw_record["inputs"].values()
         for record in records
     )
-    reader = AnalysisWideReader(
-        saved, table, [saved.measurements[v.id] for v in saved.variables], catalog
+    population = read_observations(
+        assets, variables, {"variables": [transformed.variable_id]}, products=saved
     )
-    metadata = reader.schema()["derived_measurements"]
-    assert set(metadata) == set(products)
-    assert metadata[transformed.variable_id]["input_variable_ids"] == [original.variable_id]
-    assert product_dependencies(
-        saved.derived_products[transformed.variable_id], saved.derived_products
-    )
+    assert population.variables[0].measurement == transformed.definition
+    assert [row.value for row in population.observations] == [
+        row.value for row in transformed.observations
+    ]
+    assert [d.id for d in transformed.input_definitions] == [original.variable_id]
+    assert product_dependencies(saved[transformed.variable_id], saved)
 
 
 @pytest.mark.parametrize("change", ["missing", "different_definition", "different_assets"])
-def test_direct_dependencies_require_exact_saved_inputs(derived_preparation, change):
-    assets, variables, _ = derived_preparation
+def test_direct_dependencies_require_exact_saved_inputs(code_foundation, change):
+    assets, variables = code_foundation
     original, transformed = chain(assets, variables)
     products = {p.variable_id: p.model_copy(deep=True) for p in (original, transformed)}
     if change == "missing":

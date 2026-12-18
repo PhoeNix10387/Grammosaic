@@ -417,14 +417,12 @@ def test_new_evidence_receipt_does_not_resolve_unhandled_objection(tools, setup_
     assert unresolved(tools, ctx, corrected["id"]) == {objection["id"]}
 
 
-def test_retain_cannot_repair_missing_original_binding(tools, setup_review):
+def test_retain_cannot_repair_missing_original_reference(tools, setup_review):
     ctx, refs, target, objection = setup_review
-    # Simulate a historical saved original with an incomplete frozen result binding.
-    # Keep the check's own evidence valid so scientific disposition and technical
-    # availability can be assessed independently.
+    # Resolving an objection does not recover a missing source.
     from grammosaic.research.records import _task_records
 
-    historical, _ = _task_records(
+    historical = _task_records(
         ctx.task_id,
         {
             "result": {
@@ -432,13 +430,12 @@ def test_retain_cannot_repair_missing_original_binding(tools, setup_review):
                     {
                         "text": "An original saved-result interpretation.",
                         "basis": "inference",
-                        "analysis_fact_refs": ["result:missing-original"],
+                        "evidence_refs": ["result:missing-original"],
+                        "citation_status": "unresolved",
                     }
                 ]
             }
         },
-        {},
-        None,
     )
     assert historical[0].status == "needs_review"
     with tools.service.database.session() as session:
@@ -447,7 +444,6 @@ def test_retain_cannot_repair_missing_original_binding(tools, setup_review):
             **row.payload,
             "status": historical[0].status,
             "review_reasons": historical[0].review_reasons,
-            "bindings": [binding.model_dump(mode="json") for binding in historical[0].bindings],
         }
         session.commit()
     before = read(tools, ctx, target["id"])

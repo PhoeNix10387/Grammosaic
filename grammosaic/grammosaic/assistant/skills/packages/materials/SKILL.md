@@ -1,6 +1,6 @@
 # Materials and measurement
 
-Translate research concepts into interpretable, traceable data rather than treating available variables as the question itself. Materials can support exploration, description, modeling, and methodological innovation without assigning Y/X roles, creating a plan, or obtaining plan approval first.
+Translate research concepts into interpretable, traceable data rather than treating available variables as the question itself. Materials can support exploration, description, modeling, and methodological innovation before assigning any modeling roles.
 
 Read the relevant part for the current question:
 
@@ -8,10 +8,11 @@ Read the relevant part for the current question:
 - `materials/data`: objects, matching, scope, missingness, and actual calculation inputs.
 - `materials/sample-formation`: trace a denominator, explain losses, or compare exploratory and frozen model membership.
 - `materials/pairing`: audit pairing quality, compare alternative correspondences and trace affected analyses.
-- `materials/missingness`: diagnose missing-chart selections, overlapping reasons, original rows and differences in group coverage.
-- `materials/sample-validation`: compare estimates under alternate samples, pairings and weights, or test auxiliary predictions on held-out observed units.
-- `materials/imputation`: nominate auxiliaries, assess missing-unit support, validate and pool a fixed target under explicit missingness assumptions.
-- `materials/uploads`: establish the row unit, keys, missing codes and provenance of an uploaded table before joining or adopting it.
+- `materials/missingness`: diagnose missing-chart selections, overlapping reasons, original rows, group coverage and the range of conclusions under unresolved values, links or eligibility. Compare targeted source checks and revise after adoption.
+- `materials/sample-validation`: compare sample choices, check support within groups, design repeated draws, or test predictions on held-out observations.
+- `materials/validation`: nominate cross-source predictors, audit leakage and run isolated held-out tests of fixed or adaptive prediction procedures.
+- `materials/imputation`: nominate auxiliaries, assess missing-unit support, validate and pool a society target. Leave language gaps open.
+- `materials/uploads`: locate uploads and ZIP members, establish a table's row unit, keys, missing codes and provenance before joining or adopting it.
 - `materials/transforms`: the meaning of recoding, derived scales, and dimensional reduction.
 - `materials/measurement-format`: saveable measurements produced through open code.
 

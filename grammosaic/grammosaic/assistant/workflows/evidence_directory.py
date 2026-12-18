@@ -1,6 +1,10 @@
 """Describe which scientific question each saved receipt can answer and how to read it."""
 
-from grammosaic.app.evidence.references import original_evidence_location, selected_source_observation, web_reading_purpose
+from grammosaic.app.evidence.references import (
+    original_evidence_location,
+    selected_source_observation,
+    web_reading_purpose,
+)
 
 from .analysis_evidence import evidence_read
 from .literature_feedback import literature_reading
@@ -127,60 +131,11 @@ def _exploration_evidence_reading(result):
             " Saved descriptive.common_language_categories gives original-language code counts "
             "and named roots with multiple codes when present."
         )
-    elif (
-        descriptive
-        and query.get("variables")
-        and query.get("society_collection_id")
-        in (
-            None,
-            collection,
-        )
-    ):
-        current_query = {**query, "offset": 0, "limit": 1}
-        if current_query.get("society_collection_id") is None and collection:
-            current_query["society_collection_id"] = collection
-        language_source = matching.get("language_source") or resolved.get(
-            "matching_language_source"
-        )
-        if current_query.get("matching_language_source") is None and language_source:
-            current_query["matching_language_source"] = language_source
-        reading["current_overview"] = {
-            "tool": "exploration.read",
-            "arguments": {**arguments, "query": current_query},
-            "answers": "Read descriptive.common_language_categories for code counts once per "
-            "original language and mixed_family_roots for named roots with multiple codes.",
-            "note": "Fresh read using the original materials and resolved collection and anchor. "
-            "Sample counts use the whole scope even with a one-row observation page. "
-            "Compare materials, collection, "
-            "matching and source bindings with saved_scope. The old receipt lacks this "
-            "summary, so cite the new result for these counts.",
-        }
     return reading
 
 
-_PROBABILITY_TABLES = {
-    "differences": (
-        {"variable_id", "from_code_id", "to_code_id", "posterior"},
-        "category_probability_differences",
-        "Directed differences between categories on the probability scale, with joint uncertainty.",
-    ),
-    "categories": (
-        {"variable_id", "code_id", "posterior"},
-        "category_probability_levels",
-        "Estimated event probability in each category and its posterior uncertainty.",
-    ),
-}
-
 _SAVED_READER_SCOPES = {
     "variables.read": ("source_definition", "Published measurement definitions and code meanings."),
-    "data.wide_measurement": (
-        "source_definition",
-        "Measurement definition and adopted interpretations frozen in the original preparation.",
-    ),
-    "analysis.measurement": (
-        "source_definition",
-        "Measurement definition, coding and provenance bound to the frozen model input.",
-    ),
     "literature.read": ("source_text", "Located text and context from the published source."),
     "literature.contents": ("source_contents", "Saved source contents or selected text units."),
     "research.files": (
@@ -201,17 +156,9 @@ _SAVED_READER_SCOPES = {
         "Saved chart identity. Use its code.artifact reader to inspect the chart, then cite the "
         "result_ref of the reading as evidence for a finding.",
     ),
-    "analysis.predictive": (
-        "predictive_check",
-        "Saved predictive checks for the bound design and prior or posterior draws.",
-    ),
     "workspace.reduction.read": (
         "reduction",
         "Saved input reduction, including estimation scope, axis orientation, loadings or scores.",
-    ),
-    "analysis.result": (
-        "model_result",
-        "Saved fitted model outputs and diagnostics for the bound frozen input.",
     ),
 }
 
@@ -397,7 +344,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
                     },
                     **{
                         key: saved_source[key]
-                        for key in ("title", "upload_id", "url")
+                        for key in ("title", "upload_id", "url", "row_citation")
                         if key in saved_source
                     },
                 },
@@ -479,9 +426,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
     if name == "workspace.reference":
         attached = attachment_kind(original)
         kind, answers = _SAVED_READER_SCOPES.get(
-            {"predictive": "analysis.predictive", "reduction": "workspace.reduction.read"}.get(
-                attached
-            ),
+            {"reduction": "workspace.reduction.read"}.get(attached),
             (None, None),
         )
     if name in {None, "code.execute", "code.read"} and pointer in {
@@ -497,28 +442,6 @@ def evidence_reading(result, results, *, supplied_matching=None):
                 "source_definition",
                 "Located published definition, source text or codes.",
             )
-    probability_path = "/data/value/category_probabilities/result/"
-    if (
-        name == "analysis.result"
-        and whole_value
-        and original.get("input", {}).get("reading") == "category_probability"
-    ):
-        kind, answers = (
-            "category_probability_chart",
-            "Event, common-reference sample, averaging and estimates for the selected probability chart.",
-        )
-    if pointer.startswith(probability_path) and (
-        table := _PROBABILITY_TABLES.get(pointer[len(probability_path) :])
-    ):
-        required_fields, table_kind, description = table
-        fragment = (result.get("data") or {}).get("value")
-        if name == "analysis.result" or (
-            name is None
-            and isinstance(fragment, list)
-            and fragment
-            and all(isinstance(row, dict) and required_fields <= row.keys() for row in fragment)
-        ):
-            kind, answers = table_kind, description
     if kind is None and result["tool"] == "evidence.result":
         kind, answers = "located_receipt", "Saved evidence at the original recorded location."
     if name in {"literature.read", "literature.web", "literature.quote", "literature.contents"}:

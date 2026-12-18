@@ -1,7 +1,6 @@
 """Real source text with synthetic vectors: retrieval/readback, not relevance evaluation."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,8 +19,10 @@ from grammosaic.assistant.variables.search import VariableSearch, build_foundati
 from grammosaic.data.variables.catalog import FoundationCatalog
 
 
-def test_real_sources_controlled_vectors_return_directly_readable_evidence(tmp_path):
-    root = Path(__file__).resolve().parents[3] / "research-data"
+def test_real_sources_controlled_vectors_return_directly_readable_evidence(
+    tmp_path, public_data_root
+):
+    root = public_data_root
     if not (root / "databases/wals/prepared/discovery.sqlite").exists():
         pytest.skip("Installed discovery sources unavailable")
     catalog = FoundationCatalog(root)

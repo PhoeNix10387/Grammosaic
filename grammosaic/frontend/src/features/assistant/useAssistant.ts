@@ -1,23 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useBrowserDrafts } from "../../shared/browserDrafts";
 import { ApiError, operationId, request } from "../../shared/api/client";
 
 import type { Study } from "../../shared/study";
 import type { components } from "../../shared/api/generated";
 import { researchActionsApi } from "../../shared/api/researchActions";
 
-export type { DiscussionRequest } from "../../shared/api/workspace";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
-type StartTask = components["schemas"]["StartTask"];
 import { activeTask } from "./taskState";
 import type { Event, Task } from "./taskState";
+import { readingKey } from "./DraftReading";
+
+type StartTask = components["schemas"]["StartTask"];
+type Submission = { path: string; body: StartTask; destinationKey: string };
+const working = (task: Task) => activeTask(task) && task.status !== "waiting_for_input";
 
 export function useAssistant(
   study: Study,
   beforeSend?: (references: ResearchObjectReference[]) => Promise<void>,
 ) {
   const id = study.server.id;
+  const {book} = useBrowserDrafts();
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [pausedResearch, setPausedResearch] = useState<{ id: string; reason: string }>();
   const [error, setError] = useState("");
   const [connectionError, setConnectionError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -25,6 +29,7 @@ export function useAssistant(
   const [followedTaskId, setFollowedTaskId] = useState<string>();
   const [acceptedMessage, setAcceptedMessage] = useState<{
     operationId: string;
+    destinationKey?: string;
     question: string;
     references: ResearchObjectReference[];
     taskId: string;
@@ -36,11 +41,14 @@ export function useAssistant(
   const latestStudy = useRef(study);
   latestStudy.current = study;
   const synchronizedTasks = useRef("");
-  const synchronizing = useRef<{ id: string; promise: Promise<void> } | null>(
+  const synchronizing = useRef<{ id: string; state: string; promise: Promise<void> } | null>(
     null,
   );
   const [loadedTaskScope, setLoadedTaskScope] = useState<string>();
   const [pollTag, setPollTag] = useState<string>();
+  const wakePolling = useRef<((delay?: number) => void) | undefined>(undefined);
+  const productSettled = useCallback(() => wakePolling.current?.(0), []);
+  const running = tasks.some(working);
   const requests = useRef(0);
   // Once the server has retired a visible task, a delayed POST cannot reinsert it.
   const listed = useRef(new Set<string>());
@@ -48,10 +56,12 @@ export function useAssistant(
   const pollSnapshot = useRef<{ id: string; tag: string; tasks: Task[] } | undefined>(undefined);
   const lock = useRef(false);
   const commands = useRef(new Map<string, unknown>());
-  const pending = useRef<{ path: string; body: StartTask } | null>(null);
+  const pending = useRef<Submission | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<Submission>();
   const sending = useRef<
     | {
         operationId: string;
+        destinationKey?: string;
         question: string;
         references: ResearchObjectReference[];
         taskId?: string;
@@ -83,8 +93,11 @@ export function useAssistant(
       if (!received) return;
       sending.current = undefined;
       confirmedDuringRequest.current = message.operationId;
-      if (pending.current?.body.operation_id === message.operationId)
+      if (pending.current?.body.operation_id === message.operationId) {
         pending.current = null;
+        book?.write("delivery",id,undefined);
+        setUnconfirmed(undefined);
+      }
       for (const [key, body] of commands.current) {
         if (
           (body as { operation_id: string }).operation_id ===
@@ -99,7 +112,6 @@ export function useAssistant(
   );
   const refresh = useCallback(async (conditional = false) => {
     const sequence = ++requests.current;
-    let pauseReason: string | null = null;
     const cached = conditional && pollSnapshot.current?.id === id ? pollSnapshot.current : undefined;
     let tag: string | null = null;
     let unchanged = false;
@@ -110,7 +122,6 @@ export function useAssistant(
         return cached.tasks;
       }
       tag = response.headers.get("ETag");
-      pauseReason = response.headers.get("X-Grammosaic-Assistant-Paused");
       return response.json();
     });
     if (
@@ -122,7 +133,6 @@ export function useAssistant(
         setConnectionError("");
         return values;
       }
-      setPausedResearch(pauseReason ? { id, reason: pauseReason } : undefined);
       const visible = new Set(values.map(task => task.id));
       for (const previous of listed.current) {
         if (!visible.has(previous)) retired.current.add(previous);
@@ -130,7 +140,7 @@ export function useAssistant(
       listed.current = visible;
       setTasks(values.sort((a, b) => a.created_at.localeCompare(b.created_at)));
       setLoadedTaskScope(id);
-      const state = JSON.stringify(
+      const state = tag ?? JSON.stringify(
         values.map(({ id, generation, version, status }) => [
           id,
           generation,
@@ -138,21 +148,17 @@ export function useAssistant(
           status,
         ]),
       );
-      // Tools can save research objects while their task is still running.
-      // Reuse the study merge so local notes and viewing gestures stay intact.
-      if (
-        (values.length || latestStudy.current.server.delegations?.length) &&
-        (state !== synchronizedTasks.current ||
-          latestStudy.current.server.delegations?.some((delegation) =>
-            ["waiting", "delivering"].includes(delegation.status),
-          ) ||
-          values.some(
-            (task) => activeTask(task) && task.status !== "waiting_for_input",
-          ))
-      ) {
-        if (synchronizing.current?.id !== id) {
+      // A product or a withdrawal can change the workbench without advancing
+      // a task version. Refresh through the study merge to keep local edits.
+      const delegations = latestStudy.current.server.delegations ?? [];
+      const needsSync = tag
+        ? tag !== synchronizedTasks.current
+        : state !== synchronizedTasks.current || values.some(working) ||
+          delegations.some(({ status }) => ["waiting", "delivering"].includes(status));
+      if (needsSync && (values.length || delegations.length || pollSnapshot.current)) {
+        if (synchronizing.current?.id !== id || synchronizing.current.state !== state) {
           const promise = latestStudy.current.refresh();
-          synchronizing.current = { id, promise };
+          synchronizing.current = { id, state, promise };
         }
         const pendingSync = synchronizing.current;
         try {
@@ -161,7 +167,7 @@ export function useAssistant(
           if (synchronizing.current === pendingSync)
             synchronizing.current = null;
         }
-        if (live.current && ownerScope.current === id)
+        if (live.current && ownerScope.current === id && sequence === requests.current)
           synchronizedTasks.current = state;
       }
       if (sequence === requests.current && ownerScope.current === id) {
@@ -200,20 +206,35 @@ export function useAssistant(
     synchronizedTasks.current = "";
     pollSnapshot.current = undefined;
     setPollTag(undefined);
-    pending.current = null;
-    sending.current = undefined;
+    const old = book?.read<Omit<Submission,"path">>("delivery",id);
+    const recover = old?.body?.operation_id && old.body.origin === "user" &&
+      typeof old.body.question === "string" && Array.isArray(old.body.references) ? old : undefined;
+    pending.current = recover ? { ...recover, path: `/researches/${id}/tasks` } : null;
+    setUnconfirmed(pending.current ?? undefined);
+    sending.current = recover && {
+      operationId: recover.body.operation_id, question: recover.body.question,
+      references: recover.body.references ?? [], destinationKey: recover.destinationKey,
+      ...(recover.body.recommendation_index != null ? {recommendationIndex:recover.body.recommendation_index} : {}),
+    };
     setAcceptedMessage(undefined);
     commands.current.clear();
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
+    // A command can start a task while the idle timer is parked or an
+    // earlier poll is still in flight. Keep a single next wake-up.
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(poll, delay);
+    };
+    let nextWake: number | undefined;
     const poll = async () => {
+      timer = undefined;
+      nextWake = undefined;
       let runningTasks = false;
       try {
         const values = await refresh(true);
-        runningTasks = values.some(
-          (task) => activeTask(task) && task.status !== "waiting_for_input",
-        );
+        runningTasks = values.some(working);
         failures = 0;
       } catch (e) {
         failures++;
@@ -225,22 +246,33 @@ export function useAssistant(
           );
       }
       if (!stopped)
-        timer = setTimeout(
-          poll,
+        schedule(
           failures
             ? Math.min(15000, 1500 * 2 ** failures)
-            : document.hidden || !runningTasks
-              ? 10000
-              : 1500,
+            : document.hidden ? 10000 : nextWake ?? (runningTasks ? 1500 : 10000),
         );
     };
+    wakePolling.current = (delay = 1500) => {
+      if (document.hidden || (failures && delay > 0)) return;
+      nextWake = Math.min(nextWake ?? delay, delay);
+      if (timer !== undefined) schedule(nextWake);
+    };
+    const reconnect = () => {
+      if (failures) wakePolling.current?.(0);
+    };
+    window.addEventListener("online", reconnect);
     void poll();
     return () => {
       stopped = true;
+      wakePolling.current = undefined;
+      window.removeEventListener("online", reconnect);
       live.current = false;
       clearTimeout(timer);
     };
   }, [refresh]);
+  useEffect(() => {
+    if (running) wakePolling.current?.();
+  }, [running, id]);
   const command = async (
     task: Task,
     action: "stop" | "continue" | "reply",
@@ -346,10 +378,6 @@ export function useAssistant(
     try {
       return await fn();
     } catch (e) {
-      if (e instanceof ApiError && ownerScope.current === id) {
-        if (e.code === "research_token_limit") setPausedResearch({ id, reason: "usage-limit" });
-        if (e.code === "research_usage_unavailable") setPausedResearch({ id, reason: "usage-unavailable" });
-      }
       if (
         !operationInFlight.current ||
         confirmedDuringRequest.current !== operationInFlight.current
@@ -367,6 +395,42 @@ export function useAssistant(
       }
     }
   };
+  const postSubmission = async (submission: Submission, reconcile = false) => {
+    const { path, body } = submission;
+    const message = {
+      operationId: body.operation_id,
+      question: body.question,
+      references: body.references ?? [],
+      destinationKey: submission.destinationKey,
+      ...(body.recommendation_index != null ? { recommendationIndex: body.recommendation_index } : {}),
+    };
+    sending.current = message;
+    operationInFlight.current = body.operation_id;
+    book?.write("delivery",id,{body,destinationKey:submission.destinationKey});
+    try {
+      const result = await request<Task>(path, { method: "POST", body: JSON.stringify(body) });
+      if (pending.current === submission && live.current && ownerScope.current === id) {
+        pending.current = null;
+        book?.write("delivery",id,undefined);
+        sending.current = undefined;
+        setUnconfirmed(undefined);
+        if (reconcile) setAcceptedMessage({ ...message, taskId: result.id });
+      }
+      acceptTask(result);
+      return result;
+    } catch (error) {
+      // A poll may already have identified the exact message while the POST timed out.
+      if (pending.current === submission) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+          pending.current = null;
+          book?.write("delivery",id,undefined);
+          sending.current = undefined;
+          setUnconfirmed(undefined);
+        } else setUnconfirmed(submission);
+      }
+      throw error;
+    }
+  };
   const send = async (
     question: string,
     {
@@ -376,17 +440,18 @@ export function useAssistant(
       recommendationIndex,
       requested_output,
       viewing,
-    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output" | "inquiry_id">> & {
+      reading_cleared,
+    }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output" | "inquiry_id" | "reading_cleared">> & {
       parentTaskId?: string | null;
       recommendationIndex?: number;
     } = {},
   ) =>
     perform(async () => {
+      const destinationKey = readingKey({ parentTaskId, inquiry_id: inquiry_id ?? undefined, viewing: viewing ?? undefined, reading_cleared });
       if (
         pending.current &&
         (pending.current.body.question !== question ||
-          pending.current.body.parent_id !== parentTaskId ||
-          pending.current.body.inquiry_id !== inquiry_id ||
+          pending.current.destinationKey !== destinationKey ||
           pending.current.body.recommendation_index !== recommendationIndex ||
           pending.current.body.requested_output !== requested_output ||
           JSON.stringify(pending.current.body.references) !==
@@ -402,6 +467,7 @@ export function useAssistant(
         await study.flush();
         const current = study.snapshot();
         pending.current = {
+          destinationKey,
           path: `/researches/${id}/tasks`,
           body: {
             operation_id: operationId(),
@@ -413,34 +479,13 @@ export function useAssistant(
             ...(inquiry_id ? { inquiry_id } : {}),
             recommendation_index: recommendationIndex,
             requested_output,
-            viewing,
+            viewing: references.length || reading_cleared ? undefined : viewing,
+            reading_cleared: !!reading_cleared,
             references,
           },
         };
       }
-      try {
-        sending.current = {
-          operationId: pending.current.body.operation_id,
-          question: pending.current.body.question,
-          references: pending.current.body.references ?? [],
-          ...(recommendationIndex !== undefined ? { recommendationIndex } : {}),
-        };
-        operationInFlight.current = pending.current.body.operation_id;
-        const result = await request<Task>(pending.current.path, {
-          method: "POST",
-          body: JSON.stringify(pending.current.body),
-        });
-        pending.current = null;
-        sending.current = undefined;
-        acceptTask(result);
-        return result;
-      } catch (e) {
-        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
-          pending.current = null;
-          sending.current = undefined;
-        }
-        throw e;
-      }
+      return postSubmission(pending.current);
     }, true);
   const replaceMessage = (
     eventId: number,
@@ -465,8 +510,6 @@ export function useAssistant(
   }, true);
   return {
     loadingTasks: loadedTaskScope !== id,
-    usagePaused: pausedResearch?.id === id,
-    usagePauseReason: pausedResearch?.id === id ? pausedResearch.reason : undefined,
     pollTag,
     tasks: tasks.filter((task) => !task.worker),
     workerTasks: tasks.filter(
@@ -477,12 +520,21 @@ export function useAssistant(
         ),
     ),
     acceptedMessage,
+    unconfirmed: unconfirmed && {
+      question: unconfirmed.body.question,
+      references: unconfirmed.body.references?.length ? unconfirmed.body.references :
+        unconfirmed.body.viewing ? [unconfirmed.body.viewing] : [],
+      reconcile: () => perform(async () => {
+        if (pending.current === unconfirmed) await postSubmission(unconfirmed, true);
+      }, true),
+    },
     observeMessages,
     busy,
     submitting,
     error,
     connectionError,
     refresh,
+    productSettled,
     followedTaskId,
     clearFollow: () => setFollowedTaskId(undefined),
     followContinuation: async (taskId: string) => {
@@ -514,7 +566,7 @@ export function useAssistant(
             task_id: candidate.id,
             generation: candidate.generation,
           });
-          const linked = [...state.receipts, ...state.choices].some(
+          const linked = state.choices.some(
             (receipt) =>
               receipt.origin.task_id === value.id &&
               receipt.continuation_task_id === candidate.id,
@@ -551,5 +603,5 @@ export function useAssistant(
 }
 
 type AssistantController = ReturnType<typeof useAssistant>;
-export type Assistance = Omit<AssistantController, "replaceMessage"> &
-  Partial<Pick<AssistantController, "replaceMessage">>;
+export type Assistance = Omit<AssistantController, "replaceMessage" | "productSettled"> &
+  Partial<Pick<AssistantController, "replaceMessage" | "productSettled">>;

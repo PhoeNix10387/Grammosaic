@@ -130,6 +130,40 @@ def test_contingency_denominators_and_empty_cells():
     assert weighted_contingency([], ["a"], ["x"])[0]["joint_proportion"] is None
 
 
+def test_cell_and_margins_preserve_input_positions_weights_and_zeros():
+    from research_methods import WeightedContingency
+
+    data = [("a", "x", 0.25), ("a", "y", 0.75), ("b", "x", 2), ("a", "x", 0)]
+    t = WeightedContingency(iter(data))
+    assert t.indices(row="a", column="x") == (0, 3)
+    assert t.indices(row="a") == (0, 1, 3)
+    assert t.indices(column="x") == (0, 2, 3)
+    assert list(t.indices()) == list(range(4))
+    point = t.cell("a", "x")
+    assert point == t.table()[0]
+    assert point["weight"] == 0.25
+    assert point["row_proportion"] == 0.25
+    assert point["column_proportion"] == pytest.approx(1 / 9)
+    assert point["joint_proportion"] == pytest.approx(1 / 12)
+    assert t.indices(row="b", column="y") == ()
+    assert t.cell("b", "y")["row_proportion"] == 0
+    assert t.cell("empty", "y")["row_proportion"] is None
+    assert t.cell("empty", "y")["column_proportion"] == 0
+    assert WeightedContingency([("a", "x", 0)]).cell("a", "x")["joint_proportion"] is None
+
+
+def test_single_cell_needs_no_cartesian_expansion_and_is_order_invariant():
+    from research_methods import WeightedContingency
+
+    data = [(str(i), str(i), 0.1) for i in range(10_000)] + [("0", "0", 1e12)]
+    for rows in (data, reversed(data)):
+        t = WeightedContingency(rows)
+        assert t.total == 1e12 + 1000
+        assert t.cell(0, 0)["weight"] == 1e12 + 0.1
+        assert t.cell(0, 0)["row_proportion"] == 1
+        assert t.cell(0, 1)["joint_proportion"] == 0
+
+
 @pytest.mark.parametrize("rows", [[(1, -1)], [(1, float("nan"))], [(float("inf"), 1)]])
 def test_distribution_rejects_invalid_scientific_inputs(rows):
     with pytest.raises(ValueError):

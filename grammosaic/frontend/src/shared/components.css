@@ -284,17 +284,23 @@ h2 {
 }
 /* Local feedback for read-only content; retries keep a focusable control. */
 .read-feedback {
-  padding: 16px 22px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-inline) var(--space);
+  padding: var(--space) 0;
+  color: var(--color-text-secondary);
+  line-height: 1.7;
   overflow-wrap: anywhere;
 }
 .read-feedback:empty {
   display: none;
 }
 .read-feedback p {
-  margin: 0 0 10px;
+  margin: 0;
 }
 .read-feedback [role="alert"] {
-  color: #a44b39;
+  color: var(--color-danger);
 }
 .read-feedback button[aria-disabled="true"] {
   opacity: 0.5;

@@ -6,15 +6,13 @@ introduced by a host-authored completion message.
 """
 
 import logging
-import threading
-from contextlib import nullcontext
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import aliased
 
 from grammosaic import assistant
 from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, bound_user_message
-from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
+from grammosaic.app.storage import CodeRunRow, EventRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks.interjections import work_ended
 from grammosaic.errors import ConflictError, NotFoundError
 
@@ -34,7 +32,10 @@ def install(runtime):
 def completed_run_reads(session, research_id, continuation_id):
     """Return the exact runs that caused this continuation, including earlier saved turns."""
     runs = session.execute(
-        select(CodeRunRow.id, CodeRunRow.payload["status"].as_string())
+        select(
+            CodeRunRow.id, CodeRunRow.payload["status"].as_string(),
+            CodeRunRow.payload["background_notice"]["service_interrupted"].as_boolean(),
+        )
         .where(
             CodeRunRow.research_id == research_id,
             CodeRunRow.payload["continuation_task_id"].as_string() == continuation_id,
@@ -46,10 +47,76 @@ def completed_run_reads(session, research_id, continuation_id):
         {
             "run_id": run_id,
             "status": status,
+            **({"requires_confirmation": True} if interrupted else {}),
             "read": {"tool": "code.read", "arguments": {"run_id": run_id}},
         }
-        for run_id, status in runs
+        for run_id, status, interrupted in runs
     ]
+
+
+def can_resume_delivery(session, task):
+    """Recheck the original request and its saved, still outstanding products at startup."""
+    from grammosaic.research.background_work import (
+        inherited_background_link,
+        latest_background_turn,
+        outstanding_code_ids,
+    )
+
+    link = inherited_background_link(task)
+    if (
+        not link or task.generation != 1 or task.status not in {"queued", "running"}
+        or task.payload.get("origin") != "host_continuation"
+        or task.payload.get("worker") or task.payload.get("withdrawn") or task.payload.get("result")
+    ):
+        return False
+    parent = session.get(TaskRow, link["task_id"])
+    if (
+        not parent or parent.research_id != task.research_id
+        or parent.generation != link["generation"] or parent.status != "succeeded"
+        or parent.payload.get("withdrawn") or latest_background_turn(session, parent) is not task
+    ):
+        return False
+    owner = task.payload.get("owner")
+    record = session.execute(select(
+        ResearchRecord.owner_id, ResearchRecord.payload["delegations"]
+    ).where(ResearchRecord.id == task.research_id)).one_or_none()
+    if not record or record.owner_id != owner or parent.payload.get("owner") != owner:
+        return False
+    mandate = task.payload.get("delegation_id")
+    if mandate and not any(
+        d["id"] == mandate and d["status"] == "delivering" and d["task_id"] == task.id
+        for d in record[1] or ()
+    ):
+        return False
+    try:
+        message = bound_user_message(session, task)
+        if message is None or message != bound_user_message(session, parent):
+            return False
+    except ConflictError:
+        return False
+    if session.scalar(select(EventRow.id).where(
+        EventRow.task_id == task.id, EventRow.generation == task.generation,
+        EventRow.payload["kind"].as_string().in_(("tool_started", "tool_completed", "result")),
+    ).limit(1)) is not None:
+        return False
+    # A saved notification may contain both a confirmed result and another run
+    # whose outcome is unknown. Only a confirmed result can wake the assistant.
+    runs = session.execute(select(CodeRunRow.id, CodeRunRow.payload["task_context"]).where(
+        CodeRunRow.research_id == task.research_id,
+        CodeRunRow.payload["continuation_task_id"].as_string() == task.id,
+        CodeRunRow.payload["background"].as_boolean().is_(True),
+        CodeRunRow.payload["status"].as_string().in_(("succeeded", "failed", "timed_out")),
+    ))
+    for run_id, origin in runs:
+        source = session.get(TaskRow, origin["task_id"])
+        if (
+            source and source.generation == origin["generation"]
+            and source.research_id == task.research_id and source.status == "succeeded"
+            and latest_background_turn(session, source) is task
+            and run_id in outstanding_code_ids(session, source, parent)
+        ):
+            return True
+    return False
 
 
 def _was_superseded(session, task):
@@ -80,9 +147,7 @@ def after_turn(runtime, owner, research_id, task_id, generation):
     if getattr(runtime, "closing", False):
         return
     from grammosaic.research.background_work import deliver
-    from grammosaic.research.preparation_delivery import dispatch
 
-    dispatch(runtime.store.service, owner, research_id, task_id=task_id)
     deliver(runtime.store.service, owner, research_id, task_id=task_id)
     for _, _, context in _pending_contexts(runtime, research_id):
         _enqueue(runtime, owner, research_id, context)
@@ -112,7 +177,8 @@ def _pending_contexts(runtime, research_id=None):
                 CodeRunRow.payload["background"].as_boolean().is_(True),
                 _ready(),
                 origin.status == "succeeded",
-                func.coalesce(origin.payload["work_resolution"]["generation"].as_integer(), 0) != origin.generation,
+                func.coalesce(origin.payload["work_resolution"]["generation"].as_integer(), 0)
+                != origin.generation,
                 notice.is_(None) | (TaskRow.status == "stopped"),
             ).distinct()
         )
@@ -123,7 +189,7 @@ def _pending_contexts(runtime, research_id=None):
 
 
 def recover_notices(runtime):
-    """Reconcile the commit/notify gap before queued turns are marked interrupted.
+    """Reconcile the commit/notify gap before the startup dispatch decision.
 
     Creating the receipt and acknowledging its runs are one transaction. This path
     never starts a worker or repeats a calculation, even after another restart.
@@ -132,14 +198,16 @@ def recover_notices(runtime):
         try:
             _deliver(runtime, owner, research_id, context, recovering=True)
         except (ConflictError, NotFoundError):
-            log.warning("Could not restore saved delivery for research %s", research_id, exc_info=True)
+            log.warning("Could not restore delivery for research %s", research_id, exc_info=True)
 
 
 def _enqueue(runtime, owner, research_id, context, run_id=None):
     if getattr(runtime, "closing", False):
         return
     try:
-        future = runtime.pool.submit(_deliver, runtime, owner, research_id, dict(context), run_id)
+        future = runtime.turns.submit(
+            research_id, _deliver, runtime, owner, research_id, dict(context), run_id
+        )
     except RuntimeError:
         if not getattr(runtime, "closing", False):
             log.exception("Cannot schedule background code delivery for research %s", research_id)
@@ -203,13 +271,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                 session.commit()
         deliver(service, owner, research_id, recovery_id=delegation_id if recovering else None)
         return
-    with runtime.lock:
-        serial = runtime.research_locks.setdefault(research_id, threading.Lock())
-    # The numerical completion thread has already returned. This is the same
-    # research lock as a user turn, so the original turn finishes before delivery.
-    with nullcontext() if worker else serial:
-        if getattr(runtime, "closing", False):
-            return
+    if not getattr(runtime, "closing", False):
         try:
             with service.database.session() as session:
                 session.execute(text("BEGIN IMMEDIATE"))

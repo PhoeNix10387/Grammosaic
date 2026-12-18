@@ -79,6 +79,7 @@ export function Modal({
   const assistantDock = useContext(ModalAssistantContext);
   const recall = useContext(RecallAssistantContext);
   const assistantSlot = useRef<HTMLElement>(null);
+  const readingPanel = useRef<HTMLDivElement>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   // A short stacked layout cannot fit both a document and the composer.
   // Keep the desktop preference and both mounted while switching between them.
@@ -190,6 +191,7 @@ export function Modal({
       assistantSlot.current!,
       false,
       revealAssistant,
+      layout === "reading" ? { page: id, stage: readingPanel } : undefined,
     );
     const initial =
       initialFocusRef?.current ?? (layout === "reading" ? entry.heading : null);
@@ -308,7 +310,7 @@ export function Modal({
     >
       {assistantDock ? (
         <>
-          <div className="modal-main">{content}</div>
+          <div className="modal-main" ref={readingPanel}>{content}</div>
           <div
             className="modal-assistant-splitter"
             hidden={assistantCollapsed}

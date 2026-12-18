@@ -89,14 +89,14 @@ def test_artifact_only_updates_task_when_literature_source_changes(tools):
         assert all("workspace_tasks.payload" not in sql for sql in task_reads)
         task_reads.clear()
         predictive = {
-            "tool": "analysis.predictive",
+            "tool": "code.artifact",
             "status": "ok",
             "result_ref": "predictive:1",
             "data": {"value": {"synthetic_large_result": "y" * 2_000_000}},
         }
         assert store.write(task_id, 1, "tool_completed", {}, artifact=predictive)
         assert task_updates == []
-        assert len(task_reads) == 1 and "JSON_EXTRACT" in task_reads[0]
+        assert len(task_reads) == 1 and "workspace_tasks.payload" not in task_reads[0]
         with store.database.session() as session:
             assert session.get(TaskRow, task_id).payload == frozen
             assert session.get(ArtifactRow, (task_id, "predictive:1")).payload == predictive
@@ -128,7 +128,7 @@ def test_artifact_only_updates_task_when_literature_source_changes(tools):
         event.remove(store.database.engine, "before_cursor_execute", capture)
 
 
-def test_frozen_requirements_still_refresh_progress_after_deferred_task_load(tools):
+def test_diagnostic_completion_keeps_prior_judgments_and_exact_artifact(tools):
     ctx = begin(tools)
     store = TaskStore(tools.service, tools.config)
     task_id = str(uuid4())
@@ -141,13 +141,12 @@ def test_frozen_requirements_still_refresh_progress_after_deferred_task_load(too
                 status="running",
                 version=1,
                 generation=1,
-                payload={"partial_delivery": {"items": [{"id": "keep:original"}]}},
+                payload={"partial_sources": [{"result_ref": "keep:original"}]},
             )
         )
         session.commit()
-    assert store.write(task_id, 1, "requirements", {"plan_ids": []})
     artifact = {
-        "tool": "analysis.predictive",
+        "tool": "code.artifact",
         "status": "ok",
         "result_ref": "predictive:1",
         "data": {"value": {"status": "not_performed", "kind": "posterior"}},
@@ -155,11 +154,8 @@ def test_frozen_requirements_still_refresh_progress_after_deferred_task_load(too
     assert store.write(task_id, 1, "tool_completed", {}, artifact=artifact)
     with store.database.session() as session:
         payload = session.get(TaskRow, task_id).payload
-        assert payload["frozen_review_requirements"] == {"plan_ids": []}
-        items = payload["partial_delivery"]["items"]
-        assert items[0] == {"id": "keep:original"}
-        assert items[1]["state"] == "missing"
-        assert items[1]["evidence_refs"] == ["predictive:1"]
+        assert payload["partial_sources"] == [{"result_ref": "keep:original"}]
+        assert session.get(ArtifactRow, (task_id, "predictive:1")).payload == artifact
 
 
 @pytest.mark.parametrize("change", [None, "stop", "generation"])
@@ -183,7 +179,7 @@ def test_encoding_does_not_hold_writer_lock_and_late_artifact_is_discarded(
         )
         session.commit()
     artifact = {
-        "tool": "analysis.predictive",
+        "tool": "code.artifact",
         "status": "ok",
         "result_ref": "predictive:1",
         "data": {"value": {"unicode": "语言", "values": [None, True, 1.25, "x" * 1_000_000]}},
@@ -318,7 +314,6 @@ def test_task_readers_authorize_by_identity_before_loading_the_requested_object(
 
     def readers(owner, research):
         return [
-            lambda: store.check_poll_owner(owner, research, task_id),
             lambda: store.model_request(owner, research, task_id, event_id),
             lambda: store.events(owner, research, task_id),
             lambda: store.artifacts(owner, research, task_id),
@@ -327,8 +322,8 @@ def test_task_readers_authorize_by_identity_before_loading_the_requested_object(
 
     event.listen(store.database.engine, "before_cursor_execute", capture)
     try:
-        poll, archived, events, all_items, item = (read() for read in readers(ctx.owner, ctx.research_id))
-        assert poll is None and archived == {"input": ["original"]}
+        archived, events, all_items, item = (read() for read in readers(ctx.owner, ctx.research_id))
+        assert archived == {"input": ["original"]}
         assert [e["id"] for e in events] == [event_id]
         assert all_items == {ref: artifact} and item == artifact
         for owner, research in [("bob", ctx.research_id), (ctx.owner, other.research_id)]:
@@ -349,7 +344,7 @@ def test_source_reads_do_not_query_research_state(tools):
     db = tools.service.database
     with db.session() as session:
         record = session.get(ResearchRecord, ctx.research_id)
-        record.payload = {**record.payload, "evidence": "new-selection"}
+        record.payload = {**record.payload, "question": "Updated question"}
         session.commit()
 
     statements = []
@@ -367,7 +362,7 @@ def test_source_reads_do_not_query_research_state(tools):
     finally:
         event.remove(db.engine, "before_cursor_execute", capture)
 
-    assert tools.read_current(ctx)["evidence"] == "new-selection"
+    assert tools.read_current(ctx)["question"] == "Updated question"
     ctx.cancel()
     stopped = tools.call(ctx, "variables.read", arguments)
     assert stopped.status == "error" and stopped.error.code == "cancelled"

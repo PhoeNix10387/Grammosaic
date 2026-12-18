@@ -8,13 +8,13 @@ from grammosaic.errors import ConflictError
 from grammosaic.research.workspace import ResearchService
 from tests.fixtures.measurements import definition, install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op, seed_trial
+from tests.fixtures.workspace import create, seed_trial
 
 
-def test_unadopted_candidates_cannot_enter_plan_or_exploration(clients, monkeypatch):
+def test_unadopted_candidates_cannot_enter_exploration(clients, monkeypatch):
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     install_definitions(
         service, monkeypatch, {"grambank:synthetic": definition("grambank:synthetic")}
     )
@@ -27,7 +27,6 @@ def test_unadopted_candidates_cannot_enter_plan_or_exploration(clients, monkeypa
         {key: value for key, value in trial_item(variable).items() if key != "id"}
     )
     requests = [
-        ("/plans", op(title="Candidate", variables=[material]), 409),
         ("/exploration/read", {"variables": [material["id"]]}, 400),
         (
             "/exploration/map",
@@ -61,12 +60,11 @@ def test_saved_research_and_owned_products_remain_available_after_shelf_removal(
             "bag": ["shelf-material"],
             "materials": [{"id": "shelf-material", "measurement": {"id": "shelf"}}],
             "products": [{"measurement": {"id": "derived"}}],
-            "plans": [{"variables": [{"measurement": {"id": "planned"}}]}],
             "trial": {"variables": [{"measurement": {"id": "trial"}}]},
         }
     )
     ResearchService.require_adopted_variables(
-        None, record, {"shelf", "derived", "planned", "trial"}
+        None, record, {"shelf", "derived", "trial"}
     )
     with pytest.raises(ConflictError, match="材料架"):
         ResearchService.require_adopted_variables(None, record, {"candidate"})

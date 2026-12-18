@@ -1,18 +1,16 @@
 """The assistant and the workbench operate on the same saved research objects."""
 
 import json
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
-from grammosaic.app.relationships.comparison import FixedObservationRead as FixedObservationRead
-from grammosaic.app.relationships.comparison import FreezeObservations as FreezeObservations
-from grammosaic.app.relationships.comparison import StartCommonSample
 from grammosaic.app.report_narrative import (
     ReportClaim,
     ReportContentError,
     ReportDraft,
     ReportJudgmentUse,
+    SourceUse,
     report_evidence,
     report_source_issues,
 )
@@ -24,16 +22,16 @@ from grammosaic.assistant.tasks.context import (
 )
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.data.exploration.types import CoverageSelection
-from grammosaic.errors import ConflictError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.choices import (
-    PlanUpdate,
-    ProposeMeasurements,
-    ProposePlan,
+    ProposeMeasurements as ProposeMeasurements,
+)
+from grammosaic.research.choices import (
     RemoveRequirement,
     ResolveProposal,
     SaveRequirement,
 )
+from grammosaic.research.claims import ClaimBasis
 from grammosaic.research.delegations import StartResearchDelegation
 from grammosaic.research.inquiry import SaveInquiry as SaveInquiry
 from grammosaic.research.judgment_state import DecideJudgment
@@ -43,39 +41,14 @@ from grammosaic.research.objects import (
     AddBagVariables,
     AddLiterature,
     ExcludeResearchObject,
-    Measurement,
     Operation,
-    PrepareWorkspacePlan,
     RecordTarget,
     RenameMaterial,
     ResearchExplorationQuery,
     SaveResearchGoal,
-    SaveWorkspacePlan,
-    StartWorkspacePlan,
-)
-from grammosaic.research.objects import (
-    UpdateWorkspacePlanDependence as UpdateWorkspacePlanDependence,
 )
 from grammosaic.research.shelf_delivery import ShelfDeliveryUpdate
 from grammosaic.research.visualizations import CreateVisualization, VisualizationView
-
-
-class MeasurementsProposalTarget(Model):
-    kind: Literal["measurements"]
-    measurements: list[Measurement] = ProposeMeasurements.model_fields["measurements"]
-
-
-class PlanProposalTarget(Model):
-    kind: Literal["plan"]
-    plan_id: str = ProposePlan.model_fields["plan_id"]
-    expected_version: int = ProposePlan.model_fields["expected_version"]
-    updates: list[PlanUpdate] = ProposePlan.model_fields["updates"]
-
-
-class ProposalCreate(Operation):
-    target: Annotated[MeasurementsProposalTarget | PlanProposalTarget, Field(discriminator="kind")]
-    rationale: str = ProposePlan.model_fields["rationale"]
-    evidence_refs: list[str] = ProposePlan.model_fields["evidence_refs"]
 
 
 class LiteratureRemove(Model):
@@ -132,51 +105,6 @@ class AnalysisSave(Operation):
     question: str = Field(max_length=20000)
 
 
-class PlanRead(Model):
-    plan_id: str = Field(
-        description="Editable workspace plan ID: plans[].id from workspace.read; "
-        "analysis_plan_id belongs to the separate analysis.plan reader."
-    )
-    part: Literal["overview", "method", "definition"] = "overview"
-
-
-class PlanSave(SaveWorkspacePlan):
-    analysis_id: str | None = Field(
-        default=None,
-        description="Exact analysis ID from workspace.read for a related method or comparison; "
-        "null forms an analysis automatically when saving new work. "
-        "Existing method ownership is preserved.",
-    )
-    plan_id: str | None = Field(
-        default=None,
-        description="For a new method or comparison model, use JSON null and "
-        "expected_version=null. An existing plan_id edits that plan as a new revision; "
-        "it preserves the original method and result ownership. "
-        "Use analysis_id to place a new method in an existing analysis.",
-    )
-    expected_version: int | None = Field(
-        default=None,
-        ge=1,
-        description="For a new method use JSON null together with plan_id=null. "
-        "When editing an existing plan, use its current version from workspace.plan.read.",
-    )
-
-
-class CommonSampleStart(StartCommonSample):
-    excerpt: str = Field(default="", description=(
-        "Exact execution request excerpt from the current user message. "
-        "With an active research delegation authorizing execution, use an empty string."
-    ))
-
-
-class PlanPrepare(PrepareWorkspacePlan):
-    plan_id: str
-
-
-class PlanStart(StartWorkspacePlan):
-    plan_id: str
-
-
 class DelegationStart(StartResearchDelegation):
     authorization_excerpt: str = Field(
         min_length=1,
@@ -208,7 +136,6 @@ def edit_report_text(document, edits):
         fields.extend(
             (item, "caption")
             for item in [
-                *finding.figures,
                 *finding.artifacts,
                 *finding.visualizations,
             ]
@@ -240,10 +167,14 @@ class ReportCitationEdit(Model):
     claim_path: str = Field(
         min_length=1, description="Local passage or caption path issued by the report reader."
     )
+    basis: ClaimBasis | None = Field(
+        default=None, description="Correct the basis of this passage. Omit to retain."
+    )
     evidence_refs: list[str] | None = None
-    analysis_fact_refs: list[str] | None = None
     comparison_refs: list[ComparisonRef] | None = None
+    result_refs: list[str] | None = None
     judgment_uses: list[ReportJudgmentUse] | None = None
+    source_use: SourceUse | None = None
     source_refs: list[str] | None = Field(
         default=None, description="Replace this claim's source readings. Omit to retain."
     )
@@ -253,8 +184,11 @@ class ReportCitationEdit(Model):
 
 
 class ReportGenerate(Model):
-    citation_edits: list[ReportCitationEdit] | None = Field(default=None, min_length=1,
-        description="With report_id and complete=false, replace only the specified reference lists on selected passages. Can accompany text_edits.")
+    citation_edits: list[ReportCitationEdit] | None = Field(
+        default=None, min_length=1,
+        description="With report_id and complete=false, correct selected claims' basis or "
+        "references. Omitted fields stay intact. Can accompany text_edits.",
+    )
     report: ReportDraft | None = None
     text_edits: list[ReportTextEdit] | None = Field(default=None, min_length=1,
         description="With report_id and complete=false, revise only these passages of the saved "
@@ -278,10 +212,6 @@ class ReportGenerate(Model):
         "and completes its whole-study mandate if applicable. "
         "False saves a private draft for your own evidence and readability check.",
     )
-
-
-class ReportProgress(Operation):
-    plan_id: str | None = None
 
 
 class ReportRead(Model):
@@ -522,9 +452,8 @@ class WorkspaceTools:
     def workspace_scope_options(self, ctx, args: ScopeOptionsRead):
         from grammosaic.research.material_scope import research_scope_options
 
-        preparations = getattr(self.service, "preparations", None)
         foundation = getattr(getattr(self.service, "evidence", None), "foundation", None)
-        if foundation is None and (preparations is None or preparations.assets is None):
+        if foundation is None:
             raise ToolFailure("service_unavailable", "Current source collection reader unavailable")
         options = research_scope_options(self.service)
         query = args.query.strip().casefold()
@@ -559,17 +488,15 @@ class WorkspaceTools:
             }
         }
 
-    def workspace_report_progress(self, ctx, args: ReportProgress):
+    def workspace_report_progress(self, ctx, args: Operation):
         from grammosaic.app.reports import generate_report
 
         if ctx.task_id is None or ctx.task_generation is None:
             raise ToolFailure("invalid_input", "Report generation requires a durable task")
         report = generate_report(
             self.service,
-            self.service.relationships,
             ctx.owner,
             ctx.research_id,
-            args.plan_id,
             task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
             operation_id=args.operation_id,
         )
@@ -809,9 +736,6 @@ class WorkspaceTools:
         return {
             **self._research_receipt(ctx, research, full=True),
             "analyses": research.get("analyses", []),
-            "relationship_plans": self.service.relationships.plans(
-                ctx.owner, ctx.research_id, include_jobs=True
-            ),
             "reports": [
                 report.model_dump(mode="json")
                 for report in list_reports(self.service, ctx.owner, ctx.research_id)
@@ -831,18 +755,8 @@ class WorkspaceTools:
         result = self._workspace_write(ctx, "remove_requirement", args.requirement_id, command)
         return result
 
-    def workspace_proposal_create(self, ctx, args: ProposalCreate):
-        values = {
-            **args.model_dump(exclude={"target"}),
-            **args.target.model_dump(exclude={"kind"}),
-        }
-        if args.target.kind == "measurements":
-            command = ProposeMeasurements.model_validate(values)
-            method = "propose_measurements"
-        else:
-            command = ProposePlan.model_validate(values)
-            method = "propose_plan"
-        return self._workspace_write(ctx, method, command)
+    def workspace_proposal_create(self, ctx, args: ProposeMeasurements):
+        return self._workspace_write(ctx, "propose_measurements", args)
 
     def workspace_proposals_read(self, ctx, _):
         return {"items": self.service.proposals(ctx.owner, ctx.research_id)}
@@ -851,42 +765,6 @@ class WorkspaceTools:
         command = ResolveProposal.model_validate(args.model_dump(exclude={"proposal_id"}))
         result = self._workspace_write(ctx, "resolve_proposal", args.proposal_id, command)
         return result
-
-    def _plan_receipt(self, ctx, value):
-        from grammosaic.modeling.methods.method_reading import method_reading
-        from grammosaic.research.analyses import analysis_for_object
-
-        reading = self.service.plan_reading(ctx.owner, ctx.research_id, value)
-        return {
-            "value": value,
-            "analysis": analysis_for_object(
-                self.service, ctx.owner, ctx.research_id, "workspace_plan_ids", value["id"]
-            ),
-            "reading": reading,
-            "method": method_reading(value["definition"]),
-            "method_readiness": reading["method_readiness"],
-        }
-
-    def workspace_plan(self, ctx, args):
-        return self._plan_receipt(ctx, self.service.plan(ctx.owner, ctx.research_id, args.plan_id))
-
-    def workspace_prepare_plan(self, ctx, args):
-        command = PrepareWorkspacePlan.model_validate(args.model_dump(exclude={"plan_id"}))
-        return self._workspace_write(ctx, "prepare_plan", args.plan_id, command)
-
-    def workspace_start_plan(self, ctx, args):
-        from grammosaic.assistant.tasks.autoresearch import current
-
-        current(self, ctx)
-        command = StartWorkspacePlan.model_validate(args.model_dump(exclude={"plan_id"}))
-        try:
-            return self._workspace_write(ctx, "start_plan", args.plan_id, command)
-        except ConflictError as error:
-            if isinstance(error.__cause__, ValidationError):
-                # An incomplete method is correctable tool feedback, not a
-                # changed research identity that invalidates the entire turn.
-                raise ToolFailure("invalid_input", str(error)) from error
-            raise
 
     def _report_evidence(self, ctx, reference, *, record_sources=None):
         """Follow the same original and fragment as research records and the generic reader."""
@@ -906,8 +784,6 @@ class WorkspaceTools:
             "variables.source",
             "research.files",
             "web.fetch",
-            "analysis.model_comparison",
-            "analysis.result",
             "workspace.reference",
             "research.record.read",
             "exploration.sample",
@@ -918,7 +794,6 @@ class WorkspaceTools:
             "data.read",
             "exploration.read",
             "code.read",
-            "analysis.input",
         }:
             projected = report_evidence(
                 source_reference,
@@ -962,16 +837,13 @@ class WorkspaceTools:
                 )
                 identity = task.payload.get("delegation_id")
                 if identity is not None:
-                    candidate = find(research, identity)
-                    if candidate["deliverable"] == "research":
-                        delegation = candidate
+                    delegation = find(research, identity)
         else:
             delegation = current(self, ctx, False)
         if args.complete and delegation is not None and getattr(self, "runtime", None) is not None:
             from grammosaic.assistant.tasks.reviewers import require_handled
 
             require_handled(self.runtime, ctx)
-        cited_bindings = []
         cited_record_ids = set()
         evidence = {}
         if args.complete:
@@ -983,7 +855,6 @@ class WorkspaceTools:
                 )
             report = generate_report(
                 self.service,
-                self.service.relationships,
                 ctx.owner,
                 ctx.research_id,
                 delegation_id=delegation["id"] if delegation is not None else None,
@@ -998,7 +869,6 @@ class WorkspaceTools:
                     **summary,
                     "report_id": report.id,
                     "complete": True,
-                    "fulfilled_result_ids": report.materials.fulfilled_result_ids,
                 }
             }
         caption_revision = None
@@ -1034,12 +904,21 @@ class WorkspaceTools:
                     "source_refs",
                     "method_references",
                     "evidence_refs",
-                    "analysis_fact_refs",
                 ):
                     if (values := getattr(edit, field)) is not None:
                         if not isinstance(claim, ReportClaim):
                             raise ToolFailure("invalid_input", f"{field} belongs on report prose.")
                         setattr(claim, field, list(dict.fromkeys(values)))
+                if edit.basis is not None:
+                    if not isinstance(claim, ReportClaim):
+                        raise ToolFailure("invalid_input", "basis belongs on report prose.")
+                    claim.basis = edit.basis
+                if "source_use" in edit.model_fields_set:
+                    if not isinstance(claim, ReportClaim):
+                        raise ToolFailure("invalid_input", "source_use belongs on report prose.")
+                    claim.source_use = edit.source_use
+                if edit.result_refs is not None:
+                    claim.result_refs = list(dict.fromkeys(edit.result_refs))
                 if edit.comparison_refs is not None:
                     claim.comparison_refs = edit.comparison_refs
                 if edit.judgment_uses is not None:
@@ -1053,10 +932,7 @@ class WorkspaceTools:
             )
         claims = args.report.claims()
         if claims:
-            from grammosaic.app.research.discussions import artifact_binding
-            from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow
             from grammosaic.assistant.tasks.web_sources import observed_reference
-            from grammosaic.research.memory_contracts import MemoryBinding
             from grammosaic.research.records import read_selected_records
 
             for claim in claims:
@@ -1066,9 +942,19 @@ class WorkspaceTools:
                     ))
             all_refs = list(
                 dict.fromkeys(
-                    ref
-                    for claim in claims
-                    for ref in (*claim.evidence_refs, *claim.analysis_fact_refs, *claim.source_refs)
+                    ref for claim in claims for ref in (*claim.evidence_refs, *claim.source_refs)
+                )
+            )
+            all_refs = list(
+                dict.fromkeys(
+                    [
+                        *all_refs,
+                        *(
+                            ref
+                            for _, part in args.report.located_parts()
+                            for ref in part.result_refs
+                        ),
+                    ]
                 )
             )
             if all_refs:
@@ -1094,114 +980,15 @@ class WorkspaceTools:
                         raise ToolFailure(
                             "invalid_reference", "Original research record identity changed."
                         )
-                for record in shared_records.values():
-                    for binding in record.bindings:
-                        if binding not in cited_bindings:
-                            cited_bindings.append(binding)
-            seen_claims = set()
             for claim in claims:
-                references = list(dict.fromkeys([*claim.evidence_refs, *claim.analysis_fact_refs]))
                 self.validate_claim(ctx, claim)
-                identity = claim.model_dump_json()
-                if identity in seen_claims:
-                    continue
-                seen_claims.add(identity)
-                bindings = []
-                for root in dict.fromkeys(reference.partition("#")[0] for reference in references
-                                          if reference not in record_sources):
-                    artifact = ctx.results[root]
-                    binding = artifact_binding(artifact)
-                    if binding and binding not in bindings:
-                        bindings.append(binding)
-                    # Comparison and selected derived readers preserve result references,
-                    # rather than the analysis.result envelope's binding.
-                    if artifact["tool"] == "analysis.model_comparison":
-                        selections = [artifact["input"][side] for side in ("left", "right")]
-                    elif artifact["tool"] in {
-                        "analysis.family_options",
-                        "analysis.family_comparison",
-                    }:
-                        selections = [artifact["input"]]
-                    elif artifact["tool"] == "analysis.predictive":
-                        original = artifact["input"]
-                        selections = (
-                            [
-                                {
-                                    "result_id": original["result_id"],
-                                }
-                            ]
-                            if original["kind"] == "posterior"
-                            else []
-                        )
-                    else:
-                        selections = []
-                    if (
-                        artifact["tool"]
-                        in {
-                            "analysis.measurement",
-                            "analysis.contributions",
-                            "analysis.location",
-                            "analysis.predictive",
-                        }
-                        and not binding
-                        and not selections
-                    ):
-                        selections = [artifact["input"]]
-                    for selection in selections:
-                        # Identity-only stored envelopes; do not reopen scientific artifacts.
-                        with self.service.database.session() as session:
-                            self.service.owned(session, ctx.owner, ctx.research_id)
-                            result = (
-                                session.get(RelationshipResultRow, selection["result_id"])
-                                if selection.get("result_id")
-                                else None
-                            )
-                            job_id = result.run_id if result else selection.get("input_job_id")
-                            job = session.get(RelationshipJobRow, job_id) if job_id else None
-                            if job is None or job.research_id != ctx.research_id:
-                                raise ToolFailure(
-                                    "invalid_reference",
-                                    "Original analysis identity is unavailable.",
-                                )
-                            saved = result.payload if result else job.payload
-                            if result and (
-                                job.payload.get("input_id") != saved.get("input_id")
-                                or job.payload.get("input_job_id") != saved.get("input_job_id")
-                                or job.payload.get("content_result_id")
-                                != saved.get("content_result_id")
-                                or job.payload.get("result_handle") != result.id
-                                or job.generation != saved.get("generation")
-                            ):
-                                raise ToolFailure(
-                                    "invalid_reference", "Original analysis identity changed."
-                                )
-                            plan = job.binding["plan"]
-                            original = {
-                                "analysis_contract": plan["specification"]["version"],
-                                "analysis_plan": plan["id"],
-                                "analysis_revision": plan["revision"],
-                                "analysis_input_job": saved["input_job_id"] if result else job.id,
-                                "analysis_input_id": saved["input_id"],
-                                "analysis_result": result.id if result else None,
-                                "analysis_content_result_id": saved["content_result_id"]
-                                if result
-                                else None,
-                            }
-                        if original not in bindings:
-                            bindings.append(original)
-                for binding in bindings:
-                    binding = MemoryBinding.model_validate(binding)
-                    if binding not in cited_bindings:
-                        cited_bindings.append(binding)
         try:
             report = generate_report(
                 self.service,
-                self.service.relationships,
                 ctx.owner,
                 ctx.research_id,
                 delegation_id=delegation["id"] if delegation is not None else None,
                 task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
-                cited_bindings=cited_bindings,
                 cited_record_ids=cited_record_ids,
                 narrative=args.report,
                 evidence=list(evidence.values()),
@@ -1221,13 +1008,6 @@ class WorkspaceTools:
                 "complete": args.complete,
                 **({"source_citation_issues": source_issues} if source_issues else {}),
                 **({"checked_caption_changes": caption_changes} if caption_changes else {}),
-                "fulfilled_result_ids": sorted(
-                    {
-                        binding.analysis_result
-                        for binding in cited_bindings
-                        if binding.analysis_result is not None
-                    }
-                ),
             }
         }
 
@@ -1383,7 +1163,7 @@ class WorkspaceTools:
         if (
             isinstance(value, dict)
             and value.get("id") == ctx.research_id
-            and any(key in value for key in ("materials", "bag", "plans", "trial"))
+            and any(key in value for key in ("materials", "bag", "trial"))
         ):
             return self._research_receipt(ctx, value)
         ctx.research = self.service.assistant_state(ctx.owner, ctx.research_id)
@@ -1467,52 +1247,3 @@ class WorkspaceTools:
         command = Operation.model_validate(args.model_dump(exclude={"kind", "id"}))
         result = self._workspace_write(ctx, "restore_exclusion", args.kind, args.id, command)
         return result
-
-    def workspace_freeze_observations(self, ctx, args):
-        result = self._workspace_write(ctx, "freeze_plan_observations", args)
-        result["value"]["read"] = {
-            "tool": "workspace.plan.frozen_observations",
-            "arguments": {"preparation_job_id": result["value"]["preparation"]["id"]},
-        }
-        return result
-
-    def workspace_frozen_observations(self, ctx, args):
-        value = self.service.frozen_plan_observations(
-            ctx.owner, ctx.research_id, args.preparation_job_id
-        )
-        for member in value["members"]:
-            job = member["input_job"]
-            if job and job["status"] == "ready":
-                member["reads"] = [
-                    {"tool": tool, "arguments": {"input_job_id": job["id"]}}
-                    for tool in ("analysis.input", "analysis.contributions")
-                ]
-        return {"value": value}
-
-    def workspace_start_common_sample(self, ctx, args):
-        from grammosaic.assistant.tasks.actions import read_user_request
-
-        auto = (
-            getattr(self, "autoresearch", False) is True
-            or getattr(self, "research_delegation", False) is True
-        )
-        if auto:
-            from grammosaic.assistant.tasks.autoresearch import current
-
-            current(self, ctx)
-        message = None if auto else read_user_request(self, ctx)
-        if not auto and (message is None or not args.excerpt or args.excerpt not in message.text):
-            raise ToolFailure(
-                "invalid_input",
-                "Common-sample fitting requires the actual current user execution request",
-            )
-        command = StartCommonSample.model_validate(args.model_dump(exclude={"excerpt"}))
-        return self._workspace_write(ctx, "start_common_sample", command)
-
-    def workspace_save_plan(self, ctx, args):
-        command = SaveWorkspacePlan.model_validate(args.model_dump(exclude={"plan_id"}))
-        result = self._workspace_write(ctx, "save_plan", command, args.plan_id)
-        return self._plan_receipt(ctx, result["value"])
-
-    def workspace_update_plan_dependence(self, ctx, args):
-        return self._workspace_write(ctx, "update_plan_dependence", args)

@@ -4,19 +4,11 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.app.research.contracts import Model
 from grammosaic.app.research.discussion_contracts import ResearchObjectReference
-from grammosaic.assistant.relationship_versions import contrast_names as original_contrast_names
 from grammosaic.assistant.tools import contracts as c
-from grammosaic.assistant.tools.handlers.analysis import FrozenInput
 from grammosaic.assistant.tools.types import ToolFailure
-from grammosaic.assistant.workflows.comparison_delivery import (
-    cited_comparison_refs,
-    comparison_items,
-)
 from grammosaic.assistant.workflows.contracts import NextStepRecommendation, NextStepText
-from grammosaic.assistant.workflows.frozen_reviews import support_item
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.claims import ReplyClaim
 
@@ -56,14 +48,10 @@ class Report(Model):
         default_factory=list,
         description="Scientific findings worth keeping. Put work progress in the reply text.",
     )
-    analysis_gaps: list[c.FactExplanation] = Field(default_factory=list)
-    result_interpretations: list[c.ResultInterpretation] = Field(default_factory=list)
-    plan_reviews: list[c.PlanReview] = Field(default_factory=list)
     proposals: list[str] = Field(default_factory=list)
     measurements: list[c.MeasurementAssessment] = Field(default_factory=list)
     literature: list[c.LiteratureSynthesis] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
-    fit_executed: Literal[False] = False
     worker_output: WorkerOutput | None = Field(
         default=None, description="Candidate findings for a bounded Worker task only"
     )
@@ -79,16 +67,11 @@ class NextStepDraft(NextStepText):
             "Use attachment:1, attachment:2, etc. for exact current attachments in order, "
             "or an issued evidence result_ref with a JSON pointer to an exact research "
             "object reference, for example E1#/data/value/reference. A variables.read definition "
-            "handle selects its exact versioned measurement. A whole analysis.result handle selects that saved fit. Use [] when no such "
+            "handle selects its measurement. Whole code.artifact and code.read handles "
+            "select the saved file and run respectively. Use [] when no such "
             "reference applies. Do not construct new IDs, selectors or evidence paths."
         ),
     )
-
-
-class RequiredInput(FrozenInput):
-    """Host-only delivery binding; the model requests an input by its job handle."""
-
-    input_id: str
 
 
 class TaskRequirements(Model):
@@ -96,13 +79,6 @@ class TaskRequirements(Model):
     background_delivery: bool = False
     variable_read_ids: list[str] = Field(default_factory=list)
     discoverable_tools: list[str] = Field(default_factory=list)
-    controlled_analysis_facts: bool = False
-    """Host-owned acceptance criteria, never weakened by a model decision."""
-
-    comparison_group: dict | None = None
-    result_ids: list[str] = Field(default_factory=list)
-    plan_ids: list[str] = Field(default_factory=list)
-    input_bindings: list[RequiredInput] = Field(default_factory=list)
     proposals: bool = False
 
     measurements: list[str] = Field(default_factory=list)
@@ -113,11 +89,15 @@ class TaskRequirements(Model):
     @property
     def structured_delivery(self) -> bool:
         """Host-assigned scientific deliverables need their full contract from the first call."""
-        return any((
-            self.background_delivery, self.comparison_group, self.variable_read_ids,
-            self.controlled_analysis_facts, self.result_ids, self.plan_ids, self.input_bindings,
-            self.proposals, self.measurements, self.literature,
-        ))
+        return any(
+            (
+                self.background_delivery,
+                self.variable_read_ids,
+                self.proposals,
+                self.measurements,
+                self.literature,
+            )
+        )
 
 
 class ResearchDelivery:
@@ -138,20 +118,17 @@ class ResearchDelivery:
         from grammosaic.assistant.tools.native_schema import model_parameters
 
         schema = model_parameters(Report)
-        # Only the execution service can attest that a fit occurred.
-        schema["properties"].pop("fit_executed")
         # The native reply already has a text channel; the host copies it into Report.
         schema["properties"].pop("text")
         definitions = schema.setdefault("$defs", {})
         for name in ("Claim", "ReplyClaim"):
+            if name not in definitions:
+                continue
             claim_schema = definitions[name]
             for field in ("citation_status", "citation_issues"):
                 claim_schema["properties"].pop(field, None)
                 if field in claim_schema.get("required", []):
                     claim_schema["required"].remove(field)
-        interpretation = definitions["ResultInterpretation"]
-        interpretation["properties"]["fact_refs"]["minItems"] = 1
-        interpretation["required"] = list(dict.fromkeys([*interpretation["required"], "fact_refs"]))
         return schema
 
     def complete(self, report):
@@ -160,7 +137,6 @@ class ResearchDelivery:
         read_items = []
         from grammosaic.assistant.workflows.contracts import DeliveryItem
 
-        saved_results = set()
         for reference, observed in self.ctx.results.items():
             if (
                 observed.get("status") != "ok"
@@ -170,8 +146,6 @@ class ResearchDelivery:
             value = observed["data"]["value"]
             if value.get("publication") != "published" or reference in self.ctx.loaded_evidence_refs:
                 continue
-            identities = set(value.get("fulfilled_result_ids", []))
-            saved_results.update(identities)
             read_items.append(
                 DeliveryItem(
                     id="report:" + value["report_id"],
@@ -181,13 +155,8 @@ class ResearchDelivery:
                 )
             )
 
-        recorded, recorded_items = self.saved_record_deliveries(required.result_ids)
-        saved_results.update(recorded)
-        read_items.extend(recorded_items)
         claims = [
             *report.claims,
-            *(claim for item in report.result_interpretations for claim in item.claims),
-            *(claim for item in report.plan_reviews for claim in item.claims),
             *(
                 claim
                 for assessment in report.measurements
@@ -223,128 +192,6 @@ class ResearchDelivery:
                     evidence_refs=refs,
                 )
             )
-        for field, ref_key, tool, required_ids in (
-            ("result_interpretations", "result_ref", "analysis.result", required.result_ids),
-            ("plan_reviews", "plan_ref", "analysis.plan", required.plan_ids),
-        ):
-            seen = []
-            for index, item in enumerate(getattr(report, field)):
-                ref = getattr(item, ref_key)
-                try:
-                    self.tools.references(self.ctx, [ref])
-                except ToolFailure as error:
-                    if error.code != "invalid_reference":
-                        raise
-                    raise ToolFailure(
-                        error.code,
-                        f"finish.report.{field}[{index}].{ref_key}={ref!r} "
-                        f"must identify a successful {tool} read. "
-                        "Use claims for findings based on saved tables or code; "
-                        "omit this analysis entry if that analysis was not executed.",
-                    ) from error
-                evidence = self.ctx.results[ref]
-                if evidence["tool"] != tool:
-                    raise ValueError(
-                        f"Wrong analysis evidence kind in finish.report.{field}[{index}]."
-                        f"{ref_key}: {ref!r} was issued by {evidence['tool']}, expected {tool}. "
-                        "Use claims for findings based on saved tables or code."
-                    )
-                data = evidence["data"]["value"]
-                identity = (
-                    evidence["input"]["result_id"]
-                    if tool == "analysis.result"
-                    else data["plan"]["id"]
-                )
-                if (required_ids and identity not in required_ids) or identity in seen:
-                    raise ValueError("Analysis artifact outside explicit task focus or duplicated")
-                seen.append(identity)
-                if tool == "analysis.result":
-                    from grammosaic.assistant.workflows.result_reading import fact_ids
-
-                    if not item.fact_refs:
-                        raise ValueError("Result interpretation must bind issued analysis facts")
-                    facts = fact_ids(data, ref)
-                    if set(item.fact_refs) - facts:
-                        raise ValueError("Unknown analysis fact reference")
-                    for explanation in [*item.caveats, *report.analysis_gaps]:
-                        if not set(explanation.fact_refs) <= facts:
-                            raise ValueError("Unknown or foreign analysis fact reference")
-                    for claim in item.claims:
-                        if claim.basis != "program_fact" and (
-                            not set(claim.analysis_fact_refs) <= facts
-                        ):
-                            raise ValueError(
-                                "Every interpretation claim must bind issued analysis facts"
-                            )
-                if tool == "analysis.result":
-                    names = set(original_contrast_names(data))
-                    if set(item.contrast_names) - names:
-                        raise ValueError("Invented numerical contrast")
-                for claim in item.claims:
-                    if tool == "analysis.plan":
-                        for fact_ref in claim.analysis_fact_refs:
-                            try:
-                                resolve(self.ctx.results, fact_ref)
-                            except (KeyError, IndexError, TypeError, ValueError) as exc:
-                                raise ValueError("Invalid located review fact reference") from exc
-                    self.claim(claim)
-            covered = saved_results if tool == "analysis.result" else set()
-            if tool == "analysis.result" and required.comparison_group:
-                read_items.extend(
-                    comparison_items(
-                        required.comparison_group,
-                        cited_comparison_refs(report.model_dump()),
-                        {
-                            ref: value
-                            for ref, value in self.ctx.results.items()
-                            if ref not in self.ctx.loaded_evidence_refs
-                        },
-                    )
-                )
-            elif set(required_ids) - set(seen) - covered:
-                missing.append(field)
-
-        input_items = read_items
-        from grammosaic.assistant.workflows.contracts import DeliveryItem
-
-        for raw in required.input_bindings:
-            binding = RequiredInput.model_validate(raw, strict=True)
-            matched = []
-            for ref, evidence in self.ctx.results.items():
-                if evidence.get("status") != "ok" or evidence.get("tool") != "analysis.input":
-                    continue
-                value = evidence["data"]["value"]
-                if (
-                    value["job"]["id"] == binding.input_job_id
-                    and value["value"]["input_id"] == binding.input_id
-                ):
-                    matched.append(ref)
-            cited = set()
-            for review in report.plan_reviews:
-                for claim in review.claims:
-                    for reference in [*claim.evidence_refs, *claim.analysis_fact_refs]:
-                        try:
-                            resolve(self.ctx.results, reference)
-                        except (KeyError, IndexError, TypeError, ValueError):
-                            continue
-                        cited.add(reference.partition("#")[0])
-            fulfilled = bool(set(matched) & cited)
-            if not fulfilled:
-                missing.append("ready input read and cited review: " + binding.input_job_id)
-            input_items.append(
-                DeliveryItem(
-                    id=f"input:{binding.input_job_id}:{binding.input_id}",
-                    description="Frozen ready input read and bound to its plan review",
-                    state="fulfilled" if fulfilled else "missing",
-                    evidence_refs=matched,
-                )
-            )
-        for review in report.plan_reviews:
-            evidence = self.ctx.results[review.plan_ref]
-            value = evidence["data"]["value"]
-            if value.get("version") == "relationship-plan-evidence-v1":
-                input_items.append(support_item(value["plan"], self.ctx.results))
-
         identities = [m.measurement.id for m in report.measurements]
         if len(identities) != len(set(identities)):
             raise ValueError("Duplicate measurement assessment identity")
@@ -355,10 +202,8 @@ class ResearchDelivery:
                 report.measurements,
                 report.literature,
                 report.proposals,
-                report.result_interpretations,
-                report.plan_reviews,
                 self.published_questions(),
-                saved_results.intersection(required.result_ids),
+                any(item.id.startswith("report:") for item in read_items),
             )
         ):
             missing.append(
@@ -374,7 +219,6 @@ class ResearchDelivery:
             self.tools.references(self.ctx, [ref])
             if self.ctx.results[ref]["tool"] not in {
                 "workspace.proposal.create",
-                "workspace.plan.save",
             }:
                 raise ValueError("Proposal reference does not name a committed proposal")
         actual = {m.measurement.id for m in report.measurements}
@@ -383,8 +227,7 @@ class ResearchDelivery:
             missing.append("literature synthesis")
         from grammosaic.assistant.workflows.contracts import Delivery, DeliveryItem
 
-        items = []
-        items.extend(input_items)
+        items = read_items
         items.extend(
             DeliveryItem(id=f"artifact:{i}", description=m, state="missing")
             for i, m in enumerate(missing)
@@ -478,69 +321,6 @@ class ResearchDelivery:
             )
         return {**report.model_dump(), "delivery": self.delivery.model_dump()}
 
-    def saved_record_deliveries(self, required_ids):
-        """Only current shared findings, bound to the actual read result, satisfy delivery."""
-        from grammosaic.assistant.workflows.contracts import DeliveryItem
-        from grammosaic.research.memory_contracts import record_reading
-        from grammosaic.research.records import read
-
-        covered, items = set(), []
-        if not required_ids:
-            return covered, items
-        record_receipts = {}
-        for ref, observed in self.ctx.results.items():
-            if observed.get("status") != "ok" or observed.get("tool") not in {
-                "research.record.save",
-                "research.record.read",
-            }:
-                continue
-            identity = observed["data"]["value"]["id"]
-            record_receipts.setdefault(identity, []).append(ref)
-        for identity, record_refs in record_receipts.items():
-            try:
-                entry = read(self.tools.service, self.ctx.owner, self.ctx.research_id, identity)
-            except NotFoundError:
-                continue
-            if record_reading(entry) != "current" or entry.superseded_by:
-                continue
-            targets = {target.id for target in entry.targets if target.kind == "result"}
-            result_refs = []
-            for result_ref, evidence in self.ctx.results.items():
-                if evidence.get("status") != "ok" or evidence.get("tool") != "analysis.result":
-                    continue
-                binding = evidence.get("data", {}).get("binding") or {}
-                result_id = evidence.get("input", {}).get("result_id")
-                if result_id not in required_ids or binding.get("analysis_result") != result_id:
-                    continue
-                if not targets.intersection({result_id, binding.get("analysis_content_result_id")}):
-                    continue
-                fields = (
-                    "analysis_contract",
-                    "analysis_plan",
-                    "analysis_revision",
-                    "analysis_input_job",
-                    "analysis_input_id",
-                    "analysis_result",
-                    "analysis_content_result_id",
-                )
-                if not any(
-                    all(getattr(original, key) == binding.get(key) for key in fields)
-                    for original in entry.bindings
-                ):
-                    continue
-                covered.add(result_id)
-                result_refs.append(result_ref)
-            if result_refs:
-                items.append(
-                    DeliveryItem(
-                        id="record:" + entry.id,
-                        description="Shared finding explains the original read result",
-                        state="fulfilled",
-                        evidence_refs=[*record_refs, *result_refs],
-                    )
-                )
-        return covered, items
-
     def pending_background(self):
         from grammosaic.research.background_work import pending_for_task
 
@@ -583,22 +363,16 @@ class ResearchDelivery:
             )
         root, separator, pointer = locator.partition("#")
         observed = self.ctx.results.get(root, {})
-        if (
-            not separator
-            and observed.get("tool") == "analysis.result"
-            and observed.get("status") == "ok"
-        ):
-            binding = observed["data"].get("binding") or {}
-            if all(
-                binding.get(k)
-                for k in ("analysis_result", "analysis_input_id", "analysis_content_result_id")
+        if not separator and observed.get("status") == "ok":
+            value = (observed.get("data") or {}).get("value") or {}
+            if (
+                observed.get("tool") == "code.artifact"
+                and value.get("run_id")
+                and value.get("name")
             ):
-                return {
-                    "kind": "result",
-                    "result_handle": binding["analysis_result"],
-                    "input_id": binding["analysis_input_id"],
-                    "content_result_id": binding["analysis_content_result_id"],
-                }
+                return {"kind": "code", "run_id": value["run_id"], "artifact_name": value["name"]}
+            if observed.get("tool") == "code.read" and value.get("id"):
+                return {"kind": "code", "run_id": value["id"]}
         reference = self.tools.result(self.ctx, c.ResultInput(result_ref=locator))["value"]
         # A host-issued definition handle selects its exact immutable measurement.
         if (

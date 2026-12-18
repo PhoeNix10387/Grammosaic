@@ -36,6 +36,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "research-literature[test]",
   "pytest>=9.1,<10",
   "ruff>=0.16,<0.17",
 ]

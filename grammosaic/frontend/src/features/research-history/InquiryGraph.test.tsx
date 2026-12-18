@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { InquiryOverview } from "../../shared/api/workspace";
 import { codeApi, type NativeView } from "../../shared/api/code";
 import { graphChanges, useGraphChanges } from "./graphChanges";
@@ -10,7 +10,8 @@ import { graphDirectory } from "./GraphDirectory";
 import type { Catalog } from "./activityWork";
 import type { GraphReader } from "./useResearchGraph";
 import { InquiryActivities } from "./InquiryActivities";
-import { FigurePreview, previewBars } from "./InquiryMiniature";
+import { FigurePreview, previewBars, previewIntervals } from "./InquiryMiniature";
+import { readingsFor } from "./inquiryReadings";
 import { basis, graphPage, type Fact, type Branch, type Usage } from "./inquiryLayout";
 
 afterEach(cleanup);
@@ -80,6 +81,37 @@ const study: InquiryOverview = {
   findings: [synthesis, original],
   judgment_questions: ["one", "two"],
 };
+
+it("leads with the single current question and links its exact finding without repeating it in the analysis", async () => {
+  const first = question("one", ["a"]);
+  first.clarification = "把六类一起计入。";
+  const original = finding("earlier", ["one"], ["a"], { statement: "只比较两类时占 53.6%。" });
+  const chosen = finding("revised", ["one"], ["a"], {
+    statement: "六类合计时占 47.5%。", judgment_kind: "interpretation",
+  });
+  const data = { ...study, items: [first], analyses: [study.analyses[0]], findings: [original, chosen] };
+  const { container, rerender } = render(<InquiryMap overview={data} onOpen={vi.fn()} onSelect={vi.fn()} />);
+  expect(container.querySelector(".graph-title")).toBeNull();
+  expect(screen.getByRole("button", { name: "Question one" })).toBeTruthy();
+  fireEvent.click(screen.getByText("原始提问"));
+  expect(screen.getByText(study.interest!.text)).toBeTruthy();
+  fireEvent.click(screen.getByText("收起原话"));
+  expect(screen.getByText(first.clarification).closest("details")?.open).toBe(false);
+  screen.getByText("查看依据").focus();
+  fireEvent.click(screen.getByText("查看依据"));
+  expect(screen.getByText(chosen.statement)).toBeTruthy();
+  expect(screen.queryByText(original.statement)).toBeNull();
+  fireEvent.click(screen.getByText("返回研究图"));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("查看依据")));
+  fireEvent.click(screen.getByText("全部 2 条"));
+  expect(screen.getByText(original.statement)).toBeTruthy();
+  fireEvent.click(screen.getByText("返回研究图"));
+  rerender(<InquiryMap overview={{ ...data, findings: [chosen] }} onOpen={vi.fn()} onSelect={vi.fn()} />);
+  expect(screen.getAllByText(chosen.statement)).toHaveLength(1);
+  expect(screen.getAllByText(chosen.title)).toHaveLength(1);
+  expect(screen.getByText("one uses a")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "打开原表" })).toBeTruthy();
+});
 
 it("keeps the two uses and all three distinct producers when a synthesis spans both questions", () => {
   const result = graphPage(study, "two", false, 0, 1200);
@@ -187,6 +219,57 @@ it("reaches other analyses on the same branch without changing the shared card's
   const resized = graphPage(study, "two", true, undefined, 690);
   expect(resized.visible.map((c) => c.analysis.id).sort()).toEqual(["b", "c"]);
 });
+it("shows a cited figure's own reading, axes, source and row even if a different table was supplied", async () => {
+  const q = question("one", ["a"]);
+  const figure = {title:"Saved distribution",run_id:"r",artifact_name:"regions.view.json"};
+  const distribution = finding("direct",["one"],["a"],{cited_files:[["r",figure.artifact_name]]});
+  const first = finding("other",["one"],["a"],{comparisons:original.comparisons});
+  const data = {...study,items:[q], analyses:[{...study.analyses[0],title:study.title!,figures:[figure]}], findings:[first,distribution]};
+  const source={run_id:"input",artifact_name:"source.csv"};
+  const view = {columns:["x","y"],rows:Array.from({length:6},(_,i)=>["G"+i,String(i)]),
+    row_indices:[7,2,1,12,8,21], chart:{source,kind:"bar",x:"x",y:"y",x_label:"Region (subset)",y_label:"All languages"},
+    selections:[{id:"g",sources:[{...source,row_indices:[21]}]}]} as unknown as NativeView;
+  const onOpen=vi.fn();
+  const read=vi.spyOn(codeApi,"view").mockResolvedValueOnce(view);
+  try{
+    const {container}=render(<InquiryMap overview={data} research="test" onOpen={onOpen} onSelect={vi.fn()} />);
+    expect(await screen.findByText("Region (subset)")).toBeTruthy();
+    expect(screen.getByText("All languages")).toBeTruthy();
+    expect(container.querySelector(".graph-branch .graph-conclusion")).toBeTruthy();
+    expect(container.querySelector(".graph-card-head")?.textContent).toContain(figure.title);
+    expect(container.querySelectorAll(".graph-rate")).toHaveLength(6);
+    fireEvent.click(screen.getByText("G5"));
+    expect(onOpen.mock.calls.at(-1)?.[0].target).toEqual({kind:"code",id:"r",artifact_name:figure.artifact_name,selection_ids:["g"]});
+    fireEvent.click(screen.getByRole("button",{name:"打开原表"}));
+    expect(onOpen.mock.calls.at(-1)?.[0].target).toEqual({kind:"code",id:"input",artifact_name:"source.csv"});
+  }finally{ read.mockRestore(); }
+});
+it("uses exact unambiguous rows for interval previews without inventing a confidence level", () => {
+  const source={run_id:"x",artifact_name:"table.csv"};
+  const view={columns:["x","y","from","to"],rows:[["A","0.7","0.4","1.2"],["B","1.2","1.1","1.5"]],
+    row_indices:[9,5],chart:{source,kind:"point_interval",x:"x",y:"y",lower:"from",upper:"to"},
+    selections:[{id:"first",sources:[{...source,row_indices:[9]}]},{id:"ambiguous",sources:[{...source,row_indices:[9]}]},
+      {id:"second",sources:[{...source,row_indices:[5]}]}]} as unknown as NativeView;
+  expect(previewIntervals(view,"x")?.items.map(p=>p.mark?.id)).toEqual([undefined,"second"]);
+  expect(previewIntervals(view,"x")?.guide).toBeUndefined();
+  view.rows[0][3]="";
+  expect(previewIntervals(view,"x")).toBeUndefined();
+});
+it("reuses shared data without using a disputed reading or an uncited statement as evidence", () => {
+  const q=question("one",[]);
+  const sample=finding("table",["one"],[],{basis:"program_fact",readings:[
+    {kind:"common_sample",id:"s",sample_reading:{axes:["c1","c2"],weighting:"equal_language"}}
+  ]});
+  const pending={...sample,positions:[position("one",true)]};
+  const hypothesis: Fact={...sample,judgment_kind:"hypothesis"};
+  expect(readingsFor(q,[pending,hypothesis,synthesis])).toBeUndefined();
+  expect(readingsFor(q,[pending,sample])?.entries[0].target).toEqual(sample.readings![0]);
+  const passage=finding("citation",["one"],[],{basis:"source",readings:[
+    {kind:"passage",id:"paper",pointer:"/article/3"},{kind:"passage",id:"paper",pointer:"/article/6"}
+  ]});
+  expect(readingsFor(q,[passage])?.entries.map(s=>s.target.pointer)).toEqual(["/article/3"]);
+});
+
 it("limits transitive support to active cited facts and handles reference cycles", () => {
   const conclusion = finding("A", ["one"], ["subject"], {
     cited_analysis_ids: [],
@@ -242,7 +325,6 @@ it("keeps named activities, exact products and relation readings accessible insi
           },
         ]}
         work={new Map([["B", [node]]])}
-        methods={new Map()}
         select={select}
         open={open}
         read={read}
@@ -314,7 +396,7 @@ it("keeps unassigned analyses discoverable without duplicating shared work or un
   };
   const catalog: Catalog = {
     inquiry,
-    analyses: [],
+    runs: [],
     activities: [],
     items: [
       { title: "复查", activity_ids: [], target: { kind: "analysis", id: "b" } },
@@ -401,7 +483,7 @@ it("returns from an exact table to its filtered section and then the selected gr
   );
   const catalog: Catalog = {
     activities: [],
-    analyses: [],
+    runs: [],
     items: [],
     inquiry: { ...study, analyses: [{ ...study.analyses[1], tables: files }] },
   };
@@ -465,7 +547,7 @@ it("does not turn early saved work into a directory visit while the graph is loa
   const first = render(home());
   expect(reader.directory).toBeUndefined();
   first.unmount();
-  render(home({ activities: [], analyses: [], items: [], inquiry: study }));
+  render(home({ activities: [], runs: [], items: [], inquiry: study }));
   expect(screen.getByRole("button", { name: "成果目录" })).toBeTruthy();
   expect(screen.queryByRole("region", { name: "成果目录" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "成果目录" }));
@@ -628,4 +710,44 @@ it("shows the requested pending interpretation without turning it into evidence 
   expect(container.querySelector(".graph-conclusion[data-progress=review]")?.textContent).toContain(
     "scope two",
   );
+});
+
+it("keeps failed comparisons, distinguishes targets and opens the exact rows behind the reference", () => {
+  const open = vi.fn();
+  const source = { kind: "code" as const, id: "a", artifact_name: "same.csv", row_indices:[17,3] };
+  const overview: InquiryOverview = {
+    ...study,
+    items: [...study.items, {
+      id:"comparison", version:1, compared_question_version:1, origin:{actor:"assistant"},updated_at:"2026-12-15",
+      content:{kind:"comparison",question_id:"two",name:"组别影响",reason:"辨别构成差异",target:"语言等权",
+        baseline:{label:"每种语言",sources:[source]},
+        alternatives:[
+          {label:"共同支持",changes:{membership:"两类俱全"},sources:[{kind:"code",id:"failed"}]},
+          {label:"每组",changes:{weights:"组等权"},different_target:"组的平均值"},
+        ]},
+    }],
+    comparison_runs:[
+      {id:"a",status:"succeeded",title:"原分析",created_at:"2026-12-13"},
+      {id:"failed",status:"failed",title:"未完成的核查",created_at:"2026-12-14",sample_refs:["subset"]},
+    ],
+  };
+  const reader = {};
+  const view = (id:string) => <InquiryMap overview={overview} reader={reader} selected={id}
+    explicit={true} onOpen={open} onSelect={vi.fn()}/>;
+  const graph=render(view("one"));
+  expect(screen.queryByText("比较方案")).toBeNull();
+  graph.rerender(view("two"));
+  fireEvent.click(screen.getByText("比较方案"));
+  const panel = within(screen.getByRole("region",{name:"比较方案"}));
+  expect(panel.getByText("另一个目标")).toBeTruthy();
+  expect(panel.getByText("组的平均值")).toBeTruthy();
+  expect(panel.getByText("失败")).toBeTruthy();
+  expect(panel.getByText("可读取 1 份样本")).toBeTruthy();
+  expect(panel.getByText("尚未关联分析或结果")).toBeTruthy();
+  fireEvent.click(panel.getByRole("button",{name:/原分析/}));
+  expect(open.mock.calls.at(-1)?.[0].target).toEqual(source);
+  fireEvent.click(panel.getByText("未完成的核查"));
+  expect(open.mock.calls.at(-1)?.[0].target).toEqual({kind:"code",id:"failed"});
+  fireEvent.click(screen.getByText("返回研究图"));
+  expect(screen.getByText("比较方案")).toBeTruthy();
 });

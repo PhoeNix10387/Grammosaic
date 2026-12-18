@@ -7,15 +7,12 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 from sqlalchemy import JSON, func, select, text
 
-from grammosaic.app.relationships.published import published_result_binding
 from grammosaic.app.storage import (
     PATH_ARTIFACT_FIELDS,
     PATH_ARTIFACT_FILTER_SQL,
     PATH_ARTIFACT_INDEX,
     PATH_ARTIFACT_PROJECTION_SQL,
     CodeRunRow,
-    RelationshipJobRow,
-    RelationshipResultRow,
     ReportRow,
     ResearchActionRow,
     TaskRow,
@@ -24,10 +21,10 @@ from grammosaic.app.storage import (
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import Activity, activity_readings
-from grammosaic.research.evidence_parts import EvidencePart, SampleReading
 from grammosaic.research.code_basis import array_fields, declarations, mount_fields
 from grammosaic.research.common_samples import sample_summaries
-from grammosaic.research.materials import material_identity, plan_input_materials, same_material
+from grammosaic.research.evidence_parts import EvidencePart, SampleReading
+from grammosaic.research.materials import material_identity, same_material
 from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, JudgmentKind
 from grammosaic.research.objects import RecordTarget, VisualizationReference
 
@@ -44,15 +41,22 @@ PATH_ARTIFACT_QUERY = text(f"""
 
 class PathTarget(EvidencePart):
     kind: Literal[
-        "analysis", "plan", "code", "visualization", "material", "report", "task", "job",
-        "preparation", "comparison_group", "common_sample", "evidence",
+        "analysis",
+        "code",
+        "visualization",
+        "material",
+        "report",
+        "task",
+        "common_sample",
+        "evidence",
     ]
     location: RecordTarget | None = Field(default=None, exclude_if=lambda v: v is None)
+    scenario_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    design_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)
     id: str
     artifact_name: str | None = None
     selection_ids: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     row_indices: list[int] | None = Field(default=None, exclude_if=lambda value: value is None)
-    result_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     visualization_reading: VisualizationReference | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -150,21 +154,12 @@ def _report_group(report, adopted_artifacts):
 
     return _key(
         {
-            "results": canonical(
-                {
-                    key: value.get(key)
-                    for key in ("result_handle", "input_id", "content_result_id")
-                }
-                for value in report["results"] or []
-            ),
+            "results": canonical(report["science_refs"]),
             "records": canonical(value["id"] for value in report["records"] or []),
             "evidence": canonical(report["evidence_refs"] or []),
             "artifacts": canonical(adopted_artifacts),
             "visualizations": canonical(
-                {
-                    key: value.get(key)
-                    for key in ("visualization_id", "reading", "object_keys")
-                }
+                {key: value.get(key) for key in ("visualization_id", "reading", "object_keys")}
                 for finding in report["findings"] or []
                 for value in finding.get("visualizations", [])
             ),
@@ -187,7 +182,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
     groups = {
         (kind, identity): (analysis["id"], analysis["title"])
         for analysis in record.payload.get("analyses", [])
-        for kind in ("relationship_plan_ids", "code_run_ids", "visualization_ids")
+        for kind in ("code_run_ids", "visualization_ids")
         for identity in analysis.get(kind, [])
     }
 
@@ -280,143 +275,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
             summary = "原测量与保存范围" if current else "该次分析保存的材料版本"
             node(key, "material", value["name"], summary, "saved", target=target)
         return key
-
-    job_fields = {
-        "revision": "revision",
-        "input_job_id": "input_job_id",
-        "input_id": "input_id",
-        "result_handle": "result_handle",
-        "content_result_id": "content_result_id",
-        "created_at": "created_at",
-        "error": "error",
-    }
-    frozen_fields = {
-        "frozen_research": "plan.research_id",
-        "frozen_plan": "plan.id",
-        "frozen_revision": "plan.revision",
-        "title": "plan.workspace_plan.title",
-        "method_id": "plan.workspace_plan.id",
-        "variables": "plan.workspace_plan.variables",
-        "definition": "plan.workspace_plan.definition",
-    }
-    jobs = [
-        _unpack(row)
-        for row in session.execute(
-            select(
-                RelationshipJobRow.id,
-                RelationshipJobRow.plan_id,
-                RelationshipJobRow.kind,
-                RelationshipJobRow.status,
-                *_fields(RelationshipJobRow, job_fields),
-                *_fields(RelationshipJobRow, frozen_fields, payload=RelationshipJobRow.binding),
-            ).where(RelationshipJobRow.research_id == rid)
-        ).mappings()
-    ]
-    by_job = {j["id"]: j for j in jobs}
-    input_nodes, model_nodes = {}, {}
-    for job in sorted(jobs, key=lambda j: (j["created_at"] or "", j["id"])):
-        if job["kind"] not in {"input", "run"}:
-            continue
-        if (
-            job["frozen_research"] != rid
-            or job["frozen_plan"] != job["plan_id"]
-            or job["frozen_revision"] != job["revision"]
-        ):
-            raise ConflictError("研究路径的原执行方案绑定不一致")
-        if job["kind"] == "input":
-            if not job["input_id"]:
-                node(
-                    "input-work:" + job["id"],
-                    "work",
-                    job["title"] or "准备模型输入",
-                    job["error"] or "原输入尚未生成",
-                    job["status"],
-                    role="analysis",
-                    target=PathTarget(kind="job", id=job["id"]),
-                    group=groups.get(("relationship_plan_ids", job["plan_id"])),
-                    created=job["created_at"],
-                )
-                continue
-            # Content identity, never language count or the currently edited method.
-            identity = "input:" + job["input_id"]
-            input_nodes[job["id"]] = identity
-            node(
-                identity,
-                "material",
-                "原模型输入",
-                "使用保存的原输入；不代表当前编辑方法",
-                job["status"],
-                target=PathTarget(kind="job", id=job["id"]),
-                created=job["created_at"],
-            )
-            inputs = plan_input_materials(job) if job["definition"] else ()
-            for value in inputs:
-                edge(
-                    material(value, PathTarget(kind="job", id=job["id"])),
-                    identity,
-                    "uses",
-                    "纳入原输入",
-                    "来自该输入冻结方法中的材料身份与范围",
-                )
-    for job in sorted(jobs, key=lambda j: (j["created_at"] or "", j["id"])):
-        if job["kind"] != "run":
-            continue
-        original_input = by_job.get(job["input_job_id"])
-        if (
-            original_input is None
-            or original_input["kind"] != "input"
-            or original_input["input_id"] != job["input_id"]
-            or original_input["plan_id"] != job["plan_id"]
-            or original_input["revision"] != job["revision"]
-        ):
-            raise ConflictError("研究路径的运行与原输入不一致")
-        identity = "model:" + _key([job["plan_id"], job["revision"], job["input_id"]])
-        model_nodes[job["id"]] = identity
-        node(
-            identity,
-            "work",
-            job["title"] or "模型分析",
-            job["error"] or "原模型运行与保存产物",
-            job["status"],
-            role="analysis",
-            target=PathTarget(kind="job", id=job["id"]),
-            group=groups.get(("relationship_plan_ids", job["plan_id"])),
-            created=nodes[identity]["created_at"] if identity in nodes else job["created_at"],
-        )
-        edge(
-            input_nodes.get(job["input_job_id"]),
-            identity,
-            "uses",
-            "使用原输入",
-            "绑定原 input_job_id 与 input_id",
-        )
-    result_nodes = {}
-    result_bindings = {}
-    owned_results = set()
-    result_query = (
-        select(
-            RelationshipResultRow.id,
-            RelationshipResultRow.run_id,
-            published_result_binding().label("readable"),
-            *_fields(
-                RelationshipResultRow,
-                {
-                    "input_id": "input_id",
-                    "input_job_id": "input_job_id",
-                    "content_result_id": "content_result_id",
-                },
-            ),
-        )
-        .join(RelationshipJobRow, RelationshipResultRow.run_id == RelationshipJobRow.id)
-        .where(RelationshipJobRow.research_id == rid)
-    )
-    result_rows = session.execute(result_query).mappings() if jobs else ()
-    for projected in result_rows:
-        result = _unpack(projected)
-        owned_results.add(result["id"])
-        if result["readable"] and result["run_id"] in model_nodes:
-            result_nodes[result["id"]] = model_nodes[result["run_id"]]
-            result_bindings[result["id"]] = dict(result)
 
     code_rows = [
         _unpack(row)
@@ -515,19 +373,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
     ]
     references = {}
 
-    def result_source(identity, input_id, content_id):
-        saved = result_bindings.get(identity)
-        if saved is None:
-            return None
-        if saved["input_id"] != input_id or saved["content_result_id"] != content_id:
-            raise ConflictError("研究路径的证据结果身份与原输入不一致")
-        return result_nodes[identity]
-
-    def read_result_source(request_id, identity, input_id, content_id):
-        if request_id != identity or identity not in owned_results:
-            raise ConflictError("研究路径的读取响应与请求或原结果归属不一致")
-        return result_source(identity, input_id, content_id)
-
     for artifact in artifacts:
         if artifact["status"] != "ok":
             continue
@@ -535,55 +380,12 @@ def _read(session, record, *, node_id=None, edge_id=None):
             raise ConflictError("研究路径的证据身份或研究归属不一致")
         tool = artifact["tool"]
         target = None
-        if tool == "analysis.result":
-            target = read_result_source(
-                artifact["result_id"],
-                artifact["binding_result"],
-                artifact["binding_input"],
-                artifact["binding_content"],
-            )
-        elif tool == "analysis.predictive":
-            target = (
-                result_source(
-                    artifact["owned_result"], artifact["owned_input_id"], artifact["owned_content"]
-                )
-                if artifact["owned_result"]
-                else input_nodes.get(artifact["owned_input"])
-            )
-        elif tool == "analysis.input":
-            target = input_nodes.get(artifact["input_job_id"])
-        elif tool in {"code.read", "code.artifact", "code.execute"}:
+        if tool in {"code.read", "code.artifact", "code.execute"}:
             target = "code:" + str(
                 artifact["run_id"] or artifact["code_run_id"] or artifact["code_id"]
             )
         elif tool == "workspace.visualization.read":
             target = "visualization:" + str(artifact["visualization_id"])
-        elif tool == "analysis.model_comparison":
-            left, right = artifact["comparison_left"] or {}, artifact["comparison_right"] or {}
-            sources = [
-                read_result_source(
-                    (request or {}).get("result_id"),
-                    side.get("result_id"),
-                    side.get("input_id"),
-                    side.get("content_result_id"),
-                )
-                for request, side in zip(
-                    (artifact["left"], artifact["right"]), (left, right), strict=True
-                )
-            ]
-            if all(sources):
-                target = "comparison:" + _key([left, right])
-                node(
-                    target,
-                    "work",
-                    "两模型对照",
-                    "读取两份明确绑定的保存结果",
-                    "saved",
-                    role="comparison",
-                    target=PathTarget(kind="task", id=artifact["task_id"]),
-                )
-                for source in sources:
-                    edge(source, target, "uses", "对照原结果", "来自保存的模型对照请求")
         if target in nodes:
             references.setdefault(artifact["ref"], target)
 
@@ -617,6 +419,11 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for source in run["resolved_files"]
         if source["kind"] == "common_sample" and source["sample_ref"]
     }
+    sample_refs.update(
+        ref
+        for analysis in record.payload.get("analyses", [])
+        for ref in analysis.get("common_sample_refs", [])
+    )
     sample_refs.update(t.id for e in entries for t in [*e.targets, *e.evidence_objects] if t.kind == "common_sample")
     samples = sample_summaries(session, rid, sample_refs)
     for ref, info in samples.items():
@@ -629,6 +436,28 @@ def _read(session, record, *, node_id=None, edge_id=None):
             ref, "material", info["title"],
             f"{info['count']} {unit}", "saved", target=PathTarget(kind="common_sample", id=ref),
         )
+
+    def sample_node(ref, reading):
+        if ref not in samples or not reading:
+            return ref
+        if reading == SampleReading(weighting="members"):
+            return ref
+        key = (
+            "equal_language"
+            if reading == SampleReading(weighting="equal_language")
+            else _key(reading.model_dump(exclude_none=True))
+        )
+        identity = f"{ref}:{key}"
+        if identity not in nodes:
+            node(
+                identity,
+                "material",
+                reading.title(samples[ref]["title"]),
+                samples[ref]["title"] if reading.cell else f"共同样本共 {samples[ref]['count']} 条",
+                "saved",
+                target=PathTarget(kind="common_sample", id=ref, sample_reading=reading),
+            )
+        return identity
 
     for run in code_rows:
         identity = "code:" + run["id"]
@@ -654,14 +483,10 @@ def _read(session, record, *, node_id=None, edge_id=None):
                     if source["weighting"] == "equal_language"
                     else "输入表中每个样本成员的权重相同"
                 )
-                ref = source["sample_ref"]
-                if source["weighting"] == "equal_language":
-                    weighted_ref = ref + ":equal_language"
-                    node(weighted_ref, "material", samples[ref]["title"] + "（每种语言等权）",
-                         f"{samples[ref]['count']} 组记录，{reason}", "saved", target=PathTarget(kind="common_sample", id=ref,
-                         sample_reading=SampleReading(weighting="equal_language")))
-                    ref = weighted_ref
-                edge(ref, identity, role, label, reason)
+                reading = SampleReading.model_validate(
+                    source.get("sample_reading") or {"weighting": source["weighting"]}
+                )
+                edge(sample_node(source["sample_ref"], reading), identity, role, label, reason)
             elif source["kind"] in {"materials", "context", "sample"}:
                 for value in source["materials"] or []:
                     original = PathTarget(kind="code", id=run["id"])
@@ -732,11 +557,19 @@ def _read(session, record, *, node_id=None, edge_id=None):
                 {
                     "title": "title",
                     "created_at": "created_at",
-                    "results": "materials.results",
                     "records": "materials.records",
                     "findings": "materials.narrative.findings",
                 },
             ),
+            array_fields(
+                ReportRow,
+                "materials.science.results",
+                {
+                    "run_id": "run_id",
+                    "manifest": "manifest",
+                    "item": "item.key",
+                },
+            ).label("science_refs"),
             func.json_quote(evidence_refs, type_=JSON).label("evidence_refs"),
         ).where(ReportRow.research_id == rid, visible_report())
     ).mappings()
@@ -759,16 +592,18 @@ def _read(session, record, *, node_id=None, edge_id=None):
         ]
 
         report_groups[identity] = (report, adopted_artifacts)
-        for result in report["results"] or []:
-            edge(
-                result_source(
-                    result["result_handle"], result["input_id"], result["content_result_id"]
-                ),
-                identity,
-                "uses",
-                "纳入原结果",
-                "报告保存的原结果引用",
-            )
+        for saved in [*report["science_refs"], *adopted_artifacts]:
+            run_id = saved["run_id"]
+            name = saved.get("name") or saved.get("manifest")
+            if name in catalogs.get(run_id, {}):
+                scientific_code.add(run_id)
+                edge(
+                    "code:" + run_id,
+                    identity,
+                    "uses",
+                    "纳入原结果",
+                    name + (" / " + saved["item"] if saved.get("item") else ""),
+                )
         for value in report["records"] or []:
             edge(
                 "finding:" + value["id"], identity, "uses", "采用保存判断", "报告保存的研究记录身份"
@@ -776,12 +611,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
         for reference in report["evidence_refs"] or []:
             if isinstance(reference, str):
                 edge(referenced(reference), identity, "uses", "采用原证据", reference)
-        # Only explicit adoption by a finding marks code as scientific work.
-        for finding in report["findings"] or []:
-            for adopted in finding.get("artifacts", []):
-                run_id, artifact_name = adopted.get("run_id"), adopted.get("name")
-                if artifact_name in catalogs.get(run_id, {}):
-                    scientific_code.add(run_id)
     for run_id in scientific_code:
         identity = "code:" + run_id
         nodes[identity]["role"] = "analysis"
@@ -790,27 +619,12 @@ def _read(session, record, *, node_id=None, edge_id=None):
         if target.kind == "code":
             ids = ["code:" + target.id]
         elif target.kind == "common_sample":
-            ref = target.id
-            if target.sample_reading and target.sample_reading.weighting == "equal_language" and ref in samples:
-                ref += ":equal_language"
-                if ref not in nodes:
-                    node(ref, "material", "共同样本（每种语言等权）", "每种语言的总权重相同", "saved",
-                         target=PathTarget(kind="common_sample", id=target.id,
-                                           sample_reading=SampleReading(weighting="equal_language")))
-            ids = [ref]
+            ids = [sample_node(target.id, target.sample_reading)]
         elif target.kind == "visualization":
             ids = ["visualization:" + target.id]
-        elif target.kind == "result":
-            ids = [result_nodes.get(target.id)]
-        elif target.kind == "job":
-            ids = [
-                model_nodes.get(target.id)
-                or input_nodes.get(target.id)
-                or "input-work:" + target.id
-            ]
         elif target.kind == "report":
             ids = ["report:" + target.id]
-        elif target.kind in {"analysis", "plan"}:
+        elif target.kind == "analysis":
             # Editable content/group identities do not identify an executed
             # input. Later work must not enlarge an earlier record's basis.
             ids = []
@@ -827,9 +641,8 @@ def _read(session, record, *, node_id=None, edge_id=None):
             (
                 target
                 for target in [*entry.evidence_objects, *entry.targets]
-                if target.kind == "common_sample" or (
-                    target.kind in {"code", "visualization", "report", "job"} and target_nodes(target)
-                )
+                if target.kind == "common_sample"
+                or (target.kind in {"code", "visualization", "report"} and target_nodes(target))
             ),
             None,
         )
@@ -849,7 +662,7 @@ def _read(session, record, *, node_id=None, edge_id=None):
         )
         if primary is None:
             direct = next(
-                (target for target in entry.targets if target.kind in {"plan", "task"}), None
+                (target for target in entry.targets if target.kind in {"analysis", "task"}), None
             )
             if direct:
                 primary = PathTarget(kind=direct.kind, id=direct.id)

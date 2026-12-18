@@ -21,8 +21,7 @@ export type FindingOriginal =
       kind: "visualization";
       id: string;
       reading?: Extract<ResearchObjectReference, { kind: "visualization" }>;
-    }
-  | { kind: "result"; id: string; input_id?: string; content_result_id?: string };
+    };
 export type HistoryViewProps = {
   replyKey?: string;
   activityMode?: boolean;

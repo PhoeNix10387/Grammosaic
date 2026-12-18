@@ -1,0 +1,129 @@
+dialog.discussion-files-window {
+  width: min(590px, 94vw);
+  max-height: min(780px, 90vh);
+}
+.discussion-files {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.discussion-files p {
+  margin: 5px 0 10px;
+  font-size: var(--text-body);
+  color: var(--color-text-secondary);
+}
+.file-entry-modes {
+  display: flex;
+  gap: 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+.file-entry-modes button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding: 8px 6px;
+  background: transparent;
+}
+.file-entry-modes button[aria-pressed="true"] {
+  border-bottom-color: var(--color-primary);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.discussion-files textarea,
+.discussion-files input[type="search"] {
+  width: 100%;
+  padding: 10px;
+}
+.discussion-files ul {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+}
+.discussion-files li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 6px;
+  border-top: 1px solid var(--color-border);
+}
+.discussion-files li:has(:checked) {
+  background: var(--color-selected-surface);
+}
+.discussion-files label {
+  display: flex;
+  gap: 12px;
+  cursor: pointer;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.discussion-files small {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+  margin-top: 3px;
+}
+.discussion-files input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--color-primary);
+}
+.discussion-files li > button {
+  flex: none;
+}
+.discussion-files-window .modal-footer > span {
+  margin-inline-end: auto;
+}
+.file-reference-reading {
+  overflow-wrap: anywhere;
+  padding: 1rem;
+}
+.file-reference-reading p {
+  margin: 0 0 8px;
+}
+dialog.discussion-files-window[open] {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  overflow: hidden;
+}
+.discussion-files-window .modal-heading,
+.discussion-files-window .modal-footer {
+  flex: none;
+}
+.discussion-files-window .modal-heading {
+  padding-inline-start: 16px;
+}
+.discussion-files-window .modal-footer {
+  padding: 12px 24px;
+  align-items: center;
+}
+.discussion-files {
+  flex: 1 1 auto;
+  padding: 10px clamp(16px, 3vw, 24px) 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.discussion-upload {
+  padding: 14px 16px;
+  background: var(--color-surface-soft);
+  border-radius: 8px;
+}
+.discussion-upload p {
+  font-size: var(--text-control);
+  margin-bottom: 0;
+}
+.discussion-files li label strong {
+  font-weight: 550;
+}
+.discussion-files li > button {
+  background: transparent;
+  color: var(--color-primary);
+  border-color: transparent;
+}
+.discussion-files li > button:hover {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+}

@@ -1,4 +1,3 @@
-import { formatNumber } from "../../shared/formatNumber";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Modal } from "../../shared/Modal";
@@ -17,48 +16,6 @@ import { CodeSelectionSource } from "../code/CodeRunsPanel";
 import { useRead } from "../../shared/useRead";
 import { PendingReferenceReading } from "../assistant/ReferenceReading";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
-
-const labels: Record<string, string> = {
-  plan: "方案整体",
-  title: "方案名称",
-  question: "方案问题",
-  variables: "方案变量",
-  objective: "回答目标",
-  outputs: "阅读输出",
-  y_id: "语言变量 Y",
-  y_codes: "事件编码",
-  scope: "研究范围",
-  family_roots: "语系",
-  society_areas: "社会区域",
-  term: "变量表示",
-  terms: "变量表示",
-  parameters: "执行参数",
-  kind: "类型",
-  detail: "说明",
-  focus_variable_ids: "关注变量",
-  interpretation_scale: "解释尺度",
-  pairwise_contrasts: "两两对比",
-  prior_predictive: "先验预测",
-  posterior_predictive: "后验预测",
-  ess: "ESS",
-};
-export function choiceLabel(field: string) {
-  return (
-    labels[field] ??
-    labels[field.replace(/^definition\./, "").replace(/^scope\./, "")] ??
-    field
-  );
-}
-function readable(value: unknown): string {
-  if (value == null) return "全部／未设置";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (Array.isArray(value)) return value.map(readable).join("、") || "空";
-  if (typeof value === "object")
-    return Object.entries(value)
-      .map(([key, item]) => `${choiceLabel(key)}：${readable(item)}`)
-      .join("；");
-  return typeof value === "number" ? formatNumber(value) : String(value);
-}
 
 type Requirement = NonNullable<Study["server"]["requirements"]>[number];
 type Target = Requirement["targets"][number];
@@ -125,7 +82,7 @@ const originLabel = (origin: Requirement["origin"]) =>
     : origin.message_event_id != null
       ? "用户原话"
       : "用户操作";
-const targetKindLabel = { material: "材料", plan: "方案", trial: "试验" };
+const targetKindLabel = { material: "材料", analysis: "分析", trial: "试验" };
 const targetLabel = (target: Target, options: TargetOption[]) =>
   options.find((option) => targetKey(option) === targetKey(target))?.label ??
   `${targetKindLabel[target.kind]} · ${target.id}`;
@@ -335,7 +292,6 @@ export function ResearchChoices({
   beforeAdopt,
   cards = [],
   onInspectVariable,
-  onInspectPlan,
   onAdopted,
 }: {
   study: Study;
@@ -344,7 +300,6 @@ export function ResearchChoices({
   beforeAdopt: () => Promise<void>;
   cards?: CardRef[];
   onInspectVariable?: (id: string) => void;
-  onInspectPlan?: (id: string) => void;
   onAdopted?: (proposal: Proposal) => void;
 }) {
   const [requirementDrafts, setRequirementDrafts] = useState<
@@ -497,33 +452,6 @@ export function ResearchChoices({
     const card = cards.find((item) => item.id === id);
     return card ? card.name : id;
   };
-  const readableValue = (value: unknown): string => {
-    if (typeof value === "string") return variableName(value);
-    if (Array.isArray(value))
-      return value.map(readableValue).join("、") || "空";
-    if (value && typeof value === "object")
-      return Object.entries(value)
-        .map(([key, item]) => `${choiceLabel(key)}：${readableValue(item)}`)
-        .join("；");
-    return readable(value);
-  };
-  const associatedVariables = (proposal: Proposal) => {
-    const ids = new Set((proposal.measurements ?? []).map((item) => item.id));
-    for (const update of proposal.updates ?? []) {
-      if ("variable_id" in update) ids.add(update.variable_id);
-      if (
-        update.field === "definition.y_id" &&
-        typeof update.value === "string"
-      )
-        ids.add(update.value);
-      if (update.field === "variables" && Array.isArray(update.value)) {
-        for (const item of update.value)
-          if (item && typeof item === "object" && "measurement" in item)
-            ids.add(item.measurement.id);
-      }
-    }
-    return [...ids].map((id) => ({ id, proposal }));
-  };
   const variableElement = ({
     id,
     proposal,
@@ -533,14 +461,6 @@ export function ResearchChoices({
   }) => {
     const measurement =
       proposal.measurements?.find((item) => item.id === id) ??
-      proposal.updates
-        ?.flatMap((update) =>
-          update.field === "variables" ? update.value : [],
-        )
-        .find((item) => item.measurement.id === id)?.measurement ??
-      study.server.plans
-        .find((plan) => plan.id === proposal.plan_id)
-        ?.variables?.find((item) => item.measurement.id === id)?.measurement ??
       cards.find((item) => item.id === id);
     return (
       <ResearchElement
@@ -567,35 +487,16 @@ export function ResearchChoices({
     <article
       className="research-suggestion"
       key={proposal.id}
-      aria-label={proposal.kind === "plan" ? "方案建议" : "变量建议"}
+      aria-label="变量建议"
     >
       <div className="suggestion-heading">
-        <Icon name={proposal.kind === "plan" ? "flask" : "plus"} size={14} />
-        <strong>{proposal.kind === "plan" ? "方案建议" : "变量建议"}</strong>
+        <Icon name="plus" size={14} />
+        <strong>变量建议</strong>
         <div className="suggestion-targets">
-          <small>
-            {proposal.kind === "plan" ? "修改目标：" : "加入变量背包："}
-          </small>
-          {proposal.kind === "plan" && proposal.plan_id && (
-            <ResearchElement
-              researchId={study.server.id}
-              reference={{ kind: "plan", plan_id: proposal.plan_id }}
-              label={
-                study.server.plans.find((plan) => plan.id === proposal.plan_id)
-                  ?.title ?? proposal.plan_id
-              }
-              onOpen={
-                onInspectPlan
-                  ? () => inspect(() => onInspectPlan(proposal.plan_id!))
-                  : undefined
-              }
-            />
-          )}
-          {associatedVariables(proposal).map(variableElement)}
+          <small>加入变量背包</small>
+          {proposal.measurements?.map(({id}) => variableElement({id,proposal}))}
         </div>
         <span>
-          {" "}
-          ·{" "}
           {
             {
               pending: "待选择",
@@ -607,19 +508,6 @@ export function ResearchChoices({
         </span>
       </div>
       <p className="suggestion-rationale">{proposal.rationale}</p>
-      {proposal.kind !== "measurements" && (
-        <ul>
-          {(proposal.updates ?? []).map((update, index) => (
-            <li key={index}>
-              {choiceLabel(update.field)}
-              {"variable_id" in update
-                ? ` · ${variableName(update.variable_id)}`
-                : ""}
-              ：{readableValue(update.value)}
-            </li>
-          ))}
-        </ul>
-      )}
       <div className="suggestion-actions">
         {proposal.status === "pending" && (
           <>
@@ -649,12 +537,12 @@ export function ResearchChoices({
     ...(study.server.materials ?? []).map((material) => ({
       kind: "material" as const,
       id: material.id,
-      label: `材料 · ${material.name}`,
+      label: `材料　${material.name}`,
     })),
-    ...study.server.plans.map((plan) => ({
-      kind: "plan" as const,
-      id: plan.id,
-      label: `方案 · ${plan.title}`,
+    ...(study.server.analyses ?? []).map((analysis) => ({
+      kind: "analysis" as const,
+      id: analysis.id,
+      label: `分析　${analysis.title}`,
     })),
     ...(study.server.trial
       ? [
@@ -790,22 +678,7 @@ export function ResearchChoices({
           ) && <p>暂无待选建议。</p>}
         {adopted && (
           <p role="status" className="suggestion-adopted">
-            已采用建议 ·{" "}
-            {adopted.kind === "plan"
-              ? (study.server.plans.find((plan) => plan.id === adopted.plan_id)
-                  ?.title ?? adopted.plan_id)
-              : "变量背包"}
-            ：
-            {adopted.kind === "plan"
-              ? (adopted.updates ?? [])
-                  .map(
-                    (update) =>
-                      `${choiceLabel(update.field)}${"variable_id" in update ? ` · ${variableName(update.variable_id)}` : ""}：${readableValue(update.value)}`,
-                  )
-                  .join("；")
-              : (adopted.measurements ?? [])
-                  .map((item) => variableName(item.id))
-                  .join("、")}
+            已加入变量背包　{adopted.measurements?.map(({id}) => variableName(id)).join("、")}
           </p>
         )}
         {!!proposals.value?.some(

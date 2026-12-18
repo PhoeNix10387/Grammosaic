@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import URL, Engine, create_engine, event, make_url, text
@@ -79,6 +80,20 @@ class Database:
         target = _sqlite_file(engine.url, engine.dialect)
         if target and not target.url.database.startswith("file:"):
             target.path.parent.mkdir(parents=True, exist_ok=True)
+
+        if target and not target.read_only:
+            # SQLite lets every blocked writer poll for the same lock. A stream
+            # of short commits can exhaust another task's busy timeout. Admit
+            # one local contender at a time, only until it acquires the lock.
+            writer = Lock()
+
+            @event.listens_for(engine, "do_execute")
+            def acquire_writer(cursor, statement, parameters, _context):
+                if statement == "BEGIN IMMEDIATE":
+                    with writer:
+                        cursor.execute(statement, parameters)
+                    return True
+                return None
 
         @event.listens_for(engine, "connect")
         def set_sqlite_pragmas(dbapi_connection: object, _record: object) -> None:

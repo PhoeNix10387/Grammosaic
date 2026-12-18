@@ -8,15 +8,13 @@ import pytest
 
 from grammosaic.data.sources.connections import FoundationConnections
 
-ROOT = Path(__file__).resolve().parents[3] / "research-data"
-
 
 @pytest.fixture(scope="module")
-def foundation():
+def foundation(public_data_root):
     pytest.importorskip("research_data.linking.language_society")
-    if not (ROOT / "associations/language-society/prepared/data.sqlite").exists():
+    if not (public_data_root / "associations/language-society/prepared/data.sqlite").exists():
         pytest.skip("saved foundation associations unavailable")
-    return FoundationConnections(ROOT)
+    return FoundationConnections(public_data_root)
 
 
 def test_all_profiles_and_fixed_decisions(foundation):
@@ -29,7 +27,7 @@ def test_all_profiles_and_fixed_decisions(foundation):
         "dplace-dataset-binford",
         "dplace-dataset-ccmc",
     }
-    with open_language_society(root=ROOT) as reader:
+    with open_language_society(root=foundation.root) as reader:
         for profile in profiles:
             result = foundation.matching(profile["language_source"], profile["collection_id"])
             assert result["matches"] == json_safe(reader.matches(profile["profile_id"]))
@@ -47,7 +45,7 @@ def test_both_endpoint_geography_and_missing_objects(foundation):
     from research_data.linking.geographic_areas import open_geographic_areas
     from research_data.tools import json_safe
 
-    with open_geographic_areas(root=ROOT) as reader:
+    with open_geographic_areas(root=foundation.root) as reader:
         saved = {r["object_id"]: json_safe(r) for r in reader.objects()}
     objects = foundation.objects()
     assert {r["object_id"] for r in objects} == set(saved)
@@ -80,7 +78,7 @@ def test_both_endpoint_geography_and_missing_objects(foundation):
 def test_native_iso_without_glottocode_stays_on_its_source_object(foundation):
     from research_data.access import open_database
 
-    with open_database("wals", root=ROOT) as db:
+    with open_database("wals", root=foundation.root) as db:
         codes = dict(db.connection.execute(
             "SELECT language_id, iso639p3code FROM languages WHERE COALESCE(glottocode, '') = ''"
         ))
@@ -126,11 +124,11 @@ def test_classification_and_provenance(foundation):
     provenance = foundation.provenance()
     assert provenance["language-society"]["seed"] == 0
     assert provenance["language-references"]["tree_id"] == "STATE_0"
-    assert str(ROOT) not in json.dumps(provenance)
+    assert str(foundation.root) not in json.dumps(provenance)
 
 
 def test_readers_do_not_modify_saved_assets(foundation):
-    paths = list((ROOT / "associations").glob("*/prepared/data.sqlite"))
+    paths = list((foundation.root / "associations").glob("*/prepared/data.sqlite"))
     before = {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in paths}
     foundation.attributes(["grambank:nama1264", "dplace:dplace-dataset-ea:Aa3"])
     foundation.profiles()

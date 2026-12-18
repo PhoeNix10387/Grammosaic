@@ -10,5 +10,5 @@ def export(f, directory, materials):
         MaterialsInput(name=kind, kind=kind, material_ids=[m["id"] for m in materials])
         for kind in ["materials", "context", "sample"]
     ]
-    resolved = resolve_files(f.service.research, f.owner, f.research["id"], requests, directory)
+    resolved = resolve_files(f.service, f.owner, f.research["id"], requests, directory)
     return {r.name: json.loads((directory / r.name).read_text()) for r in resolved}, resolved

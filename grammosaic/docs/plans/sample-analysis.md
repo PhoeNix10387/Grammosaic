@@ -8,7 +8,7 @@
 
 把样本的形成过程作为可研究、可纠正、可复算的对象。对于一个跨库类型学结论，研究者应能回答哪些语言和社会进入了比较，配对与缺失改变了哪些语系或地区的代表性，在其他合理处理下结论怎样变化。最终评价同时考察推断可靠性和非统计背景研究者能否核查结果。
 
-现有系统已有固定配对及原始行回读、材料范围、语言等权、共同样本与冻结输入、地图与谱系并列探索、缺失原因分布和选区回读。统计包已有辅助变量的双分母覆盖和标量估计合并。冻结样本可直接进行遮盖预测、条件供体多重插补及情景比较。现状可参阅[系统设计说明第三章](../system-design/sample-and-analysis.md)、[准备宽表](../implementation/data-modeling/analysis-wide.md)及[统计接口](../../../research-methods/docs/measurements.md)。下表列出可复核的科学问题，技能和测试入口见后文。
+现有系统已有固定配对及原始行回读、材料范围、语言等权、共同样本与冻结输入、地图与谱系并列探索、缺失原因分布和选区回读。统计包已有辅助变量的双分母覆盖和标量估计合并。冻结样本可直接进行遮盖预测、条件供体多重插补及情景比较。现状可参阅[系统设计说明第三章](../system-design/sample-and-analysis.md)、[计算输入与执行](../implementation/data-modeling/computation.md)及[统计接口](../../../research-methods/docs/measurements.md)。下表列出可复核的科学问题，技能和测试入口见后文。
 
 ## 分批建设与验收
 
@@ -27,7 +27,7 @@
 
 | 批次 | 助手技能 | 可重复运行的检查 |
 |---|---|---|
-| 1 | [样本形成](../../grammosaic/assistant/skills/packages/materials/sample-formation.md)、[上传数据](../../grammosaic/assistant/skills/packages/materials/uploads.md) | [共同样本的成员与权重](../../tests/app/test_common_samples.py)、[正式输入冻结](../../tests/app/test_foundation_formal_flow.py)、[上传原件](../../tests/app/test_research_files.py) |
+| 1 | [样本形成](../../grammosaic/assistant/skills/packages/materials/sample-formation.md)、[上传数据](../../grammosaic/assistant/skills/packages/materials/uploads.md) | [共同样本的成员与权重](../../tests/app/test_common_samples.py)、[样本形成及输入冻结](../../tests/app/test_sample_design.py)、[上传原件](../../tests/app/test_research_files.py) |
 | 2 | [配对审查](../../grammosaic/assistant/skills/packages/materials/pairing.md) | [配对纠正与跨轮回读](../../tests/assistant/test_pairing_workflow.py) |
 | 3 | [缺失诊断](../../grammosaic/assistant/skills/packages/materials/missingness.md) | [从缺失图选区回到成员、重叠原因和分组分母](../../tests/assistant/test_missing_selection_workflow.py) |
 | 4 | [敏感性与预测检验](../../grammosaic/assistant/skills/packages/materials/sample-validation.md) | [固定问题比较配对和权重，回读留出地区的预测](../../tests/assistant/test_sample_validation_workflow.py) |

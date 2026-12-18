@@ -107,3 +107,40 @@ Group holdouts assess transfer under the dependence structure represented by the
 The mixed profile distance uses quantitative differences and categorical mismatches on comparable features. Training ranges, handling of unsupported comparisons and the neighbor rule are defined in this implementation. [Gower (1971)](https://doi.org/10.2307/2528823).
 
 The multiclass Brier score evaluates the full forecast probability vector against the observed class. [Gneiting & Raftery (2007)](https://doi.org/10.1198/016214506000001437).
+
+## Defining an application independently of the algorithm
+
+`research_methods.auxiliary_support.Auxiliary` describes the rationale, kind, availability, relation to the target, group and upstream names of a candidate. `eligible_auxiliaries(nominations, target)` returns usable kinds and reasons for excluded names, including indirect derivations of the target. These are scientific declarations. Recorded ancestry cannot rule out an equivalent code supplied by a different source. `training_similarity` reports potential reconstruction within the training sample. It does not select candidates. `profile_support(records, unit=..., target=..., kinds=...)` reports coverage, observed domains, new levels, and nearest joint distances for observed and eligible missing units. Each coordinate has equal weight. Continuous differences use the observed range, and constant or categorical coordinates use mismatch. Distances may exceed one and require a complete profile. The reference for a known unit excludes itself.
+
+`research_methods.holdouts.split_records` operates once per original target before pair or weight expansion. A `Holdout(name, blocks, within, folds)` uses whole groups of the first blocked variable. Each additional block removes training rows sharing that value with the held-out set. Multiple `within` fields require an observed training peer from the same joint cell. Without blocks the primary unit is the record, allocated within each cell. Omit folds for leave-one-group-out (or one record per cell), or provide at least two for grouped partitions. Block ordering uses the seed and identity, independent of outcome values and input order. Missing outcomes, unresolved split keys and lack of training peers are separate reasons for exclusion. Optional audit keys reveal overlap without filtering rows. Cross-area language overlap can be appropriate for predicting another society of a known language, but provides no test of transfer to a new language.
+
+## An externally scored prediction procedure
+
+```python
+from research_methods.blind_prediction import PredictionStudy, release, score_cases, summarize
+from research_methods.holdouts import split_records
+
+study = PredictionStudy(
+    unit="society", target="outcome", kind="ordinal", levels=["low", "medium", "high"],
+    auxiliaries=[dict(name="x", kind="numeric", rationale="Earlier local measure",
+                       available="at_prediction", relation="distinct")],
+    designs=[dict(name="Unseen area and language", blocks=["area", "language"])],
+    audit=["area", "language"], strategy="fixed", seed=27,
+)
+rows = study.prepare(records)
+plan = split_records(rows, unit=study.unit, target=study.target, design=study.designs[0],
+                     audit=study.audit, seed=study.seed)
+cases = []
+for i, part in enumerate(plan.partitions):
+    _, training = release(study, rows, part, seed=study.seed+i)
+    model, selected = train(training)
+    order, inputs = release(study, rows, part, seed=study.seed+i, selected=selected)
+    cases.extend(score_cases(study, rows, part, order, forecast(model, inputs)))
+summary = summarize(study, cases)
+```
+
+The caller provides `train` and `forecast`. The package does not sandbox callbacks. The host must withhold records, original positions, earlier scores, files, tools and conversation state from both phases. In the workbench, `code.execute` with `assessment` runs a frozen script in separate processes for each phase and each fold. The fitting phase receives training labels, anonymized grouping identifiers and usable candidate data. Only the selected measurements reach prediction. Local identifiers are scoped to a phase. Save the selected set, inner search and tuning criteria, and all held-out failures. For `training_selection` the outer test evaluates the entire frozen selection procedure, starting with the provided candidate universe. If outcomes influenced the shortlist, even an honest inner search gives exploratory results.
+
+Compare the mean paired reduction in loss. Positive values favor the candidate procedure. The reference is the training median for absolute error, or training frequencies for the sum of squared category errors (all categories) and the unscaled sum of squared cumulative errors (all ordered thresholds except the last). For ordered outcomes see [Epstein on ranked probability scores](https://journals.ametsoc.org/view/journals/apme/8/6/1520-0450_1969_008_0985_assfpf_2_0_co_2.xml). A missing or invalid forecast has no paired score. Retain the reference loss on all predictable cases as well as the paired subset, counts of failures and the ineligible population. Transfer to the truly missing cases, interval calibration and identification require additional arguments.
+
+Method references are available through `PredictionStudy.references` and the [method registry](../src/research_methods/method_references.json). See [Roberts et al. on structured validation](https://doi.org/10.1111/ecog.02881), [Kapoor and Narayanan on leakage](https://doi.org/10.1016/j.patter.2023.100804) and [Varma and Simon on selection bias](https://doi.org/10.1186/1471-2105-7-91).

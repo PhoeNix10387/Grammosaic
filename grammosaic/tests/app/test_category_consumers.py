@@ -8,9 +8,7 @@ from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, op
 
 
@@ -54,7 +52,7 @@ def test_selection_exploration_export_processing_and_retained_adoption(journey, 
     assert read(original)["descriptive"]["common_units"] == 4
 
     files = resolve_files(
-        f.service.research,
+        f.service,
         f.owner,
         f.research["id"],
         [
@@ -94,10 +92,10 @@ def test_selection_exploration_export_processing_and_retained_adoption(journey, 
     }
     assert processed["product"]["input_materials"][0]["included_codes"] == ["Y1-1"]
 
-    tools = ResearchTools(f.service.research, f.config)
+    tools = ResearchTools(f.service, f.config)
     ctx = tools.begin(f.owner, f.research["id"])
     ctx.task_id, ctx.task_generation = str(uuid4()), 1
-    with f.service.research.database.session() as session:
+    with f.service.database.session() as session:
         session.add(
             TaskRow(
                 id=ctx.task_id,

@@ -5,10 +5,8 @@ import json
 import re
 from functools import cached_property
 
-from grammosaic.data.sources.database import SourceDatabase
 from grammosaic.data.sources.frozen import signature
 from grammosaic.errors import ConflictError, NotFoundError
-
 
 _ID_TOKEN = re.compile(r"[A-Z0-9]+", re.IGNORECASE)
 # The ASCII letter ranges under Python's IGNORECASE include these four characters.
@@ -20,38 +18,7 @@ def card_sha256(card):
     return hashlib.sha256(raw).hexdigest()
 
 
-class VariableCatalog:
-    def __init__(self, prepared_root):
-        self.cards = {}
-        self._payloads = {}
-        self._dependencies = {}
-        for directory in sorted(prepared_root.iterdir()):
-            source = directory / "records.sqlite"
-            if not source.is_file():
-                continue
-            self._dependencies[source.resolve()] = signature(source)
-            for card in SourceDatabase(directory).cards():
-                parameter = card.get("parameter", {})
-                reference = {
-                    "id": card["id"],
-                    "database": card["database"],
-                    "name": parameter.get("Name") or card["id"],
-                    "description": parameter.get("Description") or "",
-                    "path": "",
-                    "sha256": card_sha256(card),
-                }
-                self.cards[card["id"]] = reference
-                self._payloads[card["id"]] = card
-        self.fingerprint = "source-variable-catalog-v1"
-        self.manifest = {
-            "schema": "source-variable-catalog-v1",
-            "evidence_fingerprint": self.fingerprint,
-            "lexical_sha256": "",
-            "cards": list(self.cards.values()),
-            "files": {},
-        }
-        self.manifest_bytes = json.dumps(self.manifest, sort_keys=True).encode()
-
+class FoundationCatalog:
     @cached_property
     def _mention_index(self):
         from grammosaic.data.sources.foundation import VARIABLE_DATABASES
@@ -83,12 +50,6 @@ class VariableCatalog:
         ):
             raise ConflictError("Source variable catalog changed; restart with verified sources")
 
-    def card(self, identity):
-        self.check()
-        if identity not in self._payloads:
-            raise NotFoundError
-        return self._payloads[identity]
-
     def measurements(self, values):
         self.check()
         identities = set()
@@ -98,9 +59,6 @@ class VariableCatalog:
                 raise ConflictError("Measurement identity changed or repeated")
             identities.add(value["id"])
 
-
-class FoundationCatalog(VariableCatalog):
-    """Search descriptors from declared source variables, without research eligibility."""
 
     def __init__(self, root):
         from grammosaic.data.sources.foundation import (
@@ -196,7 +154,10 @@ class FoundationCatalog(VariableCatalog):
     def card(self, identity):
         from copy import deepcopy
 
-        return deepcopy(super().card(identity))
+        self.check()
+        if identity not in self._payloads:
+            raise NotFoundError
+        return deepcopy(self._payloads[identity])
 
     def discovery_records(self, kind):
         """Complete discovery records; shared sections occur once per source.

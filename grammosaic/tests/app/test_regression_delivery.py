@@ -64,6 +64,14 @@ write_regression_views(result,"合成测量")
     run = response.json()
     assert run["status"] == "succeeded", run.get("stderr")
     artifacts = {a["name"]: a for a in run["artifacts"]}
+    reading = client.get(root + "/code-runs/" + run["id"] + "/results/regression.science.json")
+    assert reading.status_code == 200, reading.text
+    assert not reading.json()["unreadable"]
+    estimates = reading.json()["items"]
+    assert len(estimates) == (9 if family == "ordinal" else 3)
+    assert all("地理相关性" not in entry["scope"] and "语系" not in entry["scope"]
+               for entry in estimates)
+    assert {len(e["references"]) for e in estimates} == ({2} if family == "ordinal" else {1})
     for kind in ("response", "difference"):
         name = f"regression-{kind}"
         item = artifacts[name + ".view.json"]
@@ -79,7 +87,7 @@ write_regression_views(result,"合成测量")
         assert ("mm" if family == "gaussian" else "%" if kind == "response" else "百分点") in rows[
             0
         ]["quantity"]
-        service = client.app.state.relationships.research
+        service = client.app.state.research
         owner = client.get("/api/auth/me").json()["id"]
         view = read_view(service, owner, research["id"], run["id"], item["name"])
         assert len(view.selections) == len(rows)

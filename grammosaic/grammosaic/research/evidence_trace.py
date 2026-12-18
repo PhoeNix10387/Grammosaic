@@ -14,6 +14,7 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research import code_basis, inquiry
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.source_excerpts import SourceExcerpt, selected_excerpt
 
 
 class EvidenceLink(Model):
@@ -26,6 +27,7 @@ class EvidenceLink(Model):
 class EvidenceTrace(Model):
     target: RecordTarget
     title: str
+    excerpt: SourceExcerpt | None = Field(default=None, exclude_if=lambda value: value is None)
     original: dict[str, JsonValue] = Field(default_factory=dict)
     inputs: list[EvidenceLink] = Field(default_factory=list)
     uses: list[EvidenceLink] = Field(default_factory=list)
@@ -45,16 +47,20 @@ def _mount(run_id, item, rows=None):
         return RecordTarget(
             kind="common_sample",
             id=info["sample_ref"],
-            sample_reading=SampleReading(weighting=info["weighting"]),
+            sample_reading=info.get("sample_reading") or SampleReading(weighting=info["weighting"]),
         )
     if item["kind"] == "artifact":
-        return _code(info["run_id"], info["artifact_name"], row_indices=rows)
+        selection = info.get("source_selection") or {}
+        if mapped := selection.get("row_indices"):
+            rows = [mapped[i] for i in rows] if rows else mapped
+        return _code(
+            info["run_id"],
+            info["artifact_name"],
+            row_indices=rows,
+            pointer=selection.get("pointer") or None,
+        )
     if item["kind"] == "chart_members":
         return _code(info["run_id"], info["view"], selection_ids=info["selections"])
-    if item["kind"] == "model_input":
-        return RecordTarget(kind="job", id=info["input_job_id"])
-    if item["kind"] == "posterior":
-        return RecordTarget(kind="result", id=info["result_id"])
     return RecordTarget(kind="input", id=run_id, artifact_name=item["name"])
 
 
@@ -170,7 +176,7 @@ def _chart_inputs(ctx, trace):
         )
 
 
-def _cited(session, rid, replaced):
+def _cited(session, rid, replaced, *, reading_task=None):
     """Rely on selections sealed when writing. No model requests or entire reports."""
     memory = db.MemoryRow
     for row in session.execute(
@@ -191,7 +197,7 @@ def _cited(session, rid, replaced):
             role = "discusses" if row[0].startswith("operation:") else "cited"
             yield record, RecordTarget(kind="record", id=other), role, row[1] or "相关判断"
         for subject in row[4] or []:
-            if subject.get("kind") in {"code", "common_sample", "job", "result", "task", "report"}:
+            if subject.get("kind") in {"code", "common_sample", "task", "report"}:
                 yield (
                     record,
                     RecordTarget.model_validate(subject),
@@ -202,11 +208,12 @@ def _cited(session, rid, replaced):
 
     tasks = db.TaskRow
     directory = None
-    for identity, locations, text, event in session.execute(
+    for identity, locations, text, inline, event in session.execute(
         select(
             tasks.id,
             tasks.payload["citation_locations"],
             tasks.payload["result"]["text"].as_string(),
+            tasks.payload["result"]["inline_links"],
             request_event_id(),
         ).where(
             tasks.research_id == rid,
@@ -220,6 +227,14 @@ def _cited(session, rid, replaced):
                 "discusses",
                 "研究者的原话",
             )
+        # An answer's reader needs distinct captions for the passages it cites.
+        # Reverse navigation only needs the saved addresses, without parsing other answers.
+        answer = "" if identity == reading_task else "助手答复"
+        captions = {}
+        if identity == reading_task and text and inline:
+            from grammosaic.research.delivery import reply_citations
+
+            captions = dict(reply_citations(text))
         if text and "/files/" in text:
             from grammosaic.research.delivery import research_deliveries
 
@@ -230,7 +245,15 @@ def _cited(session, rid, replaced):
                     RecordTarget(kind="task", id=identity),
                     _code(item.id, item.artifact_name),
                     "cited",
-                    "助手答复",
+                    answer,
+                )
+        for href, target in (inline or {}).items():
+            if target.get("location"):
+                yield (
+                    RecordTarget(kind="task", id=identity),
+                    RecordTarget.model_validate(target["location"]),
+                    "cited",
+                    captions.get(href) or answer,
                 )
         for targets in (locations or {}).values():
             for source in targets:
@@ -238,7 +261,7 @@ def _cited(session, rid, replaced):
                     RecordTarget(kind="task", id=identity),
                     RecordTarget.model_validate(source),
                     "cited",
-                    "助手答复",
+                    answer,
                 )
     from grammosaic.app.reports import visible_report
 
@@ -276,20 +299,13 @@ def _cited(session, rid, replaced):
             parts.append(finding.get("claim"))
             for item in finding.get("artifacts", []):
                 yield product, _code(item["run_id"], item["name"]), "cited", title
-            for figure in finding.get("figures", []):
-                yield (
-                    product,
-                    RecordTarget(kind="result", id=figure["result_handle"]),
-                    "cited",
-                    title,
-                )
-            for field in ("artifacts", "visualizations", "figures"):
+            for field in ("artifacts", "visualizations"):
                 parts.extend(finding.get(field, []))
         for part in filter(None, parts):
             for ref in [
                 *part.get("evidence_refs", []),
-                *part.get("analysis_fact_refs", []),
                 *part.get("source_refs", []),
+                *part.get("result_refs", []),
             ]:
                 for obj in by_report[identity].get(ref, []):
                     yield product, RecordTarget.model_validate(obj), "cited", title
@@ -326,6 +342,17 @@ def _inquiry_links(item):
                     "discusses",
                     use.purpose,
                 )
+    elif item.content.kind == "comparison":
+        comparison = item.content
+        question = RecordTarget(
+            kind="inquiry", id=comparison.question_id, version=str(item.compared_question_version)
+        )
+        yield subject, question, "discusses", comparison.reason
+        if comparison.record_id:
+            yield subject, RecordTarget(kind="record", id=comparison.record_id), "discusses", "待核对的判断"
+        for case in comparison.cases:
+            for source in case.sources:
+                yield subject, RecordTarget.model_validate(source.model_dump()), "discusses", case.label
     else:
         for reading in item.content.readings:
             yield (
@@ -354,9 +381,17 @@ def _trace_links(ctx, trace):
                 )
             )
         )
-        for product, source, role, label in _cited(session, rid, replaced):
+        reading_task = t.id if t.kind == "task" else None
+        relations = _cited(session, rid, replaced, reading_task=reading_task)
+        for product, source, role, label in relations:
             if t.overlaps(product) and not (t.kind == "record" and t.pointer):
-                _append(trace.inputs, EvidenceLink(target=source, role=role, label=label))
+                if reading_task and role == "cited":
+                    link = EvidenceLink(
+                        target=source, role=role, label="助手答复", detail=label or None
+                    )
+                else:
+                    link = EvidenceLink(target=source, role=role, label=label)
+                _append(trace.inputs, link)
             if source.evidence_for(t):
                 _append(trace.uses, EvidenceLink(target=product, role=role, label=label))
         if t.kind == "measurement" and t.version:
@@ -375,24 +410,6 @@ def _trace_links(ctx, trace):
                                 target=RecordTarget(kind="common_sample", id=ref),
                             ),
                         )
-        if t.kind == "job":
-            results = db.RelationshipResultRow
-            for identity in session.scalars(
-                select(results.id)
-                .join(db.RelationshipJobRow, results.run_id == db.RelationshipJobRow.id)
-                .where(
-                    db.RelationshipJobRow.research_id == rid,
-                    results.payload["input_job_id"].as_string() == t.id,
-                )
-            ):
-                _append(
-                    trace.uses,
-                    EvidenceLink(
-                        role="bound",
-                        label="拟合结果",
-                        target=RecordTarget(kind="result", id=identity),
-                    ),
-                )
         if t.kind == "code":
             for identity, title, comparisons in session.execute(
                 select(
@@ -423,7 +440,7 @@ def _trace_links(ctx, trace):
                 runs, "source_refs", {"name": "name", "locations": "locations"}
             ),
         ]
-        if t.kind in {"code", "common_sample", "job", "result", "input"}:
+        if t.kind in {"code", "common_sample", "input"}:
             projection.extend(
                 (
                     runs.payload["status"].as_string().label("status"),
@@ -551,7 +568,7 @@ def _trace_code(ctx, trace):
         "artifacts",
         "science_choices",
         "status",
-        *(["stdout"] if t.pointer == "/stdout" else []),
+        *(["stdout"] if t.pointer == "/stdout" and not t.artifact_name else []),
     )
     trace.title = run["title"] or "代码运行"
     trace.original = {
@@ -561,7 +578,7 @@ def _trace_code(ctx, trace):
             if key != "calculation_inputs"
         }
     }
-    if t.pointer == "/stdout":
+    if t.pointer == "/stdout" and not t.artifact_name:
         trace.original["text"] = run["stdout"]
     if not t.artifact_name:
         return
@@ -570,6 +587,43 @@ def _trace_code(ctx, trace):
         raise NotFoundError("这次运行没有指定的产物。")
     trace.original["sha256"] = file["sha256"]
     trace.title = file["name"]
+    if t.pointer:
+        from grammosaic.research.code_results import at_pointer, read_results
+
+        path, _ = read_artifact(*ctx, t.id, t.artifact_name)
+        try:
+            raw = at_pointer(json.loads(path.read_bytes()), t.pointer)
+        except (ValueError, RecursionError) as error:
+            raise InvalidInputError("无法解析所指的 JSON 原件。") from error
+        trace.original["value"] = raw
+        if (
+            file.get("science")
+            and isinstance(raw, dict)
+            and raw.get("key")
+            and (t.pointer.startswith("/items/") and t.pointer.count("/") == 2)
+        ):
+            reading = read_results(*ctx, t.id, t.artifact_name, [raw["key"]])
+            trace.original["scientific_result"] = reading.model_dump(mode="json")
+            for item in reading.items:
+                trace.title = item.label
+                for part in [
+                    item.source,
+                    *item.relations,
+                    *(d.source for d in item.diagnostics if d.source),
+                ]:
+                    trace.inputs.append(
+                        EvidenceLink(
+                            role="bound" if part == item.source else "declared",
+                            target=_code(
+                                part.run_id,
+                                part.artifact_name,
+                                row_indices=part.row_indices,
+                                pointer=part.pointer or None,
+                            ),
+                            label=part.label or part.role,
+                        )
+                    )
+        return
     if file.get("view"):
         trace.title = file["view"]["title"]
         trace.inputs.extend(_chart_inputs(ctx, trace))
@@ -585,7 +639,7 @@ def _trace_code(ctx, trace):
 
 
 def _trace_sample(ctx, trace):
-    from grammosaic.research.common_samples import read_sample_location
+    from grammosaic.research.common_samples import member_sources, read_sample_location
 
     t = trace.target
     value = read_sample_location(*ctx, t.id, t.sample_reading)
@@ -606,12 +660,16 @@ def _trace_sample(ctx, trace):
         )
         if k in value
     }
+    if value.get("diagnosis"):
+        trace.title = t.sample_reading.title()
+        trace.original["diagnosis"] = value["diagnosis"]
     if cell := value.get("selected_cell"):
-        table = value["table"]
-        trace.original["cell_labels"] = [
-            table["row_labels"][cell["row"]],
-            table["column_labels"][cell["column"]],
-        ]
+        trace.original["cell_labels"] = [cell["row_label"], cell["column_label"]]
+    if value.get("members"):
+        trace.original["source_records"] = member_sources(*ctx, t.id, value["members"][0])
+        trace.original["column_names"] = {
+            key: column["name"] for key, column in value["columns"].items()
+        }
     for column in value["columns"].values():
         if ref := column.get("definition"):
             trace.inputs.append(
@@ -632,6 +690,16 @@ def _trace_source(ctx, trace):
     saved = read_saved_evidence(*ctx, t.id)
     if saved.get("research_id") != ctx[2] or saved.get("result_ref") != t.id:
         raise NotFoundError("原件与本研究中的读件不符。")
+    if (
+        saved.get("tool") == "exploration.masked_prediction"
+        and t.pointer == "/data/value"
+        and t.kind == "observation"
+    ):
+        from grammosaic.research.masking_reading import validation_summary, validation_value
+
+        trace.title = "预测检验"
+        trace.original = {"masking": validation_summary(validation_value(saved, ctx[2], t.id))}
+        return
     trace.title = {"measurement": "测量定义", "passage": "来源读件"}.get(t.kind, "原始读件")
     try:
         selected = resolve_owned(*ctx, saved, t.id + "#" + t.pointer)
@@ -639,59 +707,21 @@ def _trace_source(ctx, trace):
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise NotFoundError("这处原文或读数不存在。") from exc
     trace.original = unit or {"text" if isinstance(selected, str) else "value": selected}
+    if saved.get("tool") in {
+        "research.files",
+        "research.history",
+        "variables.source",
+        "data.connections",
+    }:
+        trace.excerpt = selected_excerpt(saved, t.pointer, selected)
+        if trace.excerpt:
+            trace.title = trace.excerpt.label
     if t.kind == "passage" and isinstance(selected, str):
         from grammosaic.research.web_readings import web_excerpt
 
         if excerpt := web_excerpt(saved, t.pointer):
             trace.original["web_excerpt"] = excerpt
             trace.title = " ".join(excerpt["title"].split())
-
-
-def _trace_result(ctx, trace):
-    from grammosaic.app.evidence.references import resolve
-    from grammosaic.research.quantity_readings import cited_quantities
-
-    service, owner, rid = ctx
-    t = trace.target
-    result = service.relationships.resolve_result(owner, rid, t.id)
-    trace.title = "拟合结果"
-    trace.inputs.append(
-        EvidenceLink(
-            role="bound",
-            label="拟合时冻结的输入",
-            target=RecordTarget(kind="job", id=result["input_job_id"]),
-        )
-    )
-    value = result["value"]
-    trace.original = {
-        "input_id": value["input"]["input_id"],
-        "content_result_id": value["result_id"],
-    }
-    if t.pointer:
-        data = {
-            "value": value,
-            "binding": {
-                "analysis_result": t.id,
-                "analysis_input_id": value["input"]["input_id"],
-                "analysis_content_result_id": value["result_id"],
-            },
-        }
-        if t.pointer.startswith("/data/findings"):
-            from grammosaic.assistant.workflows.result_reading import fit_findings
-
-            measured = service.relationships.fit_measurements(
-                owner, rid, result["input_job_id"], value["input"]["input_id"]
-            )
-            data["findings"] = fit_findings(value, measured)
-        source = {"tool": "analysis.result", "data": data, "status": "ok"}
-        try:
-            trace.original["value"] = resolve({t.id: source}, t.id + "#" + t.pointer)
-            trace.original["quantities"] = [
-                reading.model_dump(mode="json")
-                for reading in cited_quantities(t.id + "#" + t.pointer, source, t.pointer)
-            ]
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise NotFoundError("这处拟合读数未找到。") from exc
 
 
 def _read_other(ctx, trace):
@@ -715,9 +745,11 @@ def _read_other(ctx, trace):
     if t.kind == "inquiry":
         item = next((v for v in inquiry.versions(*ctx, t.id) if str(v.version) == t.version), None)
         if not item:
-            raise NotFoundError("没有这个版本的问题或概念。")
-        trace.title = "研究问题" if item.content.kind == "question" else "研究概念"
+            raise NotFoundError("没有这个版本的问题、概念或比较。")
+        trace.title = {"question": "研究问题", "comparison": "比较设计", "concept": "研究概念"}[item.content.kind]
         trace.original = {"text": getattr(item.content, "text", None) or item.content.name}
+        if item.content.kind == "comparison":
+            trace.original.update(item.content.model_dump(mode="json", exclude_none=True))
         for _, source, role, label in _inquiry_links(item):
             _append(trace.inputs, EvidenceLink(target=source, role=role, label=label))
         return
@@ -801,18 +833,6 @@ def _read_other(ctx, trace):
                 trace.title = "助手答复"
                 trace.original = {"text": row[0]}
                 return
-        if t.kind == "job":
-            job = db.RelationshipJobRow
-            row = session.execute(
-                select(
-                    job.payload["input_id"].as_string(),
-                    job.binding["plan"]["workspace_plan"]["title"].as_string(),
-                ).where(job.id == t.id, job.research_id == rid)
-            ).first()
-            if row:
-                trace.title = row[1] or "冻结输入"
-                trace.original = {"input_id": row[0]}
-                return
         if t.kind == "report":
             from grammosaic.app.reports import visible_report
 
@@ -837,8 +857,6 @@ def read_trace(service, owner, research_id, target):
         _trace_code(ctx, trace)
     elif target.kind == "common_sample":
         _trace_sample(ctx, trace)
-    elif target.kind == "result":
-        _trace_result(ctx, trace)
     elif (
         target.kind in {"passage", "observation"}
         or target.kind == "measurement"

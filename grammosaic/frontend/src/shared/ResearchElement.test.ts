@@ -3,11 +3,6 @@ import {
   readResearchElementsDrop,
   RESEARCH_ELEMENT_MIME,
 } from "./ResearchElement";
-const result = {
-  result_id: "saved-result",
-  input_id: "actual-input",
-  content_result_id: "content",
-};
 function drop(reference: object) {
   return readResearchElementsDrop({
     types: [RESEARCH_ELEMENT_MIME],
@@ -30,18 +25,15 @@ it("accepts a research overview or one exact graph selection", () => {
 it("accepts saved report, two original results and a saved reduction axis", () => {
   for (const ref of [
     { kind: "report", report_id: "report" },
-    {
-      kind: "comparison",
-      left: result,
-      right: { ...result, result_id: "other" },
-    },
+{kind:"code",run_id:"saved",artifact_name:"comparison.science.json"},
+{kind:"code",run_id:"other",artifact_name:"comparison.science.json"},
     { kind: "reduction", calculation_id: "fit", component_index: 2 },
   ])
     expect(drop(ref)?.references).toEqual([ref]);
 });
 it("rejects incomplete comparison and invalid reduction identities at drop", () => {
   for (const ref of [
-    { kind: "comparison", left: result, right: { result_id: "other" } },
+{kind:"code",run_id:"",artifact_name:"comparison.csv"},
     { kind: "report", report_id: "" },
     { kind: "reduction", calculation_id: "fit", component_index: 0 },
   ])
@@ -79,20 +71,10 @@ it("retains the exact saved transform and selected original objects", () => {
 });
 
 it("retains an exact family comparison and refuses ambiguous result selections", () => {
-  const ref = {
-    kind: "result",
-    result_handle: "saved",
-    input_id: "input",
-    content_result_id: "result",
-    family_comparison: {
-      family_root: "a",
-      comparison_family_root: "b",
-      contrast_id: "x→y",
-    },
-  };
-  expect(drop(ref)?.references).toEqual([ref]);
-  expect(drop({ ...ref, contrast_index: 0 })).toBeNull();
-  expect(drop({ ...ref, family_comparison: { family_root: "a" } })).toBeNull();
+const ref = {kind:"code",run_id:"saved",artifact_name:"contrasts.view.json",selection_ids:["a:b:x→y"]};
+expect(drop(ref)?.references).toEqual([ref]);
+expect(drop({...ref,row_indices:[0]})).toBeNull();
+expect(drop({...ref,selection_ids:[""]})).toBeNull();
 });
 
 it("preserves code execution and artifact identities and rejects incomplete references", () => {

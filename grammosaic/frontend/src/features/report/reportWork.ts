@@ -1,12 +1,9 @@
 import type { Task } from "../assistant/taskState";
 
-const selectedPlanRequest =
-  "请围绕所附分析方案撰写并交付一份研究报告，依据已保存的材料和结果说明结论与限制。";
 const researchRequest =
   "请撰写并交付一份当前研究的报告，依据已保存的材料和结果说明结论与限制。";
 
-export const reportRequest = (planId?: string) =>
-  planId ? selectedPlanRequest : researchRequest;
+export const reportRequest = () => researchRequest;
 
 export function currentReportWork(
   researchId: string,

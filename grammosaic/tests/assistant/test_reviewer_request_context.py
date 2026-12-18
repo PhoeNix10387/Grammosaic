@@ -2,7 +2,6 @@
 
 import pytest
 
-
 from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.context import bounded_worker_context
@@ -172,7 +171,6 @@ def test_review_receives_current_original_delegation_after_background_resume(cas
         "delegation_id": current["id"],
         "text": request,
         "origin": origin,
-        "deliverable": "research",
         "source_task_id": source["id"],
         "message_event_id": current["message_event_id"],
     }

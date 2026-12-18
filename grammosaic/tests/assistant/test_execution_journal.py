@@ -5,7 +5,8 @@ import threading
 
 import pytest
 
-from grammosaic.assistant.tasks.execution import Journal, LoggedClient
+from grammosaic.assistant.tasks.execution import LoggedClient
+from tests.fixtures.assistant.advice import driver
 
 
 def test_provider_error_without_cancellation_is_preserved():
@@ -58,9 +59,9 @@ def test_decisions_reference_the_saved_model_response_and_usage():
 
     logged = LoggedClient(Client(), emit, threading.Event())
     raw, metrics = asyncio.run(logged.respond(name="test", input=[]))
-    item = {"raw": raw, "metrics": metrics, "terminal_error": "rejected explanation"}
-    journal = Journal(emit)
-    journal.append(item)
+    agent = driver()
+    agent.emit = emit
+    agent.record_decision(metrics, "tool-1", feedback={"status": "invalid_parameters"})
     completed = next(data for kind, data in events if kind == "model_completed")
     decision = events[-1][1]
     assert completed["tool_narration_public"] is False
@@ -68,14 +69,14 @@ def test_decisions_reference_the_saved_model_response_and_usage():
     assert completed["metrics"] == {"input_tokens": 12, "output_tokens": 5}
     assert decision == {
         "model_call_id": completed["call_id"],
-        "terminal_error": "rejected explanation",
+        "function_call_id": "tool-1",
+        "feedback": {"status": "invalid_parameters"},
     }
-    assert journal[0] == item  # In-memory repair still has the full original response.
     assert metrics["call_id"] == completed["call_id"]
 
-    replayed = {"raw": raw, "metrics": {"mode": "saved_response"}}
-    journal.append(replayed)
-    assert events[-1][1] == replayed  # No durable provider call to reference.
+    # Replayed decisions have no billed call to reference.
+    agent.record_decision({"mode": "saved_response"}, "replay", feedback={"status": "error"})
+    assert events[-1][1] == {"function_call_id": "replay", "feedback": {"status": "error"}}
 
 
 def test_native_response_is_saved_once_and_preserves_reasoning_and_call_ids():
@@ -107,10 +108,8 @@ def test_native_response_is_saved_once_and_preserves_reasoning_and_call_ids():
     )
     assert actual == response
     assert events[-1][1]["response"] == response
-    journal = Journal(emit)
-    journal.append({"raw": actual, "metrics": metrics, "decision": {"step": {"kind": "tool"}}})
-    assert "raw" not in events[-1][1]
-    assert events[-1][1]["model_call_id"] == metrics["call_id"]
+    assert events[-1][1]["call_id"] == metrics["call_id"]
+    assert events[-1][1]["metrics"] == {"output_tokens": 8, "reasoning_tokens": 3}
 
 
 def test_native_provider_is_cancelled_without_dispatching_late_work():
@@ -168,3 +167,36 @@ def test_model_started_records_provider_declared_native_web_tools():
         )
     )
     assert events[0][1]["tools"] == [*local, web]
+
+
+@pytest.mark.parametrize("stopping", ["shutdown", "user", "expired"])
+def test_stop_distinguishes_receipt_drain_from_user_cancellation(stopping):
+    import time
+
+    events = []
+    stop = threading.Event()
+
+    class Client:
+        async def respond(self, **_kwargs):
+            stop.set()
+            await asyncio.sleep(0.35 if stopping == "shutdown" else 30)
+            return {"output": "do not deliver"}, {"codex_thread_usage": {"input_tokens": 123}}
+
+    deadline = {"shutdown": time.monotonic() + 5, "expired": time.monotonic() - 1, "user": 0}[
+        stopping
+    ]
+    logged = LoggedClient(
+        Client(), lambda kind, data: events.append((kind, data)) or True, stop,
+        receipt_deadline=lambda: deadline,
+    )
+    with pytest.raises(
+        RuntimeError, match="after provider receipt" if stopping == "shutdown" else "unknown"
+    ):
+        asyncio.run(asyncio.wait_for(logged.respond(name="research_step", input=[]), 2))
+    terminal = "model_completed" if stopping == "shutdown" else "model_failed"
+    assert [kind for kind, _ in events] == ["model_started", terminal]
+    if stopping == "shutdown":
+        assert events[-1][1]["metrics"]["codex_thread_usage"]["input_tokens"] == 123
+    with pytest.raises(RuntimeError, match="before provider dispatch"):
+        asyncio.run(logged.respond(name="research_step", input=[]))
+    assert len(events) == 2

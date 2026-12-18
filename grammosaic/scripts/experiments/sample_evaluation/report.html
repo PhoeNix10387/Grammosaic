@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8"><title>社会样本与补证的独立检验</title>
+<style>
+body{margin:50px auto;padding:0 6%;max-width:1100px;font:16px/1.8 system-ui;color:#243738;background:#fdfbf6}
+h1,h2{font-family:serif;line-height:1.4;color:#164842}h1{font-size:38px}h2{margin-top:54px}
+p{max-width:54em}
+small,th{color:#526962}
+table{font-size:14px;border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{padding:6px;text-align:right;border-bottom:1px solid #e4e6df}
+td:first-child,th:first-child{text-align:left}
+thead,summary{background:#eef3ef}
+summary{cursor:pointer;padding:7px 12px}details{margin:12px 0}
+.plot{display:flex;align-items:center;gap:7px}.track{position:relative;flex:1;min-width:110px;background:#dee3dd}
+b{display:block;background:#318073;height:9px}
+i{position:absolute;inset:-4px 5% -4px auto;width:2px;background:#b06428}
+span{width:62px}.warn{color:#984616;background:#fae9d8}a{color:#155a51}@media print{details{break-inside:avoid}}
+</style><small>GRAMMOSAIC　/　第二阶段　17　/　2026 年 12 月 15 日</small>
+<h1>资料缺失时，哪些结论还能依靠？</h1>
+<p>这里的社会结果由程序生成，生成总体的比例为 50%。每次独立生成名录后，所有方法面对同一组记录和缺口。半合成实验只借用实际语言与社会对应、谱系和地区。未推算语言变量。</p>
+<h2>一　恢复目标比例</h2>
+<p>条长表示有区间的试验中，区间覆盖真值的比例。竖线为标称的 95%。模拟标准误、偏差、均方根误差及区间宽度按百分点计，偏差保留方向。浅橙色表示覆盖率的模拟标准误超过预定的 0.5 个百分点。没有区间时不计覆盖率。</p>
+<!-- table -->
+<p>“完全可见参照”使用同一总体的全部结果。每个社会计一次，按语言聚类。这个方差估计不能处理所有跨语言相关。缺失与未见结果相关时，增加补全次数也无法从已见资料识别缺失组的真实比例。</p>
+<h2>二　预测另一个群体</h2>
+<p>每次划出整组社会，以原有语言、语系或地区划分。展示按独立总体先取平均的二元 Brier 损失，越小越好。差值为筛选减固定，只比较两种方法都有支持的同一批对象。正值表示增加筛选后误差变大。</p>
+<table>
+<thead><tr><th>情形</th><th>留出单位</th><th>有效配对</th><th>固定</th><th>筛选</th><th>损失差</th><th>差的标准误</th><th>筛选可评分</th></tr></thead>
+<!-- table -->
+</table>
+<h2>三　同样三次查证机会</h2>
+<p>每种条件 2,500 个问题。每个问题都从相同的六条未知记录开始，查不到、冲突或不确定都耗费一次机会。条长为初始范围实际缩小的比例。能判方向包括恰能确定为零。无法由模拟结果推断真实文献的可获得性。</p>
+<!-- table -->
+<p>联合选择每次先比较两条来源的最小保证收益，再查其中一条，按查证结果重新选择。情形由程序构造，实际材料中的覆盖范围、查证难度与来源可靠性可能不同。</p>
+<p><a href="estimates.csv">全部估计</a>　<a href="prediction.csv">预测</a>　<a href="groups.csv">群体支持</a>　<a href="acquisition.csv">逐步查证</a>　<a href="design.json">预定次数</a></p></html>

@@ -1,0 +1,223 @@
+"""Native denominators, gaps and selected originals have the same identity across readers."""
+
+import json
+from collections import Counter
+
+import pytest
+from pydantic import ValidationError
+
+from grammosaic.assistant.workflows.bulk_feedback import bulk_feedback
+from grammosaic.assistant.workflows.object_facts import common_sample_locator
+from grammosaic.research.code_inputs import CommonSampleInput, resolve_files
+from grammosaic.research.common_samples import read_sample_location
+from grammosaic.research.evidence_parts import SampleReading
+from grammosaic.research.sample_diagnosis import diagnose_sample
+from grammosaic.research.sample_filters import AuditPosition, AuditQuery
+from tests.fixtures.foundation import foundation_app as foundation_app
+from tests.fixtures.foundation import saved_sample
+
+
+def reader(app, columns):
+    service, owner, study, ref = saved_sample(app, columns)
+
+    def run(view="overview", **kw):
+        return diagnose_sample(
+            service,
+            owner,
+            study,
+            AuditQuery(sample_ref=ref, audit=AuditPosition(**kw), view=view, limit=1000),
+        )
+
+    return run, (service, owner, study), ref
+
+
+def test_disjoint_gaps_aggregate_to_joint_and_selection_reopens_in_code_and_dialog(
+    foundation_app, tmp_path
+):
+    language, society = "grambank:GB051", "dplace:EA011"
+    run, ctx, ref = reader(foundation_app, [language, society])
+    overview = run()
+    assert any(
+        pat
+        == {"pattern": {"connection": "language_without_society", "unavailable": []}, "units": 1576}
+        for pat in overview["patterns"]
+    )
+    paired = run("members", base="corresponding")
+    assert paired["selected"]["units"] == 802 and paired["selected"]["joint"] == 731
+    assert paired["missing_by_column"] == {language: 54, society: 18}
+    assert paired["missing_overlaps"] == [{"columns": [society, language], "units": 1}]
+    assert {tuple(p["pattern"]["unavailable"]): p["units"] for p in paired["patterns"]} == {
+        (): 731,
+        (language,): 53,
+        (society,): 17,
+        (society, language): 1,
+    }
+    pattern = {"connection": "connected", "unavailable": [society, language]}
+    selection = dict(base="corresponding", pattern=pattern)
+    (row,) = run("records", **selection)["rows"]
+    assert len(row["original"]["exclusions"]) >= 2
+    rest = run("members", **selection, complement=True)
+    ids = {item["id"] for item in rest["rows"]}
+    assert len(ids) == 801 and row["id"] not in ids
+    assert ids | {row["id"]} == {item["id"] for item in paired["rows"]}
+    part = SampleReading(audit=AuditPosition(**selection))
+    value = read_sample_location(*ctx, ref, part)
+    located = common_sample_locator("exploration.sample", value)["diagnosis"]
+    assert located["selected"]["units"] == 1 and located["base"]["units"] == 802
+    opened = diagnose_sample(*ctx, AuditQuery.model_validate(located["records"]["arguments"]))
+    assert opened["rows"] == [row]
+    mount = CommonSampleInput.model_validate(located["code_input"])
+    (file,) = resolve_files(*ctx, [mount], tmp_path / "frozen")
+    assert file.rows == 1
+    loaded = json.loads((tmp_path / "frozen" / mount.name).read_bytes())
+    assert loaded["rows"] == [row]
+    assert SampleReading.model_validate(loaded["sample_reading"]) == part
+    body = {"sample_ref": ref, "audit": selection, "view": "points"}
+    http = foundation_app[0].post(f"/api/researches/{ctx[2]}/samples/diagnose", json=body)
+    http.raise_for_status()
+    (point,) = http.json()["rows"]
+    selected = run("records", site_indices=[row["site_index"]])
+    assert selected["rows"] == [row]
+    assert point["id"] == row["id"] and point["classification_path"] and point["positions"]
+    atlas = (
+        foundation_app[0]
+        .post(f"/api/researches/{ctx[2]}/samples/diagnose?atlas=true", json=body)
+        .json()
+    )
+    assert len(atlas["atlas"]["points"]) == 802
+    (mark,) = [p for p in atlas["atlas"]["points"] if p["selected"]]
+    assert mark["id"] == row["id"]
+    assert mark["path"] == [p["id"] for p in point["classification_path"]]
+    assert run(**selection, lineage=mark["path"][0])["selected"]["units"] == 1
+    invalid = dict(body, audit={**selection, "members": ["another sample"]})
+    assert (
+        foundation_app[0]
+        .post(f"/api/researches/{ctx[2]}/samples/diagnose", json=invalid)
+        .status_code
+        == 400
+    )
+    tool = bulk_feedback(
+        {"tool": "exploration.diagnose", "result_ref": "r1", "data": {"value": paired}}
+    )
+    assert tool["data"]["value"]["rows"]["count"] == 802
+    assert len(json.dumps(tool)) < len(json.dumps(paired)) // 10
+
+
+def test_observed_proxy_disagreement_does_not_erase_attested_constructions(foundation_app):
+    run, _, _ = reader(foundation_app, ["wals:144F", "wals:81A"])
+    args = dict(
+        condition={
+            "indicator": "wals:81A",
+            "target": "wals:144F",
+            "supporting_codes": ["81A-2"],
+            "contrary_codes": ["81A-7"],
+            "basis": "Stress test dominant SVO as a proxy. SVO can occur without being dominant.",
+        }
+    )
+    out = run(**args)
+    assert out["conditions"]["unknown"] > 0 and out["conditions"]["attested"] == 52
+    contradictions = run("records", **args, condition_state="conflict")
+    assert {r["language_key"] for r in contradictions["rows"]} == {
+        "wals:gwa",
+        "wals:kis",
+        "wals:miy",
+        "wals:msk",
+    }
+    assert run(base="joint")["selected"]["units"] == 56
+    assert run(**args, condition_state="not_applicable")["selected"]["units"] == 0
+
+
+def test_group_support_counts_and_native_wals_keys_survive_cross_references(foundation_app):
+    run, _, _ = reader(foundation_app, ["wals:13A", "wals:12A"])
+    out = run(
+        "groups",
+        base="joint",
+        by=["wals_family", "wals_macroarea"],
+        outcome="wals:12A",
+        contrast={"column_id": "wals:13A", "codes": ["13A-2", "13A-3"]},
+    )
+    assert out["base"]["units"] == 196 and out["group_count"] == 56
+    assert out["within_group"]["groups_by_support"] == {
+        "both": 4,
+        "singleton_side": 7,
+        "one_side": 45,
+    }
+    assert out["within_group"]["two_sided_units"] == 131
+    assert out["within_group"]["both_at_least_two_units"] == 97
+    assert {"single_observation", "constant_observed", "observed_difference"} <= {
+        r["variation"] for r in out["rows"]
+    }
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.assistant.workflows.reply_links import sample_links
+
+    run, (service, owner, study), ref = reader(foundation_app, ["wals:81A", "wals:85A"])
+    handles = EvidenceHandles()
+    alias = handles.encode({"sample_ref": ref})["sample_ref"]
+    target = sample_links(service, study, f"Open `{alias}`", handles)[alias]
+    table = read_sample_location(
+        service, owner, study, ref, SampleReading(**target["sample_reading"])
+    )
+    assert table["count"] == 1028 and table["table"]["axes"] == ["wals:81A", "wals:85A"]
+    for code, num, den in (("81A-1", 374, 408), ("81A-6", 3, 3)):
+        base = dict(base="joint", base_codes=[{"column_id": "wals:81A", "codes": [code]}])
+        selected = run(**base, codes=[{"column_id": "wals:85A", "codes": ["85A-1"]}])
+        assert (selected["selected"]["units"], selected["base"]["units"]) == (num, den)
+        points = run("members", **base)["rows"]
+        assert len({r["language_key"] for r in points}) == den
+        if den == 408:
+            codes = Counter(r["glottocode"] for r in points)
+            assert codes.pop(None) == 3 and len(codes) == 403
+
+
+def test_a_diagnostic_selection_cannot_mix_contribution_weights_or_cell_indices():
+    with pytest.raises(ValidationError):
+        SampleReading(audit=AuditPosition(), member_index=0)
+    with pytest.raises(ValidationError):
+        CommonSampleInput(
+            kind="common_sample",
+            name="cells",
+            sample_ref="s",
+            audit=AuditPosition(),
+            weighting="equal_language",
+        )
+
+
+def test_delivery_labels_distinguish_a_visualization_from_its_specific_missing_pattern():
+    from grammosaic.research.delivery import visualization_delivery
+
+    ref = {"kind": "visualization", "visualization_id": "domain", "reading": "missing"}
+    record = {"reference": ref, "title": "核对分布"}
+    receipt = {
+        "tool": "workspace.visualize",
+        "status": "ok",
+        "result_ref": "r",
+        "data": {"value": record},
+    }
+    assert visualization_delivery(receipt)["label"] == "核对分布"
+    ref["missing_pattern"] = {"v": "unknown"}
+    located = visualization_delivery(receipt)
+    assert located["label"] == "所选缺失组合｜核对分布"
+    assert located["target"]["visualization_reading"]["missing_pattern"] == {"v": "unknown"}
+
+
+def test_measurement_inputs_do_not_conflate_anchors_with_calculation_sources():
+    from grammosaic.research.sample_diagnosis import _dependencies
+
+    columns = {k: {"measurement_id": k} for k in ["direct", "computed", "only_anchor"]}
+
+    def shared(role):
+        inputs = [{"measurement_id": "direct", "roles": [role]}]
+        return {"records": [{"inputs": inputs}]}
+
+    row = {
+        "original": {
+            "materials": {
+                "direct": {"records": []},
+                "computed": shared("calculation"),
+                "only_anchor": shared("anchor"),
+            }
+        }
+    }
+    assert _dependencies([row], columns) == [
+        {"columns": ["computed", "direct"], "shared_measurement_ids": ["direct"]}
+    ]

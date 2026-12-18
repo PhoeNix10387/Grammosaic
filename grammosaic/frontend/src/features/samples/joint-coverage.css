@@ -23,13 +23,13 @@
 }
 .joint-coverage .coverage-line {
   display: grid;
-  grid-template-columns: minmax(7rem, 1.45fr) minmax(5rem, 1fr) 3em 4em;
+  grid-template-columns: minmax(6rem, 1.45fr) minmax(5rem, 1fr) 4em 8em;
   gap: 0.8rem;
   width: 100%;
   align-items: center;
   text-align: right;
   border: 0;
-  border-bottom: 1px solid #ddd;
+  border-bottom: 1px solid var(--color-border);
   border-radius: 0;
   background: transparent;
   color: inherit;
@@ -49,11 +49,11 @@
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  padding-right: 3ch;
+  padding-right: 6ch;
 }
 .coverage-scale i {
   height: 0.6rem;
-  background: #49778c;
+  background: var(--color-primary);
   flex: none;
 }
 .coverage-scale b {
@@ -67,8 +67,8 @@
   margin-left: 0.6rem;
   font-weight: 600;
 }
+.coverage-pair-base { color: var(--color-text-secondary); }
 .joint-coverage .coverage-head {
-  white-space: nowrap;
   font-size: 0.82rem;
-  color: #62676a;
+  color: var(--color-text-secondary);
 }

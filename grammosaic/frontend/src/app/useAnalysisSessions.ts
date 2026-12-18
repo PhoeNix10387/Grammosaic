@@ -4,31 +4,14 @@ import type { ViewState } from "../shared/api/client";
 import type { ResearchAnalysis } from "../shared/api/workspace";
 
 const analysisReadingFields = [
-  "active_plan_id",
   "analysis_section",
-  "results_view",
   "code_reading",
-  "analysis_contract",
-  "analysis_plan",
-  "analysis_revision",
-  "analysis_input_job",
-  "analysis_input_id",
-  "analysis_result",
-  "analysis_content_result_id",
   "analysis_scroll",
 ] as const;
 function emptyAnalysisReading(): Partial<ViewState> {
   return {
-    active_plan_id: null,
     analysis_section: "results",
-    results_view: null,
     code_reading: null,
-    analysis_plan: null,
-    analysis_revision: null,
-    analysis_input_job: null,
-    analysis_input_id: null,
-    analysis_result: null,
-    analysis_content_result_id: null,
     analysis_scroll: 0,
   };
 }
@@ -72,7 +55,6 @@ export function useAnalysisSessions(
   const readingForOpen = (analysis: ResearchAnalysis): Partial<ViewState> =>
     analysisReadings.current.get(analysis.id) ?? {
       ...emptyAnalysisReading(),
-      active_plan_id: analysis.workspace_plan_ids?.[0] ?? null,
       analysis_section: "results",
     };
   const studyForAnalysis = (

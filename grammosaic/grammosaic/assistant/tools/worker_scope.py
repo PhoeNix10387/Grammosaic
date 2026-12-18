@@ -19,11 +19,6 @@ PRIVATE_READS = {
 REVIEW_READS = {
     "evidence.result",
     "measurement.read",
-    "analysis.input",
-    "analysis.measurement",
-    "analysis.plan",
-    "analysis.predictive",
-    "analysis.result",
     "variables.read",
     "variables.source",
     "data.connections",
@@ -95,7 +90,7 @@ def allowed_worker_tools(tools, allow_computation=False):
         and name not in PRIVATE_READS
         and not name.startswith("research.worker.")
         and not name.startswith("research.review.")
-        and name not in {"research.ask", "analysis.support"}
+        and name != "research.ask"
     }
     if allow_computation:
         allowed.update({"code.execute", "chart.save"} & set(tools))

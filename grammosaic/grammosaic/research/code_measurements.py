@@ -94,6 +94,13 @@ def _prepare(service, owner, research_id, run, name, products):
             "inputs": [
                 s.model_copy(update={"file": names.get(s.file, s.file)}) for s in declaration.inputs
             ],
+            "values": [
+                value.model_copy(update={"sources": [
+                    ref.model_copy(update={"file": names.get(ref.file, ref.file)})
+                    for ref in value.sources
+                ]}) if value.sources else value
+                for value in declaration.values
+            ],
             "anchor": declaration.anchor.model_copy(
                 update={"file": names.get(declaration.anchor.file, declaration.anchor.file)}
             )
@@ -123,7 +130,9 @@ def _prepare(service, owner, research_id, run, name, products):
                 f"{declared.file} 必须指向本次运行的测量、上传或已保存产物文件。"
             )
         try:
-            source_path = code._safe_file(code._root(service, run.id) / "files", source.name)
+            source_path = code._safe_file(
+                code._root(service, run.research_id, run.id) / "files", source.name
+            )
             data = source_path.read_bytes()
         except (NotFoundError, FileNotFoundError) as error:
             raise ConflictError(f"代码运行使用的文件已无法读取：{source.name}") from error

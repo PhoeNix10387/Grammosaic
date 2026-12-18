@@ -35,11 +35,7 @@ const original: ResearchObjectReference = {
   concept: "语言",
 };
 const dropped: ResearchObjectReference = {
-  kind: "result",
-  result_handle: "saved",
-  input_id: "input",
-  content_result_id: "content",
-  contrast_index: 2,
+kind:"code",run_id:"saved",artifact_name:"contrast.csv",row_indices:[2],
 };
 const send = vi.fn(),
   add = vi.fn();
@@ -72,7 +68,7 @@ function View({
   return (
     <Assistant
       study={
-        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+        { server: { id: "r" }, context: {} } as unknown as Study
       }
       assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
       prompt={prompt}
@@ -100,11 +96,11 @@ it("appends the exact dropped reference without sending, retains text and remova
   fireEvent.drop(input, { dataTransfer: transfer() });
   expect(add).toHaveBeenCalledExactlyOnceWith(dropped);
   expect(screen.getByText("GB:1")).toBeTruthy();
-  expect(screen.getByText("分析结果")).toBeTruthy();
+  expect(screen.getByText("contrast.csv（第 3 条记录）")).toBeTruthy();
   expect(input.value).toBe("保留我的问题");
   expect(send).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "移除引用 2" }));
-  expect(screen.queryByText("分析结果")).toBeNull();
+  expect(screen.queryByText("contrast.csv（第 3 条记录）")).toBeNull();
   expect(screen.getByText("GB:1")).toBeTruthy();
   fireEvent.change(input, { target: { value: "继续写问题" } });
   expect(input.value).toBe("继续写问题");
@@ -128,7 +124,7 @@ it("rejects another research and ignores malformed or unrelated drops", () => {
   const input = screen.getByRole("textbox", { name: "助手消息" });
   fireEvent.drop(input, { dataTransfer: transfer("other") });
   expect(screen.getByRole("alert").textContent).toContain("另一项研究");
-  fireEvent.drop(input, { dataTransfer: transfer("r", { kind: "result" }) });
+  fireEvent.drop(input, { dataTransfer: transfer("r", {kind:"code"}) });
   fireEvent.drop(input, {
     dataTransfer: { types: ["text/plain"], getData: () => "hello" },
   });
@@ -183,7 +179,7 @@ it("names derived attachments without replacing the submitted measurement identi
   render(
     <Assistant
       study={
-        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+        { server: { id: "r" }, context: {} } as unknown as Study
       }
       assistance={
         { tasks: [], busy: false, send: sendDerived } as unknown as Assistance
@@ -209,14 +205,14 @@ it("keeps attachment overflow in a window and preserves draft, exact objects and
     original,
     dropped,
     { ...original, measurement: { id: "GB:3", sha256: "third" } },
-    { ...dropped, contrast_index: 4 },
+    { ...dropped, row_indices:[4] },
   ];
   const remove = vi.fn(),
     openCard = vi.fn();
   render(
     <Assistant
       study={
-        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+        { server: { id: "r" }, context: {} } as unknown as Study
       }
       assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
       prompt="保留附件草稿"
@@ -254,7 +250,7 @@ it("opens attachment reading beside the same assistant without remounting its dr
   const assistant = (
     <Assistant
       study={
-        { server: { id: "r", plans: [] }, context: {} } as unknown as Study
+        { server: { id: "r" }, context: {} } as unknown as Study
       }
       assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
       prompt="同一份草稿"
@@ -317,6 +313,32 @@ it("moves the live composer between documents and submits the original draft and
     view.unmount();
     frame.remove();
   }
+});
+
+it("lets the researcher cite the viewed selection alongside an attachment without changing the text", () => {
+  const focus = {kind:"code" as const,run_id:"run",artifact_name:"chart-secret.view.json",selection_ids:["five"]};
+  add.mockClear();
+  send.mockClear();
+  render(<ModalDiscussionContext.Provider value={focus}><View /></ModalDiscussionContext.Provider>);
+  expect(screen.getByText("随消息发送")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"一并引用"}));
+  expect(screen.queryByText("一并引用")).toBeNull();
+  expect(screen.queryByTitle(focus.artifact_name)).toBeNull();
+  expect(add).toHaveBeenCalledExactlyOnceWith(focus);
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"发送并讨论"}));
+  expect(send).toHaveBeenCalledWith("保留我的问题",expect.objectContaining({references:[original,focus]}));
+});
+
+it("does not call the members being read a manual selection", () => {
+  const rows = {kind:"code" as const, run_id:"run", artifact_name:"languages.csv", row_indices:[4, 8]};
+  render(
+    <ModalDiscussionContext.Provider value={rows}>
+      <View initialReferences={[]} />
+    </ModalDiscussionContext.Provider>,
+  );
+  expect(screen.getByText("当前查看").parentElement?.textContent).toContain("languages.csv（2 条记录）");
+  expect(screen.queryByText(/选中 2 条记录/)).toBeNull();
 });
 
 it("sends current screen separately from explicit attachments", () => {
@@ -389,7 +411,7 @@ it("previews selected words and their evidence beside the draft, with cancellabl
     return (
       <ModalDiscussionContext.Provider value={focus}>
         <Assistant
-          study={{ server: { id: "r", plans: [] }, context: {} } as unknown as Study}
+          study={{ server: { id: "r" }, context: {} } as unknown as Study}
           assistance={{ tasks, busy: false, send: sendDraft } as unknown as Assistance}
           prompt={prompt}
           setPrompt={setPrompt}
@@ -472,19 +494,19 @@ it.each([
   const prior = {
     id: "first", research_id: "r", origin: "user", generation: 1,
     status: "succeeded", question: "原选区问题",
-    result: { text: "原选区答复", fit_executed: false },
+    result: { text: "原选区答复" },
     references: [], products: [{ label, target: delivery }],
   } as unknown as Task;
   const newer: Task = {
     ...prior, id: "second", question: "新选区问题",
-    result: { text: "新选区答复", fit_executed: false },
+    result: { text: "新选区答复" },
     products: [],
   };
   function Chat({ newTurn = false }: { newTurn?: boolean }) {
     return (
       <ModalDiscussionContext.Provider value={newTurn ? newReading : originalReading}>
         <Assistant
-          study={{ server: { id: "r", plans: [] }, context: {} } as unknown as Study}
+          study={{ server: { id: "r" }, context: {} } as unknown as Study}
           assistance={{ tasks: newTurn ? [prior, newer] : [prior], busy: false } as unknown as Assistance}
           prompt=""
           setPrompt={vi.fn()}

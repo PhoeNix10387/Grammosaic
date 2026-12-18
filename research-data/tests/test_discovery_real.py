@@ -5,12 +5,12 @@ import os
 from pathlib import Path
 
 import pytest
-
 from research_data.access import open_database
 from research_data.discovery import DiscoveryReader
 from research_data.preprocessing.discovery import prepare
+from snapshot_paths import DATA_ROOT
 
-ROOT = Path(os.environ.get("RESEARCH_DATA_DISCOVERY_ROOT", Path(__file__).parents[1]))
+ROOT = Path(os.environ.get("RESEARCH_DATA_DISCOVERY_ROOT", DATA_ROOT))
 
 
 @pytest.mark.parametrize("database", ["dplace", "grambank", "wals"])

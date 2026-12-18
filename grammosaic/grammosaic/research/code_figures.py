@@ -3,6 +3,7 @@
 from math import ceil, floor, isfinite, log10, ulp
 from sys import float_info
 
+from grammosaic.research.chart_reading import interval_guide, value_axis
 from grammosaic.research.code_views import ResolvedCodeView, ViewChart
 from grammosaic.research.visual_style import PLOT, category_color
 
@@ -121,6 +122,80 @@ def _axis_ticks(domain, divisions=4):
     return ticks, span
 
 
+def _finish_figure(view, bits, cursor, description):
+    from html import escape
+
+    captions, cursor = _comparison_captions(view, cursor, 960)
+    bits.extend(captions)
+    height = cursor + 16
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {height}" '
+        'font-family="Arial, sans-serif" role="img">'
+        f"<title>{escape(view.title)}</title><desc>{escape(description)}</desc>"
+        f'<rect width="960" height="{height}" fill="{PLOT["surface"]}"/>' + "".join(bits) + "</svg>"
+    )
+
+
+def _render_composition(view, bits, heading_y, categories, groups):
+    from html import escape
+
+    c, partition = view.chart, view.group_rates
+    xi, gi = view.columns.index(c.x), view.columns.index(c.group)
+    by_key = {(row[xi], row[gi]): i for i, row in enumerate(view.rows)}
+    heading = _label_lines(c.x_label or c.x, 226)
+    bits.append(_svg_text(24, heading_y, heading, role="category-axis"))
+    heading_y += 18 * (len(heading) - 1)
+    left, width = 268, 574
+    for tick in range(0, 101, 25):
+        bits.append(_svg_text(left + width * tick / 100, heading_y, [f"{tick}%"],
+                              anchor="middle", role="tick"))
+    bits.append(_svg_text(936, heading_y, ["组内总数"], anchor="end"))
+    cursor = heading_y + 14
+    for category in categories:
+        lines = _label_lines(c.category_labels.get(category, category), 226)
+        height = max(len(lines) * 18 + 16, 52)
+        center = cursor + height / 2
+        bits.append(f'<path d="M24 {cursor}H936" stroke="{PLOT["grid"]}"/>')
+        bits.append(_svg_text(24, center + 5 - (len(lines)-1)*9, lines, role="category"))
+        total = partition.cells[by_key[category, groups[0]]].total
+        bits.append(_svg_text(936, center + 5, [str(total)], anchor="end", role="total"))
+        offset = 0
+        for group in groups:
+            i = by_key[category, group]
+            count = partition.cells[i].count
+            start = left + width * offset / total
+            span = width * count / total
+            color = _group_color(c, group)
+            name = c.group_labels.get(group, group)
+            tooltip = f"{c.category_labels.get(category, category)}，{name}，{count}/{total}"
+            bits.append(
+                f'<g data-source-row="{view.row_indices[i]}" data-role="segment">'
+                f"<title>{escape(tooltip)}</title>"
+                f'<rect x="{start:.3f}" y="{center - 15}" width="{span:.3f}" '
+                f'height="30" fill="{color}"/>'
+            )
+            if span >= 14 + 8 * len(str(count)):
+                bits.append(_svg_text(start + span / 2, center + 5, [str(count)], size=14,
+                                      anchor="middle", color=_count_ink(color), role="count"))
+            bits.append("</g>")
+            offset += count
+        cursor += height
+    note = "每行合计为 100%，段长表示组内比例，数字表示成员数。"
+    if partition.unit:
+        note += f"计数单位为 {partition.unit}。"
+    lines = _label_lines(note, 902)
+    bits.append(_svg_text(24, cursor + 16, lines, role="composition-note"))
+    return _finish_figure(view, bits, cursor + len(lines)*18, note)
+
+
+def _count_ink(color):
+    # Choose light or dark text by the displayed fill, independent of category identity.
+    rgb = (int(color[i:i+2], 16) / 255 for i in (1, 3, 5))
+    linear = (x / 12.92 if x < .04045 else ((x + .055) / 1.055) ** 2.4 for x in rgb)
+    brightness = sum(v * w for v, w in zip(linear, (.2126, .7152, .0722), strict=True))
+    return PLOT["surface"] if brightness < .22 else "#101922"
+
+
 def _render_categorical_svg(view):
     """One horizontal lane per saved row, grouped under its original category.
 
@@ -140,23 +215,42 @@ def _render_categorical_svg(view):
     )
     fields = (c.y,) if c.kind == "bar" else (c.y, c.lower, c.upper)
     values = [float(row[col[field]]) for row in view.rows for field in fields]
+    guide = view.interval_guide or interval_guide(c, view.columns, view.rows)
+    equality = guide.equality if guide else None
+    reference = equality if equality is not None else 0
+    if equality is not None:
+        values.append(equality)
+    limit = None
+    if c.kind == "bar" and c.measure:
+        limit = {"percent":100, "fraction":1}.get(c.measure.unit)
     domain = _axis_domain(values, zero_baseline=c.kind == "bar")
     ticks, axis_span = _axis_ticks(domain)
+    if limit and all(0 <= v <= limit for v in values):
+        domain = (0, limit)
+        ticks = [(i * limit / 4, f"{i*limit/4:g}") for i in range(5)]
+        axis_span = None
     longest_tick = 7 * max(len(label) for _, label in ticks)
     left, right = 300, min(910, 952 - longest_tick / 2)
+    rates = view.group_rates
+    fractions = []
+    if rates and not rates.partition:
+        fractions = [f"{cell.count}/{cell.total}" for cell in rates.cells]
+        right = min(right, 902 - 9 * max(map(len, fractions)))
+    if guide:
+        right = min(right, 726)
     x = _axis_scale(domain, left, right)
-    show_zero = domain[0] <= 0 <= domain[1]
+    show_zero = domain[0] <= reference <= domain[1]
     if longest_tick > (right - left) / 4:
         ticks, _ = _axis_ticks(domain, divisions=2)
-    if c.kind == "bar" and all(tick != 0 for tick, _ in ticks):
-        baseline = x(0)
+    if (c.kind == "bar" or equality is not None) and all(tick != reference for tick, _ in ticks):
+        baseline = x(reference)
         ticks = sorted(
             [
                 (tick, label)
                 for tick, label in ticks
                 if abs(x(tick) - baseline) > 7 * len(label) / 2 + 12
             ]
-            + [(0.0, "0")]
+            + [(reference, str(reference))]
         )
 
     title_lines = _label_lines(view.title, 880 * 13 / 17)
@@ -173,8 +267,10 @@ def _render_categorical_svg(view):
                 bits.append(_legend_mark(legend_x - 9, heading_y, c.kind, color))
                 bits.append(_svg_text(legend_x + 12, heading_y, lines, role="legend"))
             heading_y += max(map(len, wrapped)) * 18 + 10
+    if rates and rates.partition:
+        return _render_composition(view, bits, heading_y, categories, groups)
     category_axis_lines = _label_lines(c.x_label or c.x, 250)
-    metric_lines = _label_lines(c.y_label or c.y, right - left)
+    metric_lines = _label_lines(value_axis(c), right - left)
     if axis_span:
         metric_lines.append(axis_span)
     top = heading_y + max(len(category_axis_lines), len(metric_lines)) * 18 + 14
@@ -183,17 +279,26 @@ def _render_categorical_svg(view):
         _svg_text((left + right) / 2, heading_y, metric_lines, anchor="middle", role="value-axis")
     )
     cursor = top
+    if guide:
+        bits.append(_svg_text(934, top - 8, ["估计值　" + guide.interval],
+                              anchor="end", size=12, color=PLOT["muted"], role="estimate-label"))
     by_category = {category: [] for category in categories}
     for index, row in enumerate(view.rows):
         by_category[row[col[c.x]]].append((index, row))
     group_order = {group: i for i, group in enumerate(groups)}
     marks = []
+    step = 23
+    if guide:
+        panel = [
+            _label_lines(f"{item.estimate}　{item.endpoints}", 196) for item in guide.rows
+        ]
+        step = 36 + max(len(lines) for lines in panel)*18
     for category_index, category in enumerate(categories):
         members = by_category[category]
         if c.group:
             members.sort(key=lambda item: group_order[item[1][col[c.group]]])
         lines = _label_lines(c.category_labels.get(category, category), 250)
-        block_height = max(len(lines) * 18 + 16, len(members) * 23 + 16)
+        block_height = max(len(lines) * 18 + 16, len(members) * step + 16)
         if category_index % 2 == 0:
             bits.append(
                 f'<rect x="16" y="{cursor:.2f}" width="920" height="{block_height:.2f}" '
@@ -202,17 +307,33 @@ def _render_categorical_svg(view):
         center = cursor + block_height / 2
         bits.append(_svg_text(24, center - (len(lines) - 1) * 9 + 4, lines, role="category"))
         for lane, (source_index, row) in enumerate(members):
-            y = center + (lane - (len(members) - 1) / 2) * 23
+            y = center + (lane - (len(members) - 1) / 2) * step - (9 if guide else 0)
             group = row[col[c.group]] if c.group else ""
             color = _group_color(c, group)
             estimate = float(row[col[c.y]])
             tooltip = f"{c.category_labels.get(category, category)}"
             if c.group:
-                tooltip += f" · {c.group_labels.get(group, group)}"
+                tooltip += f"，{c.group_labels.get(group, group)}"
             tooltip += f": {row[col[c.y]]}"
+            if fractions:
+                fraction = fractions[source_index]
+                tooltip += f"（{fraction}）"
+                marks.append(_svg_text(934, y + 4, [fraction], anchor="end", role="group-count"))
             if c.kind == "point_interval":
                 lower, upper = (float(row[col[field]]) for field in (c.lower, c.upper))
                 tooltip += f" [{row[col[c.lower]]}, {row[col[c.upper]]}]"
+                if guide:
+                    item = guide.rows[source_index]
+                    marks.append(
+                        _svg_text(
+                            934, y + 4, panel[source_index], anchor="end", role="interval-reading"
+                        )
+                    )
+                    if item.population:
+                        label = _svg_text(left, y+23, [item.population], size=12,
+                                          color=PLOT["muted"], role="interval-population")
+                        marks.append(f'<g stroke="{PLOT["surface"]}" stroke-width="4" '
+                                     f'paint-order="stroke">{label}</g>')
             marks.append(
                 f'<g data-source-row="{view.row_indices[source_index]}">'
                 f"<title>{escape(tooltip)}</title>"
@@ -261,32 +382,32 @@ def _render_categorical_svg(view):
     bits.append(f'<path d="M{left} {top}H{right}" fill="none" stroke="{PLOT["axis"]}"/>')
     if show_zero:
         dash = ' stroke-dasharray="5 4"' if c.kind == "point_interval" else ""
+        role = "zero-reference" if reference == 0 else "equality-reference"
         bits.append(
-            f'<path d="M{x(0):.2f} {top:.2f}V{bottom:.2f}" fill="none" '
-            f'stroke="{PLOT["axis"]}"{dash} data-role="zero-reference"/>'
+            f'<path d="M{x(reference):.2f} {top:.2f}V{bottom:.2f}" fill="none" '
+            f'stroke="{PLOT["axis"]}"{dash} data-role="{role}"/>'
         )
     bits.extend(marks)
     cursor = bottom
     if c.kind == "point_interval":
+        note = "点为保存的估计，横线为保存的区间。" + ("虚线为0。" if show_zero else "")
+        if guide:
+            note = f"点为{guide.statistic}，线为{guide.interval}"
+            if equality is not None:
+                note += f"，虚线 {equality} 表示无差异"
+            note += "。" + (c.measure.scope or "")
+        lines = _label_lines(note, 892)
         bits.append(
             _svg_text(
                 24,
                 bottom + 22,
-                ["点为保存的估计，横线为保存的区间。" + ("虚线为0。" if show_zero else "")],
+                lines,
                 size=12,
                 role="interval-note",
             )
         )
-        cursor += 24
-    captions, cursor = _comparison_captions(view, cursor, 960)
-    bits.extend(captions)
-    height = cursor + 16
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {height}" '
-        'font-family="Arial, sans-serif" role="img">'
-        f"<title>{escape(view.title)}</title><desc>{escape(view.description)}</desc>"
-        f'<rect width="960" height="{height}" fill="{PLOT["surface"]}"/>' + "".join(bits) + "</svg>"
-    )
+        cursor += 24 + (len(lines)-1)*18
+    return _finish_figure(view, bits, cursor, view.description)
 
 
 def render_view_svg(view: ResolvedCodeView):
@@ -331,7 +452,7 @@ def render_view_svg(view: ResolvedCodeView):
         for _, label in x_ticks
     ]
     title_lines = _label_lines(view.title, 650 * 13 / 17)
-    ylabel_lines = _label_lines(c.y_label or c.y, width)
+    ylabel_lines = _label_lines(value_axis(c), width)
     if y_axis_span:
         ylabel_lines.append(y_axis_span)
     ylabel_y = 25 + len(title_lines) * 18 + 8

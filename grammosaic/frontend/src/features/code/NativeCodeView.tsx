@@ -1,8 +1,14 @@
+import { labelWidth, labelLines, headingWidth } from "./chartLabels";
+import type { ShowReference } from "../../shared/ResearchElement";
 import { TraceButton } from "../evidence/EvidenceReader";
+import { useFigureTable } from "./figureComparison";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
-import type { ResearchObjectReference } from "../../shared/api/workspace";
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { chartReading } from "./chartMeasure";
+import { CompositionChart, compositionComparison, compositionLayout, type BarChoice } from "./CompositionChart";
+import "./composition-reading.css";
+import { barContrast, FigureCaption, pairedBarReading } from "./FigureCaption";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   codeApi,
   type CodeRunSummary,
@@ -10,16 +16,29 @@ import {
   type NativeView,
   type ObjectSelection,
 } from "../../shared/api/code";
-import { askAboutSelection, dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
-import { NativeChartEditor } from "./NativeChartEditor";
-import { chartMemberTables, memberScopes, type TableExploration } from "./chartMemberTables";
+import { CiteSelection, dragSelectedMark } from "../../shared/ResearchElement";
+import { MarkChooser, type MarkChoice } from "./MarkChooser";
+import { NativeChartEditor, type ChartSaved } from "./NativeChartEditor";
+import { PosteriorDraws } from "./PosteriorDraws";
+import { chartMemberTables, jointMemberTable, memberReference, distributionGroups, memberScopes, relatedTables, type TableExploration, type FigureReference } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
+import { LanguageContributions } from "./LanguageContributions";
 import { FigureTitle, FigureTools } from "./FigureTools";
+import { ActionHint } from "../../shared/ActionHint";
 import { Icon } from "../../shared/Icon";
 import { categoryColor, plotColors } from "../../shared/scientificVisuals";
 
 type PlotPoint = { x: number; y: number };
 type PlotBox = { left: number; right: number; top: number; bottom: number };
+
+// Keep the author's category and the numeric column intact. A spoken label or
+// citation needs the same numerator and denominator only once.
+function countSuffix(count: string | undefined, category: string, group: string) {
+  if (!count || [category, group].some(text =>
+    text.endsWith(`（${count}）`) || text.endsWith(`(${count})`)
+  )) return "";
+  return `（${count}）`;
+}
 type BrushGesture = {
   pointer: number;
   start: PlotPoint;
@@ -28,8 +47,6 @@ type BrushGesture = {
   extend: boolean;
   moved: boolean;
 };
-const selectionHintKey = "grammosaic.native-chart-selection-hint";
-let selectionHintSeen = false;
 
 function plotBox(a: PlotPoint, b: PlotPoint): PlotBox {
   return {
@@ -38,42 +55,6 @@ function plotBox(a: PlotPoint, b: PlotPoint): PlotBox {
     top: Math.min(a.y, b.y),
     bottom: Math.max(a.y, b.y),
   };
-}
-
-const labelWidth = (text: string) =>
-    [...text].reduce(
-      (sum, c) =>
-        sum + (/\s/u.test(c) ? 3.5 : c.charCodeAt(0) > 255 ? 12 : 6.5),
-      0,
-    );
-
-// The two bold, 14px categorical headings share a row above 12px tick labels.
-const headingWidth = (text: string) => [...text].reduce(
-  (sum, c) => sum + (/\s/u.test(c) ? 5 : c.charCodeAt(0) > 255 ? 14 : 11), 0,
-);
-
-// Keep short units and words together, wrapping long words/CJK by character.
-function labelLines(text: string, width: number, measure = labelWidth): string[] {
-  const lines: string[] = [];
-  let line = "",
-    used = 0;
-  for (const token of text.match(
-    /[（(][^（）()\n]{1,10}[）)]|[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|./gu,
-  ) ?? []) {
-    for (const part of measure(token) > width ? [...token] : [token]) {
-      const length = measure(part);
-      if (line && used + length > width) {
-        lines.push(line.trimEnd());
-        line = "";
-        used = 0;
-      }
-      if (!line && !part.trim()) continue;
-      line += part;
-      used += length;
-    }
-  }
-  if (line) lines.push(line.trimEnd());
-  return lines.length ? lines : [""];
 }
 
 function axisDomain(values: number[], zeroBaseline = false): [number, number] {
@@ -170,27 +151,35 @@ export function NativeCodeView({
   figureToolbar,
   emphasizedIds,
   selectionIds,
+  memberFocus,
   selectionRequest,
   linkedSelection,
   onObjects,
   onReference,
+  onSelectReading,
   onSaved,
+  relatedResults,
   draft,
+  activeReader,
   showSelectionHint,
 }: {
-  onSaved?: (artifact: CodeArtifact) => Promise<void> | void;
+  onSaved?: ChartSaved;
   run: Pick<CodeRunSummary, "id" | "research_id">;
   artifact: Pick<CodeArtifact, "name" | "sha256">;
   draft?: NativeView;
+  activeReader?: boolean;
   showSelectionHint?: boolean;
   navigation?: ReactNode;
+  relatedResults?: ReactNode;
   figureToolbar?: HTMLElement | null;
   emphasizedIds?: readonly string[];
   selectionIds?: string[] | null;
+  memberFocus?: FigureReference["member_focus"];
   selectionRequest?: object;
   linkedSelection?: ObjectSelection;
   onObjects?: (members: ObjectSelection[]) => void;
-  onReference?: (reference: ResearchObjectReference | null) => void;
+  onReference?: ShowReference;
+  onSelectReading?: (position: FigureReference) => void;
 }) {
   const [distribution, setDistribution] = useState<TableExploration & { key: string; initialGroup?: string }>();
   const distributionTrigger = useRef<HTMLButtonElement | SVGGElement>(null);
@@ -199,23 +188,53 @@ export function NativeCodeView({
   const [scopeChoice, setScopeChoice] = useState<{table: string; scope: string}>();
   const [editing, setEditing] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
+  const [showWeights,setShowWeights] = useState(false);
+  const [barChoice, setBarChoice] = useState<BarChoice>({});
   const editButton = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
   const [storedValue, setValue] = useState<NativeView>();
   const value = draft ?? storedValue;
-  const [hint, setHint] = useState(false);
+  // Use the same row bindings for the interaction hint, keyboard affordances
+  // and hit testing. A citation to a different table cannot select a bar.
+  const selectionByRow = useMemo(() => {
+    const rows = new Map<number, Set<string>>();
+    if (!value || draft) return rows;
+    const plot = value.chart.source;
+    for (const selection of value.selections ?? []) {
+      for (const source of selection.sources) {
+        if ((source.run_id ?? run.id) !== (plot.run_id ?? run.id) ||
+            source.artifact_name !== plot.artifact_name) continue;
+        for (const row of source.row_indices) {
+          if (!rows.has(row)) rows.set(row, new Set());
+          rows.get(row)!.add(selection.id);
+        }
+      }
+    }
+    return rows;
+  }, [value, draft, run.id]);
+  const canSelect = !!value?.row_indices.some(row => selectionByRow.has(row));
+  const selectionLimit = draft || !value?.row_indices.length ? undefined
+    : !canSelect ? "图形未关联到具体行，可查看原表。"
+    : value.row_indices.some(row => !selectionByRow.has(row)) ? "仅关联到原表行的图形可选。" : undefined;
   const loadedArtifact = useRef<string | null>(null);
   const emphasis = new Set(emphasizedIds);
   const artifactKey = JSON.stringify([run.id, artifact.name, artifact.sha256]);
+  const { paired: pairedTable, held, fix } = useFigureTable(!!activeReader && tableOpen, run, artifact);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState<{
     ids: string[];
     origin: "original" | "linked" | "local";
   }>({ ids: selectionIds ?? [], origin: "original" });
   const selected = selection.ids;
+  const basis = held ?? selected;
+  const basisItems = useMemo(() => {
+    const marks = new Map(value?.selections?.map(mark => [mark.id, mark]));
+    return basis.flatMap(id => marks.get(id) ?? []);
+  }, [value, basis]);
+  const pairedReading = useMemo(() => value && pairedBarReading(value, run.id), [value, run.id]);
   const selectedMemberTables = useMemo(() => value
-    ? chartMemberTables((value.selections ?? []).filter(mark => selected.includes(mark.id)), run.id, value)
-    : [], [selected, value, run.id]);
+    ? chartMemberTables(basisItems, run.id, value, pairedReading?.emptyNumerators)
+    : [], [basisItems, value, run.id, pairedReading]);
   const svg = useRef<SVGSVGElement>(null);
   const [legendPreview, setLegendPreview] = useState<string>();
   useEffect(() => setLegendPreview(undefined), [value, distribution, editing, tableOpen]);
@@ -225,6 +244,8 @@ export function NativeCodeView({
     const view = element?.closest(".native-code-view");
     const reader = element?.closest(".code-runs-panel");
     const viewport = element?.closest(".code-artifact-viewport");
+    const figure = pairedTable ? element?.closest("figure") : null;
+    const caption = figure?.querySelector("figcaption");
     if (!element || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       const width = Math.floor(element.clientWidth);
@@ -235,7 +256,15 @@ export function NativeCodeView({
       // Subtract only what surrounds the SVG. Wrapped captions, tools and
       // titles change independently of the height of the plotting area.
       let available: number | undefined;
-      if (frame && view) {
+      if (figure) {
+        // The grid fixes the height of the plot column. Its spare space
+        // cannot be inferred by subtracting the SVG from the whole grid.
+        const label = caption ? caption.getBoundingClientRect().height +
+          parseFloat(getComputedStyle(caption).marginTop) : 0;
+        const surround = (element.parentElement?.getBoundingClientRect().height ?? 0)
+          - element.getBoundingClientRect().height;
+        available = Math.floor(figure.clientHeight - label - surround);
+      } else if (frame && view) {
         const style = getComputedStyle(frame);
         const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
         const surrounding = view.getBoundingClientRect().height - element.getBoundingClientRect().height;
@@ -245,14 +274,17 @@ export function NativeCodeView({
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    if (figure) observer.observe(figure);
+    if (caption) observer.observe(caption);
     if (view) observer.observe(view);
     if (reader) observer.observe(reader);
     if (viewport) observer.observe(viewport);
     measure();
     return () => observer.disconnect();
-  }, [value, distribution, editing, error]);
+  }, [value, distribution, editing, error, pairedTable]);
   const gesture = useRef<BrushGesture | null>(null);
   const ignoreClick = useRef(false);
+  const [markChoice, setMarkChoice] = useState<MarkChoice>();
   const [brush, setBrush] = useState<(PlotBox & { extend: boolean }) | null>(null);
   const appliedObjects = useRef<ObjectSelection>(undefined);
   useEffect(() => {
@@ -263,6 +295,11 @@ export function NativeCodeView({
     ignoreClick.current = false;
     setBrush(null);
     setTableOpen(false);
+    setShowWeights(false);
+    setMarkChoice(undefined);
+    setBarChoice({});
+    setScopeChoice(undefined);
+    setMemberKey(undefined);
     setValue(undefined);
     setError("");
     setSelection({ ids: selectionIds ?? [], origin: "original" });
@@ -285,24 +322,14 @@ export function NativeCodeView({
       editButton.current?.focus();
     }
   }, [editing]);
-  useEffect(() => {
-    if (!showSelectionHint || !storedValue?.selections?.length || selectionHintSeen
-      || selected.length || tableOpen || editing) return;
-    selectionHintSeen = true;
-    try {
-      if (localStorage.getItem(selectionHintKey)) return;
-      localStorage.setItem(selectionHintKey, "seen");
-    } catch {
-      // The in-memory flag also covers browsers that disable local storage.
-    }
-    setHint(true);
-  }, [showSelectionHint, storedValue, selected.length, tableOpen, editing]);
-  const originalIds = JSON.stringify(selectionIds ?? []);
+  const originalIds = JSON.stringify([selectionIds ?? [], memberFocus]);
   const lastOriginal = useRef<string | null>(null);
   useEffect(() => {
     // Leaving a tab retires its navigation request. Only an incoming request
     // or an actual change of the cited IDs should replace a local selection.
     if (!selectionRequest && lastOriginal.current === originalIds) return;
+    setScopeChoice(undefined);
+    setMemberKey(undefined);
     lastOriginal.current = originalIds;
     setSelection({ ids: selectionIds ?? [], origin: "original" });
     appliedObjects.current =
@@ -357,33 +384,81 @@ export function NativeCodeView({
     )
       onObjects?.(membersFor(selected));
   }, [value, selection.origin, JSON.stringify(selected)]);
-  const referenceKey = JSON.stringify([run.id, artifact.name, selected]);
-  useEffect(() => {
+  const invalid = selected.some(id => !(value?.selections ?? []).some(s => s.id === id));
+  const canExploreSelection = held ? held.length === basisItems.length
+    : !invalid && (!selected.length || selection.origin !== "linked");
+  const members = canExploreSelection ? selectedMemberTables : [];
+  const joint = jointMemberTable(members, basis.length);
+  const memberTables = joint ? [joint, ...members] : members;
+  const previous = selection.origin === "original" && !held ? memberFocus : null;
+  const originalTable = previous && memberTables.find(table => table.runId === previous.run_id
+    && table.name === previous.artifact_name && previous.row_indices.every(i => table.rows.includes(i)));
+  const member = memberTables.find(table => table.key === memberKey) ?? originalTable ?? memberTables[0];
+  const scopes = member ? memberScopes(member) : [];
+  // Before the figure loads both tables are undefined. Only a matched table can restore a cited subset.
+  const restored = originalTable && originalTable === member ? previous : null;
+  if (restored?.role === "records") scopes.unshift({
+    key: "records", label: restored.reference_rows
+      ? "提问所选（参照 " + restored.reference_rows.length + " 条）" : "提问所选",
+    rows: restored.row_indices,
+  });
+  const scope = scopes.find(s => scopeChoice?.table === member?.key && s.key === scopeChoice?.scope)
+    ?? scopes.find(s => s.key === restored?.role) ?? scopes[0];
+  const focusRole = scope?.key === "numerator" || scope?.key === "remainder" || scope?.key === "denominator"
+    ? scope.key : "records";
+  const referenceFor = (ids: string[]): FigureReference => ({
+    kind: "code", run_id: run.id, artifact_name: artifact.name, selection_ids: ids,
+  });
+  const focused = restored && scope.key === restored.role
+    ? {...referenceFor(basis),member_focus:restored}
+    : member && !member.derived && (focusRole !== "records" || scope.rows.length)
+    ? memberReference(referenceFor(basis), member, scope.rows,
+        (basis.length > 1 && joint !== member) || !member.proportion?.denominator ? "records" : focusRole)
+    : undefined;
+  const selectedReference = selected.length && !invalid
+    ? (!held && focused) || referenceFor(selected) : null;
+  // A local gesture changes the saved reading. Loading, following a linked view
+  // and restoring a cited position only publish the currently visible reference.
+  const userSelected = useRef(false);
+  useLayoutEffect(() => {
+    if (!userSelected.current) return;
+    userSelected.current = false;
+    if (!onSelectReading || invalid || !value || (held && selected.length)) return;
+    const position = selectedReference ?? {
+      kind: "code" as const, run_id: run.id, artifact_name: artifact.name, selection_ids: null,
+    };
+    // Echoing the same position through ViewState must not reset live filters.
+    lastOriginal.current = JSON.stringify([position.selection_ids ?? [], position.member_focus]);
+    onSelectReading(position);
+  });
+  const referenceKey = JSON.stringify([run.id, artifact.name, selectedReference]);
+  let plottedCaption: string | undefined;
+  useLayoutEffect(() => {
     const valid =
       loadedArtifact.current === artifactKey &&
       value &&
       selected.every((id) => value.selections?.some((item) => item.id === id));
     if (distribution?.key === artifactKey || tableOpen) return;
-    onReference?.(
-      valid
-        ? {
-            kind: "code",
-            run_id: run.id,
-            artifact_name: artifact.name,
-            selection_ids: selected.length ? selected : null,
-          }
-        : null,
-    );
-  }, [referenceKey, value, distribution, tableOpen]);
+    const ref = valid ? selectedReference ?? {
+      kind: "code" as const, run_id: run.id, artifact_name: artifact.name,
+      selection_ids: selected.length ? selected : null,
+    } : null;
+    const caption = activeReader && selected.length === 1 && plottedCaption;
+    if (ref && caption) onReference?.(ref, { label: focused && !held
+      ? caption + "，" + scope.label + " " + scope.rows.length : caption });
+    else onReference?.(ref);
+  }, [referenceKey, value, distribution, tableOpen, activeReader]);
   const choose = (ids: string[]) => {
-    setHint(false);
+    userSelected.current = true;
+    if (!held) { setScopeChoice(undefined); setMemberKey(undefined); }
     setSelection({ ids, origin: "local" });
   };
   if (error) return <p role="alert">图形读取失败：{error}</p>;
   if (!value) return <p role="status">正在读取原生图形…</p>;
   const spatial = !draft && distribution?.key === artifactKey ? <SavedSampleDistribution
     title={value.title} origin={tableOpen ? "数表" : "图表"}
-    path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn)}
+    path={tableDistributionPath(run.research_id, distribution.runId, distribution.name, distribution.glottocodeColumn, distribution.languageKeyColumn)}
+    chartReference={distribution.chartReference} compare={distribution.compare}
     source={{researchId: run.research_id, runId: distribution.runId, name: distribution.name}}
     companion={distribution.companion}
     tableText={distribution.tableText}
@@ -396,6 +471,7 @@ export function NativeCodeView({
       });
     }} /> : null;
   const { chart, columns, rows } = value;
+  const { title: measureTitle, read: readValue, mark: markValue, percentage: percentUnit } = chartReading(chart);
   const column = (name?: string | null) => (name ? columns.indexOf(name) : -1);
   const xi = column(chart.x),
     yi = column(chart.y),
@@ -408,7 +484,17 @@ export function NativeCodeView({
   const categorical = chart.kind === "bar" || chart.kind === "point_interval";
   const categoryScatter = chart.kind === "scatter" && chart.x_scale === "category";
   const labels = chart.category_labels ?? {};
-  const categoryLabel = (key: string) => Object.hasOwn(labels, key) ? labels[key] : key;
+  const fractions = !draft && bar
+    ? value.group_rates?.cells.map(cell => cell.count + "/" + cell.total)
+    : undefined;
+  const categoryLabel = (key: string) => {
+    const label = Object.hasOwn(labels, key) ? labels[key] : key;
+    // The readout column already gives the count for each bar.
+    if (fractions) return label;
+    const count = pairedReading?.counts.get(key);
+    if (!count || label.endsWith(`（${count}）`) || label.endsWith(`(${count})`)) return label;
+    return `${label}（${count}）`;
+  };
   const pointKey = column(chart.point_key);
   const categories = categoryScatter
     ? (chart.category_order ?? [])
@@ -444,14 +530,18 @@ export function NativeCodeView({
   for (const point of points) byCategory.get(point.row[xi])?.push(point);
   const groupOrder = new Map(groups.map((group, i) => [group, i]));
   const plottedGroups = new Set(points.map(point => point.group));
-  const yDomain = axisDomain(
-    points.flatMap((p) =>
+  const guide = !draft && chart.kind === "point_interval" ? value.interval_guide : undefined;
+  const equality = guide?.equality;
+  const plottedValues = points.flatMap((p) =>
       bar || p.lower === null || p.upper === null
         ? [p.y]
         : [p.y, p.lower, p.upper],
-    ),
-    bar,
-  );
+    );
+  // Anchor a proportion to the full scale only when its meaning has been established.
+  const barLimit = bar && (pairedReading || chart.measure?.unit === "percent")
+    ? 100 : bar && chart.measure?.unit === "fraction" ? 1 : undefined;
+  const yDomain: [number,number] = barLimit && plottedValues.every(v=>v >= 0 && v <= barLimit)
+    ? [0,barLimit] : axisDomain(equality == null ? plottedValues : [...plottedValues,equality], bar);
   const xDomain: [number, number] = categoryScatter
     ? [-0.5, categories.length - 0.5]
     : categorical ? yDomain : axisDomain(points.map((p) => p.x!));
@@ -466,18 +556,26 @@ export function NativeCodeView({
     : axisTicks(xDomain);
   const verticalAxis = categorical ? null : axisTicks(yDomain);
   let xTicks = horizontalAxis.ticks;
+  if (barLimit && xDomain[1] === barLimit && xDomain[0] === 0)
+    xTicks = [0,.25,.5,.75,1].map(part=>({value:part*barLimit,label:String(part*barLimit)}));
   const yTicks = verticalAxis?.ticks ?? [];
+  const wide = categorical && plotSize.width >= 640;
+  const groupSize = wide ? 15 : 14;
+  const valueSize = wide ? 18 : 15;
+  const tickSize = categorical ? 14 : 12;
+  const groupLine = groupSize + 5;
+  const groupWidth = (text: string) => labelWidth(text) * groupSize / 12;
   const longestXTick = categoryScatter
     ? 0
-    : 7 * Math.max(...xTicks.map((tick) => tick.label.length));
+    : Math.ceil(tickSize * .6) * Math.max(...xTicks.map((tick) => tick.label.length));
   // Category names wrap into taller rows. Reserve space for the values even
   // when the original is read beside a dock or on a narrow screen.
   const categoryWidth = categorical
-    ? categories.reduce((width, key) => Math.max(width, labelWidth(categoryLabel(key)) * 1.12),
+    ? categories.reduce((width, key) => Math.max(width, groupWidth(categoryLabel(key)) * 1.06),
         headingWidth(chart.x_label ?? chart.x))
     : 0;
   const left = categorical
-    ? Math.max(112, Math.min(252, Math.round(plotSize.width * 0.41), Math.ceil(categoryWidth) + 36))
+    ? Math.max(112, Math.min(308, Math.round(plotSize.width * 0.41), Math.ceil(categoryWidth) + 36))
     : Math.max(
         80,
         8 + longestXTick / 2,
@@ -486,33 +584,51 @@ export function NativeCodeView({
   const rightMargin = categorical ? Math.min(52, Math.round(plotSize.width * 0.08)) : 52;
   // Leave long or unusually precise values in the tooltip if a readout
   // column would consume too much of the quantitative axis.
-  const readoutWidth = bar ? points.reduce((width, p) =>
-    Math.max(width, 36 + 8 * formatNumber(p.y).length), 0) : 0;
-  const showReadouts = readoutWidth > 0 && readoutWidth <= (plotSize.width - left) / 4;
+  const intervalNumbers = (i:number) => {
+    const item = guide?.rows[i];
+    return item ? item.estimate + "　" + item.endpoints : "";
+  };
+  const intervalWidth = guide ? points.reduce((w,p) =>
+    Math.max(w, Math.ceil(labelWidth(intervalNumbers(p.index)) * 1.33) + 20),156) : 0;
+  const valueWidth = bar ? points.reduce((width, p) =>
+    Math.max(width, (wide ? 30 : 20) + Math.ceil(valueSize * .62) * markValue(p.y).length), 0) : intervalWidth;
+  const fractionSize = wide ? 15 : 13;
+  const fractionWidth = fractions?.reduce((w, text) =>
+    Math.max(w, Math.ceil(text.length * fractionSize * .66) + 16), 0) ?? 0;
+  // A report can reopen the very same bars in half a page. Keep the two
+  // readings together, using a second line before sacrificing the scale.
+  const space = plotSize.width - left;
+  const stackedWidth = Math.max(valueWidth, fractionWidth);
+  const showFractions = fractionWidth > 0 && space >= 90 + stackedWidth;
+  const stackCounts = showFractions && space < 2 * (valueWidth + fractionWidth);
+  const readoutWidth = stackCounts ? stackedWidth : valueWidth + (showFractions ? fractionWidth : 0);
+  const showReadouts = showFractions || (readoutWidth > 0 &&
+    space >= Math.max(140 + readoutWidth, (guide ? 2.15 : 3) * valueWidth));
   const right = plotSize.width - Math.max(rightMargin, 8 + longestXTick / 2, showReadouts ? readoutWidth : 0);
   const x = axisScale(xDomain, left, right);
   if (longestXTick > (right - left) / 4) xTicks = axisTicks(xDomain, 2).ticks;
-  if (bar && !xTicks.some((tick) => tick.value === 0)) {
-    const baseline = x(0);
+  const referenceValue = equality ?? 0;
+  if ((bar || equality != null) && !xTicks.some((tick) => tick.value === referenceValue)) {
+    const baseline = x(referenceValue);
     xTicks = [
       ...xTicks.filter(
         ({ value, label }) =>
-          Math.abs(x(value) - baseline) > (7 * label.length) / 2 + 12,
+          Math.abs(x(value) - baseline) > tickSize * .3 * label.length + 12,
       ),
-      { value: 0, label: "0" },
+      { value: referenceValue, label: String(referenceValue) },
     ].sort((a, b) => a.value - b.value);
   }
   const tickLines = xTicks.map(({label}) => categoryScatter
     ? labelLines(label, Math.max(10, (right - left) / categories.length - 4))
     : [label]);
   const headingLines = labelLines(
-    categorical ? (chart.x_label ?? chart.x) : (chart.y_label ?? chart.y),
+    categorical ? (chart.x_label ?? chart.x) : measureTitle,
     categorical ? left - 32 : right - left,
     categorical ? headingWidth : labelWidth,
   );
   if (verticalAxis?.span) headingLines.push(verticalAxis.span);
   const xLabelLines = labelLines(
-    categorical ? (chart.y_label ?? chart.y) : (chart.x_label ?? chart.x),
+    categorical ? measureTitle : (chart.x_label ?? chart.x),
     right - left,
     categorical ? headingWidth : labelWidth,
   );
@@ -539,7 +655,7 @@ export function NativeCodeView({
   const top =
     headingY +
     (categorical
-      ? Math.max(headingLines.length, xLabelLines.length) * 18 + 14
+      ? Math.max(headingLines.length, xLabelLines.length) * 18 + 19
       : headingLines.length * 18 + 8);
   const tickDepth = (Math.max(1, ...tickLines.map(lines => lines.length)) - 1) * 16;
   const belowPlot = 46 + tickDepth + xLabelLines.length * 18 + 12 + (showLegend ? 22 + legendHeight : 0);
@@ -547,6 +663,7 @@ export function NativeCodeView({
     128, Math.min(560, Math.round(plotSize.width * 0.58), plotSize.available - top - belowPlot),
   );
   let bottom = categorical ? top : top + continuousHeight;
+  const laneStep = guide ? (showReadouts ? 48 : 62) : stackCounts ? valueSize + fractionSize + 12 : 25;
   const categoryBlocks = categorical
     ? categories.map((category) => {
         const members = byCategory.get(category)!;
@@ -556,8 +673,9 @@ export function NativeCodeView({
         const lines = labelLines(
           categoryLabel(category),
           left - 32,
+          groupWidth,
         );
-        const height = Math.max(lines.length * 16, members.length * 23) + 12;
+        const height = Math.max(lines.length * groupLine, members.length * laneStep, wide ? 34 : 26) + 12;
         const start = bottom;
         bottom += height;
         return {
@@ -572,16 +690,18 @@ export function NativeCodeView({
     : [];
   const y = axisScale(yDomain, bottom, top);
   const marks = categorical
-    ? categoryBlocks.flatMap(({ members, center }) =>
+    ? categoryBlocks.flatMap(({ members, center, height }) =>
         members.map((point, lane) => ({
           point,
           cx: x(point.y),
-          cy: center + (lane - (members.length - 1) / 2) * 23,
+          cy: center + (lane - (members.length - 1) / 2) * laneStep - (guide ? 9 : 0),
+          band: members.length === 1 ? height - 4 : laneStep - 1,
+          hitStart: members.length === 1 ? 0 : left,
         })),
       )
-    : points.map((point) => ({ point, cx: x(point.x!), cy: y(point.y) }));
+    : points.map((point) => ({ point, cx: x(point.x!), cy: y(point.y), band: 0, hitStart: 0 }));
   const zeroReference =
-    categorical && (bar || (xDomain[0] <= 0 && xDomain[1] >= 0));
+    categorical && (bar || equality != null || (xDomain[0] <= 0 && xDomain[1] >= 0));
   const xLabelY = categorical
     ? headingY
     : bottom + 46 + tickDepth;
@@ -589,8 +709,9 @@ export function NativeCodeView({
     ? bottom + 16
     : xLabelY + xLabelLines.length * 18 + 12;
   const legendY = categorical ? 22 : plotHeight + 18;
-  const chartHeight =
-    !categorical && showLegend ? legendY + legendHeight + 4 : plotHeight;
+  const composition = !draft ? compositionLayout(value, plotSize.width, barChoice) : undefined;
+  const chartHeight = composition?.height ??
+    (!categorical && showLegend ? legendY + legendHeight + 4 : plotHeight);
   const color = (group: string) => {
     if (gi < 0) return plotColors.estimate;
     const keys = chart.group_keys ?? {};
@@ -603,35 +724,22 @@ export function NativeCodeView({
     selected.includes(s.id),
   );
   const sourceRunId = chart.source.run_id ?? run.id;
-  const selectionByRow = new Map<number, Set<string>>();
+  const contrast = barContrast(pairedReading, marks);
   const selectionLabels = new Map((value.selections ?? []).map(s => [s.id, s.label]));
-  for (const selection of value.selections ?? []) {
-    for (const source of selection.sources) {
-      if ((source.run_id ?? run.id) !== sourceRunId ||
-          source.artifact_name !== chart.source.artifact_name) continue;
-      for (const row of source.row_indices) {
-        if (!selectionByRow.has(row)) selectionByRow.set(row, new Set());
-        selectionByRow.get(row)!.add(selection.id);
-      }
-    }
-  }
-  const invalid = selected.some(
-    (id) => !(value.selections ?? []).some((s) => s.id === id),
-  );
-  const selectedReference: ResearchObjectReference | null = selected.length && !invalid
-    ? { kind: "code", run_id: run.id, artifact_name: artifact.name, selection_ids: selected }
-    : null;
-  const selectedSourceRowIndices = [...new Set(selectedItems.flatMap((item) =>
+  const pairComparison = composition && selection.origin !== "linked"
+    ? compositionComparison(value, selectionByRow, selected) : undefined;
+  const hiddenSelection = composition?.group && selected.some(id =>
+    !composition.bands.some(band => selectionByRow.get(band.index)?.has(id)));
+  const selectedSourceRowIndices = [...new Set(basisItems.flatMap((item) =>
     item.sources
       .filter((source) =>
         (source.run_id ?? run.id) === sourceRunId && source.artifact_name === chart.source.artifact_name)
       .flatMap((source) => source.row_indices),
   ))].sort((a, b) => a - b);
-  const canExploreSelection = !invalid && (!selected.length || selection.origin !== "linked");
-  const memberTables = canExploreSelection ? selectedMemberTables : [];
-  const member = memberTables.find(table => table.key === memberKey) ?? memberTables[0];
-  const scopes = member ? memberScopes(member) : [];
-  const scope = scopes.find(s => scopeChoice?.table === member?.key && s.key === scopeChoice?.scope) ?? scopes[0];
+  const compare = focusRole === "numerator" && member?.proportion?.denominator && !member.derived &&
+    member.proportion.numerator?.length && basis.length === 1
+    ? {numerator: member.proportion.numerator, denominator:member.proportion.denominator} : undefined;
+  const groupsForScope = member && distributionGroups(member, scope.key);
   const canExplorePlot = canExploreSelection && !member && columns.includes("glottocode")
     && (!selected.length || selectedSourceRowIndices.length > 0);
   const plotGroupRows = new Map<string, number[]>();
@@ -655,6 +763,31 @@ export function NativeCodeView({
   const dimGroup = (group: string) =>
     legendPreview !== undefined && legendPreview !== group ? true : undefined;
   const generatedSelectionIds = new Set(value.generated_selection_ids);
+  const markIds = (p: typeof points[number]) => [...(selectionByRow.get(value.row_indices[p.index]) ?? [])];
+  const markDescription = (p: typeof points[number]) => {
+    const category = categorical || categoryScatter ? categoryLabel(p.row[xi]) : formatNumericText(p.row[xi]);
+    const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
+    const fraction = fractions?.[p.index];
+    const subject = !categorical && (pointKey >= 0 ? p.row[pointKey] :
+      markIds(p).filter(id => !generatedSelectionIds.has(id)).map(id => selectionLabels.get(id)).join("、"));
+    const measure = (guide?.rows[p.index]?.estimate ?? markValue(p.y)) +
+      (percentUnit === "百分点" ? " 个百分点" : "") + countSuffix(fraction, category, group);
+    return [subject, category, group].filter(Boolean).join("，") + "　" + measure;
+  };
+  const selectFrom = (anchor: Element, title: string, candidates: typeof points, extend: boolean) => {
+    setMarkChoice({anchor, title, extend, rows: candidates.map(p => ({
+      ids: markIds(p), row: value.row_indices[p.index], text: markDescription(p),
+    })).filter(item => item.ids.length)});
+  };
+  const selectedPoints = selectedItems.length === 1 && !composition
+    ? points.filter(p => markIds(p).includes(selectedItems[0].id)) : [];
+  const selectedName = selectedItems.length === 1
+    ? selectedPoints.length === 1 ? markDescription(selectedPoints[0])
+      : selectedItems[0].label + "（" + selectedItems[0].unit + "）"
+    : `已选 ${selectedItems.length} 个对象`;
+  const selectedCaption = selectedReference?.member_focus && member
+    ? selectedName + "，" + scope.label + " " + scope.rows.length : selectedName;
+  if (!draft) plottedCaption = selectedName;
   const locate = (event: PointerEvent<SVGSVGElement>) => {
     const matrix = event.currentTarget.getScreenCTM?.();
     if (matrix && typeof DOMPoint !== "undefined") {
@@ -673,7 +806,8 @@ export function NativeCodeView({
     const extend = event.shiftKey || event.ctrlKey || event.metaKey;
     if (!extend && (event.target as Element).closest('[aria-pressed="true"]')) return;
     const start = locate(event);
-    if (start.x < left || start.x > right || start.y < top || start.y > bottom) return;
+    const limits = composition ?? { left, right, top, bottom };
+    if (start.x < limits.left || start.x > limits.right || start.y < limits.top || start.y > limits.bottom) return;
     gesture.current = {
       pointer: event.pointerId,
       start,
@@ -695,6 +829,14 @@ export function NativeCodeView({
   };
   const brushSelection = (bounds: PlotBox, extend: boolean) => {
     const ids = new Set(extend ? selected : []);
+    if (composition) {
+      for (const band of composition.bands) {
+        if (band.left <= bounds.right && band.right >= bounds.left &&
+            band.top <= bounds.bottom && band.bottom >= bounds.top)
+          for (const id of selectionByRow.get(band.index) ?? []) ids.add(id);
+      }
+      return ids;
+    }
     for (const { point, cx, cy } of marks) {
       const interval = point.lower !== null && point.upper !== null;
       const mark = bar
@@ -714,6 +856,9 @@ export function NativeCodeView({
     return ids;
   };
   const visibleSelection = brush ? brushSelection(brush, brush.extend) : new Set(selected);
+  const toggleMarks = (ids: string[], multi: boolean) => choose(multi
+    ? [...selected.filter(id => !ids.includes(id)), ...ids.filter(id => !selected.includes(id))]
+    : ids);
   // Only annotate a point if a single binding resolves to a single plotted
   // row. Never infer a sample size or an observation from the prose.
   const bound = value.selections?.filter(s => s.sources.some(source => source.sample_members));
@@ -726,7 +871,7 @@ export function NativeCodeView({
   const note = target && named && !brush ? (() => {
     const { cx, cy, point } = target;
     const subject = generatedSelectionIds.has(named.id) ? formatNumericText(named.label) : named.label;
-    const text = `${subject} · ${formatNumber(point.y)}${/[（(]%[）)]$/.test(chart.y_label ?? "") ? "%" : ""}`;
+    const text = `${subject}　${markValue(point.y)}`;
     const width = Math.ceil(labelWidth(text) * 1.12) + 22;
     if (width > right - left) return null;
     const positions = [width / 2, 22, width - 22].map(offset =>
@@ -761,13 +906,25 @@ export function NativeCodeView({
   const download = () => {
     if (!svg.current) return;
     const drawing = svg.current.cloneNode(true) as SVGSVGElement;
+    if (composition) {
+      const note = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      note.setAttribute("x","4");
+      note.setAttribute("y",String(chartHeight+17));
+      note.setAttribute("font-size","13");
+      note.textContent = composition.group ? "各条从零开始，数字为该类成员数 / 组内总数。" : "段长为组内比例，数字为成员数。";
+      drawing.appendChild(note);
+    }
     drawing.querySelector(".native-code-brush")?.remove();
+    drawing.querySelectorAll("[data-row-wash]").forEach(node => node.remove());
     drawing.querySelectorAll("[data-legend-muted]").forEach(node => node.removeAttribute("data-legend-muted"));
     // XMLSerializer writes the SVG namespace from the element itself.
     drawing.removeAttribute("xmlns");
     drawing.setAttribute("width", "800");
-    drawing.setAttribute("height", String(Math.round(chartHeight * 800 / plotSize.width)));
+    const height = chartHeight + (composition ? 26 : 0);
+    drawing.setAttribute("viewBox", `0 0 ${plotSize.width} ${height}`);
+    drawing.setAttribute("height", String(Math.round(height * 800 / plotSize.width)));
     drawing.style.width = "800px";
+    drawing.style.background = plotColors.surface;
     const url = URL.createObjectURL(
       new Blob([new XMLSerializer().serializeToString(drawing)], {
         type: "image/svg+xml",
@@ -784,14 +941,17 @@ export function NativeCodeView({
     {spatial}
     <section hidden={!!spatial}
       className="native-code-view"
+      data-paired={pairedTable || undefined}
       aria-label="原生研究图形"
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || editing || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        if (event.key !== "Escape" || editing || event.nativeEvent.isComposing || event.defaultPrevented ||
+            (event.target as Element).closest("dialog")) return;
         if (tableOpen) {
           event.preventDefault();
           event.stopPropagation();
           setTableOpen(false);
-          requestAnimationFrame(() => svg.current?.focus({ preventScroll: true }));
+          requestAnimationFrame(() => (svg.current?.querySelector<SVGElement>('[data-source-row][aria-pressed=true]') ??
+            svg.current)?.focus({ preventScroll: true }));
           return;
         }
         if (!selected.length && !gesture.current) return;
@@ -806,16 +966,21 @@ export function NativeCodeView({
       <header className="native-code-heading">
         <FigureTitle title={value.title} navigation={navigation} />
         {!draft && !spatial && <FigureTools slot={figureToolbar}>
+          {!editing && !tableOpen && relatedResults}
+          {!editing && !tableOpen && !!value.contribution_readings?.length &&
+            (!selected.length || value.contribution_readings.some(g=>selectedSourceRowIndices.includes(g.plot_row))) &&
+            <button onClick={()=>setShowWeights(true)}>语言贡献</button>}
           {!editing && !tableOpen && !invalid && <TraceButton research={run.research_id} target={{
             kind:"code", id:run.id, artifact_name:artifact.name, ...(selected.length ? { selection_ids:selected } : {}),
           }} />}
-          {!editing && !tableOpen && ((member?.glottocodeColumn && scope?.rows.length > 0) || canExplorePlot) && (
+          {!editing && !tableOpen && (((member?.glottocodeColumn || member?.languageKeyColumn) && scope?.rows.length > 0) || canExplorePlot) && (
             <button ref={chartExploreButton} onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
               glottocodeColumn: member.glottocodeColumn ?? undefined, memberUnit: member.memberUnit ?? undefined,
+              languageKeyColumn: member.languageKeyColumn ?? undefined, chartReference: focused, compare,
               rows: scope.rows, label: scope.key === "all" ? member.label : `${member.label}（${scope.label}）`,
-              groups: scope.key === "all" && member.groups.length ? member.groups : undefined,
-              companion: scope.key === "all" ? member.companion : undefined,
+              groups: groupsForScope,
+              companion: scope.key === "all" || scopes.length === 1 ? member.companion : undefined,
             } : {
               key: artifactKey, runId: sourceRunId, name: chart.source.artifact_name,
               rows: selected.length ? selectedSourceRowIndices : undefined, groups: spatialGroups,
@@ -823,6 +988,10 @@ export function NativeCodeView({
               {member ? "探索选区分布" : selected.length ? "探索绘图记录分布" : "探索分布"}
             </button>
           )}
+          {value.group_rates?.partition && !editing && !tableOpen &&
+            <button type="button" onClick={() => setBarChoice({raw: !barChoice.raw})}>
+              {barChoice.raw ? "看组内构成" : "查看原图"}
+            </button>}
           {onSaved && !editing && !tableOpen && (
             <button ref={editButton} type="button" className="native-code-edit" onClick={() => {
               restoreEditFocus.current = true;
@@ -838,6 +1007,9 @@ export function NativeCodeView({
           </button>
         </FigureTools>}
       </header>
+      {showWeights && !!value.contribution_readings?.length && <LanguageContributions
+        view={value} research={run.research_id} selected={selectedSourceRowIndices}
+        close={()=>setShowWeights(false)}/>}
       {editing && onSaved && (
         <NativeChartEditor
           researchId={run.research_id}
@@ -867,41 +1039,40 @@ export function NativeCodeView({
           runId={sourceRunId}
           name={chart.source.artifact_name}
           rowIndices={selectedSourceRowIndices}
+          plot={chart}
+          related={canExploreSelection ? relatedTables(basisItems, run.id, chart.source) : []}
+          plotLabel={canExploreSelection && basisItems.length === 1 ? basisItems[0].label : undefined}
+          fixedLabel={held && (basisItems.length === 1 ? basisItems[0].label : `${held.length} 个对象`)}
+          onFix={fix && selectedReference && canExploreSelection ? () => fix(selected) : undefined}
+          unavailable={!canExploreSelection && selected.length ? "图上仅标示关联位置，无法从中确定所选成员。" :
+            basis.length && !member && !canExplorePlot ? "可核对绘图原行，图中未记录逐项成员。" : undefined}
           plotGroups={spatialGroups}
           expanded={tableOpen}
+          paired={pairedTable}
           onExpand={setTableOpen}
           onExplore={(sample, trigger) => {
             distributionTrigger.current = trigger;
             setDistribution({ ...sample, key: artifactKey });
           }}
           onReference={spatial ? undefined : onReference}
-          member={member && {...member, key: JSON.stringify([member.key, scope.key]),
-            rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label}}
+          member={member && {...member, chartReference: focused, compare, groups: groupsForScope, key: JSON.stringify([member.key, scope.key]),
+            rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label,
+            scopes, activeScope: scope.key, chooseScope: (next) => {
+              userSelected.current = true;
+              setScopeChoice({table: member.key, scope: next});
+            }}}
         >
-          {(invalid || selected.length > 0) && (
+          {(invalid || selected.length > 0 || held) && (
             <div className="code-table-selection chart-object-tools">
               {invalid ? (
                 <p role="alert">原选择包含未知对象，请清除后重新选择。</p>
-              ) : selectedReference ? (
-                <ResearchElement
-                  researchId={run.research_id}
-                  reference={selectedReference}
-                  label={selectedItems.length === 1
-                    ? `${selectedItems[0].label} · ${selectedItems[0].unit}`
-                    : `所选对象 · ${selectedItems.length} 个`}
-                  detail="引用图上读数"
-                  onOpen={() => requestResearchAttachment(run.research_id, selectedReference)}
-                />
+              ) : selectedReference && !tableOpen ? (
+                <CiteSelection researchId={run.research_id} reference={selectedReference}
+                  summary={selectedName} selectionLabel={selectedCaption} />
               ) : null}
-              {selectedReference && !tableOpen && (
-                <button type="button" className="ask-selection"
-                  onClick={() => askAboutSelection(run.research_id, selectedReference)}>
-                  <Icon name="chat" size={14}/> 询问助手
-                </button>
-              )}
               {member && (memberTables.length > 1 ? (
                 <label className="native-member-choice">查看成员
-                  <select value={member.key} onChange={event => setMemberKey(event.target.value)}>
+                  <select value={member.key} onChange={event => {userSelected.current = true; setMemberKey(event.target.value);}}>
                     {memberTables.map(table => (
                       <option key={table.key} value={table.key}>
                         {table.label}（{table.name}{table.glottocodeColumn && table.glottocodeColumn !== "glottocode" ? "，语言列：" + table.glottocodeColumn : ""}，{table.rows.length} 条记录{table.memberUnit ? "，单位：" + table.memberUnit : ""}）
@@ -909,14 +1080,8 @@ export function NativeCodeView({
                     ))}
                   </select>
                 </label>
-              ) : selectedItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
-              {member && scopes.length > 1 && <label className="native-member-choice">成员范围
-                <select value={scope.key} onChange={event => setScopeChoice({table: member.key, scope: event.target.value})}>
-                  {scopes.map(s => <option key={s.key} value={s.key}>
-                    {s.key === "all" ? "全部成员" : s.label}（{s.rows.length} 条）
-                  </option>)}
-                </select>
-              </label>}
+              ) : basisItems.length > 1 ? <span>可查成员来自{member.label}</span> : null)}
+              {memberTables.length > 1 && basisItems.length === 1 && <span>有多份成员依据，请分别核对</span>}
               {selected.length > 0 && (
                 <button
                   className="icon-button"
@@ -929,19 +1094,20 @@ export function NativeCodeView({
               )}
             </div>
           )}
-          {hint && showSelectionHint && !tableOpen && !selected.length && (
+          {selectionLimit && !tableOpen && !selected.length && (
+            <div className="native-code-hint"><p>{selectionLimit}</p></div>
+          )}
+          {!selectionLimit && canSelect && showSelectionHint && !tableOpen && !selected.length && !editing && (
             <div className="native-code-hint">
-              <p>点选或框选图中对象，可以带入讨论。</p>
-              <button type="button" className="icon-button" aria-label="关闭图形操作提示"
-                onClick={() => setHint(false)}><Icon name="close" size={14} /></button>
+              <ActionHint name="图形">点选或框选图中对象，可以带入讨论。</ActionHint>
             </div>
           )}
         </NativeSourceTable>
       </div>}
-      <figure className="native-code-figure" hidden={editing || tableOpen}>
+      <figure className="native-code-figure" hidden={editing || (tableOpen && !pairedTable)}>
       <div className="native-code-chart" onMouseDownCapture={(event) => {
         if (!event.shiftKey && !event.ctrlKey && !event.metaKey)
-          dragSelectedMark(event, run.research_id, selectedReference);
+          dragSelectedMark(event, run.research_id, selectedReference, selectedCaption);
       }}>
         <svg
           data-categorical={categorical || undefined}
@@ -949,49 +1115,66 @@ export function NativeCodeView({
           xmlns="http://www.w3.org/2000/svg"
           viewBox={`0 0 ${plotSize.width} ${chartHeight}`}
           role={draft ? "img" : "group"}
-          tabIndex={draft ? undefined : 0}
+          tabIndex={canSelect ? 0 : undefined}
           aria-label={value.title}
-          aria-description={draft ? undefined : "点选或框选图形对象，按 Shift 可多选，按 Esc 清除。点击选择摘要或拖动所选对象可加入助手讨论。"}
-          onPointerDown={draft ? undefined : startBrush}
-          onPointerMove={draft ? undefined : moveBrush}
-          onPointerUp={draft ? undefined : finishBrush}
-          onPointerCancel={draft ? undefined : cancelBrush}
-          onLostPointerCapture={draft ? undefined : cancelBrush}
+          aria-description={selectionLimit ?? (canSelect ? "点选或框选图形对象，按 Shift 可多选，按 Esc 清除。点击选择摘要或拖动所选对象可加入助手讨论。" : undefined)}
+          data-selectable={canSelect}
+          onPointerDown={canSelect ? startBrush : undefined}
+          onPointerMove={canSelect ? moveBrush : undefined}
+          onPointerUp={canSelect ? finishBrush : undefined}
+          onPointerCancel={canSelect ? cancelBrush : undefined}
+          onLostPointerCapture={canSelect ? cancelBrush : undefined}
           onClickCapture={(event) => {
             if (!ignoreClick.current || event.detail === 0) return;
             ignoreClick.current = false;
             event.stopPropagation();
           }}
           onClick={draft ? undefined : (event) => {
-            if (!event.shiftKey && !(event.target as Element).closest("[data-source-row], .native-code-legend")) choose([]);
+            if (!event.shiftKey && !(event.target as Element).closest("[data-source-row], .native-code-legend, [data-role=category]")) choose([]);
           }}
           fill={plotColors.text}
           fontFamily="system-ui, sans-serif"
-          style={{ width: "100%", background: plotColors.surface }}
+          style={{ width: "100%" }}
         >
           <title>{value.title}</title>
-          <desc>{value.description}</desc>
+          <desc>{[composition ? "长度为组内比例，数字为成员数。" : value.description,
+            ...value.resolved_key_comparisons?.map(c => c.caption) ?? []].join(" ")}</desc>
+          {composition ? <CompositionChart layout={composition} change={setBarChoice}
+            selectLane={(ids)=>{
+              choose(ids);
+              if(!held){
+                const tables=chartMemberTables(ids.flatMap(id=>value.selections?.find(m=>m.id===id)??[]),run.id,value);
+                const entire=jointMemberTable(tables,ids.length);
+                if(entire) setScopeChoice({table:entire.key,scope:"denominator"});
+              }
+            }}
+            selections={selectionByRow} selected={visibleSelection} emphasis={emphasis} toggle={toggleMarks}/> :
           <g data-chart-plot="">
             {categoryBlocks.map(
-              ({ category, lines, start, height, center }, index) => (
+              ({ category, lines, start, height, center, members }) => (
                 <g key={category}>
-                  {index % 2 === 0 && (
-                    <path
-                      d={`M14 ${start}H${plotSize.width - 14}V${start + height}H14Z`}
-                      fill={plotColors.grid}
-                      fillOpacity="0.45"
-                    />
-                  )}
+                  <path d={`M4 ${start + height}H${plotSize.width - 4}`}
+                    stroke={plotColors.axis} strokeOpacity=".22" />
                   <text
-                    x="22"
-                    y={center - (lines.length - 1) * 8 + 4}
-                    fontSize="12"
-                    fill={plotColors.muted}
+                    x="6"
+                    y={center - (lines.length - 1) * groupLine / 2 + 5}
+                    fontSize={groupSize}
+                    fill={plotColors.text}
                     data-role="category"
+                    {...(members.length > 1 && !draft && members.some(p => markIds(p).length) ? {
+                      role: "button", tabIndex: 0, "aria-label": categoryLabel(category) + "，选择系列",
+                      onClick: (event: React.MouseEvent<SVGTextElement>) =>
+                        selectFrom(event.currentTarget, "选择系列", members, event.shiftKey || event.ctrlKey || event.metaKey),
+                      onKeyDown: (event: React.KeyboardEvent<SVGTextElement>) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        selectFrom(event.currentTarget, "选择系列", members, event.shiftKey || event.ctrlKey || event.metaKey);
+                      },
+                    } : {})}
                   >
                     <title>{category}</title>
                     {lines.map((line, i) => (
-                      <tspan key={i} x="22" dy={i ? 16 : 0}>
+                      <tspan key={i} x="6" dy={i ? groupLine : 0}>
                         {line}
                       </tspan>
                     ))}
@@ -1035,7 +1218,7 @@ export function NativeCodeView({
                   x={x(value)}
                   y={categorical ? top - 8 : bottom + 21}
                   textAnchor="middle"
-                  fontSize="12"
+                  fontSize={tickSize}
                   fill={plotColors.muted}
                   data-role="x-tick"
                 >
@@ -1056,15 +1239,15 @@ export function NativeCodeView({
             />
             {zeroReference && (
               <line
-                x1={x(0)}
-                x2={x(0)}
+                x1={x(referenceValue)}
+                x2={x(referenceValue)}
                 y1={top}
                 y2={bottom}
                 stroke={plotColors.axis}
                 strokeDasharray={bar ? undefined : "5 4"}
-                data-role="zero-reference"
+                data-role={referenceValue === 0 ? "zero-reference" : "equality-reference"}
               >
-                <title>0</title>
+                <title>{equality == null ? "0" : "无差异 " + equality}</title>
               </line>
             )}
             {chart.kind === "line" &&
@@ -1085,7 +1268,7 @@ export function NativeCodeView({
                   )}
                 </g>
               ))}
-            {marks.map(({ point: p, cx, cy }) => {
+            {marks.map(({ point: p, cx, cy, band, hitStart }) => {
               const ids = [...(selectionByRow.get(value.row_indices[p.index]) ?? [])];
               const active = ids.some((id) => visibleSelection.has(id));
               const emphasized = ids.some(id => emphasis.has(id));
@@ -1094,23 +1277,19 @@ export function NativeCodeView({
               const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
               const subjects = [...new Set(ids.filter(id => !generatedSelectionIds.has(id)).map(id => selectionLabels.get(id)).filter(Boolean))];
               if (pointKey >= 0 && !subjects.length) subjects.push(p.row[pointKey]);
-              const markName = `${categorical || categoryScatter ? category : formatNumericText(category)}${gi >= 0 ? ` · ${group}` : ""}: ${formatNumber(p.y)}`;
+              const reading = guide?.rows[p.index];
+              const fraction = fractions && fractions[p.index];
+              const markName = `${categorical || categoryScatter ? category : formatNumericText(category)}${gi >= 0 ? "，" + group : ""}: ${reading?.estimate ?? markValue(p.y)}${percentUnit === "百分点" ? " 个百分点" : ""}` +
+                countSuffix(fraction, category, group) +
+                (reading && guide ? "，" + guide.interval + " " + reading.endpoints + (reading.population ? "，" + reading.population : "") : "");
               const tooltip = [
                 ...subjects,
                 `${chart.x_label || chart.x}：${categorical || categoryScatter ? category : formatNumericText(category)}`,
-                `${chart.y_label || chart.y}：${formatNumber(p.y)}`,
+                `${measureTitle}：${readValue(p.y)}`,
                 ...(group ? [group] : []),
                 ...(lo >= 0 && hi >= 0 ? [`${chart.lower}–${chart.upper}：${formatNumericText(p.row[lo])}–${formatNumericText(p.row[hi])}`] : []),
               ].join("\n");
-              const toggle = (multi: boolean) =>
-                choose(
-                  multi
-                    ? [
-                        ...selected.filter((id) => !ids.includes(id)),
-                        ...ids.filter((id) => !selected.includes(id)),
-                      ]
-                    : ids,
-                );
+              const toggle = (multi: boolean) => toggleMarks(ids, multi);
               return (
                 <g
                   key={p.index}
@@ -1120,11 +1299,22 @@ export function NativeCodeView({
                   data-object-key={pointKey < 0 ? undefined : p.row[pointKey]}
                   role={ids.length ? "button" : undefined}
                   tabIndex={ids.length ? 0 : undefined}
-                  aria-label={categoryScatter && subjects.length ? `${subjects.join("、")} · ${markName}` : markName}
+                  aria-label={categoryScatter && subjects.length ? `${subjects.join("、")}，${markName}` : markName}
                   aria-pressed={ids.length ? active : undefined}
                   onClick={
                     ids.length
-                      ? (e) => toggle(e.shiftKey || e.ctrlKey || e.metaKey)
+                      ? (e) => {
+                          const extend = e.shiftKey || e.ctrlKey || e.metaKey;
+                          if (!categorical && e.detail) {
+                            const cluster = marks.filter(mark => Math.hypot(cx - mark.cx, cy - mark.cy) < 6 &&
+                              markIds(mark.point).length);
+                            if (cluster.length > 1) {
+                              selectFrom(e.currentTarget, "选择重合的点", cluster.map(mark => mark.point), extend);
+                              return;
+                            }
+                          }
+                          toggle(extend);
+                        }
                       : undefined
                   }
                   onKeyDown={
@@ -1137,9 +1327,17 @@ export function NativeCodeView({
                         }
                       : undefined
                   }
-                  style={{ cursor: active ? "grab" : ids.length ? "pointer" : "crosshair" }}
+                  style={{ cursor: active ? "grab" : ids.length ? "pointer" : "default" }}
                 >
                   <title>{tooltip}</title>
+                  {reading && ids.length > 0 && (
+                    <rect x={hitStart} y={cy-13} width={plotSize.width-hitStart}
+                      height={laneStep-3} fill="transparent" data-role="estimate-hit-area" />
+                  )}
+                  {categorical && ids.length > 0 && (
+                    <path data-row-wash="" pointerEvents="all" aria-hidden="true"
+                      d={`M${hitStart} ${cy + (guide ? 9 : 0) - band / 2}H${plotSize.width}v${band}H${hitStart}Z`} />
+                  )}
                   {emphasized && (bar ? (
                     <rect x={Math.min(x(0), cx) - 3} y={cy - 9}
                       width={Math.abs(x(0) - cx) + 6} height="18"
@@ -1204,20 +1402,43 @@ export function NativeCodeView({
                       />
                     </>
                   )}
-                  {showReadouts && (
+                  {reading && (
+                    <g pointerEvents="none" aria-hidden="true" fontVariant="tabular-nums">
+                      <text data-role="interval-reading" fontSize={14} x={showReadouts ? plotSize.width-9 : left}
+                        textAnchor={showReadouts ? "end" : "start"} y={cy + (showReadouts ? 5 : 20)}>
+                        <tspan fontWeight={650}>{reading.estimate}</tspan>　{reading.endpoints}
+                      </text>
+                      {reading.population && <text x={left} y={cy + (showReadouts ? 22 : 37)}
+                        data-role="interval-population" fontSize={13} fill={plotColors.muted}
+                        stroke={plotColors.surface} strokeWidth="4" paintOrder="stroke">{reading.population}</text>}
+                    </g>
+                  )}
+                  {showFractions && fraction &&
+                    <text data-role="group-count" fontSize={fractionSize} textAnchor="end" aria-hidden="true"
+                      x={plotSize.width - (stackCounts ? 8 : valueWidth)}
+                      y={cy + (stackCounts ? fractionSize + 1 : 5)} fill={plotColors.muted}>
+                      {fraction}
+                    </text>}
+                  {bar && showReadouts && (
                     <text
                       data-role="bar-value"
-                      x={plotSize.width - 22}
-                      y={cy + 4.5}
+                      x={plotSize.width - 8}
+                      y={cy + (stackCounts ? -3 : valueSize / 3)}
                       textAnchor="end"
-                      fontSize="13"
+                      fontSize={valueSize}
                       fontVariant="tabular-nums"
                       aria-hidden="true"
-                    >{formatNumber(p.y)}</text>
+                    >{markValue(p.y)}</text>
                   )}
                 </g>
               );
             })}
+            {contrast}
+            {guide && showReadouts && (
+              <text x={plotSize.width-9} y={top-10} textAnchor="end" fontSize={13} fill={plotColors.muted}>
+                估计值　{guide.interval}
+              </text>
+            )}
             <text
               x={(left + right) / 2}
               y={xLabelY}
@@ -1233,7 +1454,7 @@ export function NativeCodeView({
               ))}
             </text>
             <text
-              x={categorical ? 22 : left}
+              x={categorical ? 6 : left}
               y={headingY}
               fontSize="14"
               fontWeight="600"
@@ -1242,15 +1463,15 @@ export function NativeCodeView({
               {headingLines.map((line, index) => (
                 <tspan
                   key={index}
-                  x={categorical ? 22 : left}
+                  x={categorical ? 6 : left}
                   dy={index ? 18 : 0}
                 >
                   {line}
                 </tspan>
               ))}
             </text>
-          </g>
-          {showLegend && (
+          </g>}
+          {showLegend && !composition && (
             <g className="native-code-legend" role="group" aria-label="图例">
               {legendItems.map(({ group, lines, x: lx, y: ly }) => (
                 <g key={group} transform={`translate(${lx},${legendY + ly})`}
@@ -1329,15 +1550,29 @@ export function NativeCodeView({
             />
           )}
         </svg>
+        {markChoice && <MarkChooser choice={markChoice} close={() => setMarkChoice(undefined)} select={toggleMarks} />}
       </div>
-      {(value.description || !!value.resolved_key_comparisons?.length) && (
-        <figcaption>
-          {value.description}
-          {value.resolved_key_comparisons?.map((item, index) => (
-            <div key={index}>{item.caption}</div>
-          ))}
-        </figcaption>
+      {(pairComparison || hiddenSelection) && (
+        <div className="composition-comparison" role="status">
+          {pairComparison && <span>{pairComparison}</span>}
+          {hiddenSelection && <button type="button" onClick={() => setBarChoice({})}>有选择在其他类别中，查看全部</button>}
+        </div>
       )}
+      {guide && <div className="interval-summary">
+        <span>点为{guide.statistic}，线为{guide.interval}{equality != null && "，虚线 " + equality + " 表示无差异"}。</span>
+        {chart.measure?.scope && <span>{chart.measure.scope}</span>}
+        {selected.length > 0 && points.filter(p => [...(selectionByRow.get(value.row_indices[p.index]) ?? [])].some(id => selected.includes(id))).map(p =>
+          <div key={p.index}><details><summary>{categoryLabel(p.row[xi])}
+            {chart.group && "，" + (chart.group_labels?.[p.group] ?? p.group)}，查看原始精度</summary>
+            <span>{guide.statistic} {p.row[yi]}，{guide.interval} {p.row[lo]} 至 {p.row[hi]}</span>
+          </details>
+          {chart.measure?.posterior_draws?.filter(series=>series.row_index===value.row_indices[p.index]).map(series=>
+            <PosteriorDraws key={JSON.stringify([artifactKey,series])} source={series} measure={chart.measure!}
+              research={run.research_id} figure={referenceFor([...(selectionByRow.get(value.row_indices[p.index])??[])].filter(id=>selected.includes(id)))}/>)}
+          </div>)}
+      </div>}
+      <FigureCaption view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
+        showCalculation={pairedTable} composition={composition ? (composition.group ? "aligned" : "full") : undefined} />
       </figure>
     </section>
     </>

@@ -5,67 +5,54 @@ from copy import deepcopy
 from grammosaic.assistant.tasks.context import model_object_overview
 
 
-def plan(identity, *, material="material", scope=None, categories=None, adoption=None):
+def product(identity, *, material="material", scope=None, digest="original"):
     return {
-        "id": identity,
-        "variables": [
-            {
-                "id": "measurement",
-                "material_id": material,
-                "measurement": {"id": "measurement", "sha256": "frozen"},
-                "scope": scope,
-                "adoption": adoption,
-                "role": "x",
-                "categories": categories or [{"label": "present", "event": 1}],
-            }
-        ],
-        "scope": scope,
-        "model": {"parameters": {"spatial": {"range_km": 1000}}},
-        "choice_reasons": [{"reason": "Scientific choice", "evidence_refs": ["saved-reading"]}],
-        "read": {
-            "definition": {
-                "tool": "workspace.plan.read",
-                "arguments": {
-                    "plan_id": identity,
-                    "part": "definition",
-                },
-            }
+        "measurement": {"id": identity, "sha256": identity + "-hash"},
+        "method": {"kind": "code", "inputs": [{"material_ids": [material], "query": scope}]},
+        "input_variable_ids": ["x"],
+    }, {
+        "command": {"scope": scope},
+        "definition": {
+            "derivation": {
+                "inputs": [{"id": "x", "digest": digest}],
+                "input_interpretations": {"x": [{"sha256": "original"}]},
+            },
+            "value_domain": {"codes": ["one", "two"]},
         },
     }
 
 
-def test_equal_meanings_shared_but_ranges_adoptions_and_frozen_content_remain_distinct():
-    first = plan("first")
-    repeated = plan("second")
-    repeated["variables"][0]["role"] = "y"
-    different_content = plan("frozen")
-    different_content["variables"][0]["measurement"]["sha256"] = "different"
-    different_codes = plan("codes")
-    different_codes["variables"][0]["included_codes"] = ["different-code"]
-    state = {
-        "plans": [
-            first,
-            repeated,
-            plan("range", scope={"family_roots": ["family"]}),
-            plan("material", material="another"),
-            plan("adoption", adoption={"interpretations": ["corrected"]}),
-            different_content,
-            different_codes,
-            plan("event", categories=[{"label": "present", "event": 0}]),
-        ]
-    }
-    original = deepcopy(state)
-    result = model_object_overview(state)
-    assert len(result["plans"]) == 8
-    assert (
-        result["plans"][1]["variables"][0]["categories_ref"] == "#/plans/0/variables/0/categories"
+def overview(inputs):
+    products, meanings = zip(*inputs, strict=True)
+    return model_object_overview(
+        {"products": list(products)}, {p["measurement"]["id"]: m for p, m in inputs}
     )
-    assert result["plans"][1]["variables"][0]["role"] == "y"
-    for item in result["plans"][2:]:
-        assert "categories" in item["variables"][0]
-    assert result["plans"][1]["model_ref"] == "#/plans/0/model"
-    assert result["plans"][0]["choice_reasons_read"] == first["read"]["definition"]
-    assert state == original
+
+
+def test_directory_shares_equal_fields_but_not_versions_scope_or_adoptions():
+    inputs = [
+        product("a"),
+        product("b"),
+        product("c", material="another"),
+        product("d", scope={"areas": ["A"]}),
+        product("e", digest="changed"),
+        product("f"),
+        product("g"),
+    ]
+    inputs[5][1]["definition"]["derivation"]["input_interpretations"]["x"][0]["sha256"] = (
+        "corrected"
+    )
+    inputs[6][1]["definition"]["value_domain"]["codes"].reverse()
+    original = deepcopy(inputs)
+    a, b, c, d, e, f, g = overview(inputs)["products"]
+    assert a["measurement"] != b["measurement"]
+    assert b["input_scopes_ref"] == "#/products/0/input_scopes"
+    assert "input_scopes" in c and "input_scopes" in d
+    assert b["meaning"]["input_measurements_ref"] == "#/products/0/meaning/input_measurements"
+    assert e["meaning"]["input_measurements"][0]["digest"] == "changed"
+    assert f["meaning"]["input_interpretations"]["x"][0]["sha256"] == "corrected"
+    assert g["meaning"]["value_domain"]["codes"] == ["two", "one"]
+    assert inputs == original
 
 
 def test_product_meaning_missingness_and_scope_survive_manifest_projection():
@@ -112,7 +99,6 @@ def test_product_meaning_missingness_and_scope_survive_manifest_projection():
         "counts": {"usable": 10, "missing": 2},
     }
     state = {
-        "plans": [],
         "products": [
             product,
             {**deepcopy(product), "measurement": {"id": "derived:two", "sha256": "different"}},
@@ -138,13 +124,13 @@ def test_product_meaning_missingness_and_scope_survive_manifest_projection():
 
 
 def test_reordering_rebuilds_local_references_without_a_stale_target():
-    state = {"plans": [plan("a"), plan("b"), plan("c")]}
-    for plans in (state["plans"], state["plans"][::-1], state["plans"][1:]):
-        result = model_object_overview({"plans": plans})
-        assert result["plans"][0]["variables"][0]["categories"]
-        for value in result["plans"][1:]:
-            assert value["variables"][0]["categories_ref"] == "#/plans/0/variables/0/categories"
-        assert result["plans"][0]["id"] == plans[0]["id"]
+    inputs = [product(k) for k in "abc"]
+    for items in (inputs, inputs[::-1], inputs[1:]):
+        values = overview(items)["products"]
+        assert values[0]["measurement"] == items[0][0]["measurement"]
+        assert values[0]["meaning"]["value_domain"]
+        for value in values[1:]:
+            assert value["meaning"]["value_domain_ref"] == "#/products/0/meaning/value_domain"
 
 
 def test_context_delta_preserves_expert_change_and_rebuilds_shared_references():
@@ -153,21 +139,22 @@ def test_context_delta_preserves_expert_change_and_rebuilds_shared_references():
     from grammosaic.assistant.tasks.session import SessionPrompt
     from tests.fixtures.assistant.native import current_frame
 
-    original = {"plans": [plan("a"), plan("b"), plan("c")]}
-    initial = model_object_overview(original)
+    original = [product(k) for k in "abc"]
+    initial = overview(original)
     surface = SessionPrompt({"research_state": initial}, [], SimpleNamespace(catalogue=lambda: []))
     opening = surface.messages("", [], [])
-    revised = deepcopy(original)
-    revised["plans"] = revised["plans"][::-1]
-    revised["plans"][0]["variables"][0]["scope"] = {"excluded_family_roots": ["corrected"]}
-    expected = model_object_overview(revised)
+    revised = deepcopy(original[::-1])
+    revised[0][1]["command"]["scope"] = {"excluded_family_roots": ["corrected"]}
+    expected = overview(revised)
     surface.frame["research_state"] = expected
     continued = surface.messages("", [], [])
     assert continued[: len(opening)] == opening
     actual = current_frame(continued)["research_state"]
     assert actual == expected
-    assert actual["plans"][0]["variables"][0]["scope"] == {"excluded_family_roots": ["corrected"]}
-    assert original["plans"][0]["id"] == "a"
+    assert actual["products"][0]["meaning"]["estimation_scope"] == {
+        "excluded_family_roots": ["corrected"]
+    }
+    assert original[0][0]["measurement"]["id"] == "a"
 
 
 def test_product_meanings_queries_scientific_columns_once_and_keeps_null_members():

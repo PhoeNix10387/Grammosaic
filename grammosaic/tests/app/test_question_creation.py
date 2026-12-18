@@ -12,7 +12,7 @@ def test_question_starts_one_discussion_without_prescribing_variable_discovery(c
     assert response.status_code == 200, response.text
     research = response.json()
     assert research["title"] == research["question"] == question
-    assert research["evidence"] is None and research["materials"] == []
+    assert research["materials"] == []
     assert research["delegations"] == []
     assert client.post("/api/researches", json=body).json() == research
     tasks = client.get(f"/api/researches/{research['id']}/tasks").json()

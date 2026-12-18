@@ -11,7 +11,6 @@ export function analysisPageTitles(
 ) {
   const analyses = research.analyses ?? [];
   const byRun = new Map(runs.map((run) => [run.id, run]));
-  const byPlan = new Map(research.plans.map((plan) => [plan.id, plan.title]));
   const counts = (names: string[]) => {
     const seen = new Map<string, number>();
     for (const name of names) seen.set(name, (seen.get(name) ?? 0) + 1);
@@ -27,7 +26,6 @@ export function analysisPageTitles(
     const run = byRun.get(analysis.code_run_ids[0]);
     const candidates = [
       run?.title,
-      analysis.workspace_plan_ids.map((id) => byPlan.get(id)).find(Boolean),
       run?.artifacts?.find((item) => item.view?.title)?.view?.title,
     ];
     return candidates.find((name) => name?.trim() && name !== title) || title || "分析";

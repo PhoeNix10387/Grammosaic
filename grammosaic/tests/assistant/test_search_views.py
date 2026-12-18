@@ -15,30 +15,16 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 @pytest.mark.parametrize("tool", ["variables.keyword", "variables.semantic"])
 def test_variable_search_keeps_every_candidate_and_unexpanded_original_cards(tool):
-    definitions = ["Original short definition", "d" * 400, "d" * 400 + " Original ending"]
     cards = [
         {
-            "id": f"grambank:GB{index:03}",
+            "id": f"grambank:GB{i:03}",
             "database": "grambank",
-            "source_snapshot": "original-snapshot",
-            "source_table": "ParameterTable",
-            "unit_of_record": "language",
-            "field_role": "measurement",
-            "parameter": {
-                "ID": f"GB{index:03}",
-                "Name": f"Original field {index}",
-                "type": "binary",
-                "Description": definitions[index % len(definitions)],
-            },
-            "documentation": {
-                "definition_status": "present",
-                "warnings": ["wiki_differs_from_cldf"],
-                "source_files": [{"sha256": "pinned-file"}],
-            },
-            "codes": [{"ID": "1", "Name": f"Original code {index}"}],
-            "context": {"original": True},
+            "variable_id": f"GB{i:03}",
+            "name": f"Original field {i}",
+            "object_kind": "language",
+            "read": {"tool": "variables.read", "arguments": {"ids": [f"grambank:GB{i:03}"]}},
         }
-        for index in range(12)
+        for i in range(12)
     ]
     saved = {
         "tool": tool,
@@ -64,18 +50,7 @@ def test_variable_search_keeps_every_candidate_and_unexpanded_original_cards(too
         card = cards[index]
         assert item["measurement"] == original["data"]["items"][index]["measurement"]
         assert item["ranking"] == {"score": index}
-        assert item["card"] == {
-            "database": "grambank",
-            "source_snapshot": "original-snapshot",
-            "source_table": "ParameterTable",
-            "unit_of_record": "language",
-            "field_role": "measurement",
-            "title": card["parameter"]["Name"],
-            "source_scale": "binary",
-            "definition_status": "present",
-            "code_count": 1,
-            "warnings": ["wiki_differs_from_cldf"],
-        }
+        assert item["card"] == card
         expanded = {
             "tool": "evidence.result",
             "status": "ok",
@@ -86,8 +61,7 @@ def test_variable_search_keeps_every_candidate_and_unexpanded_original_cards(too
             ),
         }
         assert compact(expanded, candidate_read=True)["data"]["value"] == card
-        assert expanded["data"]["value"]["documentation"] == card["documentation"]
-        assert expanded["data"]["value"]["codes"] == card["codes"]
+        assert expanded["data"]["value"]["read"] == card["read"]
     handles = EvidenceHandles()
     handles.register(saved)
     encoded = handles.encode(view)

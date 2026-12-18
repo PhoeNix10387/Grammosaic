@@ -6,13 +6,20 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, Field, StrictInt, ValidationError
 
+from research_methods.blind_prediction import PredictionStudy
+
 from grammosaic.app.evidence.references import original_evidence_location, resolve
-from grammosaic.research.cited_objects import cited_objects
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.code import CodeCommand, CodeScienceChoices, ReplaceArtifact, SYNC_TIMEOUT_SECONDS
+from grammosaic.research.cited_objects import cited_objects
+from grammosaic.research.code import (
+    SYNC_TIMEOUT_SECONDS,
+    CodeCommand,
+    CodeScienceChoices,
+    ReplaceArtifact,
+)
 from grammosaic.research.code_inputs import CodeFileInput
 from grammosaic.research.code_workspace import WorkspaceReplacement
 from grammosaic.research.objects import CodeReference
@@ -54,7 +61,7 @@ class CodeExecute(Model):
     analysis_id: str | None = Field(
         default=None,
         description="Exact saved analysis ID from workspace.read to continue that analysis; "
-        "null creates an analysis for this work without a separate planning step.",
+        "null continues the sole working analysis of a named file or starts a new analysis.",
     )
     title: str = Field(min_length=1)
     language: Literal["python", "r"] | None = Field(
@@ -68,9 +75,10 @@ class CodeExecute(Model):
         "artifacts.",
     )
     workspace_entry: str | None = Field(
-        default=None, min_length=1,
-        description="Run this saved working filename. Its current source, original helpers and "
-        "source run's frozen inputs are bound at submission. Named inputs can be added or overridden.",
+        default=None,
+        min_length=1,
+        description="Run a working file (optional folder/name). Continue its bound run for the chosen "
+        "analysis with that run's helpers and inputs. Named overrides replace or add bindings.",
     )
     workspace_snapshot: CodeWorkspaceSelection | None = Field(
         default=None,
@@ -78,10 +86,21 @@ class CodeExecute(Model):
         "from code.workspace, including the entry file.",
     )
     inherit_inputs_from_run_id: str | None = Field(
-        default=None, min_length=1,
+        default=None,
+        min_length=1,
         description="Reuse the saved run's frozen values and mounted files. Explicit inputs, "
         "input_refs or files override inherited bindings with the same name or add new bindings. "
-        "For workspace_entry the working copy's source run is the default.",
+        "Override input origin independently of selected script and helper revisions.",
+    )
+    repeat_run_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Run the exact saved program, helpers and data again in the current runtime. "
+        "No source or input overrides. Leaves the working copy unchanged.",
+    )
+    fresh_inputs: bool = Field(
+        default=False,
+        description="Use only inputs supplied in this call, without prior values or files.",
     )
     inputs: list[InlineCodeInput] = Field(default_factory=list)
     input_refs: list[EvidenceCodeInput] = Field(default_factory=list)
@@ -90,6 +109,11 @@ class CodeExecute(Model):
         description="Each execution has a fresh filesystem. /work/files.json is an array of named "
         "descriptors with path and format. "
         "Reuse an exact previous mount with kind=run_input, its run_id and original name.",
+    )
+    assessment: PredictionStudy | None = Field(
+        default=None,
+        description="Optional fold isolation. Use materials/validation for the design and "
+        "fit/predict contract. Exactly one original-unit file stays with the scorer.",
     )
     science_choices: CodeScienceChoices | None = Field(
         default=None,
@@ -112,8 +136,12 @@ class CodeList(Model):
 
 
 class CodeWorkspace(Model):
-    action: Literal["list", "read", "search", "create", "fork"]
-    name: str | None = Field(default=None, min_length=1, description="Flat Python or R script filename.")
+    action: Literal["list", "read", "search", "create", "fork", "diff"]
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Python or R filename, optionally folder/name. Only the basename is mounted.",
+    )
     revision: str | None = Field(default=None, min_length=1, description="Exact revision to read.")
     start_line: int | None = Field(default=None, ge=1, description="First line to read, one-based.")
     line_count: int | None = Field(default=None, ge=1, le=200, description="Lines to read; default 80.")
@@ -159,6 +187,14 @@ class CodeRunTextRead(Model):
 
 
 class CodeRunRead(CodeRead):
+    environment: bool = Field(
+        default=False,
+        description="Read the full frozen execution manifest, including package versions.",
+    )
+    compare_run_id: str | None = Field(
+        default=None,
+        description="Return changes in scripts, inputs, declarations and runtime relative to this saved run.",
+    )
     text: CodeRunTextRead | None = Field(
         default=None,
         description="Page through the frozen script or current saved logs by line. "
@@ -221,6 +257,18 @@ def read_json_fields(path, names):
 
 
 class CodeTableRead(CodeArtifactRead):
+    source_pointer: str | None = Field(
+        default=None, description="Source address from a named result."
+    )
+    pointer: str | None = Field(
+        default=None, description="Exact JSON Pointer into an original object."
+    )
+    result_keys: list[str] | None = Field(
+        default=None, min_length=1, description="Named items in a .science.json result set."
+    )
+    compare_with: CodeArtifactRead | None = Field(
+        default=None, description="Read item changes from this earlier .science.json result set."
+    )
     json_fields: list[str] | None = Field(
         default=None, min_length=1, description="Read named top-level fields of a JSON object."
     )
@@ -236,12 +284,19 @@ class CodeTableRead(CodeArtifactRead):
 
 class CodeTools:
     def code_workspace(self, ctx, args):
-        from grammosaic.research.code_workspace import list_files, read_file, save_file, search_file
+        from grammosaic.research.code_workspace import (
+            diff_file,
+            list_files,
+            read_file,
+            save_file,
+            search_file,
+        )
 
         scope = (self.service, ctx.owner, ctx.research_id)
         supplied = args.model_dump(exclude={"action"}, exclude_none=True)
         allowed = {
             "list": set(),
+            "diff": {"name", "revision", "from_name", "from_revision"},
             "read": {"name", "revision", "start_line", "line_count"},
             "search": {"name", "revision", "query", "start_line", "limit"},
             "create": {"name", "text"},
@@ -254,6 +309,8 @@ class CodeTools:
         if args.name is None:
             raise InvalidInputError("Supply the workspace file name")
         supplied.pop("name")
+        if args.action == "diff":
+            return {"value": diff_file(*scope, args.name, **supplied)}
         if args.action == "search":
             if args.query is None:
                 raise InvalidInputError("Supply a literal script search query")
@@ -376,13 +433,21 @@ class CodeTools:
                 }
         workspace_snapshot = None
         input_origin = args.inherit_inputs_from_run_id
+        fresh = args.fresh_inputs
+        analysis = args.analysis_id
         if args.workspace_entry:
             if args.code is not None or args.workspace_snapshot is not None:
                 raise InvalidInputError("Choose a working filename, an explicit snapshot, or inline code.")
-            workspace_snapshot, origin = working_copy_source(
-                self.service, ctx.owner, ctx.research_id, args.workspace_entry,
+            workspace_snapshot, origin, analysis, other_scope = working_copy_source(
+                self.service,
+                ctx.owner,
+                ctx.research_id,
+                args.workspace_entry,
+                analysis,
             )
-            input_origin = input_origin or origin
+            if not fresh:
+                input_origin = input_origin or origin
+                fresh = other_scope and not input_origin
         if selection := args.workspace_snapshot:
             revisions = {item.name: item.revision for item in selection.files}
             if len(revisions) != len(selection.files):
@@ -390,6 +455,12 @@ class CodeTools:
             workspace_snapshot = {"entry": selection.entry, "files": revisions}
         entry = args.workspace_entry or (args.workspace_snapshot.entry if args.workspace_snapshot else None)
         language = args.language
+        if args.repeat_run_id and language is None:
+            from grammosaic.research.code import read_run_fields
+
+            language = read_run_fields(
+                self.service, ctx.owner, ctx.research_id, args.repeat_run_id, "language"
+            )["language"]
         if language is None and entry:
             language = "python" if entry.endswith(".py") else "r"
         if language is None:
@@ -398,7 +469,9 @@ class CodeTools:
             command = CodeCommand(
                 operation_id=str(uuid4()),
                 operation_basis=args.operation_basis,
-                analysis_id=args.analysis_id,
+                analysis_id=analysis,
+                fresh_inputs=fresh,
+                repeat_run_id=args.repeat_run_id,
                 title=args.title,
                 language=language,
                 code=args.code,
@@ -408,6 +481,7 @@ class CodeTools:
                 source_refs=sources,
                 files=args.files,
                 science_choices=args.science_choices,
+                assessment=args.assessment,
                 timeout_seconds=args.timeout_seconds,
                 background=args.background or args.timeout_seconds > SYNC_TIMEOUT_SECONDS,
             )
@@ -489,8 +563,35 @@ class CodeTools:
 
     def code_read(self, ctx, args):
         from grammosaic.research.code import (
-            artifact_replacements, read_bound_assignment, read_bound_input, read_run, read_run_fields,
+            artifact_replacements,
+            read_bound_assignment,
+            read_bound_input,
+            read_run,
+            read_run_fields,
         )
+
+        if args.environment or args.compare_run_id:
+            from grammosaic.research import code_environment
+
+            if (
+                sum(
+                    bool(v)
+                    for v in (
+                        args.environment,
+                        args.compare_run_id,
+                        args.text,
+                        args.input_file,
+                        args.matching_file,
+                        args.society_object_id,
+                    )
+                )
+                > 1
+            ):
+                raise InvalidInputError("Choose one run detail or one comparison.")
+            scope = (self.service, ctx.owner, ctx.research_id, args.run_id)
+            if args.compare_run_id:
+                return {"value": code_environment.compare(*scope, args.compare_run_id)}
+            return {"value": code_environment.describe(*scope)}
 
         if args.text is not None:
             if args.input_file is not None or args.matching_file or args.society_object_id:
@@ -558,6 +659,30 @@ class CodeTools:
             read_table_selection,
         )
 
+        if args.source_pointer is not None:
+            from grammosaic.research.code_results import result_source
+
+            if args.pointer is not None or any(
+                (
+                    args.mark_query,
+                    args.selection_ids,
+                    args.row_indices,
+                    args.json_fields,
+                    args.result_keys,
+                    args.compare_with,
+                )
+            ):
+                raise InvalidInputError("Choose a result source or one direct location.")
+            location = result_source(
+                self.service,
+                ctx.owner,
+                ctx.research_id,
+                args.run_id,
+                args.name,
+                args.source_pointer,
+            )
+            name = location.pop("artifact_name")
+            args = args.model_copy(update={**location, "name": name, "source_pointer": None})
         reference = CodeReference(
             run_id=args.run_id,
             artifact_name=args.name,
@@ -577,6 +702,32 @@ class CodeTools:
         if replacement is not None:
             value["superseded_by"] = replacement.model_dump(mode="json")
             value["adopted_read"] = replacement.read()
+        if (
+            args.pointer is not None
+            or args.result_keys
+            or args.compare_with
+            or (args.name.endswith(".science.json") and not args.json_fields)
+        ):
+            from grammosaic.research import code_results
+
+            if any((args.mark_query, args.selection_ids, args.row_indices, args.json_fields)):
+                raise InvalidInputError("Use one address for this result.")
+            if args.pointer is not None:
+                if args.result_keys or args.compare_with:
+                    raise InvalidInputError("Read a JSON location or a named result.")
+                body, _ = code_results.select_bytes(
+                    path.read_bytes(), args.name, pointer=args.pointer
+                )
+                return {"value": {**value, "pointer": args.pointer, "part": json.loads(body)}}
+            scope = self.service, ctx.owner, ctx.research_id
+            items = code_results.read_results(*scope, args.run_id, args.name, args.result_keys)
+            if before := args.compare_with:
+                other = code_results.read_results(*scope, before.run_id, before.name)
+                if args.result_keys:
+                    other.items = [i for i in other.items if i.key in args.result_keys]
+                value["comparison"] = code_results.difference(other, items)
+            result = code_results.assistant_reading(items, detailed=bool(args.result_keys))
+            return {"value": {**value, "results": result}}
         # An unrestricted mark search adds no constraint to an explicit field/row selection.
         mark_query = args.mark_query
         if mark_query == "" and any(

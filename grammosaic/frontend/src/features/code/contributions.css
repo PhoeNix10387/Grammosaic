@@ -1,0 +1,246 @@
+.modal.contribution-dialog:not(.modal-with-assistant) {
+  width: min(1120px, 96vw);
+  height: min(890px, 95vh);
+}
+.contribution-reading {
+  margin-inline: auto;
+  width: min(100%, 1150px);
+  padding: clamp(16px, 2.2vw, 34px);
+  color: var(--color-text);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  --rule: 1px solid var(--color-border);
+  --accent: var(--color-primary);
+  container-type: inline-size;
+}
+.contribution-reading header > span {
+  color: var(--accent);
+  font-weight: 550;
+}
+.contribution-reading select,
+.contribution-reading input {
+  max-width: 100%;
+  padding: 6px 9px;
+  border: var(--rule);
+  background: var(--color-surface);
+  border-radius: 6px;
+  color: var(--color-text);
+  font: inherit;
+}
+.contribution-reading > header label {
+  float: right;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-text-secondary);
+}
+.contribution-reading h3,
+.contribution-reading h4 {
+  font-family: var(--research-reading-title-font);
+  letter-spacing: 0.005em;
+  color: var(--color-text);
+  font-weight: 600;
+}
+.contribution-reading h3 {
+  clear: both;
+  margin: 16px 0 10px;
+  font-size: clamp(1.5rem, 3.1cqw, 2rem);
+  line-height: 1.32;
+}
+.contribution-reading p {
+  line-height: 1.65;
+  color: var(--color-text-secondary);
+  margin: 6px 0 18px;
+}
+.contribution-reading .text-button {
+  padding: 1px 0;
+  border-radius: 1px;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent), transparent 64%);
+  text-underline-offset: 4px;
+  color: var(--accent);
+}
+.contribution-line {
+  display: grid;
+  grid-template-columns: minmax(94px, 14%) repeat(var(--sides), minmax(0, 1fr));
+  align-items: center;
+  gap: clamp(10px, 2cqw, 22px);
+  padding: 8px;
+}
+.contribution-totals {
+  border-block: var(--rule);
+  padding-block: 13px;
+}
+.contribution-totals > div {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: baseline;
+  gap: 4px;
+}
+.contribution-totals b {
+  font: 600 1.65em/1.05 var(--font-imprint);
+  justify-self: end;
+  color: var(--accent);
+}
+.contribution-totals span {
+  grid-column: 1/-1;
+  color: var(--color-text-secondary);
+}
+.contribution-totals small,
+.contribution-axis,
+.contribution-legend {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small, 14px);
+}
+.contribution-axis {
+  padding-top: 15px;
+}
+.contribution-axis > div,
+.contribution-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.9em 4.3em;
+  text-align: right;
+  align-items: center;
+  gap: 5px;
+}
+.contribution-axis > div > div {
+  display: flex;
+  justify-content: space-between;
+}
+.contribution-band {
+  border-radius: 5px;
+  min-height: 46px;
+}
+.contribution-band + .contribution-band {
+  border-top: 1px solid color-mix(in srgb, var(--color-border), transparent 47%);
+}
+.contribution-band:hover {
+  background: var(--color-surface-soft);
+}
+.contribution-band[data-active="true"] {
+  box-shadow: inset 3px 0 var(--color-selection, #eb941f);
+  background: color-mix(
+    in srgb,
+    var(--color-selection, #eb941f),
+    transparent 90%
+  );
+}
+.contribution-reading .contribution-place {
+  color: var(--color-text);
+  font-size: inherit;
+  font-weight: 550;
+  text-align: left;
+  white-space: normal;
+  padding: 3px 1px;
+  border: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.contribution-reading .contribution-place:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.contribution-bar {
+  display: flex;
+  height: 23px;
+  background: linear-gradient(var(--color-border), var(--color-border))
+    center/100% 1px no-repeat;
+}
+.contribution-bar button {
+  padding: 0;
+  border: 0;
+  box-shadow: inset -1px 0 var(--color-surface);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border-radius: 0;
+  cursor: pointer;
+}
+.contribution-bar button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  outline-offset: 1px;
+  outline: 2px solid var(--color-selection, #ee9b22);
+  z-index: 1;
+}
+.contribution-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 13px 8px 18px;
+  line-height: 1.5;
+}
+.contribution-legend i {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 6px;
+}
+.contribution-members {
+  border-top: var(--rule);
+  padding-top: 20px;
+}
+.contribution-members header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.contribution-members h4 {
+  font-size: 1.25em;
+  margin: 0;
+}
+.contribution-members input {
+  margin-left: auto;
+  width: 11em;
+}
+.contribution-members table {
+  border-collapse: collapse;
+  text-align: left;
+  width: 100%;
+  margin-top: 12px;
+  line-height: 1.55;
+}
+.contribution-members td,
+.contribution-members th {
+  border-bottom: var(--rule);
+  padding: 7px 9px;
+}
+.contribution-members th {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  background: var(--color-surface-soft);
+}
+.contribution-members dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12em, 1fr));
+  gap: 8px;
+}
+.contribution-members dt {
+  color: var(--color-text-secondary);
+}
+.contribution-members dd {
+  margin: 0;
+}
+@container (max-width:780px) {
+  .contribution-reading > header label {
+    float: none;
+    margin-bottom: 10px;
+  }
+  .contribution-line {
+    grid-template-columns: minmax(80px, 13%) repeat(
+        var(--sides),
+        minmax(0, 1fr)
+      );
+    gap: 9px;
+  }
+  .contribution-axis > div,
+  .contribution-strip {
+    font-size: 0.91em;
+    grid-template-columns: minmax(0, 1fr) 3.1em 4.15em;
+  }
+  .contribution-totals b {
+    font-size: 1.3em;
+  }
+}

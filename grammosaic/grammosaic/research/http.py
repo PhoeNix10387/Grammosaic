@@ -4,38 +4,36 @@ from typing import Annotated, Literal
 
 from fastapi import Depends
 
-from grammosaic.app.preparations.contracts import PreparationOut
-from grammosaic.app.relationships.comparison import CommonSampleStartOut, StartCommonSample
-from grammosaic.app.relationships.contracts import JobOut, PlanOut
 from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.data.exploration import ExplorationResult
 from grammosaic.data.exploration.sample_comparison import SampleComparison
 from grammosaic.data.exploration.types import ReductionFit, TransformComparison, TransformProduct
 from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry, judgment_decisions, judgment_evolution
-from grammosaic.research.judgment_state import DecideJudgment, JudgmentReading, QuestionChange
 from grammosaic.research.activities import Activity, AssociateSources, HistoryOverview, SaveActivity
 from grammosaic.research.analyses import ResearchAnalysis, SaveAnalysis
 from grammosaic.research.choices import (
     ProposalOut,
     ProposeMeasurements,
-    ProposePlan,
     RemoveRequirement,
     ResolveProposal,
     SaveRequirement,
 )
 from grammosaic.research.common_samples import CommonSampleRead, CommonSampleView, read_sample
-from grammosaic.research.comparison_delivery import CommonSampleReading, read_common_sample
 from grammosaic.research.data_connections import ConnectionQuery, read_connections
-from grammosaic.research.pairing_review import PairingReview, read_pairing
-from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate, evaluate_scenario
 from grammosaic.research.delegations import StartResearchDelegation, start_research
 from grammosaic.research.delivery import ReportDelivery
 from grammosaic.research.evidence_trace import EvidenceTrace, read_trace
-from grammosaic.research.objects import RecordTarget
-from grammosaic.research.web_readings import WebDocument, web_documents
 from grammosaic.research.history_reading import ActivityWorkCatalog, HistoryReading, activity_work
 from grammosaic.research.history_turns import HistoryTurns, read_turns
+from grammosaic.research.judgment_state import (
+    DecideJudgment,
+    DecidePairing,
+    JudgmentReading,
+    PairingChoice,
+    QuestionChange,
+)
+from grammosaic.research.masking_reading import ValidationPage, ValidationRead, read_validation
 from grammosaic.research.material_scope import MaterialScopeOptions, research_scope_options
 from grammosaic.research.measurement_interpretations import (
     MeasurementReading,
@@ -44,12 +42,11 @@ from grammosaic.research.measurement_interpretations import (
 )
 from grammosaic.research.objects import (
     AddBagVariables,
-    CompileWorkspacePlan,
     DiscardResearchTrial,
     ExcludeResearchObject,
     Material,
     Operation,
-    PrepareWorkspacePlan,
+    RecordTarget,
     ReductionSummary,
     RenameMaterial,
     ResearchExplorationQuery,
@@ -57,28 +54,26 @@ from grammosaic.research.objects import (
     SaveExploration,
     SaveResearchGoal,
     SaveTrialMaterials,
-    SaveWorkspacePlan,
     ScopeMaterials,
     SelectMaterialCategories,
     SelectMaterialReductionComponents,
-    StartWorkspacePlan,
     TransformMaterials,
     TransformSummary,
-    WorkspacePlan,
 )
+from grammosaic.research.pairing_review import PairingReview, read_pairing
+from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate, evaluate_scenario
 from grammosaic.research.path import ResearchPath
 from grammosaic.research.record_views import ResearchFinding
+from grammosaic.research.sample_design import SampleDesign, form_sample
+from grammosaic.research.sample_diagnosis import diagnose_sample
+from grammosaic.research.sample_filters import AuditQuery
+from grammosaic.research.source_excerpts import SourceExcerpt, read_excerpts
+from grammosaic.research.web_readings import WebDocument, web_documents
 
 
 class CompareExplorationSamples(Model):
     left: ResearchExplorationQuery
     right: ResearchExplorationQuery
-
-
-class WorkspacePlanStartOut(Model):
-    preparation: PreparationOut
-    plan: PlanOut | None = None
-    job: JobOut | None = None
 
 
 class SavedTransformOut(Model):
@@ -111,6 +106,10 @@ def install_routes(app, research, user):
     @app.post(base + "/evidence/trace", response_model=EvidenceTrace)
     def trace_evidence(research_id: str, body: RecordTarget, current: CurrentUser):
         return read_trace(research, current.id, research_id, body)
+
+    @app.post(base + "/evidence/excerpts", response_model=list[SourceExcerpt | None])
+    def selected_excerpts(research_id: str, body: list[RecordTarget], current: CurrentUser):
+        return read_excerpts(research, current.id, research_id, body)
 
     @app.post(base + "/data-connections/read")
     def data_connections(research_id: str, body: ConnectionQuery, current: CurrentUser):
@@ -149,7 +148,7 @@ def install_routes(app, research, user):
     @app.get(base + "/records", response_model=list[ResearchFinding])
     def research_findings(
         research_id: str,
-        target_kind: Literal["result", "visualization"],
+        target_kind: Literal["code", "visualization"],
         target_id: str,
         current: CurrentUser,
     ):
@@ -374,9 +373,6 @@ def install_routes(app, research, user):
     def proposal(research_id: str, proposal_id: str, current: CurrentUser):
         return research.proposal(current.id, research_id, proposal_id)
 
-    @app.post(base + "/proposals", response_model=ProposalOut)
-    def propose_plan(research_id: str, body: ProposePlan, current: CurrentUser):
-        return research.propose_plan(current.id, research_id, body)
 
     @app.post(base + "/proposals/measurements", response_model=ProposalOut)
     def propose_measurements(research_id: str, body: ProposeMeasurements, current: CurrentUser):
@@ -477,13 +473,35 @@ def install_routes(app, research, user):
     def save_exploration(research_id: str, body: SaveExploration, current: CurrentUser):
         return research.save_exploration(current.id, research_id, body.query)
 
+    @app.post(base + "/samples/diagnose")
+    def sample_diagnosis(
+        research_id: str, body: AuditQuery, current: CurrentUser, atlas: bool = False
+    ):
+        return diagnose_sample(research, current.id, research_id, body, atlas=atlas)
+
+    @app.post(base + "/samples/form")
+    def sample_form(research_id: str, body: SampleDesign, current: CurrentUser):
+        return form_sample(research, current.id, research_id, body)
+
     @app.post(base + "/samples/read", response_model=CommonSampleView, response_model_exclude_unset=True)
     def sample_read(research_id: str, body: CommonSampleRead, current: CurrentUser):
         return read_sample(research, current.id, research_id, body)
 
+    @app.post(base + "/samples/validation/read", response_model=ValidationPage)
+    def validation_read(research_id: str, body: ValidationRead, current: CurrentUser):
+        return read_validation(research, current.id, research_id, body)
+
     @app.post(base + "/samples/pairing/read")
     def pairing_read(research_id: str, body: PairingReview, current: CurrentUser):
         return read_pairing(research, current.id, research_id, body)
+
+    @app.post(base + "/samples/pairing/preview")
+    def pairing_preview(research_id: str, body: PairingChoice, current: CurrentUser):
+        return judgment_decisions.pairing_preview(research, current.id, research_id, body)
+
+    @app.post(base + "/samples/pairing/decision", response_model=QuestionChange)
+    def pairing_decision(research_id: str, body: DecidePairing, current: CurrentUser):
+        return judgment_decisions.save(research, current.id, research_id, body)
 
     @app.post(base + "/samples/pairing/compare")
     def pairing_compare(research_id: str, body: PairingScenarioEvaluate, current: CurrentUser):
@@ -515,43 +533,3 @@ def install_routes(app, research, user):
     @app.post(base + "/exploration/map", response_model=ExplorationResult)
     def exploration_map(research_id: str, body: ResearchExplorationQuery, current: CurrentUser):
         return research.read_exploration(current.id, research_id, body, full_population=True)
-
-    @app.get(base + "/plans", response_model=list[WorkspacePlan])
-    def plans(research_id: str, current: CurrentUser):
-        return research.plans(current.id, research_id)
-
-    @app.get(base + "/plans/{plan_id}", response_model=WorkspacePlan)
-    def plan(research_id: str, plan_id: str, current: CurrentUser):
-        return research.plan(current.id, research_id, plan_id)
-
-    @app.post(base + "/plans", response_model=WorkspacePlan)
-    def create_plan(research_id: str, body: SaveWorkspacePlan, current: CurrentUser):
-        return research.save_plan(current.id, research_id, body)
-
-    @app.patch(base + "/plans/{plan_id}", response_model=WorkspacePlan)
-    def save_plan(research_id: str, plan_id: str, body: SaveWorkspacePlan, current: CurrentUser):
-        return research.save_plan(current.id, research_id, body, plan_id)
-
-    @app.post(base + "/plans/{plan_id}/prepare", response_model=PreparationOut)
-    def prepare_plan(
-        research_id: str, plan_id: str, body: PrepareWorkspacePlan, current: CurrentUser
-    ):
-        return research.prepare_plan(current.id, research_id, plan_id, body)
-
-    @app.post(base + "/plans/{plan_id}/compile", response_model=PlanOut)
-    def compile_plan(
-        research_id: str, plan_id: str, body: CompileWorkspacePlan, current: CurrentUser
-    ):
-        return research.compile_plan(current.id, research_id, plan_id, body)
-
-    @app.post(base + "/plans/common-sample/start", response_model=CommonSampleStartOut)
-    def start_common_sample(research_id: str, body: StartCommonSample, current: CurrentUser):
-        return research.start_common_sample(current.id, research_id, body)
-
-    @app.get(base + "/common-sample/{preparation_job_id}", response_model=CommonSampleReading)
-    def common_sample_read(research_id: str, preparation_job_id: str, current: CurrentUser):
-        return read_common_sample(research, current.id, research_id, preparation_job_id)
-
-    @app.post(base + "/plans/{plan_id}/start", response_model=WorkspacePlanStartOut)
-    def start_plan(research_id: str, plan_id: str, body: StartWorkspacePlan, current: CurrentUser):
-        return research.start_plan(current.id, research_id, plan_id, body)

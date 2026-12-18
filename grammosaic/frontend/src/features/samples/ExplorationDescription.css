@@ -375,6 +375,28 @@
 .description-summary-row.is-missing {
   justify-content: flex-end;
 }
+.joint-reading,
+.joint-reading > div {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+}
+.joint-reading {
+  color: var(--color-text-secondary);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+}
+.joint-size { white-space: nowrap; }
+.joint-size strong {
+  margin-inline: .12em;
+  color: var(--color-text);
+  font: 550 1.8em/1.1 var(--research-reading-title-font);
+}
+.joint-reading .description-sample-ratio {
+  width: clamp(76px, 10cqi, 136px);
+  height: 8px;
+}
 .description-relevant-summary {
   font-size: var(--text-reading);
   line-height: 1.5;

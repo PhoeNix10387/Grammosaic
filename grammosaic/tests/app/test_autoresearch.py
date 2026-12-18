@@ -8,113 +8,48 @@ from grammosaic.app.storage import ResearchRecord, TaskRow
 from grammosaic.errors import ConflictError
 from grammosaic.research import autoresearch as auto
 from grammosaic.research import delegations as d
-from tests.fixtures.data.preparation import sources as sources  # noqa: F401
-from tests.fixtures.assistant.frozen_reviews import frozen as frozen  # noqa: F401
-from tests.fixtures.autoresearch import outstanding as outstanding  # noqa: F401
-from tests.fixtures.workspace import clients as clients  # noqa: F401
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
+from tests.fixtures.parallel_materials import adopt
+from tests.fixtures.research_journey import journey as journey
 
 
-def launch(outstanding, monkeypatch, **values):
-    f, actions, plan, _, _ = outstanding
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        record.payload = {**record.payload, "delegations": []}
-        session.commit()
+def launch(journey, monkeypatch, **values):
+    f = journey
+    actions = f.a.app.state.actions
+    selected = adopt(f, "grambank:Y1")
     submitted = []
     monkeypatch.setattr(actions.runtime, "submit", lambda *args: submitted.append(args))
     command = d.StartResearchDelegation(
         operation_id="research-operation-001",
-        targets=[{"kind": "plan", "id": plan["id"]}],
+        targets=[{"kind": "material", "id": selected["id"]}],
         request="Explain the selected relationship and its limitations.",
     )
     result = d.start_research(actions.research, f.owner, f.research["id"], command)
-    value = next(v for v in result["delegations"] if v["deliverable"] == "research")
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        auto.plan_saved(record, session.get(TaskRow, value["task_id"]), plan)
-        value = d.find(record, value["id"])
-        session.commit()
+    [value] = result["delegations"]
     return f, actions, command, value, submitted
 
 
-def test_expert_correction_preserves_request_and_initial_materials(outstanding, monkeypatch):
-    f, actions, _, value, _ = launch(outstanding, monkeypatch)
+def test_expert_correction_preserves_request_and_initial_materials(journey, monkeypatch):
+    f, actions, _, value, _ = launch(journey, monkeypatch)
     with actions.database.session() as session:
         record = session.get(ResearchRecord, f.research["id"])
         task = session.get(TaskRow, value["task_id"])
         materials = deepcopy(record.payload["materials"])
         materials[0]["name"] = "Expert correction"
         record.payload = {**record.payload, "materials": materials}
-        assert auto.active_for_task(record, task)["initial_materials"] == value["initial_materials"]
+        assert auto.active_for_task(record, task)["targets"] == value["targets"]
+        assert task.payload["input"]["materials"][0]["name"] != "Expert correction"
         assert d.find(record, value["id"])["request"] == value["request"]
         d.put(record, {**value, "status": "stopped"})
         with pytest.raises(ConflictError):
             auto.finalize(record, task)
 
 
-def test_real_prepare_entry_keeps_one_chain_and_stop_is_final(outstanding, monkeypatch):
-    from grammosaic.app.storage import PreparationRow
-    from grammosaic.research.objects import Operation, PrepareWorkspacePlan
-
-    f, actions, _, value, submitted = launch(outstanding, monkeypatch)
-    monkeypatch.setattr(actions.research.preparations.assets, "ready", lambda: object())
-    monkeypatch.setattr(
-        actions.research.preparations,
-        "create_in_session",
-        lambda *args, **kwargs: (deepcopy(f.payload), True),
-    )
-    monkeypatch.setattr(actions.research.preparations, "dispatch", lambda *args: None)
-    with actions.database.session() as session:
-        task = session.get(TaskRow, value["task_id"])
-        task.status = "running"
-        session.commit()
-    plan = value["plan"]
-    actions.research.prepare_plan(
-        f.owner,
-        f.research["id"],
-        plan["id"],
-        PrepareWorkspacePlan(operation_id="auto-prepare-entry", expected_version=plan["version"]),
-        task_context={"task_id": value["task_id"], "generation": 1},
-    )
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        task = session.get(TaskRow, value["task_id"])
-        assert session.get(PreparationRow, f.payload["id"]).binding["delegation_id"] == value["id"]
-        task.status = "succeeded"  # TaskStore commits this before updating the delegation.
-        d.update_from_task(session, actions.research, task, "succeeded")
-        assert d.find(record, value["id"])["status"] == "waiting"
-        assert (
-            len([v for v in record.payload["delegations"] if v["deliverable"] == "research"]) == 1
-        )
-        session.commit()
-    d.feedback(actions.research, "preparation", f.payload["id"], 1)
-    assert len(submitted) == 2
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        current = d.find(record, value["id"])
-        assert current["task_id"] != value["task_id"]
-        assert current["status"] == "delivering"
-    d.control(
-        actions.research,
-        f.owner,
-        f.research["id"],
-        value["id"],
-        Operation(operation_id="auto-stop-entry"),
-    )
-    d.feedback(actions.research, "preparation", f.payload["id"], 1)
-    assert len(submitted) == 2
-    with actions.database.session() as session:
-        assert (
-            d.find(session.get(ResearchRecord, f.research["id"]), value["id"])["status"]
-            == "stopped"
-        )
-
-
-def test_reply_continues_original_scope_but_stopped_task_cannot_reopen(outstanding, monkeypatch):
+def test_reply_continues_original_scope_but_stopped_task_cannot_reopen(journey, monkeypatch):
     from grammosaic.assistant.tasks.store import TaskCommand
     from grammosaic.research.objects import Operation
 
-    f, actions, _, value, _ = launch(outstanding, monkeypatch)
+    f, actions, _, value, _ = launch(journey, monkeypatch)
     assert actions.tasks.write(
         value["task_id"],
         1,
@@ -140,7 +75,7 @@ def test_reply_continues_original_scope_but_stopped_task_cannot_reopen(outstandi
         current = d.find(session.get(ResearchRecord, f.research["id"]), value["id"])
         assert current["status"] == "delivering"
         assert current["request"] == value["request"]
-        assert current["initial_materials"] == value["initial_materials"]
+        assert current["targets"] == value["targets"]
     d.control(
         actions.research,
         f.owner,

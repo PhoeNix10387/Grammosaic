@@ -77,5 +77,7 @@ async def repair_links(agent, conversation, call_id, directory, update, receipt)
         patch = LinkRepair.model_validate(agent.handles.decode(json.loads(calls[0]["arguments"])))
     except (ValueError, TypeError, KeyError):
         return update
-    agent.records.append({"metrics": metrics, "direction_repair": patch.model_dump(mode="json")})
+    agent.record_decision(
+        metrics, calls[0].get("call_id"), decision={"step": {"kind": "repair_direction"}}
+    )
     return patch.apply(update, receipt)

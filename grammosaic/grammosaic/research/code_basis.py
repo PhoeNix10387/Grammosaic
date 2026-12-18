@@ -1,9 +1,14 @@
 """What was mounted is known; which mounts contributed to a free program is not inferred."""
 
+from typing import Literal
+
 from pydantic import Field, StrictInt
 from sqlalchemy import JSON, func, select
 
 from grammosaic.platform.contracts import Model
+
+
+RunStatus = Literal["queued", "running", "succeeded", "failed", "stopped", "timed_out"]
 
 
 class CalculationInput(Model):
@@ -14,7 +19,10 @@ class CalculationInput(Model):
     row_indices: list[StrictInt] | None = Field(
         default=None,
         min_length=1,
-        description="Only when known, zero-based records used from a saved CSV table. No header.",
+        description=(
+            "Zero-based positions in the mounted CSV after any file selection, excluding the "
+            "header. Omit when using the whole mount or when exact use is unknown."
+        ),
     )
 
 
@@ -89,15 +97,15 @@ def mount_fields(model, *, include_materials=False):
         "name": "name",
         "run_id": "provenance.run_id",
         "artifact_name": "provenance.artifact.name",
+        "source_selection": "provenance.selection",
         "sample_ref": "provenance.sample_ref",
+        "sample_reading": "provenance.sample_reading",
         "weighting": "provenance.weighting",
     }
     if include_materials:
         fields["materials"] = "provenance.materials"
     else:
         fields.update(
-            input_job_id="provenance.input_job_id",
-            result_id="provenance.result_id",
             view="provenance.artifact_name",
             selections="provenance.selection_ids",
         )

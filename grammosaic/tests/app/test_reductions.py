@@ -1,68 +1,13 @@
-"""One saved decomposition feeds both research readers and real synthetic model input."""
-
-from types import SimpleNamespace
+"""One saved decomposition feeds both research readers and mounted script input."""
 
 import numpy as np
 import pytest
 
-from tests.fixtures.data.derived_preparation import (
-    derived_preparation as derived_preparation,  # noqa: F401
-)
-from tests.fixtures.data.preparation import sources as sources  # noqa: F401
-from tests.fixtures.modeling.additive import reader_and_spec
+from tests.fixtures.code_measurement_journey import freeze_input
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
 from tests.fixtures.research_journey import journey as journey  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import op, plan_content
-
-
-@pytest.fixture(autouse=True)
-def synthetic_source_stage(journey, monkeypatch):
-    """Adapt retained synthetic sources; keep adopted values and numerical stages real."""
-    from grammosaic.data.exploration.measurement_reading import load_measurement
-
-    research = journey.service.research
-    monkeypatch.setattr(
-        research.evidence,
-        "foundation",
-        SimpleNamespace(definition=lambda identity: load_measurement(journey.assets, identity)),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        journey.assets, "definition", research.evidence.foundation.definition, raising=False
-    )
-    monkeypatch.setattr(
-        journey.assets,
-        "connections",
-        SimpleNamespace(profiles=lambda source: [{"collection_id": "sample"}]),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        journey.assets,
-        "source_details",
-        lambda identity: {"society_collections": ["sample"]},
-        raising=False,
-    )
-    monkeypatch.setattr(research, "exploration_assets", lambda: journey.assets)
-
-    def prepare_retained_sources(assets, identifiers, *, context_directory, **kwargs):
-        from grammosaic.data.samples.analysis_wide import prepare_analysis_wide
-
-        # Carry the application's frozen adoption and saved products unchanged into
-        # the retained-source reader; FoundationData preparation has separate tests.
-        assert assets is journey.assets
-        header, table = prepare_analysis_wide(
-            assets.manifest["data_root"],
-            identifiers,
-            catalog=journey.catalog,
-            read_assets=assets,
-            **kwargs,
-        )
-        return header, table, journey.catalog
-
-    monkeypatch.setattr(
-        "grammosaic.data.samples.foundation_preparation.prepare_foundation_wide",
-        prepare_retained_sources,
-    )
+from tests.fixtures.workspace import op
 
 
 def ok(response):
@@ -95,7 +40,7 @@ def fitted(f):
     assert ok(f.a.post(path, json=request)) == result
     state = ok(f.a.get(f.root))
     assert state["trial"] is None and state["products"] == [first["product"]]
-    assert state["plans"] == [] and state["reductions"] == [result["reduction"]]
+    assert "plans" not in state and state["reductions"] == [result["reduction"]]
     summary = result["reduction"]
     fit = ok(f.a.get(f.root + "/reductions/" + summary["id"]))
     assert summary["component_count"] == len(fit["components"]) == 2
@@ -104,11 +49,10 @@ def fitted(f):
     return originals, state, fit
 
 
-def test_saved_components_reach_formal_input_without_refitting(journey, monkeypatch):
+def test_saved_components_reach_frozen_input_without_refitting(journey, monkeypatch):
     f = journey
     originals, state, fit = fitted(f)
     calculation_path = f.root + "/reductions/" + fit["id"]
-    svd = np.linalg.svd
     monkeypatch.setattr(
         np.linalg, "svd", lambda *a, **k: pytest.fail("Saved fit must not be refitted")
     )
@@ -119,7 +63,7 @@ def test_saved_components_reach_formal_input_without_refitting(journey, monkeypa
     axes = current["reductions"][0]["outputs"]
     assert [p["component"] for p in axes] == [2, 1]
     assert [v["measurement"] for v in selected["materials"]] == [p["measurement"] for p in axes]
-    assert current["plans"] == []
+    assert "plans" not in current
     again = ok(f.a.post(calculation_path + "/materials", json=op(components=[1])))
     assert again["materials"] == selected["materials"][1:]
     assert len(ok(f.a.get(f.root))["products"]) == 3
@@ -145,81 +89,19 @@ def test_saved_components_reach_formal_input_without_refitting(journey, monkeypa
         == 400
     )
 
-    # Input construction legitimately checks model-matrix rank with SVD.
-    # Only the separate saved reduction must remain fixed thereafter.
-    monkeypatch.setattr(np.linalg, "svd", svd)
     from grammosaic.data.exploration import reductions
 
     monkeypatch.setattr(
         reductions, "fit_reduction", lambda *a, **k: pytest.fail("Do not refit a saved reduction")
     )
 
-    _, template = reader_and_spec(["continuous"])
-    plan = ok(
-        f.a.post(
-            f.root + "/plans",
-            json=op(
-                title="One selected component",
-                variables=[
-                    next(v for v in current["materials"] if v["measurement"] == originals[0])
-                ],
-                definition={
-                    "y_id": "grambank:Y1",
-                    "y_codes": {"Y1-0": 0, "Y1-1": 1},
-                    "intercept_prior": template.intercept_prior.model_dump(mode="json"),
-                    "parameters": template.parameters.model_dump(mode="json"),
-                },
-            ),
-        )
-    )
-    axis_material = again["materials"][0]
-    representation = {
-        "kind": "continuous",
-        "variable_id": axis["id"],
-        "representation_reason": "Saved PCA component",
-        "unit": "dimensionless",
-        "scale": {"kind": "language_weighted_sd"},
-        "prior": {"center": 0, "sd": 1},
-    }
-    adopted = ok(
-        f.a.patch(
-            f.root + "/plans/" + plan["id"],
-            json=op(
-                expected_version=plan["version"],
-                **plan_content(
-                    plan,
-                    variables=[*plan["variables"], axis_material],
-                    definition={**plan["definition"], "terms": [representation]},
-                ),
-            ),
-        )
-    )
-    path = f.root + "/plans/" + plan["id"]
-    prep = ok(f.a.post(path + "/prepare", json=op(expected_version=adopted["version"])))
-    f.service.research.preparations._execute(prep["id"], 1, f.assets)
-    assert ok(f.a.get(f.root + "/preparations/" + prep["id"]))["status"] == "ready"
-    compiled = ok(
-        f.a.post(path + "/compile", json=op(expected_version=ok(f.a.get(path))["version"]))
-    )
-    relationships = f.root + "/relationships"
-    started = ok(
-        f.a.post(
-            relationships + "/plans/" + compiled["id"] + "/start",
-            json=op(expected_revision=compiled["revision"]),
-        )
-    )
-    f.service.work(started["job"]["id"], 1)
-    job = ok(f.a.get(relationships + "/jobs/" + started["job"]["id"]))
-    assert job["status"] == "ready", job
-    rows = ok(
-        f.a.post(
-            relationships + "/inputs/" + job["id"] + "/contributions",
-            json={"input_id": job["input_id"]},
-        )
-    )["rows"]
-    assert {r["original_society_id"] for r in rows} == {"s1", "s3", "s4", "s5"}
+    response = next(m for m in state["materials"] if m["measurement"] == originals[0])
+    component = selected["materials"][1]
+    rows = freeze_input(f, response, component)
+    assert {r["society_key"].split(":")[-1] for r in rows} == {"s1", "s3", "s4", "s5"}
     for row in rows:
-        assert row["values"][axis["id"]] == pytest.approx(expected[row["original_society_id"]])
+        key = row["society_key"].split(":")[-1]
+        assert row["values"][component["id"]] == pytest.approx(expected[key])
     assert ok(f.a.get(calculation_path)) == fit
     assert ok(f.a.get(f.root + "/transforms/" + axis["id"])) == saved
 
@@ -246,4 +128,4 @@ def test_late_component_selection_preserves_new_view(journey, monkeypatch):
     current = ok(f.a.get(f.root))
     assert current["view"] == view
     assert selected["products"][0]["estimation_scope"] == fit["request"]["scope"]
-    assert current["plans"] == []
+    assert "plans" not in current

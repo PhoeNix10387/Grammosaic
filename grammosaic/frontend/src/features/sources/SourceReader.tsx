@@ -250,17 +250,11 @@ export function SourceReader({
               : returnLabel
                 ? `← 返回${returnLabel}`
                 : `← 返回${
-                    saved?.return_to?.kind === "data"
-                      ? "资料"
-                      : saved?.return_to?.kind === "diagnostic"
-                        ? "预测检查"
-                        : saved?.return_to?.kind === "interpretation"
-                          ? "原解释"
-                          : study.context.reader_return === "analysis"
-                            ? "分析"
-                            : study.context.reader_return === "candidates"
-                              ? "候选测量"
-                              : "图形"
+original && saved?.return_to?.kind === "reference" ? "原引用"
+: original && saved?.return_to?.kind === "code" ? "原图表与数表"
+: original && saved?.return_to?.kind === "visualization" ? "原分布图"
+: study.context.reader_return === "analysis" ? "分析"
+: study.context.reader_return === "candidates" ? "候选测量" : "图形"
                   }`}
           </button>
         )}

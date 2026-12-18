@@ -4,10 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.data.samples.frozen_groups import unknown_groups, within_groups
 from grammosaic.errors import InvalidInputError
 from grammosaic.research import material_scope
-from grammosaic.research.objects import LanguageMaterialScope, PlanScope, SocietyMaterialScope
+from grammosaic.research.objects import LanguageMaterialScope, SocietyMaterialScope
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create
 
@@ -37,7 +36,7 @@ def installed(monkeypatch):
 def test_options_require_ownership_and_return_installed_branches(clients, monkeypatch, installed):
     a, b, _ = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     monkeypatch.setattr(service.evidence, "foundation", installed)
     url = f"/api/researches/{research['id']}/material-scope-options"
     assert b.get(url).status_code == 404
@@ -50,38 +49,23 @@ def test_options_require_ownership_and_return_installed_branches(clients, monkey
 
 
 def test_branch_inclusion_exclusion_unknown_and_empty_scope(installed):
-    scope = material_scope.execution_scope(
-        installed, PlanScope(family_roots=["branch"], excluded_family_roots=["leaf"])
+    scope = material_scope.normalize_scope(
+        installed, LanguageMaterialScope(family_roots=["branch"], excluded_family_roots=["leaf"])
     )
-    assert scope.family_roots is None
-    assert scope.glottocodes == ["branch"]
-    assert within_groups(scope, "root", None, "branch")
-    assert not within_groups(scope, "root", None, "leaf")
-    exclude = material_scope.execution_scope(installed, PlanScope(excluded_family_roots=["branch"]))
-    assert within_groups(exclude, None, None, None)
-    assert within_groups(exclude, None, None, "unmatched")
-    assert not within_groups(exclude, "root", None, "leaf")
-    unknown = material_scope.execution_scope(installed, PlanScope(family_roots=["__unknown__"]))
-    assert within_groups(unknown, None, None, "unmatched")
-    assert not within_groups(unknown, "root", None, "leaf")
-    empty = material_scope.execution_scope(installed, PlanScope(family_roots=[]))
-    assert empty.glottocodes == []
-    assert not within_groups(empty, None, None, None)
-    unlimited = material_scope.execution_scope(installed, PlanScope())
-    assert unlimited.glottocodes is None
-    assert within_groups(unlimited, None, None, None)
+    assert scope.family_roots == ["branch"] and scope.excluded_family_roots == ["leaf"]
+    for included in (None, [], ["__unknown__"]):
+        language = LanguageMaterialScope(family_roots=included)
+        normalized = material_scope.normalize_scope(installed, language)
+        assert normalized.family_roots == included
+        society = SocietyMaterialScope(society_areas=included)
+        assert material_scope.normalize_scope(installed, society).society_areas == included
 
 
 def test_unknown_area_is_explicit_and_invalid_options_fail(installed):
-    scope = PlanScope(society_areas=["__unknown__"])
-    compiled = material_scope.execution_scope(installed, scope)
-    assert within_groups(compiled, "root", None, "leaf")
-    assert not within_groups(compiled, "root", "A", "leaf")
-    assert unknown_groups(compiled, []) == {"society_areas": []}
     with pytest.raises(InvalidInputError):
-        material_scope.execution_scope(installed, PlanScope(family_roots=["absent"]))
+        material_scope.normalize_scope(installed, LanguageMaterialScope(family_roots=["absent"]))
     with pytest.raises(InvalidInputError):
-        material_scope.execution_scope(installed, PlanScope(society_areas=["absent"]))
+        material_scope.normalize_scope(installed, SocietyMaterialScope(society_areas=["absent"]))
 
 
 def test_scope_normalization_uses_real_ancestry_without_merging_distinct_rules(installed):

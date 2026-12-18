@@ -6,6 +6,7 @@ export function useCodeRuns(
   research: string,
   taskVersion: string,
   visible = false,
+  onSettled?: () => void,
 ) {
   const [runs, setRuns] = useState<CodeRunSummary[]>([]);
   const [error, setError] = useState("");
@@ -18,6 +19,7 @@ export function useCodeRuns(
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending = new Set<string>();
     async function refresh() {
       setBusy(true);
       try {
@@ -25,11 +27,15 @@ export function useCodeRuns(
         if (controller.signal.aborted) return;
         setRuns(values);
         setError("");
-        if (
-          values.some(
-            (value) => value.status === "running" || value.status === "queued",
-          )
-        )
+        // The code reader can see saved output before the next idle task poll.
+        // Signal a transition once, even when several siblings finish together.
+        const active = new Set(values
+          .filter(run => run.status === "running" || run.status === "queued")
+          .map(run => run.id));
+        if (values.some(run => pending.has(run.id) && !active.has(run.id)))
+          onSettled?.();
+        pending = active;
+        if (pending.size)
           timer = setTimeout(() => void refresh(), 2500);
         else if (visible) timer = setTimeout(() => void refresh(), 30000);
       } catch (cause) {
@@ -46,7 +52,7 @@ export function useCodeRuns(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [research, taskVersion, retry, visible]);
+  }, [research, taskVersion, retry, visible, onSettled]);
   return {
     runs: runs.filter((run) => run.research_id === research),
     error,

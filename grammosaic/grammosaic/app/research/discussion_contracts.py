@@ -4,127 +4,40 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, field_validator
 
-from grammosaic.app.preparations.wide_contracts import OwnedWidePage, OwnedWideSummary
-from grammosaic.app.relationships.comparison import ModelComparisonRequest
-from grammosaic.app.relationships.contracts import (
-    OwnedInput,
-    OwnedPredictiveReview,
-    OwnedResult,
-    PlanOut,
-)
-from grammosaic.app.relationships.inclusion_contracts import (
-    OwnedInclusion,
-    OwnedInclusionMembers,
-    OwnedInclusionPredictive,
-)
 from grammosaic.app.report_contracts import ReportDiscussion
 from grammosaic.app.research.contracts import Measurement
-from grammosaic.app.research.contracts.data_discussions import InclusionDiscussion, WideDiscussion
-from grammosaic.app.research.contracts.diagnostic_requests import (
-    PredictiveDiscussion as PredictiveDiscussion,
-)
-from grammosaic.app.research.contracts.diagnostic_requests import (
-    PredictiveGroupSelection as PredictiveGroupSelection,
-)
 from grammosaic.data.exploration.types import (
     CoverageSelection,
-    DescriptiveSampleSite,
     DescriptiveMissingPattern,
+    DescriptiveSampleSite,
     ExplorationObservation,
     ExplorationQuery,
     ExplorationVariable,
     ReductionFit,
     TransformComparison,
 )
-from grammosaic.modeling.methods.additive_contracts import (
-    CategoryProbabilityDifference,
-    FamilyComparisonRead,
-)
-from grammosaic.modeling.methods.model_comparison import ModelComparison
 from grammosaic.platform.contracts import Model
-from grammosaic.app.research.contracts.analysis import RelationshipFocus
-from grammosaic.research.evidence_parts import SampleReading
-from grammosaic.research.common_samples import CommonSampleView
 from grammosaic.research.activities import Activity, ActivitySourceRef
 from grammosaic.research.code import CodeRun
 from grammosaic.research.code_views import CodeVisualSelection
+from grammosaic.research.common_samples import CommonSampleView
+from grammosaic.research.evidence_parts import SampleReading
+from grammosaic.research.files import ResearchFile
 from grammosaic.research.objects import (
-    LiteratureAddress,
     CodeReference,
     CodeTableSelection,
     ExplorationReference,
+    LiteratureAddress,
     LiteratureMaterial,
     Material,
     ResearchExplorationQuery,
     ResearchPathReference,
     TrialContent,
     VisualizationReference,
-    WorkspacePlan,
 )
 from grammosaic.research.objects import ExplorationReading as ExplorationReading
-from grammosaic.research.objects import ResultDiscussion as ResultDiscussion
 from grammosaic.research.path import PathSelection
 from grammosaic.research.visualizations import VisualizationSummary
-
-DiscussionRequest = Annotated[
-    ResultDiscussion | PredictiveDiscussion | WideDiscussion | InclusionDiscussion,
-    Field(discriminator="kind"),
-]
-
-
-class SelectedResult(Model):
-    scope: Literal["selection"] = "selection"
-    id: str
-    binding: RelationshipFocus
-    value: dict[str, JsonValue]
-    contrast: dict[str, JsonValue] | None = None
-    outcome_reading: dict[str, JsonValue] | None = None
-
-
-class ResultDiscussionSnapshot(Model):
-    kind: Literal["result"] = "result"
-    request: ResultDiscussion
-    value: SelectedResult | OwnedResult
-    family_comparison: FamilyComparisonRead | None = None
-    category_differences: list[CategoryProbabilityDifference] | None = None
-    changes_scope: Literal[False] = False
-
-
-class PredictiveDiscussionSnapshot(Model):
-    kind: Literal["predictive"] = "predictive"
-    request: PredictiveDiscussion
-    value: OwnedPredictiveReview
-    selected_group_index: int | None = None
-    selected_check_id: str | None = None
-    changes_scope: Literal[False] = False
-    target: dict | None = None
-
-
-class WideDiscussionSnapshot(Model):
-    kind: Literal["wide"] = "wide"
-    request: WideDiscussion
-    value: OwnedWideSummary
-    members: OwnedWidePage
-    summary_scope: Literal["query"] = "query"
-    changes_scope: Literal[False] = False
-
-
-class InclusionDiscussionSnapshot(Model):
-    kind: Literal["inclusion"] = "inclusion"
-    request: InclusionDiscussion
-    value: OwnedInclusion
-    members: OwnedInclusionMembers
-    predictive: OwnedInclusionPredictive | None = None
-    changes_scope: Literal[False] = False
-
-
-DiscussionSnapshot = Annotated[
-    ResultDiscussionSnapshot
-    | PredictiveDiscussionSnapshot
-    | WideDiscussionSnapshot
-    | InclusionDiscussionSnapshot,
-    Field(discriminator="kind"),
-]
 
 
 class VariableReference(Model):
@@ -144,11 +57,6 @@ class MaterialSnapshot(Model):
     request: MaterialReference
     value: Material
     measurement_reading: dict[str, JsonValue]
-
-
-class PlanReference(Model):
-    kind: Literal["plan"] = "plan"
-    plan_id: str = Field(min_length=1)
 
 
 class ResearchPathSnapshot(Model):
@@ -193,18 +101,6 @@ class TrialSnapshot(Model):
     read_query: ResearchExplorationQuery | None = None
 
 
-class InputReference(Model):
-    kind: Literal["input"] = "input"
-    input_job_id: str = Field(min_length=1)
-    input_id: str = Field(min_length=1)
-
-
-class InputSnapshot(Model):
-    kind: Literal["input"] = "input"
-    request: InputReference
-    value: OwnedInput
-
-
 class LiteratureReference(LiteratureAddress):
     kind: Literal["literature"] = "literature"
 
@@ -231,13 +127,24 @@ class CodeSnapshot(Model):
     visual_selection: CodeVisualSelection | None = None
 
 
+class UploadReference(Model):
+    kind: Literal["upload"] = "upload"
+    file_id: str = Field(min_length=1)
+    sha256: str = Field(pattern="^[a-f0-9]{64}$")
+    sheet: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class UploadSnapshot(Model):
+    """The file identity is frozen. Its contents stay in the private store."""
+
+    kind: Literal["upload"] = "upload"
+    request: UploadReference
+    value: ResearchFile
+
+
 class ReportReference(Model):
     kind: Literal["report"] = "report"
     report_id: str = Field(min_length=1)
-
-
-class ComparisonReference(ModelComparisonRequest):
-    kind: Literal["comparison"] = "comparison"
 
 
 class ReductionReference(Model):
@@ -280,14 +187,6 @@ class ReportSnapshot(Model):
     value: ReportDiscussion
 
 
-class ComparisonSnapshot(Model):
-    kind: Literal["comparison"] = "comparison"
-    request: ComparisonReference
-    value: ModelComparison
-    left: OwnedResult
-    right: OwnedResult
-
-
 class ReductionSnapshot(Model):
     kind: Literal["reduction"] = "reduction"
     request: ReductionReference
@@ -312,21 +211,15 @@ ResearchObjectReference = Annotated[
     | ResearchPathReference
     | VisualizationReference
     | CodeReference
+    | UploadReference
     | ReportReference
-    | ComparisonReference
     | ReductionReference
     | TransformReference
     | LiteratureReference
-    | InputReference
     | VariableReference
     | MaterialReference
-    | PlanReference
     | TrialReference
-    | ExplorationReference
-    | ResultDiscussion
-    | PredictiveDiscussion
-    | WideDiscussion
-    | InclusionDiscussion,
+    | ExplorationReference,
     Field(discriminator="kind"),
 ]
 
@@ -335,13 +228,6 @@ class VariableSnapshot(Model):
     kind: Literal["variable"] = "variable"
     request: VariableReference
     value: Measurement
-
-
-class PlanSnapshot(Model):
-    kind: Literal["plan"] = "plan"
-    request: PlanReference
-    value: WorkspacePlan
-    analysis_plan: PlanOut | None = None
 
 
 class CoverageSelectionDetail(Model):
@@ -396,20 +282,14 @@ ResearchObjectSnapshot = Annotated[
     | ResearchPathSnapshot
     | VisualizationSnapshot
     | CodeSnapshot
+    | UploadSnapshot
     | ReportSnapshot
-    | ComparisonSnapshot
     | ReductionSnapshot
     | TransformSnapshot
     | LiteratureSnapshot
-    | InputSnapshot
     | VariableSnapshot
     | MaterialSnapshot
-    | PlanSnapshot
     | TrialSnapshot
-    | ExplorationSnapshot
-    | ResultDiscussionSnapshot
-    | PredictiveDiscussionSnapshot
-    | WideDiscussionSnapshot
-    | InclusionDiscussionSnapshot,
+    | ExplorationSnapshot,
     Field(discriminator="kind"),
 ]

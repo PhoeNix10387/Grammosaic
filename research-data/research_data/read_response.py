@@ -20,11 +20,17 @@ def _export_paths(output_path, prepared_dir, protected_source_paths, root):
     metadata = destination.with_name(destination.name + ".metadata.json")
     protected = [prepared_dir, Path(__file__).resolve().parent.parent]
     if root is not None:
-        protected.append(Path(root).expanduser().resolve())
+        protected.append(Path(root).expanduser())
     protected.extend(protected_source_paths())
     for target in (destination, metadata):
+        # A mounted source can link out of the project, and a consumer directory
+        # can link back in. Respect both the named and the resolved boundary.
+        named = Path(os.path.abspath(target))
+        resolved = target.resolve()
         if any(
-            target.resolve().is_relative_to(parent.resolve()) for parent in protected
+            named.is_relative_to(os.path.abspath(parent))
+            or resolved.is_relative_to(parent.resolve())
+            for parent in protected
         ):
             raise ValueError(
                 "Export outside source, prepared and research-data project directories"

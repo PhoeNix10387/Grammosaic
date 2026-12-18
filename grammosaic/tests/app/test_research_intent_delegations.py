@@ -60,10 +60,10 @@ def test_planless_research_is_persistent_idempotent_and_stays_active_after_reply
     actions, owner, research_id, submitted, _ = ordinary
     result, command = start(ordinary)
     value = result["delegations"][0]
-    assert value["plan"] is None and value["targets"] == []
-    assert value["deliverable"] == "research" and "autoresearch" not in value
+    assert value["targets"] == []
+    assert "autoresearch" not in value
     assert value["origin"] == "user_action" and value["message_event_id"] is None
-    assert result["plans"] == [] and result["materials"] == []
+    assert result["analyses"] == [] and result["materials"] == []
     assert len(submitted) == 1
     assert not submitted[0][2]["background_delivery"]
     assert d.start_research(actions.research, owner, research_id, command) == result
@@ -131,7 +131,7 @@ def test_planless_stop_and_resume_keep_the_original_request_and_reject_late_writ
     )
     current = resumed["delegations"][0]
     assert current["id"] == value["id"] and current["request"] == value["request"]
-    assert current["plan"] is None and current["task_id"] != value["task_id"]
+    assert current["task_id"] != value["task_id"]
     assert len(submitted) == 2 and submitted[-1][2]["background_delivery"]
 
 
@@ -199,7 +199,7 @@ def test_start_validates_object_targets_and_owner_before_scheduling(ordinary):
     actions, owner, research_id, submitted, _ = ordinary
     before = deepcopy(read(ordinary))
     with pytest.raises(ConflictError):
-        start(ordinary, targets=[{"kind": "plan", "id": "not-in-this-research"}])
+        start(ordinary, targets=[{"kind": "analysis", "id": "not-in-this-research"}])
     with pytest.raises(NotFoundError):
         d.start_research(
             actions.research,
@@ -639,7 +639,7 @@ def test_ordinary_conversation_reply_binds_only_one_unambiguous_blocking_questio
     )
 
 
-@pytest.mark.parametrize("kind", ["material", "plan", "trial"])
+@pytest.mark.parametrize("kind", ["material", "analysis", "trial"])
 def test_question_affected_targets_are_owned_objects_not_implicit_execution_authority(
     ordinary, kind
 ):

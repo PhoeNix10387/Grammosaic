@@ -423,6 +423,48 @@ function DistributionView({
     </div>
   );
 }
+function PairedReading({
+  value, open, gaps,
+}: { value: Summary; open?: () => void; gaps?: () => void }) {
+  const coverage = value.pair_coverage;
+  const n = value.common_units;
+  const pairs = coverage?.pairs;
+  const total = pairs != null && pairs > 0 ? pairs : null;
+  const count = (v: number) => v.toLocaleString("zh-CN");
+  const members = `${count(value.language_count)} 种语言，${count(value.society_count)} 个社会`;
+  const label = total === null ? (pairs === 0 ? "范围内没有实际配对" : "共同可用")
+    : `${count(total - n)} 对未纳入`;
+  return (
+    <div className="joint-reading" role="group" aria-label="本次配对">
+      <div>
+        {pairs !== 0 && (
+          <span className="joint-size">
+            可用 <strong>{count(n)}</strong>{total && <> / {count(total)}</>} 对
+          </span>
+        )}
+        {open && value.sample_ref
+          ? <button type="button" className="text-button" onClick={open}
+              aria-label={`查看共同样本（${n} 条配对记录），${members}`}>{members} →</button>
+          : <span>{members}</span>}
+      </div>
+      {coverage && (
+        <div>
+          {total && (
+            <div className="description-sample-ratio" role="img"
+              aria-label={`可用 ${count(n)} / ${count(total)} 对实际配对`}
+              style={completenessColors}>
+              <span style={{ width: `${100 * n / total}%` }} />
+            </div>
+          )}
+          {gaps
+            ? <button type="button" className="text-button" onClick={gaps}>{label}，查看缺失</button>
+            : <span>{label}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ExplorationDescription({
   value,
   matrixBase,
@@ -434,7 +476,9 @@ export function ExplorationDescription({
   observationUnit,
   onCommonSelection,
   onOpenSample,
+  onOpenMissing,
   onPatternSelection,
+  patternContext,
   selectedPattern,
   selectedObjects,
   selectedCoverage,
@@ -456,7 +500,9 @@ export function ExplorationDescription({
   observationUnit?: (id: string) => string | undefined;
   onCommonSelection?: () => void;
   onOpenSample?: () => void;
+  onOpenMissing?: () => void;
   onPatternSelection?: (reasons: Record<string, string>) => void;
+  patternContext?: import("./patternComparison").PatternContext;
   selectedPattern?: Record<string, string> | null;
   selectedObjects?: string[];
   selectedCoverage?: GroupCoverageSelection | null;
@@ -597,6 +643,7 @@ export function ExplorationDescription({
           ? `${unitLabel(value.candidate_unit)}${value.candidate_unit === "original_language" ? "记录" : ""}`
           : "原记录";
   };
+  const jointPairing = paired && !singleReading;
   const valid = singleReading?.valid_units ?? value.common_units;
   const total = singleReading
     ? singleReading.valid_units + singleReading.excluded_units
@@ -604,13 +651,15 @@ export function ExplorationDescription({
   const unavailable = singleReading?.excluded_units ?? total - valid;
   const familyUnit = value.basis === "society_equal" ? "社会记录" : "种语言";
   const hasCoverage =
-    Number.isFinite(total) && total > 0 && total >= valid && valid >= 0;
+    !jointPairing && Number.isFinite(total) && total > 0 && total >= valid && valid >= 0;
   const content = (
     <section className="exploration-description" aria-label="描述性分析">
       <header
         className={`description-summary-row${mode === "missing" ? " is-missing" : ""}`}
       >
-        {mode !== "missing" && (
+        {mode !== "missing" && (jointPairing ? (
+          <PairedReading value={value} open={onOpenSample} gaps={onOpenMissing} />
+        ) : (
           <span className="description-relevant-summary">
             {singleReading ? (
               <>
@@ -623,13 +672,8 @@ export function ExplorationDescription({
               </>
             ) : onOpenSample && value.sample_ref ? (
               <button className="text-button" onClick={onOpenSample}>
-                查看共同样本（{value.common_units} {paired ? "条配对记录" : value.candidate_unit === "original_language" ? "条语言记录" : "条社会记录"}） →
+                查看共同样本（{value.common_units} {value.candidate_unit === "original_language" ? "条语言记录" : "条社会记录"}） →
               </button>
-            ) : paired ? (
-              <>
-                共同有效 <strong>{value.language_count}</strong> 种语言 ·{" "}
-                {value.contribution_count} 条贡献
-              </>
             ) : (
               <>
                 共同有效 <strong>{value.common_units}</strong>{" "}
@@ -637,7 +681,7 @@ export function ExplorationDescription({
               </>
             )}
           </span>
-        )}
+        ))}
         {mode === "distribution" && hasCoverage && (
           <div className="description-coverage-meter">
             <div
@@ -685,7 +729,7 @@ export function ExplorationDescription({
                     key={explorationColumnId(item)}
                     value={`variable:${explorationColumnId(item)}`}
                   >
-                    {name(explorationColumnId(item))} · 单变量
+                    {name(explorationColumnId(item))}（单变量）
                   </option>
                 ))}
             </select>
@@ -722,6 +766,7 @@ export function ExplorationDescription({
           recordUnit={recordUnit}
           onCommonSelection={onCommonSelection}
           onPatternSelection={onPatternSelection}
+          patternContext={patternContext}
           selectedPattern={selectedPattern}
           selectedObjects={selectedObjects}
           selectedCoverage={selectedCoverage}

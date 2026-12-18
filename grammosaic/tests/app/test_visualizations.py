@@ -13,7 +13,6 @@ from grammosaic.research.materials import material_for
 from grammosaic.research.visualizations import CreateVisualization
 from grammosaic.research.visualizations import create as create_view
 from tests.fixtures.data.exploration import exploration as exploration  # noqa: F401
-from tests.fixtures.data.preparation import sources as sources  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
@@ -22,7 +21,7 @@ from tests.fixtures.workspace import create, op
 def saved(clients, exploration, monkeypatch):
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     materials = [
         material_for(
             dict(
@@ -139,7 +138,7 @@ def test_create_list_read_and_frozen_original_selection(saved, clients):
     )
     assert client.get(detail_url, params={"object_key": "absent"}).status_code == 404
     current = client.get(root).json()
-    for field in ["trial", "plans", "bag"]:
+    for field in ["trial", "analyses", "bag"]:
         assert current[field] == original_research[field]
     assert len(calls) == 1
     other = create(client)
@@ -278,8 +277,8 @@ def test_agent_create_read_and_attached_objects_share_original_data(saved, clien
     from grammosaic.assistant.tasks.autoresearch import permitted
     from grammosaic.assistant.tasks.store import StartTask
     from grammosaic.assistant.tools.dispatcher import ResearchTools
-    from grammosaic.assistant.workflows.tool_feedback import compact
     from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
+    from grammosaic.assistant.workflows.tool_feedback import compact
 
     client, service, research, materials, data, calls = saved
     owner = _owner(service, research)

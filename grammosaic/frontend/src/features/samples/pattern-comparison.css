@@ -1,0 +1,155 @@
+.pattern-reading {
+  --reading-line: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+  padding-block: 8px 18px;
+  container-type: inline-size;
+}
+.pattern-standfirst,
+.pattern-standfirst h3,
+.pattern-standfirst label,
+.pattern-panes h4,
+.pattern-mode {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.8rem;
+  margin: 0;
+}
+.pattern-standfirst,
+.pattern-panes h4,
+.pattern-mode {
+  align-items: center;
+  justify-content: space-between;
+}
+.pattern-standfirst {
+  padding-block: 0.25rem 0.9rem;
+  border-bottom: var(--reading-line);
+}
+.pattern-standfirst h3 {
+  font-size: clamp(1.2rem, 2.15cqi, 1.6rem);
+  font-weight: 500;
+}
+.pattern-standfirst strong {
+  color: var(--color-primary);
+  font:
+    600 1.38em/1.2 var(--font-display, Georgia),
+    serif;
+}
+.pattern-standfirst h3 span,
+.pattern-panes h4 span,
+.pattern-standfirst label,
+.pattern-panes p {
+  font-size: var(--text-body);
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+.pattern-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(1rem, 4cqi, 4rem);
+  padding-top: 0.8rem;
+}
+.pattern-mode select,
+.pattern-standfirst select {
+  max-width: 17rem;
+}
+.pattern-panes h4 {
+  min-height: 2.3rem;
+  font-size: 1.06rem;
+  font-weight: 550;
+  margin-bottom: 0.25rem;
+}
+.pattern-panes h4 span {
+  font-size: 0.87rem;
+}
+.pattern-scroll {
+  overflow-y: auto;
+  max-height: clamp(16rem, 37vh, 28rem);
+  scrollbar-width: thin;
+}
+.pattern-scroll button {
+  width: 100%;
+  border: none;
+  border-bottom: var(--reading-line);
+  border-radius: 3px;
+  text-align: left;
+  padding: 0.45rem 0.65rem;
+  background: transparent;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: baseline;
+  gap: 0.33rem 0.5rem;
+  color: inherit;
+  font-size: 1rem;
+}
+.pattern-scroll button:hover:not(:disabled) {
+  background: var(--color-surface-soft);
+}
+.pattern-scroll button:is([aria-pressed="true"], [data-current]) {
+  background: color-mix(
+    in srgb,
+    var(--color-selection, #f49a21) 10%,
+    transparent
+  );
+  box-shadow: inset 3px 0 0 var(--color-selection, #ed921b);
+}
+.pattern-scroll button:focus-visible {
+  outline-offset: -2px;
+}
+.pattern-scroll button[data-outside],
+.pattern-scroll button:disabled {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+.pattern-scroll b {
+  display: inline-block;
+  font-weight: 550;
+  width: 5.1em;
+  text-align: right;
+}
+.pattern-scroll small {
+  margin-inline-start: 0.5rem;
+}
+.pattern-strip {
+  display: block;
+  grid-column: 1 / -1;
+  height: 0.38rem;
+  background: var(--color-plot-grid);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.pattern-strip i {
+  background: var(--color-primary);
+  display: block;
+  height: 100%;
+}
+.pattern-strip i[data-gap] {
+  background: #c2cacf;
+}
+.pattern-panes p {
+  line-height: 1.65;
+  margin: 1rem 0 0.25rem;
+}
+.pattern-panes p span {
+  display: block;
+  font-size: 0.9em;
+}
+.pattern-panes input {
+  width: 100%;
+  margin-bottom: 0.35rem;
+}
+.pattern-mode {
+  margin-bottom: 0.35rem;
+}
+.pattern-panes .text-button {
+  margin-top: 0.45rem;
+}
+.pattern-return {
+  align-self: center;
+}
+@container (max-width: 45rem) {
+  .pattern-panes {
+    grid-template-columns: 1fr;
+  }
+}

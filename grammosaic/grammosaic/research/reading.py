@@ -64,59 +64,6 @@ def current_requirements(requirements):
     ]
 
 
-def plan_overview(plan, reading):
-    """What is adopted and ready, without expanding the editable scientific definition."""
-    from grammosaic.modeling.methods.method_reading import comparison_design
-
-    materials = {item["id"]: item for item in plan["variables"]}
-    return {
-        **{key: plan[key] for key in ("id", "title", "question", "version")},
-        "variables": [
-            {
-                "id": variable["id"],
-                "material_id": variable["material_id"],
-                "measurement": materials[variable["material_id"]]["measurement"],
-                "scope": materials[variable["material_id"]]["scope"],
-                "name": variable["name"],
-                "role": variable["role"],
-                "categories": [
-                    {"label": item["label"], "event": item["event"]}
-                    for item in variable["categories"]
-                ],
-            }
-            for variable in reading["variables"]
-        ],
-        "objective": reading["objective"],
-        "comparison_design": comparison_design(plan["definition"]),
-        "model": {
-            key: plan["definition"].get(key)
-            for key in (
-                "intercept_prior",
-                "terms",
-                "parameters",
-                "family_heterogeneity",
-                "family_decomposition",
-            )
-        },
-        "scope": plan["scope"],
-        "planned_outputs": reading["planned_outputs"],
-        "method_readiness": reading["method_readiness"],
-        "preparation": reading["preparation"],
-        "analysis_plan_id": plan["analysis_plan_id"],
-        "choice_reasons": plan["choice_reasons"],
-        "read": {
-            "method": {
-                "tool": "workspace.plan.read",
-                "arguments": {"plan_id": plan["id"], "part": "method"},
-            },
-            "definition": {
-                "tool": "workspace.plan.read",
-                "arguments": {"plan_id": plan["id"], "part": "definition"},
-            },
-        },
-    }
-
-
 def research_overview(service, owner, research_id, research):
     """One named object view for conversation, whole-research reads and write receipts."""
     products = {p["measurement"]["id"]: p for p in research.get("products", [])}
@@ -224,10 +171,6 @@ def research_overview(service, owner, research_id, research):
         }
         for item in research.get("reductions", [])
     ]
-    result["plans"] = [
-        plan_overview(plan, service.plan_reading(owner, research_id, plan))
-        for plan in research.get("plans", [])
-    ]
     trial = research.get("trial")
     result["trial"] = (
         {
@@ -243,19 +186,11 @@ def research_overview(service, owner, research_id, research):
     )
     result["delegations"] = [
         {
-            **{key: item[key] for key in ("id", "request", "deliverable", "status", "waiting")},
+            **{key: item[key] for key in ("id", "request", "status")},
             **{
                 key: item[key]
                 for key in ("origin", "message_event_id", "source_task_id", "targets", "feedback")
                 if key in item
-            },
-            "plan": {key: item["plan"][key] for key in ("id", "title", "version")}
-            if item.get("plan")
-            else None,
-            **{
-                key: item[key]
-                for key in ("preparation_job_id", "input_job_id", "run_job_id", "result", "failure")
-                if item.get(key) is not None
             },
         }
         for item in research.get("delegations", [])

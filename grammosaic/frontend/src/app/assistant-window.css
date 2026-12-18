@@ -29,18 +29,30 @@
   align-items: center;
   gap: 8px;
 }
-.assistant-window-title strong { font-size: 16px; }
+.assistant-window-title strong { font: 600 18px/1.45 var(--research-reading-title-font); }
 .assistant-window-title svg { color: var(--color-primary); }
 .assistant-window-title span {
-  display: block;
+  display: -webkit-box;
   color: var(--color-text-secondary);
-  font-size: 13px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  font-size: var(--text-body);
+  line-height: 1.5;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
   overflow: hidden;
   margin-top: 3px;
 }
 .assistant-window-return { font-size: 13px; padding: 6px 10px; }
+.assistant-window-arrival {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  color: var(--color-primary);
+  background: var(--color-selected-surface);
+  font-size: var(--text-control);
+  white-space: nowrap;
+}
 .assistant-window .assistant-panel { width: min(100%, 54rem); margin-inline: auto; }
 @media (max-width: 350px) {
   .assistant-window-return svg { display: none; }

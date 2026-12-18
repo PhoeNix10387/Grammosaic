@@ -1,7 +1,6 @@
 """Synthetic saved execution completion creates ordinary durable child turns only."""
 # ruff: noqa: F401,F811
 
-from concurrent.futures import Future
 from uuid import uuid4
 
 import pytest
@@ -18,18 +17,10 @@ from grammosaic.research.code import CodeRun, read_run
 from grammosaic.research.delegations import ResearchDelegation
 from grammosaic.research.workspace import now
 from tests.fixtures.assistant.native import current_frame, response
-from tests.fixtures.workspace import clients, create
+from tests.fixtures.workspace import ManualExecutor, clients, create
 
 
-class PendingPool:
-    def __init__(self):
-        self.jobs = []
-
-    def submit(self, fn, *args):
-        future = Future()
-        self.jobs.append((future, fn, args))
-        return future
-
+class PendingPool(ManualExecutor):
     def drain(self):
         while self.jobs:
             future, fn, args = self.jobs.pop(0)
@@ -48,7 +39,7 @@ def continuation(clients, monkeypatch, request):
     service = runtime.store.service
     owner = client.get("/api/auth/me").json()["id"]
     pool = PendingPool()
-    monkeypatch.setattr(runtime, "pool", pool)
+    monkeypatch.setattr(runtime.turns, "pool", pool)
     submitted = []
     monkeypatch.setattr(runtime, "submit", lambda *args: submitted.append(args))
     source = runtime.store.command(
@@ -439,7 +430,6 @@ def test_each_ready_run_resumes_research_while_other_work_remains_pending(contin
             id=uuid4().hex,
             request=source["question"],
             origin="user_message",
-            deliverable="research",
             status="active",
             task_id=source["id"],
             source_task_id=source["id"],
@@ -506,7 +496,7 @@ def test_never_revives_stale_or_waiting_user_work(continuation, state):
     assert submitted == []
 
 
-def test_completion_waits_for_existing_turn_lock_without_blocking_notifier(
+def test_completion_waits_for_existing_turn_without_blocking_notifier(
     continuation, monkeypatch
 ):
     import threading
@@ -515,9 +505,7 @@ def test_completion_waits_for_existing_turn_lock_without_blocking_notifier(
     runtime, service, owner, research, source, context, _, submitted, status, run = continuation
     identity = run()
     status("running")
-    serial = threading.Lock()
-    serial.acquire()
-    runtime.research_locks[research["id"]] = serial
+    release = threading.Event()
     delivered = threading.Event()
 
     def submit(*args):
@@ -526,13 +514,14 @@ def test_completion_waits_for_existing_turn_lock_without_blocking_notifier(
 
     monkeypatch.setattr(runtime, "submit", submit)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        monkeypatch.setattr(runtime, "pool", pool)
+        monkeypatch.setattr(runtime.turns, "pool", pool)
+        runtime.turns.submit(research["id"], release.wait, 5)
         try:
             service.code_completed(owner, research["id"], identity, context)
             assert not delivered.is_set()
             status("succeeded")
         finally:
-            serial.release()
+            release.set()
         assert delivered.wait(5)
     assert len(submitted) == 1
 
@@ -547,7 +536,6 @@ def test_chained_background_completion_keeps_current_delivering_delegation(conti
             id=uuid4().hex,
             request=source["question"],
             origin="user_message",
-            deliverable="research",
             status="active",
             task_id=source["id"],
             source_task_id=source["id"],
@@ -635,7 +623,6 @@ def research_scope(continuation):
             id=uuid4().hex,
             request=source["question"],
             origin="user_message",
-            deliverable="research",
             status="active",
             task_id=source["id"],
             source_task_id=source["id"],
@@ -718,193 +705,6 @@ def test_stopping_research_after_source_success_stops_actual_queued_code(continu
     service.code_completed(owner, research["id"], identity, context)
     pool.drain()
     assert submitted == []
-
-
-@pytest.mark.parametrize("outcome", ["available", "stop"])
-def test_predictive_retry_is_pending_then_notifies_original_research(continuation, outcome):
-    from grammosaic.app.relationships.predictive import _state
-    from grammosaic.app.storage import RelationshipJobRow, RelationshipPlanRow
-    from grammosaic.assistant.tasks.session import current_turn_text
-    from grammosaic.research.background_work import pending_for_task, status_for_task
-
-    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
-    delegation = research_scope(continuation)
-    status("running")
-    with service.database.session() as session:
-        session.add(
-            RelationshipPlanRow(
-                id="synthetic-plan", research_id=research["id"], revision=1, payload={}
-            )
-        )
-        session.flush()
-        session.add(
-            RelationshipJobRow(
-                id="synthetic-retry",
-                research_id=research["id"],
-                plan_id="synthetic-plan",
-                kind="run",
-                status="succeeded",
-                generation=1,
-                payload={
-                    "status": "succeeded",
-                    "input_job_id": "original-input-job",
-                    "input_id": "original-input",
-                    "result_handle": "original-result",
-                    "predictive": {"prior": "running", "posterior": "available", "errors": {}},
-                },
-                binding={
-                    "owner": owner,
-                    "predictive_retry_contexts": {
-                        "prior": {"task_context": context, "delegation_id": delegation["id"]}
-                    },
-                },
-            )
-        )
-        session.commit()
-    work = pending_for_task(service, owner, research["id"], source["id"], 1)
-    assert [(item["kind"], item["id"]) for item in work] == [
-        ("predictive:prior", "synthetic-retry")
-    ]
-    from grammosaic.errors import ConflictError
-    from grammosaic.research.autoresearch import check_background_finished
-
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        with pytest.raises(ConflictError, match="后台分析尚未结束"):
-            check_background_finished(record, delegation)
-    if outcome == "stop":
-        from grammosaic.research.delegations import control
-        from grammosaic.research.objects import Operation
-
-        control(
-            service, owner, research["id"], delegation["id"], Operation(operation_id=uuid4().hex)
-        )
-        with service.database.session() as session:
-            row = session.get(RelationshipJobRow, "synthetic-retry")
-            assert row.status == "succeeded"
-            assert row.payload["predictive"]["prior"] == "stopped"
-        with pytest.raises(InterruptedError):
-            _state(service.relationships, "synthetic-retry", 1, "prior", "available", retry=True)
-        pool.drain()
-        assert submitted == []
-        return
-    _state(service.relationships, "synthetic-retry", 1, "prior", "available", retry=True)
-    assert submitted == []
-    status("succeeded")
-    after_turn(runtime, owner, research["id"], source["id"], 1)
-    pool.drain()
-    assert len(submitted) == 1
-    import json
-
-    child = submitted[0][-1]
-    notice = json.loads(child["question"].splitlines()[-1])
-    assert notice["kind"] == "predictive:prior" and notice["id"] == "synthetic-retry"
-    assert notice["predictive"]["prior"] == {
-        "status": "available",
-        "read": {
-            "tool": "analysis.predictive",
-            "arguments": {
-                "input_job_id": "original-input-job",
-                "kind": "prior",
-                "result_id": None,
-            },
-        },
-    }
-    after_turn(runtime, owner, research["id"], source["id"], 1)
-    pool.drain()
-    assert len(submitted) == 1
-    with service.database.session() as session:
-        task = session.get(TaskRow, child["id"])
-        task.status = "running"
-        row = session.get(RelationshipJobRow, "synthetic-retry")
-        row.payload = {
-            **row.payload,
-            "predictive": {
-                "prior": "failed",
-                "posterior": "available",
-                "errors": {"prior": "Later retry exceeded memory"},
-            },
-        }
-        session.commit()
-        assert current_turn_text(session, task) == child["question"]
-    (current,) = status_for_task(service, owner, research["id"], child["id"], child["generation"])
-    assert current["predictive"]["prior"] == {
-        **notice["predictive"]["prior"],
-        "status": "failed",
-        "error": "Later retry exceeded memory",
-    }
-
-
-@pytest.mark.parametrize("scope", ["delegation", "ordinary", "stopped"])
-def test_on_demand_ess_notifies_only_the_original_ongoing_scope(continuation, scope):
-    import json
-
-    from grammosaic.app.storage import RelationshipJobRow, RelationshipPlanRow
-    from grammosaic.research.background_work import deliver, mark_ess, pending_for_task
-
-    runtime, service, owner, research, source, context, pool, submitted, status, _ = continuation
-    delegation = research_scope(continuation) if scope != "ordinary" else None
-    status("running")
-    with service.database.session() as session:
-        session.add(
-            RelationshipPlanRow(
-                id="ess-plan", research_id=research["id"], revision=1, payload={}
-            )
-        )
-        session.flush()
-        session.add(
-            RelationshipJobRow(
-                id="ess-fit",
-                research_id=research["id"],
-                plan_id="ess-plan",
-                kind="run",
-                status="succeeded",
-                generation=1,
-                payload={"status": "succeeded", "result_handle": "fit", "ess_status": "running"},
-                binding={
-                    "owner": owner,
-                    "ess_context": {
-                        "task_context": context,
-                        "delegation_id": delegation["id"] if delegation else None,
-                    },
-                },
-            )
-        )
-        session.commit()
-    assert pending_for_task(service, owner, research["id"], source["id"], 1) == [
-        {"kind": "ess", "id": "ess-fit", "generation": 1, "status": "running"}
-    ]
-    if scope == "stopped":
-        from grammosaic.research.delegations import control
-        from grammosaic.research.objects import Operation
-
-        control(
-            service, owner, research["id"], delegation["id"], Operation(operation_id=uuid4().hex)
-        )
-        with service.database.session() as session:
-            row = session.get(RelationshipJobRow, "ess-fit")
-            assert row.status == "succeeded" and row.payload["ess_status"] == "stopped"
-        deliver(service, owner, research["id"])
-        pool.drain()
-        assert submitted == []
-        return
-
-    with service.database.session() as session:
-        row = session.get(RelationshipJobRow, "ess-fit")
-        row.payload = {**row.payload, "ess_status": "available"}
-        mark_ess(row)
-        session.commit()
-    deliver(service, owner, research["id"])
-    assert submitted == []
-    status("succeeded")
-    after_turn(runtime, owner, research["id"], source["id"], 1)
-    pool.drain()
-    assert len(submitted) == 1
-    notice = json.loads(submitted[0][-1]["question"].splitlines()[-1])
-    assert notice["kind"] == "ess" and notice["status"] == "available"
-    assert notice["result_read"] == {"tool": "analysis.result", "arguments": {"result_id": "fit"}}
-    deliver(service, owner, research["id"])
-    assert len(submitted) == 1
 
 
 def test_old_unrelated_waiting_discussion_does_not_block_current_research(continuation):
@@ -1169,11 +969,10 @@ def test_manual_stop_and_continue_keeps_files_without_reopening_old_notices(cont
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-def test_recover_saved_work_once_without_automatic_replay(continuation, delegated):
+def test_recover_only_confirmed_saved_work_on_original_request(continuation, delegated):
     from sqlalchemy import select
 
     from grammosaic.assistant.tasks.code_continuation import recover_notices
-    from grammosaic.assistant.tasks.store import TaskCommand
     from grammosaic.research import code
 
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
@@ -1185,22 +984,21 @@ def test_recover_saved_work_once_without_automatic_replay(continuation, delegate
     for _ in range(2):
         code.recover(service)
         recover_notices(runtime)
-        runtime.store.recover()
+        ready = runtime.store.recover()
         assert not pool.jobs and not submitted
         with service.database.session() as session:
             child = session.scalars(select(TaskRow).where(
                 TaskRow.research_id == rid, TaskRow.id != source["id"]
             )).one()
-            assert child.status == "interrupted"
-            assert {r["run_id"]: r["status"] for r in completed_run_reads(session, rid, child.id)} == {
+            assert child.status == "queued"
+            assert ready == [(owner, rid, child.id)]
+            runs = completed_run_reads(session, rid, child.id)
+            assert {r["run_id"]: r["status"] for r in runs} == {
                 saved: "succeeded", unfinished: "stopped",
             }
+            assert [r["run_id"] for r in runs if r.get("requires_confirmation")] == [unfinished]
             assert not session.get(CodeRunRow, cancelled).payload.get("continuation_task_id")
-            version, identity = child.version, child.id
-    runtime.store.command(
-        owner, rid, "continue",
-        TaskCommand(operation_id=uuid4().hex, expected_version=version), identity,
-    )
+            identity = child.id
     with service.database.session() as session:
         child = session.get(TaskRow, identity)
         assert child.status == "queued"
@@ -1232,3 +1030,176 @@ def test_late_or_misdirected_code_callback_never_replaces_a_saved_result(continu
     assert finish(context, "failed") == "succeeded"
     assert len(pool.jobs) == 1
     assert read_run(service, owner, rid, identity).status == "succeeded"
+
+
+def test_mixed_recovery_can_read_verified_work_without_sending_an_unknown_run_again(continuation):
+    from sqlalchemy import select
+
+    from grammosaic.assistant.tasks.code_continuation import recover_notices
+    from grammosaic.research import code
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    confirmed, unknown = run(), run("running")
+    status("succeeded")
+    code.recover(service)
+    recover_notices(runtime)
+    [(_, _, notice)] = runtime.store.recover()
+    seen = []
+
+    class ReadOnlyReply:
+        client = None
+
+        async def respond(self, **kwargs):
+            seen.append(current_frame(kwargs["input"]))
+            if len(seen) == 1:
+                step = {"kind": "tools", "names": ["code.execute"]}
+            elif len(seen) == 2:
+                assert "code__execute" not in {t["name"] for t in kwargs["tools"]}
+                step = {"kind": "tool", "name": "code.read", "arguments": {"run_id": confirmed}}
+            elif len(seen) == 3:
+                step = {
+                    "kind": "finish", "disposition": "answer",
+                    "text": "第一项计算已完成。第二项没有确认完成，尚未重新运行。",
+                }
+            else:
+                raise AssertionError("Unexpected replay")
+            return response({"step": step}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = ReadOnlyReply
+    runtime._execute(owner, rid, runtime.store.get(owner, rid, notice))
+    pool.drain()
+    assert seen[0]["execution_recovery"]
+    readings = seen[0]["completed_code_runs"]
+    assert {r["status"]: r.get("requires_confirmation", False) for r in readings} == {
+        "succeeded": False, "stopped": True,
+    }
+    assert len(seen) == 3 and not submitted
+    assert runtime.store.get(owner, rid, notice)["status"] == "succeeded"
+    [read] = runtime.store.artifacts(owner, rid, notice, reusable_tools={"code.read"}).values()
+    assert read["data"]["value"]["id"] == confirmed
+    with service.database.session() as session:
+        assert set(session.scalars(select(CodeRunRow.id))) == {confirmed, unknown}
+    assert runtime.store.recover() == []
+
+
+@pytest.mark.parametrize("decision", [None, "continue", "fulfilled", "stopped", "superseded"])
+def test_direct_question_during_background_wait_resolves_only_the_promised_work(
+    continuation, decision, tmp_path
+):
+    from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    store = runtime.store
+    saved, outstanding = run(), run("running")
+    status("running")
+
+    def cursor(task_id):
+        return ResearchThreadBinding(store.database, owner, rid, task_id, 1, cwd=tmp_path)
+
+    first = cursor(source["id"])
+    assert first.claim() is None
+    first.save("same-thread", prompt_state={"version": 1})
+    status("succeeded")
+    question = store.command(
+        owner, rid, "start",
+        StartTask(
+            operation_id=uuid4().hex, expected_version=service.get(owner, rid)["version"],
+            parent_id=source["id"], question="这张表已经回答了哪个问题？",
+        ),
+    )
+    assert question["interrupted_work"] == context
+    service.code_completed(owner, rid, saved, context)
+    pool.drain()
+    assert not submitted
+    assert store.write(question["id"], 1, "progress", {}, status="running")
+    side = cursor(question["id"])
+    assert side.claim() == "same-thread"
+    side.save("same-thread", prompt_state={"version": 2})
+    reply = {"disposition": "answer", "text": "表中记录了两种语言。"}
+    if decision:
+        reply["interrupted_work_disposition"] = decision
+    assert store.write(question["id"], 1, "result", reply, status="succeeded")
+    after_turn(runtime, owner, rid, question["id"], 1)
+    service.code_completed(owner, rid, saved, context)
+    pool.drain()
+    assert read_run(service, owner, rid, saved).status == "succeeded"
+    stopped = decision in {"superseded", "stopped"}
+    expected = "stopped" if stopped else "running"
+    assert read_run(service, owner, rid, outstanding).status == expected
+    if decision in {None, "continue"}:
+        assert len(submitted) == 1
+        child = submitted[0][-1]
+        assert child["delegated_request"]["text"] == source["question"]
+        assert store.write(child["id"], 1, "progress", {}, status="running")
+        resumed = cursor(child["id"])
+        assert resumed.claim() == "same-thread"
+        assert resumed.prompt_state == {"version": 2}
+    else:
+        assert not submitted
+
+
+@pytest.mark.parametrize("stage", ["claimed", "in_flight", "only_unknown", "resolved", "stopping"])
+def test_restart_resumes_only_unsent_confirmed_delivery(continuation, stage, tmp_path):
+    from grammosaic.assistant.tasks.code_continuation import recover_notices
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from grammosaic.assistant.tasks.surrogate_threads import (
+        ResearchThreadBinding,
+        ResearchThreadClaimRejected,
+    )
+    from grammosaic.research import code
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    store = runtime.store
+    saved = run("running" if stage == "only_unknown" else "succeeded")
+    status("succeeded")
+    code.recover(service)
+    recover_notices(runtime)
+    with service.database.session() as session:
+        notice = session.get(CodeRunRow, saved).payload["continuation_task_id"]
+
+    def binding():
+        return ResearchThreadBinding(store.database, owner, rid, notice, 1, cwd=tmp_path)
+
+    assert store.write(notice, 1, "progress", {}, status="running")
+    old = binding()
+    old.claim()
+    old.save("original-thread", prompt_state={"known": ["source"]})
+    if stage == "in_flight":
+        assert store.write(notice, 1, "model_started", {"name": "assistant", "call_id": "once"})
+    if stage == "resolved":
+        assert store.write(notice, 1, "result", {"text": "已核对"}, status="succeeded")
+    if stage == "stopping":
+        assert store.write(notice, 1, "progress", {}, status="stopping")
+    recover_notices(runtime)
+    ready = store.recover()
+    assert not submitted and not pool.jobs
+    task = store.get(owner, rid, notice)
+    if stage == "claimed":
+        assert ready == [(owner, rid, notice)]
+        assert store.write(notice, 1, "progress", {}, status="running")
+        old.save("lost-thread")
+        current = binding()
+        assert current.claim() == "original-thread"
+        assert current.prompt_state == {"known": ["source"]}
+        with pytest.raises(ResearchThreadClaimRejected):
+            binding().claim()
+    else:
+        assert not ready
+        assert task["status"] == ("succeeded" if stage == "resolved" else "interrupted")
+        if stage == "in_flight":
+            assert sum(
+                event["kind"] == "external_call_unknown"
+                for event in store.events(owner, rid, notice)
+            ) == 1
+            resumed = store.command(
+                owner, rid, "continue",
+                TaskCommand(operation_id=uuid4().hex, expected_version=task["version"]), notice,
+            )
+            assert resumed["delegated_request"]["text"] == source["question"]
+            assert store.recover() == []

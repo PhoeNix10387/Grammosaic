@@ -73,6 +73,16 @@ function cancelDialog(dialog: HTMLElement) {
   fireEvent(dialog, cancel);
   return cancel;
 }
+it("lets a writer return to the current study without reloading or copying an unsent question", () => {
+  const props = defaults();
+  const view = render(<ResearchPicker {...props} currentId={studies[0].id} unsentMessage />);
+  fireEvent.click(screen.getByRole("button", { name: "返回继续写" }));
+  fireEvent.click(screen.getByRole("button", { name: /Relationship question 0/ }));
+  expect(props.close).toHaveBeenCalledTimes(2);
+  expect(props.select).not.toHaveBeenCalled();
+  view.rerender(<ResearchPicker {...props} currentId={studies[0].id} />);
+  expect(screen.queryByText("返回继续写")).toBeNull();
+});
 function held() {
   let resolve!: () => void;
   let reject!: (error: Error) => void;
@@ -131,6 +141,17 @@ it("keeps server order, uses the summary title as label and focuses the search o
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: /^Relationship question 0/ }),
   );
+});
+
+it("finds a single study by question, file and delivered title without changing its target", () => {
+  const props = defaults();
+  const record = { ...studies[0], questions: ["条件如何改变"], file_names: ["WALS表.csv"], report_titles: ["修订分析"] };
+  render(<ResearchPicker {...props} items={[record]} />);
+  const search = screen.getByLabelText("查找研究");
+  expect(screen.queryByText(/修订分析/)).toBeNull();
+  fireEvent.change(search, { target: { value: "ｗａｌｓ 修订 条件" } });
+  fireEvent.click(screen.getByRole("button", {name: /Relationship question 0.*WALS表.csv.*修订分析.*条件如何改变/}));
+  expect(props.select).toHaveBeenCalledWith(record);
 });
 
 it("clears an unmatched local search and keeps query and new-question draft across mode changes", () => {
@@ -239,6 +260,29 @@ it("honors externally busy state without starting a new request or enabling dism
   expect(screen.queryByRole("button", { name: "关闭窗口" })).toBeNull();
 });
 
+it("retries a file-only creation without asking for a question", async () => {
+  const props = defaults();
+  const file = new File(["code\nX"], "名词.csv");
+  const files = [{operation:"save", name:file.name, size:file.size, purpose:"data" as const, file}];
+  const plan = {create:{operation_id:"create",question:"",web_search_enabled:false,start_discussion:false}, files};
+  render(<ResearchPicker {...props} plan={plan} pendingQuestion="" pendingWebSearch={false} />);
+  expect(screen.queryByText(/请用原问题/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"核对创建结果"}));
+  await waitFor(() => expect(props.create).toHaveBeenCalledWith("", false, files));
+});
+
+it("allows confirmation after reloading during creation before reselecting a file", async () => {
+  const props=defaults();
+  const files=[{operation:"save",name:"名词.csv",size:200,purpose:"data" as const}];
+  const plan={create:{operation_id:"create",question:"再看一下",web_search_enabled:false,start_discussion:false},files};
+  render(<ResearchPicker {...props} plan={plan} pendingQuestion={plan.create.question} pendingWebSearch={false} />);
+  expect(screen.getByRole("button",{name:"重新选择"})).toHaveProperty("disabled",true);
+  const confirm=screen.getByRole("button",{name:"核对创建结果"});
+  expect(confirm).toHaveProperty("disabled",false);
+  fireEvent.click(confirm);
+  await waitFor(()=>expect(props.create).toHaveBeenCalledWith(plan.create.question,false,files));
+});
+
 it("reopens an uncertain creation with the original question and allows only that retry", async () => {
   const props = defaults();
   render(
@@ -279,7 +323,7 @@ it("requires a second delete action, focuses cancel and returns focus to its tri
   fireEvent.click(trigger);
   expect(remove).not.toHaveBeenCalled();
   expect(screen.getByText(/无法在工作台中恢复/)).toBeTruthy();
-  expect(screen.getByText(/计算文件和备份中可能仍有副本/)).toBeTruthy();
+  expect(screen.getByText(/本地助手记录.*恢复备份时仍会排除这项研究/)).toBeTruthy();
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "取消" }),
   );
@@ -327,6 +371,26 @@ it("locks deletion, retains failed confirmation and retries the same versioned r
     studies[0],
     studies[0],
   ]);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("returns focus after the list unlocks later than the deletion dialog", async () => {
+  const work = held();
+  const props = { ...defaults(), remove: () => work.promise };
+  const view = render(<ResearchPicker {...props} />);
+  const trigger = screen.getByRole("button", {
+    name: "删除研究：Relationship question 0",
+  });
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  view.rerender(<ResearchPicker {...props} busy />);
+  work.resolve();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "删除研究" })).toBeNull(),
+  );
+  expect(trigger.hasAttribute("disabled")).toBe(true);
+  view.rerender(<ResearchPicker {...props} />);
   expect(document.activeElement).toBe(trigger);
 });
 

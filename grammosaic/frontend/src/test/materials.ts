@@ -24,10 +24,3 @@ export function draft(
     source_material_id: value.id,
   };
 }
-export const allScope: NonNullable<S["WorkspacePlan"]["scope"]> = {
-  family_roots: null,
-  society_areas: null,
-  excluded_family_roots: [],
-  excluded_society_areas: [],
-  glottocodes: null,
-};

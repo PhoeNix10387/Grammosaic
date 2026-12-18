@@ -5,7 +5,7 @@ from uuid import uuid4
 from pydantic import ConfigDict, Field, field_validator
 from sqlalchemy import select, text
 
-from grammosaic.app.storage import CodeRunRow, RelationshipPlanRow, VisualizationRow
+from grammosaic.app.storage import CodeRunRow, CommonSampleRow, VisualizationRow
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
@@ -16,8 +16,10 @@ class ResearchAnalysis(Model):
     id: str
     title: str = Field(min_length=1, max_length=200)
     question: str = Field(default="", max_length=20000)
-    workspace_plan_ids: list[str] = Field(default_factory=list)
-    relationship_plan_ids: list[str] = Field(default_factory=list)
+    common_sample_refs: list[str] = Field(
+        default_factory=list,
+        description="Reusable sample references for this question. Attaching a sample does not imply every run used it.",
+    )
     code_run_ids: list[str] = Field(default_factory=list)
     visualization_ids: list[str] = Field(default_factory=list)
 
@@ -25,14 +27,14 @@ class ResearchAnalysis(Model):
 class SaveAnalysis(Operation):
     title: str = Field(min_length=1, max_length=200)
     question: str = Field(default="", max_length=20000)
-    workspace_plan_ids: list[str] = Field(default_factory=list)
-    relationship_plan_ids: list[str] = Field(default_factory=list)
+    common_sample_refs: list[str] = Field(
+        default_factory=list,
+        description="Reusable sample references for this question. Attaching a sample does not imply every run used it.",
+    )
     code_run_ids: list[str] = Field(default_factory=list)
     visualization_ids: list[str] = Field(default_factory=list)
 
-    @field_validator(
-        "workspace_plan_ids", "relationship_plan_ids", "code_run_ids", "visualization_ids"
-    )
+    @field_validator("common_sample_refs", "code_run_ids", "visualization_ids")
     @classmethod
     def distinct_ids(cls, values):
         if len(values) != len(set(values)) or any(not value.strip() for value in values):
@@ -40,7 +42,7 @@ class SaveAnalysis(Operation):
         return values
 
 
-KINDS = ("workspace_plan_ids", "relationship_plan_ids", "code_run_ids", "visualization_ids")
+KINDS = ("code_run_ids", "visualization_ids")
 
 
 def get(record, identity):
@@ -98,34 +100,33 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
             ).model_dump(mode="json")
         )
         value.update(title=command.title, question=command.question)
+        if command.common_sample_refs:
+            refs = list(dict.fromkeys([*value["common_sample_refs"], *command.common_sample_refs]))
+            existing = set(
+                session.scalars(
+                    select(CommonSampleRow.ref).where(
+                        CommonSampleRow.research_id == research_id,
+                        CommonSampleRow.ref.in_(command.common_sample_refs),
+                    )
+                )
+            )
+            if existing != set(command.common_sample_refs):
+                raise NotFoundError("样本不属于本研究")
+            value["common_sample_refs"] = refs
         record.payload = {
             **record.payload,
             "analyses": [a for a in record.payload.get("analyses", []) if a["id"] != value["id"]]
             + [value],
         }
         for kind, model in (
-            ("workspace_plan_ids", None),
-            ("relationship_plan_ids", RelationshipPlanRow),
             ("code_run_ids", CodeRunRow),
             ("visualization_ids", VisualizationRow),
         ):
             for identity in getattr(command, kind):
-                if model is None:
-                    plan = service.plan_from_record(record, identity)
-                else:
-                    row = session.get(model, identity)
-                    if row is None or row.research_id != research_id:
-                        raise NotFoundError("工作不属于本研究")
-                if model is RelationshipPlanRow:
-                    method = row.payload.get("workspace_plan")
-                    method_analysis = (
-                        owner_of(record, "workspace_plan_ids", method["id"]) if method else None
-                    )
-                    if method_analysis is not None and method_analysis != value["id"]:
-                        raise ConflictError("执行的原方法属于另一分析，不能拆开归入")
+                row = session.get(model, identity)
+                if row is None or row.research_id != research_id:
+                    raise NotFoundError("工作不属于本研究")
                 register(record, kind, identity, value["id"])
-                if model is None:
-                    register_method_executions(session, record, plan, value["id"])
         result = get(record, value["id"])
         record.updated_at = now()
         session.add(
@@ -148,15 +149,3 @@ def analysis_for_object(service, owner, research_id, kind, object_id):
         record = service.owned(session, owner, research_id)
         identity = owner_of(record, kind, object_id)
         return get(record, identity) if identity is not None else None
-
-
-def register_method_executions(session, record, plan, analysis_id):
-    """Use immutable saved method IDs to collect past executions, never recency."""
-    for execution in session.scalars(
-        select(RelationshipPlanRow).where(RelationshipPlanRow.research_id == record.id)
-    ):
-        method = execution.payload.get("workspace_plan")
-        if method and method["id"] == plan["id"]:
-            register(record, "relationship_plan_ids", execution.id, analysis_id)
-    if plan.get("analysis_plan_id"):
-        register(record, "relationship_plan_ids", plan["analysis_plan_id"], analysis_id)

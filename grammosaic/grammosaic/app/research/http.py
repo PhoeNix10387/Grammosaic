@@ -79,17 +79,7 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
 
     @app.delete("/api/researches/{identity}", response_model=DeletedResearch)
     def delete(identity: str, body: DeleteResearch, current: CurrentUser):
-        result = researches.command(current.id, "delete", body, identity)
-        # The database transaction is finished before removing uploaded originals.
-        import shutil
-
-        directory = config.runtime_root / "uploads" / result["id"]
-        if directory.is_dir():
-            from contextlib import suppress
-
-            with suppress(FileNotFoundError):
-                shutil.rmtree(directory)
-        return result
+        return researches.command(current.id, "delete", body, identity)
 
     @app.put("/api/researches/{identity}/view", response_model=ResearchOut)
     def view(identity: str, body: SaveView, current: CurrentUser):

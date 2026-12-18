@@ -3,6 +3,7 @@ export type ReadingPosition = {
   top: number;
   expanded: string[];
   link?: string;
+  message?: string;
 };
 
 // Two findings may cite the very same table or drawing.
@@ -32,12 +33,19 @@ export function capturePosition(view: Element): ReadingPosition {
 // gesture always wins, even if the original evidence has not appeared yet.
 export function restorePosition(view: Element, place: ReadingPosition) {
   for (const details of view.querySelectorAll("details")) {
-    details.open = place.expanded.includes(disclosureKey(details));
+    if (!place.message) details.open = place.expanded.includes(disclosureKey(details));
   }
   function restore() {
     // The answer may arrive before the question. A later replacement of the
     // placeholder above the link would move the browser's scroll anchor again.
-    if ((place.top || place.link) && view.querySelector("[data-reader-pending]")) return false;
+    if ((place.top || place.link || place.message) && view.querySelector("[data-reader-pending]")) return false;
+    if (place.message) {
+      const source = view.querySelector<HTMLElement>("[data-cited]");
+      if (source?.dataset.turnItem !== "message:" + place.message) return false;
+      source.focus({ preventScroll: true });
+      source.scrollIntoView?.({ block: "nearest" });
+      return true;
+    }
     view.scrollTop = place.top;
     // A result link can render before the discussion above and below it.
     // The browser clamps scrollTop until the text produces enough height.

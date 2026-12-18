@@ -148,15 +148,15 @@ def test_worker_keeps_user_nonce_private_and_sends_measurement_definition_once()
     assert "already_read_definitions" not in frame
 
 
-def test_original_plan_snapshot_and_background_delegation_remain_readable():
-    plan = {"id": "A", "version": 1, "definition": {"parameters": {"mesh_globe": 32}}}
-    reference = {"kind": "plan", "request": {"kind": "plan", "plan_id": "A"}, "value": plan}
-    original = {"text": "请运行方案 A，并用中文说明。", "references": [reference]}
+def test_original_run_snapshot_and_background_delegation_remain_readable():
+    run = {"id": "A", "revision_id": "rev1", "inputs": [{"name": "sample.csv"}]}
+    reference = {"kind": "code", "request": {"kind": "code", "run_id": "A"}, "value": run}
+    original = {"text": "请运行脚本 A，并用中文说明。", "references": [reference]}
     ctx = Invocation("owner", "study", {"question": "Question", "bag": [], "view": {}})
     frame = worker_context(
         ctx,
         {"references": [reference], "delegated_request": original},
-        "Preparation A completed",
+        "Calculation A completed",
         None,
         {},
         [],
@@ -164,11 +164,11 @@ def test_original_plan_snapshot_and_background_delegation_remain_readable():
     assert frame["current_request"]["source"] == "host_continuation"
     assert frame["delivery_language_source"] == "delegated_request"
     assert frame["delegated_request"]["text"] == original["text"]
-    assert frame["references"][0]["value"]["definition"]["parameters"]["mesh_globe"] == 32
-    assert "saved_design" not in frame["research_state"]
+    assert frame["references"][0]["value"] == run
+    assert frame["current_request"]["text"] != original["text"]
 
 
-@pytest.mark.parametrize("kind", ["plan", "material", "variable", "exploration"])
+@pytest.mark.parametrize("kind", ["report", "material", "variable", "exploration"])
 def test_attachment_body_is_supplied_once_with_exact_reads_from_both_indexes(kind):
     from grammosaic.assistant.tasks.actions import read_discussion
 
@@ -250,64 +250,24 @@ def test_live_delegation_is_distinct_from_progress_request_and_nonce_is_private(
     assert frame["current_request"]["text"] == "How is it going?"
 
 
-def test_background_delivery_rejects_writes_and_reads_of_another_result():
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("workspace.proposal.create", {}),
+        ("code.execute", {"language": "python"}),
+        ("code.execute", {"repeat_run_id": "saved"}),
+        ("code.workspace", {"action": "write"}),
+    ],
+)
+def test_background_delivery_cannot_write_or_run_without_authority(tools, name, args):
     from grammosaic.assistant.tasks.execution import DurableTools
 
-    tools = object.__new__(DurableTools)
-    tools.comparison_delivery = None
-    tools.check = lambda ctx: None
-    tools.row = {"background_delivery": True}
-    tools.tools = {
-        "workspace.plan.save": SimpleNamespace(effect="workspace_write"),
-        "analysis.result": SimpleNamespace(effect="read"),
-    }
-    tools.delivery_binding = {"analysis_result": "original", "analysis_input_id": "input"}
-    tools.preparation_delivery_target = None
+    scoped = object.__new__(DurableTools)
+    scoped.tools = tools.tools
+    scoped.row = {"background_delivery": True}
+    assert name in scoped.tools
     with pytest.raises(ToolFailure, match="Background delivery may read the original work"):
-        tools.call(None, "workspace.plan.save", {})
-    with pytest.raises(ToolFailure, match="original result and input"):
-        tools.call(None, "analysis.result", {"result_id": "later"})
-
-
-def test_delivery_workspace_plan_uses_delegated_snapshot_and_distinct_identity(monkeypatch):
-    from grammosaic.assistant.tasks.execution import DurableTools
-    from grammosaic.assistant.tools.dispatcher import ResearchTools
-
-    tools = object.__new__(DurableTools)
-    tools.comparison_delivery = None
-    tools.check = lambda ctx: None
-    tools.row = {"background_delivery": True}
-    tools.tools = {
-        name: SimpleNamespace(effect="read") for name in ("workspace.plan.read", "analysis.plan")
-    }
-    tools.preparation_delivery_target = None
-    tools.delivery_binding = {"analysis_plan": "frozen-analysis-plan"}
-    tools.delivery_plan = {"id": "workspace-plan", "definition": {"y_id": "original"}}
-    tools.emit = lambda *args: None
-    tools.generation = 1
-    tools.runtime = SimpleNamespace(store=SimpleNamespace(write=lambda *args, **kwargs: None))
-    tools.row["id"] = "delivery"
-    tools._plan_receipt = lambda ctx, value: value
-    monkeypatch.setattr(
-        ResearchTools,
-        "call",
-        lambda self, ctx, name, args, **kwargs: SimpleNamespace(
-            data=self.workspace_plan(ctx, SimpleNamespace(**args)),
-            status="ok",
-            result_ref="snapshot",
-            error=None,
-            model_dump=lambda: {},
-        ),
-    )
-    ctx = Invocation("owner", "study", {})
-    receipt = tools.call(ctx, "workspace.plan.read", {"plan_id": "workspace-plan"}).data
-    assert receipt["definition"]["y_id"] == "original"
-    receipt["definition"]["y_id"] = "changed"
-    assert tools.delivery_plan["definition"]["y_id"] == "original"
-    with pytest.raises(ToolFailure, match="original delegated plan"):
-        tools.call(ctx, "workspace.plan.read", {"plan_id": "another-workspace-plan"})
-    with pytest.raises(ToolFailure, match="original result and input"):
-        tools.call(ctx, "analysis.plan", {"plan_id": "workspace-plan"})
+        scoped.call(None, name, args)
 
 
 def test_trial_context_is_shared_but_background_uses_original_delegation():
@@ -361,139 +321,54 @@ def test_measurement_handles_use_current_shared_trial_not_historical_sparse_rece
     assert agent.measurement_references() == {"grambank:Y": original, "dplace:X": updated}
 
 
-def test_preparation_start_keeps_actual_message_provenance():
-    from grammosaic.assistant.tasks.context import operation_context
+def test_user_choices_carry_only_authority_for_the_exact_continuation():
+    from grammosaic.assistant.tasks.context import cited_operations
 
+    actual = {
+        "id": "one",
+        "outcome": "chosen",
+        "selected": ["B"],
+        "question_id": "q",
+        "continuation_task_id": "next",
+    }
     state = {
-        "receipts": [
-            {
-                "id": "receipt",
-                "action": "start",
-                "user_message_event_id": 17,
-                "origin": {
-                    "task_id": "source",
-                    "generation": 3,
-                    "view": {},
-                },
-                "preparation": {"id": "preparation", "status": "queued"},
-            }
+        "choices": [
+            {**actual, "nonce": "private"},
+            {**actual, "id": "two", "continuation_task_id": "earlier"},
         ]
     }
-    state["preparations"] = [state["receipts"][0]["preparation"]]
-    before = deepcopy(state)
-    view = operation_context(state, "status-task")
-    original = view["submitted_operations"][0]
-    assert original["started_from"] == {
-        "task_id": "source",
-        "generation": 3,
-        "user_message_event_id": 17,
+    result = cited_operations(SimpleNamespace(task_id="next"), state)
+    assert result == {"linked_user_choices": [actual]}
+    assert state["choices"][0]["nonce"] == "private"
+    assert cited_operations(SimpleNamespace(task_id="elsewhere"), state) == {
+        "linked_user_choices": []
     }
-    assert original["preparation"] == state["receipts"][0]["preparation"]
-    assert state == before
-    state["receipts"][0].pop("user_message_event_id")
-    assert operation_context(state)["submitted_operations"][0]["started_from"] is None
 
 
-def test_worker_start_citation_resolves_to_actual_receipt_not_job_status():
-    receipt = {
-        "id": "receipt",
-        "action": "start",
-        "user_message_event_id": 17,
-        "origin": {
-            "task_id": "source",
-            "generation": 3,
-            "view": {},
-        },
-        "preparation": {"id": "job", "status": "queued"},
-    }
-    state = {"receipts": [receipt], "preparations": [receipt["preparation"]]}
-    result = {
-        "result_ref": "actions",
-        "status": "ok",
-        "tool": "research.actions",
-        "data": {"value": state},
-    }
-    ctx = Invocation(
-        "owner",
-        "study",
-        {"question": "Question", "bag": [], "view": {}},
-        results={"actions": result},
-    )
-    frame = worker_context(ctx, {}, "How is it going?", None, state, [])
-    original = frame["operations"]["submitted_operations"][0]["started_from"]
-    handles = EvidenceHandles()
-    handles.register(result)
-    assert handles.encode(original["evidence_ref"]) == "E1.start1"
-    assert resolve(ctx.results, handles.decode("E1.start1")) == receipt
-    assert "evidence_ref" not in receipt["origin"]
-
-
-def test_current_state_is_a_named_directory_with_exact_plan_reader():
+def test_current_state_preserves_distinct_adopted_scopes_and_ignores_old_receipts(monkeypatch):
     material = {
-        "id": "material",
-        "measurement": {"kind": "derived", "id": "derived"},
-        "scope": None,
-    }
-    plan = {
-        "id": "plan",
-        "title": "Saved design",
-        "question": "Question",
-        "version": 4,
-        "variables": [material],
-        "definition": {"parameters": {"mesh_globe": 32}},
-        "scope": None,
-        "analysis_plan_id": None,
-        "choice_reasons": [],
+        "id": "a",
+        "name": "Number",
+        "measurement": {"kind": "source", "id": "wals:49A"},
+        "scope": {"families": ["family-a"]},
     }
     research = {
-        "plans": [plan],
-        "delegations": [
-            {
-                "id": "delivery",
-                "request": "Explain A",
-                "deliverable": "result",
-                "status": "completed",
-                "waiting": None,
-                "plan": plan,
-            }
-        ],
+        "materials": [material, {**material, "id": "b", "scope": None}],
+        "bag": ["b"],
+        "files": [{"id": "file"}],
     }
     original = deepcopy(research)
-    reading = {
-        "method_readiness": {"complete": True, "issues": []},
-        "variables": [
-            {
-                "id": "derived",
-                "material_id": "material",
-                "name": "Grouped livelihood",
-                "role": "x",
-                "categories": [],
-            }
-        ],
-        "preparation": {"id": "prepared", "status": "ready", "error": None},
-        "objective": {},
-        "planned_outputs": {},
-    }
-    service = SimpleNamespace(plan_reading=lambda owner, study, value: reading)
-    state = model_research_state(service, "owner", "study", research)
-    assert state["plans"][0]["variables"] == [
-        {
-            **reading["variables"][0],
-            "measurement": material["measurement"],
-            "scope": None,
-            "adoption": material.get("adoption"),
-            "included_codes": material.get("included_codes"),
-        }
-    ]
-    assert state["plans"][0]["read"]["definition"] == {
-        "tool": "workspace.plan.read",
-        "arguments": {"plan_id": "plan", "part": "definition"},
-    }
-    assert "definition" not in state["plans"][0]
-    assert "definition" not in state["delegations"][0]["plan"]
+    readings = {"wals:49A": {"observation_unit": "language"}}
+    monkeypatch.setattr(
+        "grammosaic.research.measurement_interpretations.adopted_context",
+        lambda service, identity, entries: readings,
+    )
+    state = model_research_state(None, "owner", "study", research)
+    assert [m["scope"] for m in state["materials"]] == [material["scope"], None]
+    assert [m["in_bag"] for m in state["materials"]] == [False, True]
+    assert state["files"] == [{"id": "file"}]
+    assert state["measurement_readings"] == readings
     assert research == original
-
-
 def test_history_keeps_reply_text_clarification_and_candidate_order():
     history = [
         {
@@ -573,7 +448,7 @@ def test_answered_user_requests_are_attributed_history_not_new_commands():
         SimpleNamespace(catalogue=lambda **kw: []),
     )
     surface.append_output(
-        "current-read", {"tool": "analysis.result", "status": "ok", "result_ref": "original-result"}
+        "current-read", {"tool": "code.artifact", "status": "ok", "result_ref": "original-result"}
     )
     messages = surface.messages("", [], [])
     assert [m["content"] for m in messages if m.get("role") == "user"] == [
@@ -903,8 +778,7 @@ def test_memory_directory_exposes_meaning_and_qualifications_without_full_bodies
         "basis": "researcher_decision",
         "qualification": "Applies only to the original sample.",
         "limitations": ["Unverified outside the recorded target."],
-        "bindings": [{"analysis_plan": "original-plan"}],
-        "targets": [],
+        "targets": [{"kind": "code", "id": "original-run"}],
         "related_record_ids": ["prior"],
         "motivates": [],
         "origin": {"kind": "expert"},
@@ -922,7 +796,7 @@ def test_memory_directory_exposes_meaning_and_qualifications_without_full_bodies
     handles.register(original)
     view = handles.encode(compact(original))["data"]["value"]
     item = view["entries"][0]
-    for key in ("title", "summary", "status", "basis", "qualification", "limitations", "bindings"):
+    for key in ("title", "summary", "status", "basis", "qualification", "limitations", "targets"):
         assert item[key] == entry[key]
     assert "text" not in item and "content" not in item
     assert item["evidence_refs"] == entry["evidence_refs"]
@@ -930,30 +804,12 @@ def test_memory_directory_exposes_meaning_and_qualifications_without_full_bodies
     assert original["data"]["value"]["entries"][0] == entry
 
 
-def test_memory_target_uses_unique_frozen_attachment_not_live_browsing():
-    from grammosaic.assistant.relationship_versions import ADDITIVE_CONTRACT
-    from grammosaic.assistant.tools.handlers.context import memory_discussion_target
+def test_unreferenced_screen_cannot_manufacture_a_discussion_target():
+    from grammosaic.assistant.tasks.actions import read_discussion
 
-    reference = {
-        "kind": "result",
-        "request": {"result_handle": "original"},
-        "value": {
-            "id": "original",
-            "input_job_id": "input-job",
-            "plan": {"id": "plan", "revision": 2, "specification": {"version": ADDITIVE_CONTRACT}},
-            "value": {"input": {"input_id": "input"}, "result_id": "content"},
-        },
-    }
-    target = memory_discussion_target([reference])
-    assert target["analysis_result"] == "original"
-    assert target["analysis_revision"] == 2
-    assert memory_discussion_target([reference, deepcopy(reference)]) == target
-    other = deepcopy(reference)
-    other["value"]["id"] = "other-result"
-    assert memory_discussion_target([reference, other]) is None
-    assert memory_discussion_target([]) is None
-    assert memory_discussion_target([{"kind": "plan", "value": {"id": "current-plan"}}]) is None
-    assert memory_discussion_target([{"kind": "predictive", "target": target}]) == target
+    ctx = Invocation("owner", "study", {"view": {"code_run_id": "live"}}, references=[])
+    assert not read_discussion(None, ctx)
+    assert not ctx.results
 
 
 def test_existing_memory_directory_uses_readable_first_statement_and_omits_empty_metadata():
@@ -1003,30 +859,26 @@ def test_history_preserves_unscreened_recall_and_reviewed_partial_group():
     assert [row["correspondence"] for row in candidates] == ["unreviewed", "direct", "adjacent"]
 
 
-def test_background_preparation_readers_publish_and_enforce_the_same_jobs(tools):
+def test_background_can_find_and_read_scripts_but_cannot_edit(tools):
     from grammosaic.assistant.tasks.execution import DurableTools
     from grammosaic.assistant.tools.native_bindings import NativeBindings
+    from grammosaic.assistant.tools.types import tool_effect
 
     scoped = object.__new__(DurableTools)
     scoped.tools = tools.tools
-    scoped.row = {"preparation_overview": True}
-    scoped.check = lambda ctx: None
-    scoped.comparison_delivery = scoped.delivery_binding = None
-    scoped.preparation_delivery_target = {"preparation_job_id": "job-b"}
-    scoped.preparation_delivery_ids = None
+    scoped.row = {"background_delivery": True}
+    scoped.workspace_reads_only = True
     binding = NativeBindings()
     binding.tools = scoped
-
-    def job_schema(name):
-        return binding.tool_schema(name)["properties"]["preparation_job_id"]
-    assert job_schema("data.wide_summary")["enum"] == ["job-b"]
-    scoped.preparation_delivery_ids = {"job-a", "job-b"}
-    for name in ("data.wide_summary", "data.wide_page", "data.availability"):
-        assert job_schema(name)["enum"] == ["job-a", "job-b"]
-        with pytest.raises(ToolFailure, match="job-a, job-b"):
-            scoped.call(None, name, {"preparation_job_id": "source-checksum"})
-    scoped.preparation_delivery_target = None
-    assert "enum" not in job_schema("data.wide_summary")
+    binding.requirements = SimpleNamespace(background_delivery=True)
+    props = binding.tool_schema("code.workspace")["properties"]
+    assert props["action"]["enum"] == ["list", "read", "search", "diff"]
+    assert "text" not in props and "from_run_id" not in props
+    for action in props["action"]["enum"]:
+        assert tool_effect(tools.tools["code.workspace"], {"action": action}) == "read"
+    for name in ["code.workspace", "code.edit"]:
+        with pytest.raises(ToolFailure, match="only inspect script"):
+            scoped.call(None, name, {"action": "write"})
 
 
 def test_scoped_material_counts_retain_study_scope_and_distinguish_absence():

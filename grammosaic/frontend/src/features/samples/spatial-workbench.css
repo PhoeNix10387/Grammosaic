@@ -54,6 +54,21 @@
   min-height: 0;
   display: grid;
 }
+.spatial-no-view {
+  place-self: center;
+  text-align: center;
+  padding: var(--space);
+  color: var(--color-text-secondary);
+}
+.spatial-workbench .classification-toolbar button {
+  min-height: 30px;
+  border-radius: var(--radius-control);
+}
+.spatial-workbench .sample-forest-count, .spatial-workbench .map-inventory {
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
 .spatial-pane {
   position: relative;
   min-width: 0;

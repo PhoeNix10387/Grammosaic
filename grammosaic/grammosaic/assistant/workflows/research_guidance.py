@@ -73,8 +73,7 @@ def research_instructions(*, worker=False):
         "Ask the researcher only for "
         "domain judgments that materially affect the work. In a delegated investigation, continue "
         "independent useful work while awaiting such a judgment and use research/delegation "
-        "for closure. An ordinary reply may be plain text. Use finish for an explicit stage "
-        "outcome, research turning point or editable recommendation. Follow its native contract. "
+        "for closure. Use finish to make suggestions the researcher can edit and choose. "
         "Use 材料架 for the material shelf. "
         + RESEARCH_LANGUAGE_INSTRUCTION
     )

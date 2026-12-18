@@ -17,11 +17,8 @@ from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
     MemoryRow,
-    PreparationRow,
     ReceiptRecord,
     ReductionRow,
-    RelationshipJobRow,
-    RelationshipResultRow,
     ReportRow,
     TaskRow,
     VisualizationRow,
@@ -195,13 +192,10 @@ class SaveResearchRecord(Operation):
             raise ValueError("Correction/retirement must name the original record")
         if not all(value.strip() for value in (self.title, self.summary, self.content)):
             raise ValueError("Research records need a readable title, summary and explanation")
-        if any(
-            t.kind not in {"code", "visualization", "result", "job", "report"}
-            for t in self.motivates
-        ):
+        if any(t.kind not in {"code", "visualization", "report"} for t in self.motivates):
             raise ValueError(
                 "motivates names actual saved work; keep an unexecuted idea in content "
-                "and use targets for its plan or analysis context"
+                "and use targets for its analysis context"
             )
         if set(self.related_record_ids) & set(self.challenges_record_ids):
             raise ValueError("A record cannot be both supporting and challenged")
@@ -256,17 +250,7 @@ def _artifact_directory(session, research_id, references):
         "research_id",
         "tool",
         "status",
-        "data.binding",
         "data.value.id",
-        "data.value.run_id",
-        "data.value.name",
-        "data.value.research_id",
-        "data.value.plan.id",
-        "data.value.plan.revision",
-        "data.value.plan.specification.version",
-        "data.value.job.id",
-        "data.value.job.input_id",
-        "data.value.input_binding",
     )
     query = (
         select(
@@ -302,49 +286,17 @@ def _artifact_directory(session, research_id, references):
             owner_research,
             tool,
             status,
-            binding,
             identity,
-            run,
-            name,
-            rid,
-            pid,
-            rev,
-            version,
-            jid,
-            iid,
-            ib,
         ) = projected
         if owner_research is not None and owner_research != research_id:
             continue
-        value = {
-            "id": identity,
-            "run_id": run,
-            "name": name,
-            "research_id": rid,
-        }
-        if pid is not None:
-            value["plan"] = {"id": pid, "revision": rev, "specification": {"version": version}}
-            if jid is not None:
-                value["job"] = {"id": jid, "input_id": iid}
-            if ib is not None:
-                value["input_binding"] = ib
+        value = {"id": identity}
         by_task.setdefault(tid, {})[ref] = {
             "tool": tool,
             "status": status,
-            "data": {"value": value, "binding": binding},
+            "data": {"value": value},
         }
     return by_task
-
-
-def _bound_targets(entry):
-    """A judgment's stated scope and its frozen analysis bindings define its subject."""
-    targets = list(entry.targets)
-    for binding in entry.bindings:
-        if binding.analysis_result:
-            targets.append(RecordTarget(kind="result", id=binding.analysis_result))
-        elif binding.analysis_input_job:
-            targets.append(RecordTarget(kind="job", id=binding.analysis_input_job))
-    return list({t.model_dump_json(): t for t in targets}.values())
 
 
 _OWNED_EVIDENCE_OBJECTS = text("""
@@ -352,11 +304,6 @@ _OWNED_EVIDENCE_OBJECTS = text("""
         SELECT key AS number, value->>0 AS kind, value->>1 AS id, value->>2 AS artifact
         FROM json_each(:objects)
     )
-    SELECT requested.number FROM requested
-    JOIN workspace_relationship_results result ON result.id = requested.id
-    JOIN workspace_relationship_jobs job ON job.id = result.run_id
-    WHERE requested.kind = 'result' AND job.kind = 'run' AND job.research_id = :research_id
-    UNION ALL
     SELECT requested.number FROM requested
     JOIN workspace_code_runs run ON run.id = requested.id
     WHERE requested.kind = 'code' AND run.research_id = :research_id
@@ -373,16 +320,12 @@ def task_citation_index(session, research_id, task_id, output, issued=None):
     from grammosaic.app.evidence.references import original_evidence_location, resolve
 
     claims = [claim for _, claim in reply_findings(output)]
-    parents = []
-    for section in ("plan_reviews", "result_interpretations"):
-        for reading in output.get(section) or []:
-            parents.append(reading["plan_ref" if section == "plan_reviews" else "result_ref"])
-            claims.append(reading)
-            for field in ("claims", "caveats", "unresolved"):
-                claims.extend(c for c in reading.get(field) or [] if isinstance(c, dict))
-    refs = dict.fromkeys(ref for claim in claims for key in ("evidence_refs", "analysis_fact_refs", "fact_refs", "source_refs")
-                         for ref in (claim.get(key) or []))
-    refs.update(dict.fromkeys(parents))
+    refs = dict.fromkeys(
+        ref
+        for claim in claims
+        for key in ("evidence_refs", "source_refs")
+        for ref in (claim.get(key) or [])
+    )
     known = {}
     locations = {}
     quantities = {}
@@ -435,18 +378,25 @@ def task_citation_index(session, research_id, task_id, output, issued=None):
                     quantities[ref] = [amount.model_dump(mode="json") for amount in amounts]
         except (KeyError, IndexError, TypeError, ValueError):
             continue  # Unresolved citations remain in the claim without a workbench link.
-    candidates = list(dict.fromkeys(
-        (t.kind, t.id, t.artifact_name) for targets in locations.values() for t in targets
-        if t.kind in {"code", "result"}
-    ))
+    candidates = list(
+        dict.fromkeys(
+            (t.kind, t.id, t.artifact_name)
+            for targets in locations.values()
+            for t in targets
+            if t.kind == "code"
+        )
+    )
     owned = {
         candidates[i] for i in session.scalars(_OWNED_EVIDENCE_OBJECTS, {
             "objects": json.dumps(candidates), "research_id": research_id,
         })
     } if candidates else set()
     owned_locations = {
-        ref: [target.model_dump(mode="json", exclude_none=True) for target in targets
-              if target.kind not in {"code", "result"} or (target.kind, target.id, target.artifact_name) in owned]
+        ref: [
+            target.model_dump(mode="json", exclude_none=True)
+            for target in targets
+            if target.kind != "code" or (target.kind, target.id, target.artifact_name) in owned
+        ]
         for ref, targets in locations.items()
     }
     return {"citation_locations": {k: v for k, v in owned_locations.items() if v}, "citation_quantities": quantities}
@@ -476,19 +426,16 @@ def project_evidence_objects(session, research_id, entries, *, object_ids=None, 
             ]
 
 
-def read_record_relations(session, research, *, targets=None, discussion_target=None):
+def read_record_relations(session, research, *, targets=None):
     """Resolve original scientific records, corrections and their cited objects for both readers.
 
     The overview reads the full relation index. A focused assistant turn needs only
     citation locations for the addressed objects. Neither reader loads source files.
     """
-    searchable = {
-        target.id
-        for target in targets or ()
-        if target.kind in {"result", "code", "job", "common_sample"}
-    }
+    searchable = {target.id for target in targets or () if target.kind in {"code", "common_sample"}}
     entries = read_records(
-        session, research, discussion_target=discussion_target,
+        session,
+        research,
         include_citations=targets is None or bool(searchable),
     )
     if searchable:
@@ -497,67 +444,13 @@ def read_record_relations(session, research, *, targets=None, discussion_target=
     return entries
 
 
-def _scope_assessment(details, discussion_target, *, require_result_binding=False):
-    """Check each actual source independently; different originals are not missing ones."""
-    from grammosaic.research.interpretation_memory import (
-        applicability,
-        interpretation_validity,
-    )
-
-    validity, scopes = [], []
-    for detail in details:
-        kwargs = dict(
-            missing_fields=detail["binding_fields_missing"],
-            require_result_binding=require_result_binding,
-        )
-        validity.append(interpretation_validity(detail["binding"], **kwargs))
-        scopes.append(applicability(detail["binding"], discussion_target, **kwargs))
-    return {
-        "status": "needs_review" if any(v[0] == "needs_review" for v in validity) else "active",
-        "review_reasons": list(dict.fromkeys(v[1] for v in validity if v[1])),
-        "applicability": (
-            "unknown"
-            if any(v[0] == "unknown" for v in scopes)
-            else "other_scope"
-            if any(v[0] == "other_scope" for v in scopes)
-            else scopes[0][0]
-        ),
-        "applicability_note": "\n".join(dict.fromkeys(v[1] for v in scopes if v[1])) or None,
-    }
-
-
-def _task_records(task_id, payload, artifacts, discussion_target):
-    from grammosaic.app.research.discussions import artifact_binding
-    from grammosaic.research.interpretation_memory import (
-        BINDING_FIELDS,
-        claim_text,
-        frozen_binding,
-        interpretation_entries,
-        interpretation_provenance,
-        memory_binding,
-        scope_text,
-    )
+def _task_records(task_id, payload):
+    """Findings keep the exact evidence from the delivered reply, including its scope."""
 
     result = payload.get("result") or {}
-    entries, origins = [], {}
+    entries = []
     for i, claim in reply_findings(result):
-        scoped = bool(claim.get("analysis_fact_refs"))
-        bindings = [
-            artifact_binding(artifacts.get(ref.partition("#")[0]))
-            for ref in dict.fromkeys(claim.get("analysis_fact_refs", []))
-        ]
-        details = []
-        for value in bindings:
-            value = value or {}
-            detail = {
-                "binding": frozen_binding(value),
-                "binding_fields_missing": [f for f in BINDING_FIELDS if f not in value],
-            }
-            if detail not in details:
-                details.append(detail)
-        binding = details[0]["binding"] if details else frozen_binding({})
-        missing = details[0]["binding_fields_missing"] if details else list(BINDING_FIELDS)
-        assessment = _scope_assessment(details, discussion_target) if scoped else {}
+        assessment = {}
         if claim.get("citation_status") == "unresolved":
             assessment["status"] = "needs_review"
             assessment["review_reasons"] = [
@@ -565,51 +458,22 @@ def _task_records(task_id, payload, artifacts, discussion_target):
                 "The judgment contains unresolved evidence references.",
             ]
         identity = f"task:{task_id}:claim:{i}"
-        if scoped:
-            origins[identity] = {
-                "entry_id": identity,
-                "pointer": f"/result/claims/{i}",
-                "binding": binding,
-                "binding_fields_missing": missing,
-                "bindings": details,
-            }
         entries.append(
             MemoryEntry(
                 id=identity,
                 kind="suggestion",
                 record_type="finding",
-                text=claim_text(claim)
-                + (
-                    "\n"
-                    + "\n".join(
-                        scope_text(
-                            d["binding"],
-                            discussion_target,
-                            missing_fields=d["binding_fields_missing"],
-                        )
-                        for d in details
-                    )
-                    if scoped
-                    else ""
-                ),
+                text=claim["text"],
                 content=claim["text"],
                 summary=claim["text"],
                 basis=claim["basis"],
                 qualification=claim.get("qualification"),
                 scope_basis=claim.get("scope_basis", "unspecified"),
-                bindings=[memory_binding(d["binding"]) for d in details] if scoped else [],
                 **assessment,
                 source_task=task_id,
-                evidence_refs=list(
-                    dict.fromkeys(
-                        [*claim.get("evidence_refs", []), *claim.get("analysis_fact_refs", [])]
-                    )
-                ),
+                evidence_refs=list(dict.fromkeys(claim.get("evidence_refs", []))),
             )
         )
-    for origin in interpretation_provenance(task_id, payload, artifacts):
-        origins[origin["entry_id"]] = origin
-    entries.extend(interpretation_entries(task_id, payload, discussion_target, artifacts))
     quantities = payload.get("citation_quantities") or {}
     for item in entries:
         item.quantity_readings = [
@@ -623,8 +487,7 @@ def _task_records(task_id, payload, artifacts, discussion_target):
             message_event_id=payload.get("user_message_event_id"),
         )
         item.created_at = payload.get("created_at")
-        item.targets = _bound_targets(item)
-    return entries, origins
+    return entries
 
 
 def _guidance(research):
@@ -660,48 +523,7 @@ def _guidance(research):
             previous = identity
 
 
-def _reasons(session, research_id):
-    """Frozen method choices are actual recorded reasons, not inferred causal steps."""
-    p = RelationshipJobRow.binding["plan"]
-    grouped = {}
-    for jid, pid, rev, reasons, created in session.execute(
-        select(
-            RelationshipJobRow.id,
-            p["id"],
-            p["revision"],
-            p["workspace_plan"]["choice_reasons"],
-            RelationshipJobRow.payload["created_at"],
-        ).where(RelationshipJobRow.research_id == research_id)
-    ):
-        for reason in reasons or []:
-            key = hashlib.sha256(
-                json.dumps([pid, rev, reason], sort_keys=True, ensure_ascii=False).encode()
-            ).hexdigest()
-            identity = "reason:" + key
-            if identity not in grouped:
-                grouped[identity] = MemoryEntry(
-                    id=identity,
-                    kind="decision",
-                    record_type="reason",
-                    title="推进理由",
-                    summary=reason["reason"],
-                    text=reason["reason"],
-                    content=reason["reason"],
-                    evidence_refs=reason.get("evidence_refs", []),
-                    origin=reason.get("origin"),
-                    source_task=(reason.get("origin") or {}).get("task_id"),
-                    created_at=created,
-                )
-            target = RecordTarget(kind="job", id=jid)
-            grouped[identity].targets.append(target)
-            grouped[identity].motivates.append(target)
-    return list(grouped.values())
-
-
-def _apply_corrections(entries, saved, *, interpretation_origins, discussion_target):
-    from grammosaic.research.interpretation_memory import scope_text
-
-    origins = interpretation_origins
+def _apply_corrections(entries, saved):
     for payload, item in saved:
         prior = next((e for e in entries if e.id == item.supersedes), None)
         if prior and "evidence_refs" not in payload:
@@ -717,9 +539,6 @@ def _apply_corrections(entries, saved, *, interpretation_origins, discussion_tar
                 item.evidence_objects = list(prior.evidence_objects)
             if same_evidence and not item.source_readings:
                 item.source_readings = prior.source_readings
-            # Removing citations does not change which result a correction addresses.
-            if not item.bindings and (same_evidence or (not item.evidence_refs and not item.targets)):
-                item.bindings = prior.bindings
             if not item.basis:
                 item.basis = prior.basis
             for field in ("targets", "motivates", "record_type", "title"):
@@ -743,50 +562,16 @@ def _apply_corrections(entries, saved, *, interpretation_origins, discussion_tar
                 )
             prior.status = "superseded"
             prior.superseded_by = item.id
-        origin = origins.get(item.supersedes) if same_evidence else None
-        if origin:
-            origins[item.id] = origin
-            details = origin.get("bindings") or [
-                {
-                    "binding": origin["binding"],
-                    "binding_fields_missing": origin["binding_fields_missing"],
-                }
-            ]
-            require_result = origin["pointer"].startswith("/result/result_interpretations/")
-            assessment = _scope_assessment(
-                details, discussion_target, require_result_binding=require_result
-            )
-            item.applicability = assessment["applicability"]
-            item.applicability_note = assessment["applicability_note"]
-            item.text += (
-                "\nOriginal interpretation target: "
-                + origin["entry_id"]
-                + "\n"
-                + "\n".join(
-                    scope_text(
-                        detail["binding"],
-                        discussion_target,
-                        missing_fields=detail["binding_fields_missing"],
-                        require_result_binding=require_result,
-                    )
-                    for detail in details
-                )
-            )
-            if item.status == "active" and assessment["status"] == "needs_review":
-                item.status = "needs_review"
-                item.review_reasons = list(
-                    dict.fromkeys(
-                        [
-                            *item.review_reasons,
-                            *assessment["review_reasons"],
-                        ]
-                    )
-                )
         entries.append(item)
 
 
 def read_records(
-    session, research, *, discussion_target=None, extra_entries=(), include_citations=False, decisions=None,
+    session,
+    research,
+    *,
+    extra_entries=(),
+    include_citations=False,
+    decisions=None,
 ):
     from grammosaic.app.research.user_messages import request_event_id
     from grammosaic.research import judgment_evolution
@@ -831,8 +616,6 @@ def read_records(
             select(
                 TaskRow.id,
                 TaskRow.payload["result"]["claims"],
-                TaskRow.payload["result"]["result_interpretations"],
-                TaskRow.payload["result"]["plan_reviews"],
                 TaskRow.payload["created_at"],
                 request_event_id(),
                 TaskRow.payload["citation_quantities"],
@@ -849,15 +632,13 @@ def read_records(
             identity,
             {
                 "claims": claims or [],
-                "result_interpretations": interpretations or [],
-                "plan_reviews": reviews or [],
             },
             created,
             message,
             quantities,
         )
-        for identity, claims, interpretations, reviews, created, message, quantities in tasks
-        if claims or interpretations or reviews
+        for identity, claims, created, message, quantities in tasks
+        if claims
     ]
     # Detail identities are needed only for actual judgments, not every successful
     # read in the research. Large map/table/tool payloads stay out of this read path.
@@ -871,32 +652,20 @@ def read_records(
             continue
         item_refs = {(item.source_task, ref.partition("#")[0]) for ref in item.evidence_refs}
         # Deduplication compares the original basis of actual task judgments.
-        # Other saved records already carry their bindings and explicit targets.
+        # Other saved records already carry their evidence and explicit targets.
         if item.source_task in judgment_tasks:
             comparisons.add(item.source_task)
             references.update(item_refs)
     for task_id, result, _, _, _ in tasks:
         claims = [claim for _, claim in reply_findings(result)]
-        for section in ("result_interpretations", "plan_reviews"):
-            for interpretation in result.get(section, []):
-                references.add(
-                    (
-                        task_id,
-                        interpretation[
-                            "plan_ref" if section == "plan_reviews" else "result_ref"
-                        ].partition("#")[0],
-                    )
-                )
-                claims.extend(interpretation.get("claims", []))
         for claim in claims:
-            needed = list(claim.get("analysis_fact_refs", []))
             if task_id in comparisons:
-                needed.extend(claim.get("evidence_refs", []))
-            references.update((task_id, ref.partition("#")[0]) for ref in needed)
+                references.update(
+                    (task_id, ref.partition("#")[0]) for ref in claim.get("evidence_refs", [])
+                )
     directory = _artifact_directory(session, research.id, references)
-    origins = {}
     for tid, result, created, message, quantities in tasks:
-        values, provenance = _task_records(
+        values = _task_records(
             tid,
             {
                 "result": result,
@@ -904,13 +673,11 @@ def read_records(
                 "user_message_event_id": message,
                 "citation_quantities": quantities or {},
             },
-            directory.get(tid, {}),
-            discussion_target,
         )
         for entry in values:
 
             def original_basis(item, task_artifacts):
-                refs, targets, bindings = set(), list(item.targets), list(item.bindings)
+                refs, targets = set(), list(item.targets)
                 for ref in item.evidence_refs:
                     root, _, pointer = ref.partition("#")
                     artifact = task_artifacts.get(root, {})
@@ -932,15 +699,12 @@ def read_records(
                     ):
                         refs.update(source.evidence_refs)
                         targets.extend(source.targets)
-                        bindings.extend(source.bindings)
                     else:
                         refs.add(ref)
                 return (
                     refs,
-                    # A legacy task claim can name only its figure. If an identical
-                    # durable finding already owns the claim, keep its finer mark binding.
+                    # A reply can name a figure while a saved finding names its marks.
                     {t.model_dump_json(exclude={"selection_ids"}) for t in targets},
-                    {binding.model_dump_json() for binding in bindings},
                 )
 
             if entry.id not in addressed_ids and any(
@@ -957,9 +721,7 @@ def read_records(
             ):
                 continue
             entries.append(entry)
-        origins.update(provenance)
     entries.extend(_guidance(research))
-    entries.extend(_reasons(session, research.id))
     # The same sealed locations determine scope in a compact and a full read.
     # Resolve task citations before calculating dependencies, never from the open tab.
     if include_citations or tasks:
@@ -970,8 +732,6 @@ def read_records(
     _apply_corrections(
         entries,
         zip(payloads, durable, strict=True),
-        interpretation_origins=origins,
-        discussion_target=discussion_target,
     )
     for item in entries:
         if (
@@ -989,25 +749,6 @@ def read_records(
                 ]
             )
             item.summary = item.summary or item.content or item.text
-            if not item.targets:
-                item.targets = _bound_targets(item)
-    from grammosaic.research.interpretation_memory import applicability
-
-    for item in entries:
-        if item.bindings and item.applicability == "not_checked":
-            scopes = [
-                applicability(binding.model_dump(), discussion_target) for binding in item.bindings
-            ]
-            item.applicability = (
-                "unknown"
-                if any(scope[0] == "unknown" for scope in scopes)
-                else "other_scope"
-                if any(scope[0] == "other_scope" for scope in scopes)
-                else scopes[0][0]
-            )
-            item.applicability_note = "\n".join(
-                dict.fromkeys(scope[1] for scope in scopes if scope[1])
-            )
     by_id = {item.id: item for item in entries}
     for item in entries:
         if item.supersedes in by_id:
@@ -1108,16 +849,15 @@ def read(service, owner, research_id, record_id):
         return item
 
 
-def _validate_targets(session, research, targets):
+def validate_targets(session, research, targets):
     for target in targets:
         if target.kind == "trial":
             if (research.payload.get("trial") or {}).get("id") != target.id:
                 raise NotFoundError("记录指向的试验区不存在。")
-        elif target.kind in {"analysis", "material", "plan"}:
+        elif target.kind in {"analysis", "material"}:
             field = {
                 "analysis": "analyses",
                 "material": "materials",
-                "plan": "plans",
             }[target.kind]
             if not any(item["id"] == target.id for item in research.payload.get(field, [])):
                 raise NotFoundError("记录指向的研究对象不存在。")
@@ -1126,20 +866,13 @@ def _validate_targets(session, research, targets):
 
             if not sample_summaries(session, research.id, [target.id]):
                 raise NotFoundError("这批共同样本不属于当前研究或范围不存在。")
-        elif target.kind == "result":
-            result = session.get(RelationshipResultRow, target.id)
-            job = session.get(RelationshipJobRow, result.run_id) if result else None
-            if job is None or job.research_id != research.id:
-                raise NotFoundError("记录指向的结果不存在。")
         else:
             model = {
-                "preparation": PreparationRow,
                 "reduction": ReductionRow,
                 "code": CodeRunRow,
                 "visualization": VisualizationRow,
                 "task": TaskRow,
                 "report": ReportRow,
-                "job": RelationshipJobRow,
             }[target.kind]
             row = session.get(model, target.id)
             if row is None or row.research_id != research.id:
@@ -1427,7 +1160,6 @@ def _code_evidence_covers(session, research_id, target, read_runs):
 def save(
     service, owner, research_id, command: SaveResearchRecord, *, task_context=None, feedback=None
 ):
-    from grammosaic.app.research.discussions import artifact_binding
     from grammosaic.research.choices import validate_references
 
     request_hash = hashlib.sha256(
@@ -1458,7 +1190,7 @@ def save(
         stamp = (research.updated_at, revision(session, research_id))
         evidence = validate_references(session, research_id, command.evidence_refs, service=service, owner=owner)
         targets = [*command.targets, *command.motivates]
-        _validate_targets(session, research, targets)
+        validate_targets(session, research, targets)
         from grammosaic.research.code_views import read_view
 
         chart_selections = {}
@@ -1660,11 +1392,6 @@ def save(
                         f"Read the saved target using {reader}. "
                         "Cite the result_ref returned by that read in evidence_refs."
                     )
-        bindings = []
-        for artifact in evidence.values():
-            binding = artifact_binding(artifact)
-            if binding and binding not in bindings:
-                bindings.append(binding)
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         research = service.owned(session, owner, research_id)
@@ -1703,7 +1430,6 @@ def save(
             source_task=task.id if task else None,
             origin=service.choice_origin(session, task),
             created_at=research.updated_at,
-            bindings=bindings or (prior.bindings if prior and set(effective_refs) == set(prior.evidence_refs) else []),
         )
         if prior:
             for field in ("targets", "motivates"):

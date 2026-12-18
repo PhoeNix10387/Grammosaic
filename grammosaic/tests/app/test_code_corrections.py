@@ -20,7 +20,7 @@ from tests.fixtures.workspace import clients, create, op
 def table(clients):
     a, _, config = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     tools = ResearchTools(service, config)
     ctx = tools.begin(owner, research["id"])
@@ -120,7 +120,13 @@ def test_selection_rejects_other_research_and_changed_original_file(table):
     other = create(a)
     with pytest.raises(NotFoundError):
         freeze_reference(service, owner, other["id"], CodeReference(**ref))
-    path = config.runtime_root / "code-runs" / run["id"] / "work/outputs/records.csv"
+    path = (
+        config.runtime_root
+        / "code-runs"
+        / run["research_id"]
+        / run["id"]
+        / "work/outputs/records.csv"
+    )
     path.write_text("id,name,note\na,Same,tampered\n")
     with pytest.raises(ConflictError):
         freeze_reference(service, owner, research["id"], CodeReference(**ref))

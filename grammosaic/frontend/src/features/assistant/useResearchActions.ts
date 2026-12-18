@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useBrowserDrafts } from "../../shared/browserDrafts";
 import { ApiError, operationId, request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { researchActionsApi } from "../../shared/api/researchActions";
@@ -9,12 +10,8 @@ import type {
 import { activeTask, type Task } from "./taskState";
 
 type Schema = components["schemas"];
-type Pending =
-  | { kind: "reply"; body: Schema["UserChoice"] }
-  | { kind: "stop"; body: Schema["StopResearchJob"] };
-type Intent =
-  | { kind: "reply"; body: Omit<Schema["UserChoice"], "operation_id"> }
-  | { kind: "stop"; body: Omit<Schema["StopResearchJob"], "operation_id"> };
+type Pending = Schema["UserChoice"];
+type Intent = Omit<Pending, "operation_id">;
 
 // This hook only consumes the coordinator's actions. It never applies a choice
 // or starts numerical work in parallel with its continuation assistant.
@@ -32,6 +29,7 @@ export function useResearchActions(
   const [readError, setReadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const {book} = useBrowserDrafts();
   const [unknown, setUnknown] = useState(false);
   const [last, setLast] = useState<ResearchActionValue>();
   const pending = useRef<Pending | null>(null);
@@ -82,7 +80,7 @@ export function useResearchActions(
       );
       if (
         typeof value.applicable !== "boolean" ||
-        ![value.questions, value.choices, value.receipts].every(Array.isArray)
+        ![value.questions, value.choices].every(Array.isArray)
       )
         throw new Error("原任务动作状态不完整；保留当前查看与回复草稿。");
       let valueKey = key;
@@ -90,7 +88,7 @@ export function useResearchActions(
         records: ResearchActionState,
         original: Schema["ActionContext"],
       ) =>
-        [...records.questions, ...records.choices, ...records.receipts].some(
+        [...records.questions, ...records.choices].some(
           (record) =>
             record.origin.task_id === original.task_id &&
             record.origin.generation === original.generation,
@@ -180,10 +178,11 @@ export function useResearchActions(
     };
   }, []);
   useEffect(() => {
-    pending.current = null;
+    const saved = book?.read<Pending>("choice",research);
+    pending.current = saved?.operation_id && saved.question_id ? saved : null;
     lock.current = false;
     setBusy(false);
-    setUnknown(false);
+    setUnknown(!!pending.current);
     setError("");
     setLast(undefined);
   }, [research]);
@@ -226,28 +225,17 @@ export function useResearchActions(
   const validate = (command: Pending, value: ResearchActionValue) => {
     if (!("research_id" in value) || value.research_id !== research)
       throw new Error("动作回执类型或研究归属不一致；保留原请求，等待核对。");
-    if (command.kind === "reply") {
       if (
         !("version" in value) ||
         value.version !== "research-choice-v1" ||
-        value.question_id !== command.body.question_id ||
-        value.outcome !== command.body.outcome ||
-        value.option_id !== (command.body.option_id ?? null) ||
-        value.text !== command.body.text
+        value.question_id !== command.question_id ||
+        value.outcome !== command.outcome ||
+        value.option_id !== (command.option_id ?? null) ||
+        value.text !== command.text
       )
         throw new Error("回复回执与原请求不一致；不会替换原问题。");
-    } else if (
-      !("generation" in value) ||
-      !("id" in value) ||
-      value.id !== command.body.job_id
-    )
-      throw new Error("停止回执与原任务不一致。");
   };
-  const post = (command: Pending) => {
-    if (command.kind === "reply")
-      return researchActionsApi.reply(research, command.body);
-    return researchActionsApi.stop(research, command.body);
-  };
+  const post = (command: Pending) => researchActionsApi.reply(research, command);
   const perform = async (intent?: Intent) => {
     if (lock.current) throw new Error("动作正在提交，请稍候。");
     if (!intent && !pending.current) return;
@@ -258,15 +246,13 @@ export function useResearchActions(
     const recovering = !!command;
     try {
       if (!command && intent) {
-        if (intent.kind === "reply" && beforeReply) {
+        if (beforeReply) {
           await beforeReply();
           if (!alive.current || scope.current !== research) return;
         }
-        command = {
-          ...intent,
-          body: { ...intent.body, operation_id: operationId() },
-        } as Pending;
+        command = { ...intent, operation_id: operationId() };
         pending.current = command;
+        book?.write("choice",research,command);
       }
       if (!command) return;
       let value: ResearchActionValue;
@@ -274,7 +260,7 @@ export function useResearchActions(
         try {
           value = await researchActionsApi.operation(
             research,
-            command.body.operation_id,
+            command.operation_id,
           );
         } catch (e) {
           if (!(e instanceof ApiError) || e.status !== 404) throw e;
@@ -285,6 +271,7 @@ export function useResearchActions(
       validate(command, value);
       if (!alive.current || scope.current !== research) return;
       pending.current = null;
+      book?.write("choice",research,undefined);
       setUnknown(false);
       setLast(value);
       setState((old) => {
@@ -304,10 +291,9 @@ export function useResearchActions(
       });
       void refresh();
       if (intent) {
-        const { operation_id: _operation, ...original } = command.body;
+        const { operation_id: _operation, ...original } = command;
         if (
-          intent.kind !== command.kind ||
-          JSON.stringify(original) !== JSON.stringify(intent.body)
+          JSON.stringify(original) !== JSON.stringify(intent)
         )
           throw new Error(
             "上一次提交已确认。本次编辑仍保留，请检查原回执后再提交。",
@@ -316,8 +302,9 @@ export function useResearchActions(
       return value;
     } catch (e) {
       if (alive.current && scope.current === research) {
-        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
           pending.current = null;
+          book?.write("choice",research,undefined);
           setUnknown(false);
           void refresh();
         } else setUnknown(!!pending.current);
@@ -346,10 +333,7 @@ export function useResearchActions(
     last,
     refresh,
     retry: () => perform(),
-    reply: (body: Omit<Schema["UserChoice"], "operation_id">) =>
-      perform({ kind: "reply", body }),
-    stop: (body: Omit<Schema["StopResearchJob"], "operation_id">) =>
-      perform({ kind: "stop", body }),
+    reply: (body: Intent) => perform(body),
   };
 }
 

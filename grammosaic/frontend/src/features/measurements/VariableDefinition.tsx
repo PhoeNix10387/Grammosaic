@@ -9,6 +9,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { databaseName } from "../../shared/materials";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { httpAdapter } from "../../shared/data";
 import type { CardRef } from "../../shared/contracts";
 import { ReadFeedback } from "../../shared/ReadFeedback";
@@ -41,6 +43,10 @@ const recordUnitNames: Record<string, string> = {
   original_society_record: "来源社会记录",
   external_record: "外部资料记录",
 };
+const scaleNames: Record<string, string> = {
+  nominal: "无序类别", ordinal: "有序类别", categorical: "分类",
+  continuous: "连续量", binary: "二分类", count: "计数",
+};
 type Reading = "definition" | "codes" | "sources" | "assessment" | "comparison";
 const sourceRoleLabels: Record<string, string> = {
   definition: "定义",
@@ -52,26 +58,63 @@ const sourceRoleLabels: Record<string, string> = {
   metadata: "资料信息",
 };
 
+type PublicationCounts = {
+  collection?: string;
+  total: number;
+  with_value: number;
+  only_missing: number;
+  unrecorded: number;
+};
+
+type Directory = Record<string, unknown> & { source_coverage?: PublicationCounts[] };
+
+function SourceCoverage({ rows }: { rows: PublicationCounts[] }) {
+  const counts = rows.map(row => {
+    const unit = row.collection ? "个社会" : "种语言";
+    const name = row.collection?.replace(/^dplace-dataset-/, "").toUpperCase();
+    return (
+      <div key={row.collection ?? "languages"} className="source-coverage-row">
+        {name && <span>{name}</span>}
+        <span><strong>{row.with_value.toLocaleString("zh-CN")}</strong> / {row.total.toLocaleString("zh-CN")} {unit}有值</span>
+        {row.total > 0 && (
+          <span className="source-coverage-strip" aria-hidden="true">
+            <span style={{ width: `${100 * row.with_value / row.total}%` }} />
+            <span style={{ width: `${100 * row.only_missing / row.total}%` }} />
+          </span>
+        )}
+        {row.only_missing > 0 && <span>{row.only_missing.toLocaleString("zh-CN")} {unit}只记录了缺失值</span>}
+        {row.unrecorded > 0 && <span>{row.unrecorded.toLocaleString("zh-CN")} {unit}无记录</span>}
+      </div>
+    );
+  });
+  return (
+    <section className="source-coverage" aria-label="来源覆盖">
+      {rows.length === 1 ? <><span>来源覆盖</span>{counts}</> : (
+        <details>
+          <summary>来源覆盖按 {rows.length} 个社会名录分别统计</summary>
+          {counts}
+        </details>
+      )}
+    </section>
+  );
+}
+
 function ChapterDefinition({ id, section, open }: {
   id: string; section: Record<string, unknown>; open: () => void;
 }) {
-  const [paragraph, setParagraph] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    const query = new URLSearchParams({ section_id: String(section.section_id) });
-    request<Record<string, unknown>>(
-      `/measurements/${encodeURIComponent(id)}/source?${query}`, { signal: controller.signal },
-    ).then((data) => {
-      const text = object(data.section).text;
-      if (!controller.signal.aborted && typeof text === "string") {
-        setParagraph(text.split(/\n\s*\n/).find(p => p.trim() && !/^[#>|!]/.test(p.trim())) ?? "");
-      }
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [id, section.section_id]);
-  return <><button type="button" className="text-button" onClick={open}>
-    原章 · {Array.isArray(section.heading_path) ? section.heading_path.join(" › ") : "编码说明"}
-  </button>{paragraph && <MarkdownReading text={paragraph} />}</>;
+  const query = new URLSearchParams({ section_id: String(section.section_id) });
+  const url = `/measurements/${encodeURIComponent(id)}/source?${query}`;
+  const read = useObjectRead(url, signal => request<Record<string, unknown>>(url, { signal }));
+  const text = object(read.value?.section).text;
+  const paragraph = typeof text === "string"
+    ? text.split(/\n\s*\n/).find(p => p.trim() && !/^[#>|!]/.test(p.trim())) : "";
+  return <>
+    <button type="button" className="text-button" onClick={open}>
+      原章　{Array.isArray(section.heading_path) ? section.heading_path.join(" › ") : "编码说明"}
+    </button>
+    {!read.value && <ReadFeedback label="原章定义" {...read} />}
+    {paragraph && <MarkdownReading text={paragraph} />}
+  </>;
 }
 
 function SourceDocument({
@@ -136,14 +179,14 @@ function SourceDocument({
               ? section.heading_path.join(" › ")
               : "正文"}
             {sourceRoleLabels[String(section.content_role)]
-              ? ` · ${sourceRoleLabels[String(section.content_role)]}`
+              ? `（${sourceRoleLabels[String(section.content_role)]}）`
               : ""}
             {links.some(
               (link) =>
                 link.section_id === section.section_id &&
                 link.scope === "chapter",
             )
-              ? " · 章内共享"
+              ? "（章内共享）"
               : ""}
           </option>
         ))}
@@ -171,6 +214,7 @@ export function Card({
   comparisonContent,
   heading,
   assessmentAction,
+  materialAction,
   assessmentContent,
   definitionOverview,
 }: {
@@ -187,6 +231,7 @@ export function Card({
   comparisonContent?: (active: boolean) => ReactNode;
   heading?: ReactNode;
   assessmentAction?: ReactNode;
+  materialAction?: ReactNode;
   assessmentContent?: ReactNode;
   definitionOverview?: { recordUnit?: string };
 }) {
@@ -212,10 +257,6 @@ export function Card({
   };
   const tabsId = useId();
   const positions = useRef(new Map<string, number>());
-  const [sourceValue, setSourceValue] = useState<{
-    identity: string;
-    value: Record<string, unknown>;
-  }>();
   useEffect(() => {
     const controller = new AbortController();
     if (requestIdentity.current !== identity) setError("");
@@ -255,28 +296,24 @@ export function Card({
       readingRequest.current = false;
     };
   }, [identity, attempt]);
-  useEffect(() => {
-    if (
-      (tab !== "sources" && !(tab === "definition" && !loaded?.value.measurement.definition)) ||
-      loaded?.identity !== identity ||
-      !loaded.value.measurement.bindings?.length ||
-      sourceValue?.identity === identity
-    )
-      return;
-    const controller = new AbortController();
-    request<Record<string, unknown>>(
-      `/measurements/${encodeURIComponent(reference.id)}/source`,
-      { signal: controller.signal },
-    )
-      .then((value) => {
-        if (!controller.signal.aborted) setSourceValue({ identity, value });
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError(cause.message);
-      });
-    return () => controller.abort();
-  }, [identity, tab, loaded, sourceValue]);
   const value = loaded?.identity === identity ? loaded.value : undefined;
+  const measurement = value?.measurement;
+  const binding = measurement?.bindings?.find(b =>
+    b.source.source === reference.database && b.table === "observations" &&
+    `${b.source.source}:${b.selector?.variable_id}` === reference.id,
+  );
+  // A public directory carries counts and section headings. Full texts are read separately.
+  const needDirectory = !!measurement?.bindings?.length &&
+    (!!binding || tab === "sources" || (tab === "definition" && !measurement.definition));
+  const directory = useObjectRead(value ? identity : null, async signal => {
+    const result = await request<Directory>(
+      `/measurements/${encodeURIComponent(reference.id)}/source`, { signal },
+    );
+    const from = object(result.source);
+    if (binding && (from.database !== reference.database || from.version !== binding.source.version))
+      throw new Error("来源版本与这份材料不同，无法用当前目录核对。");
+    return result;
+  }, undefined, { enabled: needDirectory, reuseCompleted: true });
   const showingSource = !!value && !!sourcePreview;
   useLayoutEffect(() => {
     if (value && reading.current)
@@ -305,7 +342,7 @@ export function Card({
         }}
       />
     );
-  const original = sourceValue?.identity === identity ? sourceValue.value : {};
+  const original: Directory = directory.value ?? {};
   const definitionValue = value.measurement;
   const source = object(original.source);
   const variable = object(original.variable);
@@ -341,22 +378,15 @@ export function Card({
     leadingHeading?.[1].trim() === reference.name
       ? originalText.slice(leadingHeading[0].length).trimStart() || originalText
       : originalText;
-  const recordUnit =
-    definitionValue.observation_unit ?? definitionOverview?.recordUnit;
-  const valueUnit = definitionValue.value_domain.unit;
+  const coverage = binding ? original.source_coverage : undefined;
+  const unit = definitionValue.observation_unit ?? definitionOverview?.recordUnit;
+  const coveredUnit = coverage?.length === 1 && (coverage[0].collection ? "society" : "language");
+  const recordUnit = unit === coveredUnit ? undefined : unit;
+  const codingReference = binding ? object(original.coding_reference) : {};
+  const unitText = definitionValue.value_domain.unit;
+  const valueUnit = binding?.source.source === "dplace" && unitText === "(blank)" ? null : unitText;
   const sourceScale = definitionValue.value_domain.declared_scale;
-  const coverage = object(variable.source_field_coverage);
-  const { source_rows: rows, field_present: present, nonnull, unit } = coverage;
-  const hasCoverage =
-    typeof rows === "number" &&
-    typeof present === "number" &&
-    typeof nonnull === "number" &&
-    [rows, present, nonnull].every(Number.isSafeInteger) &&
-    rows >= present &&
-    present >= nonnull &&
-    nonnull >= 0 &&
-    typeof unit === "string" &&
-    !!unit.trim();
+  const scale = scaleNames[asText(sourceScale)] ?? asText(sourceScale);
   const hasProperties =
     recordUnit != null || valueUnit != null || sourceScale != null;
   const codeTable = (
@@ -414,13 +444,13 @@ export function Card({
           ) : (
             <div>
               <p className="variable-reading-identity">
-                <span>{reference.database}</span>
-                {" · "}
+                <span>{databaseName(reference.database)}</span>
                 <code>{reference.id.split(":").pop()}</code>
               </p>
               <h1>{reference.name}</h1>
             </div>
           )}
+          {materialAction}
           {assessmentAction}
         </header>
         <div
@@ -502,16 +532,27 @@ export function Card({
                         {sourceScale != null && (
                           <div>
                             <dt>来源尺度</dt>
-                            <dd>{asText(sourceScale)}</dd>
+                            <dd>{scale}</dd>
                           </div>
                         )}
                       </dl>
                     )}
+                {coverage?.length ? <SourceCoverage rows={coverage} /> : null}
+                {typeof codingReference.variable_id === "string" && (
+                  <p className="variable-coding-reference" title={asText(codingReference.source_note)}>
+                    来源注明此项与 {codingReference.variable_id} 的编码相同。两份资料各自覆盖哪些社会，仍需分别核对。
+                  </p>
+                )}
+                {needDirectory && !directory.value && (
+                  <ReadFeedback label="来源目录" {...directory} />
+                )}
                 <article className="variable-definition-text">
                   {definitionText ? <MarkdownReading text={definitionText} /> :
                     definitionSection ? <ChapterDefinition key={String(definitionSection.section_id)} id={reference.id} section={definitionSection}
                       open={() => { setChapterTarget({identity, section:String(definitionSection.section_id)}); setTab("sources"); }} /> :
-                    codes.length ? <p>{codes.map(code => code.name).join(" · ")}</p> : null}
+                    codes.length && (!needDirectory || directory.value) ? (
+                      <p>来源未提供单独的定义。可在「编码」中核对各个取值。</p>
+                    ) : null}
                   {expertInterpretations.map((interpretation) => (
                     <section
                       className="variable-expert-interpretation"
@@ -535,23 +576,6 @@ export function Card({
                     </section>
                   ))}
                 </article>
-                {hasCoverage && (
-                  <section className="variable-definition-details" aria-label="原定义资料">
-                    <h3>来源覆盖</h3>
-                    <dl className="variable-source-counts">
-                      <div><dt>原表</dt><dd>{rows.toLocaleString()} 行</dd></div>
-                      <div><dt>字段出现</dt><dd>{present.toLocaleString()} 行</dd></div>
-                      <div><dt>非空</dt><dd>{nonnull.toLocaleString()} 行</dd></div>
-                    </dl>
-                    {rows > 0 && (
-                      <div className="variable-source-coverage" aria-hidden="true">
-                        <span style={{ width: `${(present / rows) * 100}%` }} />
-                        <span style={{ width: `${(nonnull / rows) * 100}%` }} />
-                      </div>
-                    )}
-                    <small>{unit}</small>
-                  </section>
-                )}
               </div>
               {relatedContent}
             </>
@@ -568,8 +592,10 @@ export function Card({
                     <>
                       <dt>来源尺度</dt>
                       <dd>
-                        {asText(sourceScale)}
-                        {codes.length > 0 && <small>类别顺序仅用于展示</small>}
+                        {scale}
+                        {codes.length > 0 && sourceScale !== "ordinal" && (
+                          <small>请按编码定义理解各类，显示顺序不表示大小。</small>
+                        )}
                       </dd>
                     </>
                   )}
@@ -610,7 +636,7 @@ export function Card({
           )}
           {tab === "sources" && (
             <>
-              {error && <p role="alert">{error}</p>}
+              {needDirectory && !directory.value && <ReadFeedback label="来源目录" {...directory} />}
               {sourceContent}
               {definitionValue.derivation && (
                 <section>
@@ -683,7 +709,7 @@ export function Card({
               ))}
               <dl className="variable-reading-facts">
                 <dt>数据源</dt>
-                <dd>{asText(source.database ?? reference.database)}</dd>
+                <dd>{databaseName(asText(source.database ?? reference.database))}</dd>
                 {source.version != null && (
                   <>
                     <dt>来源版本</dt>
@@ -697,7 +723,7 @@ export function Card({
                 {definitionValue.observation_unit != null && (
                   <>
                     <dt>记录单位</dt>
-                    <dd>{asText(definitionValue.observation_unit)}</dd>
+                    <dd>{recordUnitNames[definitionValue.observation_unit] ?? definitionValue.observation_unit}</dd>
                   </>
                 )}
                 {Object.keys(dataset).length > 0 && (

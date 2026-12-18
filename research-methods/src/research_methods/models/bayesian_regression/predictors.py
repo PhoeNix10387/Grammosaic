@@ -1,10 +1,10 @@
 """Build fixed effects on a caller-selected language/contribution sample."""
 
 import math
-from collections import Counter
 
 import numpy as np
 
+from ...contributions import Contributions
 from .family_decomposition import (
     decompose_design,
     observed_design_null_space,
@@ -29,9 +29,10 @@ def build_predictors(
     family_roots=None,
     include_intercept=True,
     free_threshold_location=False,
+    contribution_weights=None,
 ):
     """Rows contain language_object_key, optional society_object_key and decoded X values.
-    Each distinct language has weight one, shared equally among its contributions.
+    Each distinct language has weight one, shared using relative weights (equal by default).
     Supply the final eligible rows. No outcome values or family/link are required.
     For ordered outcomes, assess identification relative to the threshold location.
     """
@@ -40,6 +41,7 @@ def build_predictors(
     ids = {term.variable_id for term in terms}
     if len(ids) != len(terms):
         raise ValueError("Duplicate predictor identity")
+    per_language = {term.variable_id: {} for term in terms if term.source_role == "language"}
     for row in rows:
         key = (row["language_object_key"], row.get("society_object_key"))
         if key in keys:
@@ -50,6 +52,10 @@ def build_predictors(
             raise ValueError("Expected the declared predictors in each contribution")
         for term in terms:
             value = values[term.variable_id]
+            if term.variable_id in per_language:
+                first = per_language[term.variable_id].setdefault(key[0], value)
+                if value != first:
+                    raise ValueError("Language-level value changed within " + key[0])
             if isinstance(term, IndexTerm):
                 if value not in {level.code_id for level in term.levels}:
                     raise ValueError("Unknown category for " + term.variable_id)
@@ -60,7 +66,7 @@ def build_predictors(
             ):
                 raise ValueError("Expected a finite numeric measurement for " + term.variable_id)
         included.append(dict(identity=key, values=values))
-    weights = language_weights([row["identity"] for row in included])
+    weights = language_weights([row["identity"] for row in included], contribution_weights)
     return _assemble(
         terms,
         included,
@@ -74,9 +80,8 @@ def build_predictors(
     )
 
 
-def language_weights(keys):
-    counts = Counter(key[0] for key in keys)
-    return np.asarray([1 / counts[key[0]] for key in keys])
+def language_weights(keys, weights=None):
+    return Contributions.align(keys, weights=weights).weights
 
 
 def _assemble(
@@ -136,7 +141,7 @@ def _assemble(
                 issues.append(
                     ConstructionIssue(
                         code="ordinal_order_unset",
-                        message="Ordinal terms require a complete order and its provenance.",
+                        message="Ordinal terms require a complete order.",
                         variable_id=term.variable_id,
                         locations=[term.source] if term.source is not None else [],
                     )
@@ -365,14 +370,10 @@ def _assemble(
         coordinate_transform = (
             np.column_stack(transform_columns) if transform_columns else np.empty((0, 0))
         )
-        language_keys = sorted({k["identity"][0] for k in included})
-        language_matrix = np.stack(
-            [
-                weights[indices] @ matrix[indices]
-                for key in language_keys
-                for indices in [[i for i, r in enumerate(included) if r["identity"][0] == key]]
-            ]
-        )
+        keys = [r["identity"] for r in included]
+        axis = Contributions.align(keys, weights=dict(zip(keys, weights, strict=True)))
+        language_keys = list(axis.units)
+        language_matrix = axis.project(matrix)
         effective = language_matrix @ coordinate_transform
         # A common shift in eta can be absorbed by all ordered thresholds. Test the
         # language contrasts on the constrained design, leaving the fitted X intact.

@@ -103,7 +103,7 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
     a, b, config = clients
     research = a.post("/api/researches", json=op(title="Study")).json()
     root = f"/api/researches/{research['id']}"
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     with service.database.session() as session:
         owner = session.get(ResearchRecord, research["id"]).owner_id
         session.add(
@@ -127,9 +127,9 @@ def test_owned_path_selection_matches_http_and_rejects_foreign_or_missing_identi
                 research_id=research["id"],
                 payload={
                     "title": "原报告",
+                    "publication": "published",
                     "created_at": "2026-10-24",
                     "materials": {
-                        "results": [],
                         "records": [{"id": "saved-finding"}],
                     },
                 },

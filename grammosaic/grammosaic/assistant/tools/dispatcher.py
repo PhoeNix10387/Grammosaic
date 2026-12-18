@@ -15,25 +15,27 @@ from research_literature.errors import (
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
 from grammosaic.app.evidence.references import LocatedValue, original_read, snapshot_location
-from grammosaic.app.preparations.review import FrozenAccessError
 from grammosaic.assistant.tools import contracts as c
-from grammosaic.assistant.tools.handlers.actions import ActionHandoff, ActionTools, handed_off
+from grammosaic.assistant.tools.handlers.actions import ActionTools
 from grammosaic.assistant.tools.handlers.activities import ActivityTools
-from grammosaic.assistant.tools.handlers.analysis import AnalysisTools
 from grammosaic.assistant.tools.handlers.charts import ChartTools
 from grammosaic.assistant.tools.handlers.code import CodeTools
 from grammosaic.assistant.tools.handlers.context import ContextTools
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
-from grammosaic.assistant.tools.handlers.frozen_reviews import FrozenReviewTools
 from grammosaic.assistant.tools.handlers.literature import LiteratureTools
 from grammosaic.assistant.tools.handlers.materials import MaterialsTools
-from grammosaic.assistant.tools.handlers.preparations import PreparationTools
 from grammosaic.assistant.tools.handlers.records import RecordTools
 from grammosaic.assistant.tools.handlers.variables import VariablesTools
-from grammosaic.assistant.tools.handlers.wide_inclusion import WideInclusionTools
 from grammosaic.assistant.tools.handlers.workspace import WorkspaceTools
 from grammosaic.assistant.tools.registry import register_tools
-from grammosaic.assistant.tools.types import Invocation, IssuedObservation, ToolFailure, digest, public, tool_effect
+from grammosaic.assistant.tools.types import (
+    Invocation,
+    IssuedObservation,
+    ToolFailure,
+    digest,
+    public,
+    tool_effect,
+)
 from grammosaic.assistant.tools.worker_scope import check_worker_call
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import (
@@ -68,23 +70,14 @@ LITERATURE_SEARCHES = frozenset({"literature.catalogue", "literature.keyword", "
 # These handlers verify an explicit saved input/result or resolve an exact issued location.
 FROZEN_IDENTITY_READS = frozenset(
     {
-        "analysis.input",
-        "analysis.result",
-        "analysis.predictive",
-        "analysis.measurement",
-        "analysis.contributions",
-        "analysis.location",
-        "analysis.family_options",
-        "analysis.family_comparison",
-        "analysis.model_comparison",
         "evidence.result",
         "code.artifact",
     }
 ) | REUSABLE_READS
 
-# Both frozen readers and live job/receipt readers resolve their target themselves.
+# Both frozen readers and live run/receipt readers resolve their target themselves.
 # The latter must query the current object even when an earlier receipt is identical.
-SELF_RESOLVING_READS = FROZEN_IDENTITY_READS | {"analysis.job", "research.actions", "code.list", "code.read"}
+SELF_RESOLVING_READS = FROZEN_IDENTITY_READS | {"research.actions", "code.list", "code.read"}
 
 
 class ResearchTools(
@@ -98,13 +91,9 @@ class ResearchTools(
     VariablesTools,
     LiteratureTools,
     EvidenceTools,
-    PreparationTools,
-    AnalysisTools,
-    FrozenReviewTools,
-    WideInclusionTools,
     ActionTools,
 ):
-    def __init__(self, service, config, retrieval=None, *, preparations=None, allow_web=True):
+    def __init__(self, service, config, retrieval=None, *, allow_web=True):
         self.service, self.evidence, self.config = service, service.evidence, config
         self._library = None
         literature = config.literature_root / "current.json"
@@ -116,7 +105,6 @@ class ResearchTools(
         self._literature_pointer = literature.read_bytes() if literature.exists() else None
         self._variable_pointer = variables.read_bytes() if variables.exists() else None
         self.retrieval = retrieval
-        self.preparations = preparations
         self.tools = {}
         self.web_provider = config.web_provider if allow_web and config.web_available else "disabled"
         register_tools(self)
@@ -328,19 +316,20 @@ class ResearchTools(
     def on_reused_read(self, ctx, result, arguments, started):
         """Persistent task runtimes record reuse without duplicating scientific artifacts."""
 
-    def execute_handler(self, ctx, name, arguments, handler, parsed):
+    def execute_handler(self, ctx, name, arguments, handler, parsed, *, timing):
         return handler(ctx, parsed)
 
-    def on_tool_completed(self, ctx, name, arguments, result, started):
+    def on_tool_completed(self, ctx, name, arguments, result, started, *, timing):
         """Persistent task runtimes journal the outcome of an executed tool."""
 
     def call(self, ctx, name, arguments):
         started = time.monotonic()
+        # This operation's host timings stay out of the observation and its identity.
+        timing = {}
         base = dict(
             input=arguments,
             tool=name,
             research_id=ctx.research_id,
-            evidence=ctx.research["evidence"],
             resource_versions=self.resource_versions(),
         )
         validating_arguments = False
@@ -370,7 +359,7 @@ class ResearchTools(
                     self.on_reused_read(ctx, reused, arguments, started)
                     ctx.trace.append({"arguments": arguments, "result": reused.model_dump()})
                     return reused
-            raw = self.execute_handler(ctx, name, arguments, tool.handler, parsed)
+            raw = self.execute_handler(ctx, name, arguments, tool.handler, parsed, timing=timing)
             if effect == "read" and ctx.cancelled.is_set():
                 raise ToolFailure("cancelled", "Task stopped during read")
             identity_input = parsed.model_dump(mode="json")
@@ -381,17 +370,6 @@ class ResearchTools(
             if isinstance(raw, LocatedValue):
                 raw = {"value": raw.value}
             data = public(tool.output.model_validate(raw).model_dump(mode="json"))
-            if effect == "research_action" and handed_off(data["value"]):
-                receipt = data["value"]
-                if (
-                    receipt["research_id"] != ctx.research_id
-                    or receipt["origin"]["task_id"] != ctx.task_id
-                    or receipt["origin"]["generation"] != ctx.task_generation
-                ):
-                    raise ValueError("Action receipt differs from the original invocation")
-                # The authoritative transaction already stopped this task. No late artifact,
-                # model repair or second execution may be attempted on the old generation.
-                raise ActionHandoff(receipt)
             # Frozen reads retain their original identity across unrelated workspace edits.
             # The saved envelope still identifies the research, arguments and resource versions.
             if name in FROZEN_IDENTITY_READS or (name == "code.read" and data["value"].get("matching_file")):
@@ -401,20 +379,15 @@ class ResearchTools(
                 # independently of unrelated edits to the workbench.
                 identity = [
                     ctx.research_id,
-                    ctx.research["evidence"],
                     ctx.task_id,
                     ctx.task_generation,
                     name,
                 ]
             elif effect == "read":
-                identity = [ctx.research_id, base["evidence"], name]
+                identity = [ctx.research_id, name]
             else:
                 identity = [ctx.research_id, ctx.research, name]
             ref = "result:" + digest([*identity, identity_input, data])
-            if name == "analysis.predictive" and data["value"].get("edition"):
-                from grammosaic.assistant.workflows.predictive_feedback import bind_predictive_readers
-
-                data = {"value": bind_predictive_readers(data["value"], ref)}
             status = "no_matches" if data.get("items") == [] else "ok"
             if status == "ok" and effect == "read" and object_ref is None:
                 object_ref = snapshot_location(ref, data)
@@ -424,26 +397,6 @@ class ResearchTools(
                 result_ref=ref,
                 object_ref=object_ref,
                 data=data,
-            )
-        except FrozenAccessError as e:
-            message = "Owned frozen reading was rejected"
-            if e.status_code == 422:
-                code = "invalid_input"
-            elif e.status_code == 503:
-                code = "service_unavailable"
-            elif e.code == "preparation_not_ready":
-                code = "conflict"
-                message = "The original preparation is not ready. Read its current status."
-            else:
-                code = "stale_version"
-            result = c.ToolResult(
-                **base,
-                status="error",
-                data={
-                    "public_error": e.code,
-                    "public_issues": [issue.model_dump(mode="json") for issue in e.issues],
-                },
-                error=c.ToolError(code=code, message=message),
             )
         except ToolFailure as e:
             result = c.ToolResult(
@@ -542,7 +495,7 @@ class ResearchTools(
                     message=f"Host tool failed ({type(exc).__name__}); inspect host diagnostics",
                 ),
             )
-        if self.on_tool_completed(ctx, name, arguments, result, started) is False:
+        if self.on_tool_completed(ctx, name, arguments, result, started, timing=timing) is False:
             ctx.cancel()
             result = c.ToolResult(
                 **base, status="error",

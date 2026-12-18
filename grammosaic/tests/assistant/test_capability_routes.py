@@ -34,7 +34,7 @@ def test_free_text_opens_a_group_and_preserves_other_purpose_results():
     names, selection = route_requests(
         ["discover:read a private PDF", "discover:predictive checks"], set(tools),
     )
-    assert names == ["research.files", "analysis.predictive", "analysis.predictive.retry"]
+    assert names == ["research.files", "code.execute"]
     result = capability_navigation(tools, set(tools), selection=selection)
     assert [item["query"] for item in result["results"]] == [
         "read a private PDF", "predictive checks",
@@ -73,41 +73,62 @@ def test_directory_and_routing_are_filtered_by_current_permissions():
 
 
 def test_unavailable_exact_groups_do_not_route_to_a_different_capability():
-    permitted = {"inclusion.result"}
-    assert route_requests(["open:relationship result"], permitted) == (
-        ["open:relationship result"], None,
+    permitted = {"research.files"}
+    assert route_requests(["open:code artifacts"], permitted) == (
+        ["open:code artifacts"],
+        None,
     )
-    assert route_requests(["discover:relationship result"], permitted) == (
-        [], {"queries": ["relationship result"]},
+    assert route_requests(["discover:code artifacts"], permitted) == (
+        [],
+        {"queries": ["code artifacts"]},
     )
 
 
 def test_ambiguous_operations_expose_choices_and_use_the_actual_target():
     tools = driver().tools.tools
-    permitted = {"exploration.compare", "analysis.model_comparison"}
+    permitted = {"exploration.compare", "code.artifact"}
     route = ["discover:compare"]
     names, selection = route_requests(route, permitted)
     assert not names
     result, = capability_navigation(tools, permitted, selection=selection)["results"]
-    assert set(result["choose"]) == {"open:compare samples", "open:model comparison"}
-    assert route_requests(route, permitted, {"result"})[0] == ["analysis.model_comparison"]
+    assert set(result["choose"]) == {"open:compare samples", "open:code artifacts"}
+    assert route_requests(route, permitted, {"code"})[0] == ["code.artifact"]
     assert route_requests(route, permitted, {"exploration"})[0] == ["exploration.compare"]
-    assert not route_requests(route, permitted, {"exploration", "result"})[0]
+    assert not route_requests(route, permitted, {"exploration", "code"})[0]
     assert route_requests(["discover:read uploaded paper"], tools, {"upload"})[0] == ["research.files"]
     assert "chart.save" in route_requests(["discover:draw a chart from a saved table"], tools, {"csv"})[0]
     assert route_requests(["discover:method for an ordinal outcome"], tools)[0] == ["code.execute"]
-    assert route_requests(["results"], set(tools)) == ([], {"queries": ["results"]})
+    assert route_requests(["discover:results"], set(tools))[0] == [
+        "code.artifact",
+        "code.artifact.replace",
+    ]
 
 
-def test_chart_contract_for_an_attached_table_requires_a_saved_csv_and_permission():
+def test_opening_an_attached_table_keeps_chart_creation_discoverable():
     from grammosaic.assistant.tools.native_bindings import opening_tools
 
     ref = {"kind": "code", "request": {"artifact_name": "table.CSV", "run_id": "r"},
            "value": {"status": "succeeded", "artifacts": [{"name": "table.CSV"}]}}
-    assert opening_tools({"chart.save"}, [ref]) == ["chart.save"]
+    assert opening_tools({"chart.save"}, [ref]) == []
+    assert route_requests(["visualization"], {"chart.save"}, {"csv"})[0] == ["chart.save"]
     assert opening_tools({"code.artifact"}, [ref]) == ["code.artifact"]
     assert opening_tools({"chart.save"}, [{**ref, "value": {"status": "running"}}]) == []
     assert opening_tools({"chart.save"}, [{**ref, "request": {"artifact_name": "other.csv"}}]) == []
+
+
+def test_reading_a_sample_or_report_does_not_select_a_method_or_a_progress_snapshot():
+    from grammosaic.assistant.tools.native_bindings import direct_readers, opening_tools
+
+    readers = {"exploration.sample", "exploration.diagnose"}
+    methods = {"exploration.imputation", "exploration.sensitivity", "exploration.masked_prediction"}
+    assert set(direct_readers(readers | methods, {"sample_ref": "sample:a"})) == readers
+    assert opening_tools(readers | methods, [{"kind": "common_sample"}]) == ["exploration.sample"]
+    report = {"workspace.report.read", "workspace.report.generate", "workspace.report.progress"}
+    assert opening_tools(report, [{"kind": "report"}]) == ["workspace.report.read"]
+    assert set(route_requests(["report"], report)[0]) == report - {"workspace.report.progress"}
+    assert route_requests(["progress snapshot"], report)[0] == ["workspace.report.progress"]
+    both = {"variables.read", "data.connections", "literature.catalogue"}
+    assert set(route_requests(["original observations", "library catalogue"], both)[0]) == both
 
 
 def test_operational_status_keeps_fallback_and_does_not_revoke_an_exact_retry():
@@ -146,18 +167,27 @@ def test_focused_read_can_open_execution_and_search_without_executing():
 
     agent = driver()
     agent.reference_kinds = {"code"}
+    agent.requirements.discoverable_tools.append("code.execute")
     agent.start_request = SimpleNamespace(references=[])
-    assert not {"start", "search_variables"} & agent.native_surface()[2].keys()
-    receipt = agent.apply(Decision(step={"kind": "tools", "names": ["start", "search_variables"]}))
-    assert set(receipt["opened_tools"]) == {"start", "search_variables"}
-    assert {"start", "search_variables"} <= agent.native_surface()[2].keys()
-    repeat = agent.apply(Decision(step={"kind": "tools", "names": ["start", "search_variables"]}))
+    assert not {"code__execute", "search_variables"} & agent.native_surface()[2].keys()
+    receipt = agent.apply(
+        Decision(step={"kind": "tools", "names": ["code.execute", "search_variables"]})
+    )
+    assert set(receipt["opened_tools"]) == {
+        "code.execute",
+        "search_variables",
+        "data.source_schema",
+    }
+    assert {"code__execute", "search_variables"} <= agent.native_surface()[2].keys()
+    repeat = agent.apply(
+        Decision(step={"kind": "tools", "names": ["code.execute", "search_variables"]})
+    )
     assert repeat["opened_tools"] == []
-    assert set(repeat["already_available"]) == {"start", "search_variables"}
+    assert set(repeat["already_available"]) == {"code.execute", "search_variables"}
     agent.close_stage_contracts()
-    assert "start" not in agent.native_surface()[2]
-    agent.reference_kinds = {"plan"}
-    assert "start" in agent.native_surface()[2]
+    # A specifically requested operation remains open until it is used.
+    assert "code__execute" in agent.native_surface()[2]
+    assert not agent.ctx.research.get("code_runs")
 
 
 def test_opening_group_labels_can_be_used_together_without_listing_functions():
@@ -176,6 +206,7 @@ def test_opening_group_labels_can_be_used_together_without_listing_functions():
 
 def test_attached_material_can_read_its_current_counts_without_reselecting_the_source():
     from types import SimpleNamespace
+
     from grammosaic.assistant.tasks.object_readings import object_readings
     from grammosaic.assistant.tools.native_bindings import direct_readers
 

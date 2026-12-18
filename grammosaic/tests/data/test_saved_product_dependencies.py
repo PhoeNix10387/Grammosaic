@@ -10,7 +10,6 @@ from grammosaic.data.exploration.transforms import execute_transform
 from grammosaic.data.measurements.derived import product_dependencies
 from grammosaic.research.transforms import saved_products
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
 
 
 @pytest.mark.parametrize("foreign_parent", [False, True])

@@ -17,7 +17,7 @@ def test_workbench_can_check_masked_values_and_pool_separate_completions(clients
     client, _, config = clients
     study = create(client)
     owner = client.get("/api/auth/me").json()["id"]
-    tools = ResearchTools(client.app.state.relationships.research, config)
+    tools = ResearchTools(client.app.state.research, config)
     ctx = tools.begin(owner, study["id"])
     rng = np.random.default_rng(22)
     z = rng.normal(size=120)

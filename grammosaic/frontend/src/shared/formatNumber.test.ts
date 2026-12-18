@@ -1,7 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { formatNumber, formatNumericText } from "./formatNumber";
+import { chartPercentUnit, formatNumber, formatNumericText, formatPoints } from "./formatNumber";
+import { formatNumberText } from "./formatNumberText";
 
 describe("display precision", () => {
+  it("formats only declared percentage scales and the corresponding figure prose", () => {
+    expect(chartPercentUnit("比例（%）")).toBe("%");
+    expect(chartPercentUnit("差异 (百分点)")).toBe("百分点");
+    expect(chartPercentUnit("比例（全样本，％）")).toBe("%");
+    expect(chartPercentUnit("差异 (paired, 百分点)")).toBe("百分点");
+    expect(chartPercentUnit("区间（覆盖率，95%）")).toBeUndefined();
+    expect(chartPercentUnit("比例")).toBeUndefined();
+    expect(chartPercentUnit("95% 可信区间")).toBeUndefined();
+    expect(formatPoints(4 / 13 * 100)).toBe("30.8");
+    expect(formatPoints(0)).toBe("0.0");
+    expect(formatPoints(-0.0002)).toBe("-0.0002");
+    expect(formatPoints(99.999)).toBe(">99.9");
+    const text = "4/13（30.76923%），差 44.2307 个百分点，v0.1289，https://example.org/1.2345";
+    expect(formatNumberText(text, true)).toBe("4/13（30.8%），差 44.2 个百分点，v0.1289，https://example.org/1.2345");
+    expect(formatNumberText(text)).toContain("30.769%");
+  });
+
   it.each([
     [1.234567, "1.235"],
     [-1.234567, "-1.235"],

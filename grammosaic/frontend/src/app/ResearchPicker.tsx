@@ -1,10 +1,13 @@
+import { DraftSettings, useBrowserDrafts } from "../shared/browserDrafts";
+import { StartFiles } from "./StartFiles";
+import type { ResearchStart, StagedFile } from "./researchStart";
 import { Wordmark } from "./Wordmark";
 import { Icon } from "../shared/Icon";
 import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { ResearchSummary } from "../shared/api/client";
 import { Modal } from "../shared/Modal";
-import fieldNotes from "../assets/field-notes.webp";
+import fieldJournal from "../assets/field-journal.svg";
 import { WebSearchPermission } from "../shared/WebSearchPermission";
 import "./research-picker.css";
 
@@ -16,8 +19,33 @@ const examples = [
 
 type Action = { kind: "create" | "delete" } | { kind: "select"; id: string };
 
+const normalize = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase();
+
+function searchStudies(items: ResearchSummary[], query: string) {
+  const words = normalize(query).split(/\s+/).filter(Boolean);
+  return items.flatMap((research) => {
+    const title = normalize(research.title || "尚未填写研究问题");
+    let remaining = words.filter((word) => !title.includes(word));
+    const matches: string[] = [];
+    for (const [kind, labels] of [
+      ["文件", research.file_names], ["报告", research.report_titles], ["问题", research.questions],
+    ] as const) {
+      if (!remaining.length) break;
+      for (const label of labels ?? []) {
+        const normalized = normalize(label);
+        const next = remaining.filter((word) => !normalized.includes(word));
+        if (remaining.length !== next.length) matches.push(`${kind}　${label}`);
+        remaining = next;
+        if (!remaining.length) break;
+      }
+    }
+    return remaining.length ? [] : [{ research, matches }];
+  });
+}
+
 function ResearchChoice({
   research,
+  matches,
   select,
   remove,
   disabled,
@@ -26,6 +54,7 @@ function ResearchChoice({
   first,
 }: {
   research: ResearchSummary;
+  matches: string[];
   select: () => void;
   remove?: (button: HTMLButtonElement) => void;
   disabled: boolean;
@@ -74,10 +103,13 @@ function ResearchChoice({
         >
           {label}
         </span>
+        {matches.map((match) => (
+          <span className="picker-match" key={match} title={match}>{match}</span>
+        ))}
         <small>
           {current && <span className="picker-current">当前研究</span>}
           {opening
-            ? "正在打开…"
+            ? <span role="status">正在打开…</span>
             : research.updated_at
               ? <time dateTime={research.updated_at}>更新于 {new Date(research.updated_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short", hour12: false })}</time>
               : ""}
@@ -120,6 +152,7 @@ function ResearchChoice({
 export function ResearchPicker({
   items,
   currentId,
+  unsentMessage,
   select,
   create,
   close,
@@ -129,12 +162,21 @@ export function ResearchPicker({
   clearError,
   pendingQuestion,
   pendingWebSearch,
+  plan,
+  onUpdatePlan,
+  openStarted,
+  status,
   webSearchAvailable = true,
 }: {
   items: ResearchSummary[];
   currentId?: string;
+  unsentMessage?: boolean;
   select: (research: ResearchSummary) => Promise<void>;
-  create: (question: string, allowWeb: boolean) => Promise<void>;
+  create: (question: string, allowWeb: boolean, files?: StagedFile[]) => Promise<void>;
+  plan?: ResearchStart;
+  onUpdatePlan?: (plan: ResearchStart) => void;
+  openStarted?: () => Promise<void>;
+  status?: string;
   close?: () => void;
   busy: boolean;
   remove?: (research: ResearchSummary) => Promise<void>;
@@ -144,11 +186,25 @@ export function ResearchPicker({
   pendingWebSearch?: boolean;
   webSearchAvailable?: boolean;
 }) {
+  const {book, status:storage} = useBrowserDrafts();
+  const [local] = useState(() => book?.read<{question:string; web:boolean; files:StagedFile[]}>("interest"));
+  const [staged, setStaged] = useState<StagedFile[]>(local?.files ?? []);
+  const files = plan?.files ?? staged;
+  const saved = files.some(f => !!f.saved);
+  const ready = !files.some(f => !f.file && !f.saved);
+  const planned = !!plan || !!pendingQuestion;
   const [creating, setCreating] = useState(
-    !!pendingQuestion || items.length === 0,
+    planned || items.length === 0,
   );
-  const [question, setQuestion] = useState(pendingQuestion ?? "");
-  const [allowWeb, setAllowWeb] = useState(pendingWebSearch ?? webSearchAvailable);
+  const [question, setQuestion] = useState(pendingQuestion ?? local?.question ?? "");
+  const [allowWeb, setAllowWeb] = useState(pendingWebSearch ?? local?.web ?? webSearchAvailable);
+  const edited = useRef(false);
+  useLayoutEffect(() => {
+    if (!edited.current || planned) return;
+    edited.current = false;
+    book?.write("interest","",question || staged.length || allowWeb !== webSearchAvailable
+      ? {question,web:allowWeb,files:staged} : undefined);
+  }, [staged,question,allowWeb,planned,book,webSearchAvailable]);
   const [query, setQuery] = useState("");
   const [searchShown, setSearchShown] = useState(items.length > 4);
   const [deleting, setDeleting] = useState<ResearchSummary>();
@@ -166,17 +222,15 @@ export function ResearchPicker({
   const id = useId();
   const locked = busy || !!action;
   const problem = locked ? "" : error || localError;
-  const normalize = (s: string) => s.normalize("NFKC").trim().toLocaleLowerCase();
-  const words = normalize(query).split(/\s+/);
-  const visible = items.filter((research) => {
-    const title = normalize(research.title || "尚未填写研究问题");
-    return words.every((word) => title.includes(word));
-  });
+  const visible = searchStudies(items, query);
+  const searchable = items.length > 4 || items.some((item) =>
+    item.file_names?.length || item.report_titles?.length ||
+    item.questions?.some((text) => text !== item.title));
   const focusList = () =>
     (search.current ?? firstChoice.current ?? newButton.current)?.focus();
 
   useEffect(() => {
-    if (items.length > 4) setSearchShown(true);
+    if (searchable) setSearchShown(true);
   }, [items.length]);
 
   useEffect(() => {
@@ -184,13 +238,14 @@ export function ResearchPicker({
     if (creating) input.current?.focus();
     else focusList();
   }, [creating]);
-  useEffect(() => {
-    if (!deleting && restoreDeletionFocus.current) {
+  useLayoutEffect(() => {
+    // A refresh can keep the list disabled beyond the dialog's last commit.
+    if (!deleting && !locked && restoreDeletionFocus.current) {
       restoreDeletionFocus.current = false;
       if (deleteOrigin.current?.isConnected) deleteOrigin.current.focus();
       else focusList();
     }
-  }, [deleting]);
+  }, [deleting, locked]);
   useLayoutEffect(() => {
     if (problem) errorRef.current?.focus();
   }, [problem]);
@@ -216,6 +271,14 @@ export function ResearchPicker({
       {problem}
     </p>
   );
+  const showExamples = !files.length && (!question.trim() || examples.some(([, text]) => question === text));
+  // File bytes cannot survive a reload. Confirm the original creation first,
+  // then let the researcher pick the files again under that same research id.
+  const confirmingCreation = !!plan && !plan.id && !plan.create.start_discussion;
+  const canStart = confirmingCreation || (ready && (!!question.trim() || !!files.length));
+  const primary = confirmingCreation ? "核对创建结果" : plan?.submission ? "核对提问" : plan?.id && files.some(f => !f.saved) ?
+    "重试未确认的文件" : files.length ? question.trim() ? saved ? "用已登记材料提问" : "连同材料提问" : "先看材料" :
+    planned ? "重试创建" : "开始研究";
   const changeMode = (next: boolean) => {
     if (pending.current || busy) return;
     setLocalError("");
@@ -231,10 +294,15 @@ export function ResearchPicker({
   return (
     <>
       <Modal
-        className="research-picker-dialog"
+        className={close ? "research-picker-dialog" : "research-picker-dialog picker-home"}
         title={creating ? "新研究" : "我的研究"}
         headingContent={<>
-          <div className="picker-imprint" aria-hidden="true"><Wordmark /></div>
+          {unsentMessage && close ? (
+            <div className="picker-unsent" role="status">
+              {storage==="enabled" ? "未发送的消息保留在本机。" : "切换或新建研究会清除未发送的消息。"}
+              <button type="button" className="text-button" disabled={locked} onClick={close}>返回继续写</button>
+            </div>
+          ) : <div className="picker-imprint" aria-hidden="true"><Wordmark /></div>}
           {!creating && <div className="picker-heading-actions">
             <span aria-live="polite">{query.trim() ? `${visible.length} / ` : ""}{items.length} 项研究</span>
             <button type="button" className="primary" ref={newButton}
@@ -249,47 +317,68 @@ export function ResearchPicker({
             aria-busy={locked}
             onSubmit={(event) => {
               event.preventDefault();
-              if (question.trim())
-                void run({ kind: "create" }, () => create(question.trim(), allowWeb && webSearchAvailable));
+              if (canStart) void run({kind: "create"}, () =>
+                files.length ? create(question.trim(), allowWeb && webSearchAvailable, files) :
+                  create(question.trim(), allowWeb && webSearchAvailable));
             }}
           >
             <div className="picker-scroll">
               {!deleting && feedback}
+              {storage==="unavailable" && <p className="draft-restored" role="status">请在关闭页面前复制问题，本机无法保存。</p>}
+              {local && !planned && (question || staged.length>0) && <p className="draft-restored" role="status">
+                已恢复本机草稿，尚未发送。{!ready && "请重新选择未上传的文件。"}
+              </p>}
               <div className="picker-question-field">
                 <div className="picker-question-heading">
-                  <label htmlFor={id + "-question"}>你想研究什么问题？</label>
-                  <img src={fieldNotes} alt="" />
+                  <div>
+                    <label htmlFor={id + "-question"}>你想研究什么问题？</label>
+                    <p id={id + "-hint"}>可以先说说你观察到的现象，或想核实的判断。</p>
+                  </div>
+                  <img src={fieldJournal} alt="" width="480" height="198" />
                 </div>
                 <textarea
                   id={id + "-question"}
                   ref={input}
-                  required
-                  placeholder="写下想比较的语言现象、研究范围，或需要核对的判断。"
+                  placeholder="写下你的问题…"
                   maxLength={20000}
                   value={question}
                   onChange={(event) => {
-                    if (!pendingQuestion) setQuestion(event.target.value);
+                    if (!planned) {edited.current=true;setQuestion(event.target.value);}
                   }}
                   disabled={locked}
-                  readOnly={!!pendingQuestion}
+                  readOnly={planned}
                   aria-describedby={id + "-hint"}
                 />
-                {!pendingQuestion && (!question.trim() || examples.some(([, text]) => question === text)) && (
+                {!planned && (showExamples ? (
                   <div className="picker-examples" role="group" aria-label="填入研究问题示例">
                     <span>填入示例</span>
                     {examples.map(([label, text]) => (
                       <button key={label} type="button" title={text} disabled={locked}
                         aria-pressed={question === text} onClick={() => {
+                          edited.current = true;
                           setQuestion(text);
                           input.current?.focus();
                         }}>{label}</button>
                     ))}
                   </div>
-                )}
-                <small id={id + "-hint"}>可以先修改问题。点击「开始研究」创建研究并将问题发给助手。</small>
-                {pendingQuestion && !locked && (
+                ) : !files.length && (
+                  <small>点击「开始研究」后，问题会发给助手。</small>
+                ))}
+                {(!planned || (plan && !plan.create.start_discussion)) &&
+                  <StartFiles files={files} pending={planned} question={!!question.trim()} web={allowWeb && webSearchAvailable}
+                    disabled={locked || !!plan?.submission || (planned && !plan?.id)}
+                    update={added => {
+                      setLocalError("");
+                      clearError?.();
+                      if (plan) onUpdatePlan?.({...plan,files:added});
+                      else {edited.current=true;setStaged(added);}
+                    }} />}
+                {planned && !plan?.id && !locked && (
                   <p className="picker-pending-note" role="status">
-                    前一次创建结果尚未确认，请用原问题重试后再编辑。
+                    {confirmingCreation ? (ready
+                      ? "将核对原来的创建请求，再继续保存材料。"
+                      : "请先核对研究是否已创建，再重新选择文件。")
+                      : "前一次创建结果尚未确认，请用原问题重试后再编辑。"}
                   </p>
                 )}
               </div>
@@ -298,14 +387,14 @@ export function ResearchPicker({
               <button
                 type="submit"
                 className="primary"
-                disabled={locked || !question.trim()}
+                disabled={locked || !canStart}
               >
-                {locked
-                  ? "正在创建…"
-                  : pendingQuestion
-                    ? "重试创建"
-                    : "开始研究"}
+                {locked ? "正在处理…" : <>{primary}<Icon name="arrow-right" size={16} /></>}
               </button>
+              {plan?.id && !plan.submission && openStarted &&
+                <button type="button" disabled={locked} onClick={() => void run({kind:"create"}, openStarted)}>
+                  只打开研究
+                </button>}
               {items.length > 0 && (
                 <button
                   type="button"
@@ -316,23 +405,24 @@ export function ResearchPicker({
                 </button>
               )}
               <WebSearchPermission enabled={allowWeb} available={webSearchAvailable}
-                locked={locked || !!pendingQuestion} change={setAllowWeb} />
+                locked={locked || planned} change={value=>{edited.current=true;setAllowWeb(value);}} />
+              {book && <DraftSettings compact/>}
               {locked && (
                 <span className="picker-progress" role="status">
-                  正在创建研究，请稍候。
+                  {status || "正在创建研究，请稍候。"}
                 </span>
               )}
             </footer>
           </form>
         ) : (
           <div className="research-picker" aria-busy={locked}>
-            {(searchShown || items.length > 4) && (
+            {(searchShown || searchable) && (
               <div className="picker-tools">
                 <input
                   className="picker-search"
                   ref={search}
                   aria-label="查找研究"
-                  placeholder="查找研究问题…"
+                  placeholder="查找研究问题、文件名或报告标题"
                   value={query}
                   disabled={locked}
                   onChange={(event) => setQuery(event.target.value)}
@@ -342,9 +432,10 @@ export function ResearchPicker({
             <div className="picker-scroll">
               {!deleting && feedback}
               <div className="picker-list">
-                {visible.map((research, index) => (
+                {visible.map(({ research, matches }, index) => (
                   <ResearchChoice
                     key={research.id}
+                    matches={matches}
                     research={research}
                     current={research.id === currentId}
                     first={index === 0 ? firstChoice : undefined}
@@ -352,11 +443,10 @@ export function ResearchPicker({
                     opening={
                       action?.kind === "select" && action.id === research.id
                     }
-                    select={() =>
-                      void run({ kind: "select", id: research.id }, () =>
-                        select(research),
-                      )
-                    }
+                    select={() => {
+                      if (close && research.id === currentId) return close();
+                      void run({ kind: "select", id: research.id }, () => select(research));
+                    }}
                     remove={
                       remove
                         ? (button) => {
@@ -373,7 +463,7 @@ export function ResearchPicker({
                 ))}
               </div>
               {visible.length === 0 && (
-                <div className="picker-no-match">
+                <div className="picker-no-match" role="status">
                   <p>
                     {items.length
                       ? "没有匹配的研究"
@@ -394,11 +484,6 @@ export function ResearchPicker({
                 </div>
               )}
             </div>
-            {action?.kind === "select" && (
-              <footer className="picker-footer">
-                <span role="status">正在打开选中的研究…</span>
-              </footer>
-            )}
           </div>
         )}
       </Modal>
@@ -416,7 +501,7 @@ export function ResearchPicker({
                 删除后，你将无法在工作台中恢复这项研究及其任务、分析计划、结果和报告。
               </p>
               <blockquote>{deleting.title}</blockquote>
-              <p>服务器上的计算文件和备份中可能仍有副本。</p>
+              <p>系统会清理本研究的上传文件、计算文件和本地助手记录。备份按期清理，恢复备份时仍会排除这项研究。</p>
             </div>
             <footer className="picker-footer">
               <button

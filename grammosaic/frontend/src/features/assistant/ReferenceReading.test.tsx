@@ -13,7 +13,7 @@ import {
   ReferenceReading,
   type ReferenceSnapshot,
 } from "./ReferenceReading";
-import { relationshipApi } from "../../shared/api/relationships";
+import { codeApi, type CodeRun } from "../../shared/api/code";
 import { workspaceApi } from "../../shared/api/workspace";
 vi.mock("../samples/DomainVisualization", () => ({
   DomainVisualizationReading: ({
@@ -33,21 +33,27 @@ vi.mock("../samples/DomainVisualization", () => ({
 vi.mock("../../shared/api/workspace", () => ({
   workspaceApi: { readReference: vi.fn() },
 }));
-vi.mock("../results/RelationshipResult", () => ({
-  RelationshipInputSummary: () => null,
-  RelationshipResult: ({
-    requestedPosition,
+vi.mock("../code/CodeRunsPanel", () => ({
+  CodeRunReading: ({
+    run,
+    artifactName,
+    rowIndices,
+    selectionIds,
   }: {
-    requestedPosition?: unknown;
+    run: CodeRun;
+    artifactName: string;
+    rowIndices?: number[];
+    selectionIds?: string[];
   }) => (
-    <div data-testid="result-position">{JSON.stringify(requestedPosition)}</div>
+    <output aria-label="原计算定位">
+      {JSON.stringify({ id: run.id, artifactName, rowIndices, selectionIds })}
+    </output>
   ),
-}));
-vi.mock("../results/PredictiveChecks", () => ({
-  SavedPrediction: ({ label }: { label: string }) => <span>{label}</span>,
+  CodeSelectionSource: () => null,
 }));
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -318,73 +324,52 @@ it("keeps source observations readable without dumping technical member envelope
   expect(container.querySelector("pre")).toBeNull();
 });
 
-it("reads actual flat wide measurements and missingness without raw JSON", () => {
-  const snapshot = {
-    kind: "wide",
-    request: { kind: "wide", read: {} },
-    members: {
+it.each([
+  ["区域", "已观察", "未记录"],
+  ["纳入概率", "0.731", "0.57"],
+])(
+  "keeps the original %s values and row numbers readable when calculation details are unavailable",
+  async (column, first, second) => {
+    vi.spyOn(codeApi, "read").mockRejectedValue(
+      new Error("原计算暂时无法访问"),
+    );
+    const snapshot: Extract<ReferenceSnapshot, { kind: "code" }> = {
+      kind: "code",
+      request: {
+        kind: "code",
+        run_id: "saved",
+        artifact_name: "scope.csv",
+        row_indices: [6, 0],
+      },
       value: {
-        total: 1,
+        scope: "selection",
+        id: "saved",
+        title: "样本核查",
+        status: "succeeded",
+        artifacts: [],
+      },
+      selection: {
+        columns: ["语言", column],
+        row_indices: [6, 0],
         rows: [
-          {
-            language_name: "原语言乙",
-            row_id: "technical-row-id",
-            Y: "1",
-            Y__status: "usable",
-            X: null,
-            X__status: "transform_undefined",
-            X__transform_reason: "原值超出定义域",
-          },
+          ["甲", first],
+          ["乙", second],
         ],
       },
-    },
-  } as unknown as ReferenceSnapshot;
-  const { container } = render(
-    <ReferenceReading
-      research="r"
-      snapshot={snapshot}
-      variableNames={{ Y: "语言测量", X: "社会测量" }}
-    />,
-  );
-  fireEvent.click(screen.getByText("原语言乙"));
-  expect(screen.getByText("语言测量")).toBeTruthy();
-  expect(screen.getByText("社会测量")).toBeTruthy();
-  expect(screen.getByText("原值超出定义域")).toBeTruthy();
-  expect(screen.getByText(/加工后无法定义/)).toBeTruthy();
-  expect(screen.queryByText("technical-row-id")).toBeNull();
-  expect(container.querySelector("pre")).toBeNull();
-});
-
-it("retains saved inclusion probabilities and scientific counts", () => {
-  const snapshot = {
-    kind: "inclusion",
-    request: { kind: "inclusion" },
-    value: { value: { inclusion_rate: 0.5 } },
-    members: {
-      value: {
-        filtered_languages: 1,
-        members: [
-          {
-            language_name: "原语言丙",
-            language_key: "technical-language-key",
-            included: true,
-            paired_societies: 2,
-            usable_societies: 1,
-            probability: { mean: 0.4, median: 0.45, q025: 0.1, q975: 0.9 },
-          },
-        ],
-      },
-    },
-  } as unknown as ReferenceSnapshot;
-  render(<ReferenceReading research="r" snapshot={snapshot} />);
-  fireEvent.click(screen.getByText(/原语言丙/));
-  expect(screen.getByRole("region", { name: "纳入概率" })).toBeTruthy();
-  expect(screen.getByText("0.45")).toBeTruthy();
-  expect(screen.getByText("0.1")).toBeTruthy();
-  expect(screen.getByText("配对社会")).toBeTruthy();
-  expect(screen.queryByText("technical-language-key")).toBeNull();
-});
-
+    };
+    render(<ReferenceReading research="r" snapshot={snapshot} />);
+    expect(await screen.findByText(/原计算暂时无法访问/)).toBeTruthy();
+    const table = within(
+      screen.getByRole("table", { name: "讨论时保存的记录" }),
+    );
+    expect(table.getAllByRole("rowheader").map((th) => th.textContent)).toEqual(
+      ["7", "1"],
+    );
+    expect(table.getByRole("columnheader", { name: column })).toBeTruthy();
+    expect(table.getByText(first).closest("tr")?.textContent).toContain("甲");
+    expect(table.getByText(second).closest("tr")?.textContent).toContain("乙");
+  },
+);
 it("reads the submitted trial materials and processing draft from the frozen draft", () => {
   const snapshot: ReferenceSnapshot = {
     kind: "trial",
@@ -473,87 +458,43 @@ it("restores the saved domain reading and exact original keys", () => {
   ).toBeTruthy();
 });
 
-it.each([
-  { family_comparison: { family_root: "a", comparison_family_root: "b", contrast_id: "x→y" } },
-  { category_difference_selection: { variable_id: "x", cells: [
-    { from_code_id: "a", to_code_id: "b" },
-    { from_code_id: "b", to_code_id: "a" },
-  ] } },
-])("passes the exact selection into its original result view (%j)", (selection) => {
-  render(
-    <ReferenceReading
-      research="r"
-      snapshot={
-        {
-          kind: "result",
-          request: {
-            kind: "result",
-            result_handle: "handle",
-            input_id: "input",
-            content_result_id: "content",
-            ...selection,
-          },
-          value: {
-            id: "handle",
-            input_job_id: "input-job",
-            plan: { id: "plan", revision: 1 },
-            value: {
-              input: {
-                input_id: "input",
-                contract: "wide-additive-binary-relationship-v3",
-              },
-              result_id: "content",
-            },
-          },
-        } as ReferenceSnapshot
-      }
-    />,
-  );
-  expect(
-    JSON.parse(screen.getByTestId("result-position").textContent!),
-  ).toMatchObject({
-    mode: "result",
-    ...selection,
-    focus: { analysis_result: "handle", analysis_input_id: "input" },
-  });
-});
-
-it("restores a prediction group with its saved family name, without reading a current catalog", () => {
-  render(
-    <ReferenceReading
-      research="r"
-      snapshot={
-        {
-          kind: "predictive",
-          request: { kind: "predictive", prediction_kind: "posterior" },
-          selected_group_index: 1,
-          value: {
-            status: "complete",
-            value: {
-              groups: [
-                { dimension: "overall", value: null },
-                { dimension: "family", value: "atla1278" },
-              ],
-              contributions: [
-                {
-                  family_root: "atla1278",
-                  language_classification: {
-                    language_classification_root_name: "Atlantic-Congo",
-                  },
-                },
-              ],
-            },
-          },
-        } as unknown as ReferenceSnapshot
-      }
-    />,
-  );
-  expect(screen.getByText("Atlantic-Congo")).toBeTruthy();
-  expect(screen.queryByText("atla1278")).toBeNull();
-  expect(screen.queryByText("总体")).toBeNull();
-  expect(workspaceApi.readReference).not.toHaveBeenCalled();
-});
-
+it.each(["family:Atlantic-Congo", "contrast:c:a", "pca:3", "region:asia"])(
+  "keeps the selected mark %s and its original saved reading when a calculation is inspected",
+  async (key) => {
+    const snapshot: Extract<ReferenceSnapshot, { kind: "code" }> = {
+      kind: "code",
+      request: {
+        kind: "code",
+        run_id: "first",
+        artifact_name: "check.view.json",
+        selection_ids: [key],
+      },
+      value: {
+        scope: "selection",
+        id: "first",
+        title: "预测检查",
+        status: "succeeded",
+        artifacts: [],
+      },
+    };
+    const original = vi
+      .spyOn(codeApi, "read")
+      .mockResolvedValue({ id: "first" } as CodeRun);
+    render(<ReferenceReading research="study" snapshot={snapshot} />);
+    const position = await screen.findByLabelText("原计算定位");
+    expect(JSON.parse(position.textContent!)).toEqual({
+      id: "first",
+      artifactName: "check.view.json",
+      selectionIds: [key],
+    });
+    expect(original).toHaveBeenCalledWith(
+      "study",
+      "first",
+      expect.any(AbortSignal),
+    );
+    expect(workspaceApi.readReference).not.toHaveBeenCalled();
+  },
+);
 const parallelSnapshot = (): Extract<
   ReferenceSnapshot,
   { kind: "exploration" }
@@ -780,60 +721,39 @@ it("shows a saved exploration selection name while preserving its object keys", 
   expect(snapshot.request.object_keys).toEqual(["language:original"]);
 });
 
-it("opens the original fit on demand and restores the directed cell from a compact attachment", async () => {
-  const selection = {
-    variable_id: "x",
-    cells: [{ from_code_id: "c", to_code_id: "a" }],
-  };
-  const snapshot: Extract<ReferenceSnapshot, { kind: "result" }> = {
-    kind: "result",
-    changes_scope: false,
+it("reads the original table and preserves ordered row indices while a newer version exists", async () => {
+  const snapshot: Extract<ReferenceSnapshot, { kind: "code" }> = {
+    kind: "code",
     request: {
-      kind: "result",
-      result_handle: "saved",
-      input_id: "input",
-      content_result_id: "content",
-      category_difference_selection: selection,
+      kind: "code",
+      run_id: "saved",
+      artifact_name: "intervals.csv",
+      row_indices: [4, 1],
     },
     value: {
-      scope: "selection",
       id: "saved",
-      binding: {
-        analysis_contract: "wide-additive-binary-relationship-v3",
-        analysis_plan: "plan",
-        analysis_revision: 1,
-        analysis_input_id: "input",
-        analysis_input_job: "job",
-        analysis_result: "saved",
-        analysis_content_result_id: "content",
-      },
-      value: {},
+      title: "估计",
+      scope: "selection",
+      status: "succeeded",
+      artifacts: [],
+    },
+    selection: {
+      columns: ["参数"],
+      row_indices: [4, 1],
+      rows: [["先"], ["后"]],
     },
   };
   const original = vi
-    .spyOn(relationshipApi, "result")
-    .mockResolvedValue({ id: "saved" } as Awaited<
-      ReturnType<typeof relationshipApi.result>
-    >);
-  try {
-    render(<ReferenceReading research="r" snapshot={snapshot} />);
-    await waitFor(() =>
-      expect(screen.getByTestId("result-position").textContent).toContain(
-        "category_difference_selection",
-      ),
-    );
-    expect(original).toHaveBeenCalledWith(
-      "r",
-      "saved",
-      "input",
-      "content",
-      expect.any(AbortSignal),
-    );
-    expect(
-      JSON.parse(screen.getByTestId("result-position").textContent!)
-        .category_difference_selection,
-    ).toEqual(selection);
-  } finally {
-    original.mockRestore();
-  }
+    .spyOn(codeApi, "read")
+    .mockResolvedValue({ id: "saved" } as CodeRun);
+  render(<ReferenceReading research="r" snapshot={snapshot} />);
+  expect(screen.getByText("先")).toBeTruthy();
+  const full = await screen.findByLabelText("原计算定位");
+  expect(JSON.parse(full.textContent!)).toEqual({
+    id: "saved",
+    artifactName: "intervals.csv",
+    rowIndices: [4, 1],
+  });
+  expect(original).toHaveBeenCalledWith("r", "saved", expect.any(AbortSignal));
+  expect(screen.queryByRole("table")).toBeNull();
 });

@@ -18,7 +18,7 @@ from tests.fixtures.workspace import clients, create
 def coding(clients):
     a, b, config = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     with service.database.session() as session:
         from grammosaic.app.storage import ResearchRecord
 
@@ -90,7 +90,7 @@ def test_restore_checks_saved_code_artifacts_before_exposing_the_copy(coding, tm
     target = tmp_path.with_name(tmp_path.name + "-restore")
     path.write_bytes(b"a,b\n1,3\n")
     with pytest.raises(ValueError, match="differs"):
-        restore_runtime(config.runtime_root, target)
+        restore_runtime(config.runtime_root, target, current=config.runtime_root)
     assert not target.exists()
 
 

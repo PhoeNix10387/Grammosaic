@@ -1,7 +1,7 @@
 """Compare train-only predictors on known targets masked at the analysis-unit grain."""
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -263,7 +263,11 @@ def _summarize(cases, kind):
     }
 
 
-def _evaluate(units, predictors, target_kind, group_key, *, within, seed, include_neighbors):
+def _evaluate(
+    units, predictors, target_kind, group_key, *, within, seed, include_neighbors, endpoints
+):
+    totals = dict.fromkeys(endpoints, 0)
+    without = dict.fromkeys(endpoints, 0)
     partitions, excluded = _split(units, group_key, within=within, seed=seed)
     folds = []
     for group, partition, train, test in partitions:
@@ -283,8 +287,17 @@ def _evaluate(units, predictors, target_kind, group_key, *, within, seed, includ
             )
             for unit in test
         ]
+        sharing = {}
+        for axis, links in endpoints.items():
+            trained = {value for u in train for value in links.get(u.unit_id, ())}
+            sharing[axis] = [
+                u.unit_id for u in test if trained.intersection(links.get(u.unit_id, ()))
+            ]
+            totals[axis] += len(sharing[axis])
+            without[axis] += sum(not links.get(u.unit_id) for u in test)
         folds.append(
             {
+                **({"test_units_sharing_training_endpoint": sharing} if endpoints else {}),
                 "group": group,
                 "partition": partition,
                 "train_unit_count": len(train),
@@ -296,6 +309,11 @@ def _evaluate(units, predictors, target_kind, group_key, *, within, seed, includ
         )
     summary = _summarize([case for fold in folds for case in fold["predictions"]], target_kind)
     return {
+        **(
+            {"test_units_sharing_training_endpoint": totals, "test_units_without_endpoint": without}
+            if endpoints
+            else {}
+        ),
         "group_key": group_key,
         "training_membership": "other_partition_same_group" if within else "other_groups",
         "known_target_units": len(units),
@@ -316,6 +334,7 @@ def compare_masked_predictions(
     seed: int = 0,
     within_group_key: Literal["family", "area"] = "family",
     include_neighbors: bool = True,
+    endpoints: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> dict:
     """Mask known targets and compare predictions on the same held-out units.
 
@@ -358,6 +377,7 @@ def compare_masked_predictions(
                 within=True,
                 seed=seed,
                 include_neighbors=include_neighbors,
+                endpoints=endpoints or {},
             ),
             "held_out_family": _evaluate(
                 observed,
@@ -367,6 +387,7 @@ def compare_masked_predictions(
                 within=False,
                 seed=seed,
                 include_neighbors=include_neighbors,
+                endpoints=endpoints or {},
             ),
             "held_out_area": _evaluate(
                 observed,
@@ -376,6 +397,7 @@ def compare_masked_predictions(
                 within=False,
                 seed=seed,
                 include_neighbors=include_neighbors,
+                endpoints=endpoints or {},
             ),
         },
     }

@@ -9,12 +9,6 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from grammosaic.research.interpretation_memory import (
-    BINDING_FIELDS,
-    binding_view,
-    frozen_binding,
-)
-
 RESOURCE_KEYS = ("literature", "variables", "public_export")
 
 
@@ -184,7 +178,6 @@ def build_review(payload: dict) -> tuple[dict, dict]:
     if not task.get("question"):
         gaps.append("Task question missing")
     source_paths = []
-    interpretation_contexts = {}
     for path, node in _walk(saved):
         if node.get("tool") in {"literature.read", "literature.quote"}:
             source_paths.append(path + "/")
@@ -239,11 +232,13 @@ def build_review(payload: dict) -> tuple[dict, dict]:
                         "reason",
                         "rationale",
                         "evidence_refs",
-                        "analysis_fact_refs",
-                        "fact_refs",
                         "result_ref",
-                        "plan_ref",
-                        "contrast_names",
+                        "scope_basis",
+                        "result_refs",
+                        "source_refs",
+                        "method_references",
+                        "source_use",
+                        "judgment_kind",
                         "citation_status",
                         "citation_issues",
                     )
@@ -261,62 +256,22 @@ def build_review(payload: dict) -> tuple[dict, dict]:
                 "subject": subject,
                 "saved": judgment_fields,
             }
-            # Context retains the original parent binding, without copying sibling claims.
-            parent_path = path.rsplit("/", 2)[0]
-            if parent_path in interpretation_contexts:
-                judgment["parent_context"] = interpretation_contexts[parent_path]
+            # A claim may be limited to its cited table, or follow a revised
+            # material. Preserve the exact targets; do not infer a scope from prose.
+            if node.get("targets"):
+                judgment["targets"] = node["targets"]
             judgments.append(judgment)
-        if isinstance(node.get("claims"), list) and ("result_ref" in node or "plan_ref" in node):
-            interpretation_contexts[path] = {
-                "path": path,
-                "saved": {
-                    key: node[key]
-                    for key in (
-                        "result_ref",
-                        "plan_ref",
-                        "fact_refs",
-                        "contrast_names",
-                        "limitations",
-                        "unresolved",
-                    )
-                    if key in node
-                },
-            }
-            if "plan_ref" in node and path.startswith("/task/result/plan_reviews/"):
-                context = interpretation_contexts[path]
-                context["frozen_binding"] = frozen_binding(task.get("input"))
-                context["binding_fields_missing"] = [
-                    field
-                    for field in BINDING_FIELDS
-                    if field not in binding_view(task.get("input"))
-                ]
-                if context["binding_fields_missing"]:
-                    gaps.append(
-                        "Original plan review frozen binding missing: "
-                        + path
-                        + ": "
-                        + ", ".join(context["binding_fields_missing"])
-                    )
-                for index, unresolved in enumerate(node.get("unresolved", [])):
-                    judgments.append(
-                        {
-                            "path": path + "/unresolved/" + str(index),
-                            "attribution": "saved_record_not_human_acceptance",
-                            "subject": {},
-                            "saved": {"explanation": unresolved},
-                            "parent_context": context,
-                        }
-                    )
-        for key in ("evidence_refs", "references", "analysis_fact_refs", "fact_refs"):
+        for key in ("evidence_refs", "references", "result_refs", "source_refs"):
             if isinstance(node.get(key), list):
                 for index, reference in enumerate(node[key]):
                     refs.append((path + "/" + key + "/" + str(index), reference))
-        for key in ("reference", "result_ref", "plan_ref"):
+        for key in ("reference", "result_ref"):
             if key in node:
                 refs.append((path + "/" + key, node[key]))
     references = []
     for path, reference in refs:
         status = "unresolved"
+        origin = None
         if not isinstance(reference, str) or not reference:
             reason = "Malformed saved reference; expected a nonempty string"
         elif reference.startswith("source:"):
@@ -324,6 +279,22 @@ def build_review(payload: dict) -> tuple[dict, dict]:
         else:
             try:
                 _resolve(artifacts, reference)
+                artifact = artifacts[reference.partition("#")[0]]
+                if artifact.get("tool") == "code.artifact":
+                    origin = {
+                        k: v
+                        for k, v in (artifact.get("input") or {}).items()
+                        if k
+                        in {
+                            "run_id",
+                            "name",
+                            "source_pointer",
+                            "result_keys",
+                            "pointer",
+                            "row_indices",
+                            "compare_with",
+                        }
+                    }
                 status, reason = (
                     "saved_value_located",
                     "Saved value exists; semantic support remains unassessed",
@@ -335,6 +306,7 @@ def build_review(payload: dict) -> tuple[dict, dict]:
                 "path": path,
                 "reference": reference,
                 "locator_status": status,
+                **({"saved_selection": origin} if origin else {}),
                 "source_support": "not_assessed",
                 "reason": reason,
             }

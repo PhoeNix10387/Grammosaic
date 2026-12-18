@@ -4,8 +4,30 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { workspaceApi, type HistorySource, type HistoryTurn } from "../../shared/api/workspace";
 import { ResearchHistoryView, type HistoryViewProps } from "./ResearchHistoryView";
 import { historyDateBounds } from "./researchHistoryProjection";
-import { turnParts } from "./turnReading";
+import { adjacentAnalysis, matchTitle, turnParts, turnEvidence } from "./turnReading";
 import type { Branch } from "./inquiryLayout";
+import { ReplyReading } from "../assistant/ReplyReading";
+import type { Task } from "../assistant/taskState";
+import { OriginalContent } from "./HistoryOriginal";
+
+it("binds a saved reply to its own generation only and preserves original precision", async () => {
+  vi.spyOn(workspaceApi,"historySource").mockResolvedValue({
+    task_id:"one", generation:2, kind:"result",
+    data:{role:"assistant", text:"估计 0.12345678 [当时的表](R1)"},
+  });
+  const target = {kind:"code", id:"run", artifact_name:"input.csv"};
+  const openTarget = vi.fn();
+  const read = (generation: number) => <ReplyReading.Provider value={{
+    research:"r", openTable:vi.fn(), openTarget,
+    tasks:[{research_id:"r", id:"one", generation, reply_links:{R1:target}} as unknown as Task],
+  }}><OriginalContent inline research="r" version="v" source={{kind:"message", id:"2"}} /></ReplyReading.Provider>;
+  const panel = render(read(3));
+  await screen.findByText(/0.12345678/);
+  expect(screen.queryByRole("button",{name:"当时的表"})).toBeNull();
+  panel.rerender(read(2));
+  fireEvent.click(screen.getByRole("button",{name:"当时的表"}));
+  expect(openTarget).toHaveBeenCalledWith(target);
+});
 
 afterEach(() => {
   cleanup();
@@ -82,7 +104,7 @@ function fixture() {
     onOpenFinding: vi.fn(),
     catalog: {
       activities: [],
-      analyses: [],
+runs:[],
       items: [
         {
           target: { kind: "code", id: "run", artifact_name: "native.json" },
@@ -102,6 +124,77 @@ function fixture() {
   return { view, history, originals };
 }
 const current = () => within(screen.getByLabelText("本轮讨论"));
+it("locates a cited earlier answer across pages, independently of the last answer", async () => {
+  const { view, history, originals } = fixture();
+  history.mockResolvedValueOnce({
+    total: 2, next_offset: 1, turns: [{ id: "new", at, sources: [message("8", "message")] }],
+  }).mockResolvedValueOnce({
+    total: 2,
+    turns: [{ ...turn, sources: [message("1","message"), message("3","result"), message("4","result")] }],
+  });
+  render(<ResearchHistoryView {...view} reader={{place:{message:"3",count:0,list:0}}}/>);
+  await screen.findByLabelText("本轮讨论");
+  await waitFor(() => expect(document.activeElement?.getAttribute("data-turn-item")).toBe("message:3"));
+  expect(history.mock.calls[1][1]?.offset).toBe(1);
+  expect(originals.mock.calls.map(c=>c[2])).not.toContain("8");
+  expect(document.activeElement?.closest("details")?.open).toBe(true);
+});
+it("reports a missing message instead of showing an unrelated turn",async()=>{
+  const { view, originals } = fixture();
+  render(<ResearchHistoryView {...view} reader={{place:{message:"5",count:0,list:0}}}/>);
+  await screen.findByText(/未能在研究记录中定位这条原话/);
+  expect(screen.queryByLabelText("本轮讨论")).toBeNull();
+  expect(originals).not.toHaveBeenCalled();
+});
+it("keeps incomplete delivery visible while the earlier reply and its runs stay accessible", async () => {
+  const {view,history,originals}=fixture();
+  history.mockResolvedValue({total:1,turns:[{
+    id:"one",at,sources:[
+      message("1","message"),message("3","result"),message("4","result"),
+      {ref:{kind:"code",id:"ok"},title:"第一张表",status:"succeeded",read:"/a"},
+      {ref:{kind:"code",id:"ko"},title:"第二张表",status:"failed",read:"/b"}
+    ],outcome:{status:"partial",reply_id:"4",outstanding:["比较两轮的计数"]},
+  }]});
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("本轮讨论");
+  const notice=current().getByText("部分交付").closest('[role="status"]')!;
+  expect(notice.textContent).toContain("部分交付");
+  expect(notice.textContent).toContain("比较两轮的计数");
+  expect(notice.closest("details")).toBeNull();
+  await current().findByText("强调");
+  expect(originals.mock.calls.map(c=>c[2])).toEqual(["1","4"]);
+  const log=current().getByText("2 次运行记录").closest("details")!;
+  expect(log.open).toBe(false);
+  fireEvent.click(current().getByText("此前的答复"));
+  await waitFor(()=>expect(originals.mock.calls.map(c=>c[2])).toEqual(["1","4","3"]));
+  fireEvent.click(log.querySelector("summary")!);
+  expect(log.open).toBe(true);
+  expect(log.textContent).toContain("未完成");
+});
+
+it("links by saved analysis, and identifies the cited picture by run plus artifact", () => {
+  const {view}=fixture();
+  const make=(id:string, analysis:string, cited=false): HistorySource=>({
+    ref:{kind:"code",id},title:"同名分析",status:"succeeded",read:"/"+id,
+    details:{analysis_id:analysis,cited_artifacts:cited?["same.view.json"]:[]},
+  });
+  const first:HistoryTurn={id:"first",sources:[make("old","x")]};
+  const other:HistoryTurn={id:"other",sources:[make("other","y")]};
+  const last:HistoryTurn={id:"last",sources:[make("run","x",true),make("retry","x")]};
+  const ordered=[last,other,first];
+  expect(adjacentAnalysis({...last},ordered)).toMatchObject({previous:first});
+  expect(adjacentAnalysis(first,ordered)).toMatchObject({next:last});
+  expect(adjacentAnalysis(other,ordered).previous).toBeUndefined();
+  const catalog={...view.catalog!,items:["run","retry"].map(id=>({
+    target:{kind:"code" as const,id,artifact_name:"same.view.json"},
+    title:"同名结果",artifact_category:"figure" as const,activity_ids:[],
+  }))};
+  expect(turnEvidence(last,catalog).primary?.figure.run_id).toBe("run");
+  const unmarked=turnEvidence({...last,sources:[make("run","x"),make("retry","x")]},catalog);
+  expect(unmarked.primary).toBeUndefined();
+  expect(unmarked.alternatives.map(x=>x.figure.run_id)).toEqual(["run","retry"]);
+});
+
 it("opens a whole turn, keeps the literal question, and continues from the exact chosen reply", async () => {
   const { view, originals } = fixture();
   render(<ResearchHistoryView {...view} />);
@@ -112,6 +205,13 @@ it("opens a whole turn, keeps the literal question, and continues from the exact
   expect((await current().findByText("**我的原话**")).tagName).toBe("P");
   expect((await current().findByText("强调")).tagName).toBe("STRONG");
   expect(originals.mock.calls.map((c) => c[2])).toEqual(["1", "3"]);
+  const basis = current().getByText("本轮依据").closest("details")!;
+  expect(basis.open).toBe(false);
+  expect(basis.contains(current().getByLabelText("助手原回复"))).toBe(false);
+  expect(basis.querySelector("summary")?.textContent).toContain("有判断已不再采用");
+  fireEvent.click(current().getByText("本轮依据"));
+  expect(basis.open).toBe(true);
+  expect(originals).toHaveBeenCalledTimes(2);
   expect(current().getByText(/先前的分类/)).toBeTruthy();
   expect(current().getByText("已不再采用")).toBeTruthy();
   expect(current().getByText("仍作依据")).toBeTruthy();
@@ -126,6 +226,63 @@ it("opens a whole turn, keeps the literal question, and continues from the exact
   await current().findByText("过程要点");
   expect(originals).toHaveBeenCalledTimes(3);
 });
+it("only flags the affected question and reveals matching reasons without loading process messages", async () => {
+  const { view, history, originals } = fixture();
+  const notes = [
+    turn.notes![0],
+    { ...turn.notes![1], scopes: [
+      { question_id: "a", status: "current" as const },
+      { question_id: "b", status: "pending" as const, reason: "需核对另一问题的范围。" },
+    ] },
+  ];
+  const local = { ...turn, notes, later: [] };
+  expect(turnParts(local).alert).toBe(false);
+  expect(turnParts({ ...local, notes: [{ ...notes[1], question_id: "b" }] }).pending).toBe(true);
+  history.mockResolvedValue({ total: 1, turns: [local] });
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("本轮讨论");
+  expect(current().getByText("本轮依据").closest("details")?.open).toBe(false);
+  expect(current().queryByText("有判断待复核")).toBeNull();
+  history.mockResolvedValue({ total: 1, turns: [{ ...local, matches: ["why"] }] });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "同一语系" } });
+  fireEvent.submit(screen.getByRole("search"));
+  await waitFor(() => expect(current().getByText("本轮依据").closest("details")?.open).toBe(true));
+  expect(current().getByText("比较同一语系内的差异。")).toBeTruthy();
+  expect(originals.mock.calls.map(c => c[2])).not.toContain("2");
+});
+
+it("keeps a common wording once, and reveals the actual earlier wording in a search", async () => {
+  const { view, history } = fixture();
+  const notes: NonNullable<HistoryTurn["notes"]> = [
+    {
+      kind: "clarify", id: "n", question_id: "a", text: "只计词缀？",
+      previous: "是否计入附着词？", reason: "两者分开统计。",
+    },
+    ...["一", "二"].map((text) => ({
+      kind: "apply" as const, id: text, text, question_id: "a", question_at_time: "只计词缀？",
+      scopes: [{ question_id: "a", status: "current" as const }],
+    })),
+  ];
+  const corrected = { ...turn, later: [], notes, matches: ["n"] };
+  history.mockResolvedValue({ total: 1, turns: [corrected] });
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("本轮讨论");
+  const basis = current().getByText("本轮依据").closest("details")!;
+  fireEvent.click(basis.querySelector("summary")!);
+  expect(basis.querySelectorAll(".turn-shared-subject")).toHaveLength(1);
+  expect(basis.querySelectorAll(".turn-note .turn-subject")).toHaveLength(0);
+  expect(current().getAllByText("仍作依据")).toHaveLength(2);
+  expect(matchTitle(corrected, "附着词")?.text).toContain("附着词");
+  expect(matchTitle(corrected, "分开")?.text).toContain("分开");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "附着词" } });
+  fireEvent.submit(screen.getByRole("search"));
+  await waitFor(() => {
+    const prior = current().getByText(/是否计入附着词/);
+    expect(prior.closest("details")?.open).toBe(true);
+    expect(prior.closest(".turn-basis")?.hasAttribute("open")).toBe(true);
+  });
+});
+
 it("opens the original product and shared analysis under the chosen question without implicit redirection", async () => {
   const { view } = fixture();
   render(<ResearchHistoryView {...view} />);
@@ -145,6 +302,20 @@ it("opens the original product and shared analysis under the chosen question wit
   expect(view.onLocate).toHaveBeenCalledWith("b", "work");
   fireEvent.click(current().getByText("在研究图中查看"));
   expect(view.onLocate).toHaveBeenLastCalledWith("a", undefined);
+});
+it("returns from an empty search to the full record and leaves keyboard focus in the search field", async () => {
+  const { view, history } = fixture();
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("本轮讨论");
+  history.mockResolvedValueOnce({ turns: [], total: 0 });
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "无此项" } });
+  fireEvent.submit(screen.getByRole("search"));
+  fireEvent.click(await screen.findByRole("button", { name: "查看全部记录" }));
+  await screen.findByLabelText("本轮讨论");
+  expect(search).toHaveProperty("value", "");
+  expect(document.activeElement).toBe(search);
+  expect(history).toHaveBeenLastCalledWith("r", expect.objectContaining({ query: undefined }), expect.any(AbortSignal));
 });
 it("searches by dates and keyword, opens the matched process note, and appends complete older turns", async () => {
   const { view, history } = fixture();

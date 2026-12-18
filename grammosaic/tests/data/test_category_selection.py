@@ -1,7 +1,5 @@
 """Category membership preserves JSON identity and immutable adoption history."""
 
-import hashlib
-import json
 import sqlite3
 
 import pytest
@@ -33,7 +31,7 @@ def test_validation_uses_adopted_domain():
     validate_included_codes(measurement, [True, 1])
 
 
-def test_legacy_hash_selection_revision_and_frozen_input():
+def test_empty_selection_and_unrestricted_adoptions_have_different_identities():
     with sqlite3.connect(":memory:") as connection:
         store = MeasurementStore(connection)
         store.create_tables()
@@ -42,21 +40,13 @@ def test_legacy_hash_selection_revision_and_frozen_input():
             material_id="material",
             measurement=store.save_definition(definition()),
         )
-        legacy = original.model_dump(mode="json", exclude={"included_codes"})
-        expected = hashlib.sha256(
-            json.dumps(legacy, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
         reference = store.adopt(original)
-        assert reference.digest == expected
-        frozen = store.freeze_input("study", "execution", ["material"])
-        legacy_execution = frozen.model_dump(mode="json")
-        assert "included_codes" not in legacy_execution["materials"][0]
-        assert store.freeze_input("study", "execution", ["material"]) == frozen
+        assert reference == adoption_reference(original)
         selected = original.model_copy(update={"included_codes": []})
-        assert store.adopt(selected) != reference
+        selection = store.adopt(selected)
+        assert selection != reference
         assert store.adoption_content("study", reference).included_codes is None
-        assert store.execution_input("study", "execution") == frozen
-        assert store.adoption("study", "material").included_codes == []
+        assert store.adoption_content("study", selection).included_codes == []
         assert adoption_reference(selected) != reference
         with pytest.raises(ValueError, match="adopted measurement"):
             store.adopt(original.model_copy(update={"included_codes": ["invalid"]}))

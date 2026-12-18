@@ -1,7 +1,5 @@
 """Native foundation exploration retains source populations and meanings."""
 
-from pathlib import Path
-
 import pytest
 
 from grammosaic.data.exploration.reader import read_observations
@@ -9,15 +7,13 @@ from grammosaic.data.measurements.foundation import FoundationMeasurementSource
 from grammosaic.data.sources.foundation import FoundationData
 from grammosaic.errors import InvalidInputError
 
-ROOT = Path(__file__).resolve().parents[3] / "research-data"
-
 
 @pytest.fixture(scope="module")
-def data():
+def data(public_data_root):
     pytest.importorskip("research_data.linking.language_society")
-    if not (ROOT / "associations/language-society/prepared/data.sqlite").exists():
+    if not (public_data_root / "associations/language-society/prepared/data.sqlite").exists():
         pytest.skip("saved foundation assets unavailable")
-    return FoundationData(ROOT)
+    return FoundationData(public_data_root)
 
 
 def test_dataset_and_collection_are_distinct(data):
@@ -56,25 +52,25 @@ def test_full_language_population_includes_excluded_and_own_geography(data):
 
 
 def test_duplicate_null_and_absent_records_stay_distinct(data, monkeypatch):
-    original = FoundationMeasurementSource.observations
+    original = FoundationMeasurementSource.observation_records
     captured = {}
 
     def synthetic(self, measurement, binding=None):
         records = list(original(self, measurement, binding))
-        first, second, third = records[:3]
+        first, second, third = (r[0] for r in records[:3])
         captured.update(
             first=first.conditions["object_id"],
             second=second.conditions["object_id"],
             third=third.conditions["object_id"],
         )
-        yield first
-        yield first.model_copy(update={"source_id": "synthetic-duplicate"})
-        yield second.model_copy(update={"physical_state": "null", "value": None, "code": None})
+        yield records[0]
+        yield first.model_copy(update={"source_id": "synthetic-duplicate"}), records[0][1]
+        yield second.model_copy(update={"physical_state": "null", "value": None, "code": None}), records[1][1]
         yield from (
-            r for r in records[3:] if r.conditions["object_id"] != third.conditions["object_id"]
+            r for r in records[3:] if r[0].conditions["object_id"] != third.conditions["object_id"]
         )
 
-    monkeypatch.setattr(FoundationMeasurementSource, "observations", synthetic)
+    monkeypatch.setattr(FoundationMeasurementSource, "observation_records", synthetic)
     population = read_observations(data, None, {"variables": ["grambank:GB020"]})
     rows = population.observations
     duplicates = [r for r in rows if r.object_key == captured["first"]]

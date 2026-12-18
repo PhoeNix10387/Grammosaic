@@ -15,7 +15,7 @@ from tests.fixtures.workspace import create
 @pytest.fixture
 def materials(clients, tmp_path):
     a, b, config = clients
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     service.config = config.model_copy(update={"literature_root": tmp_path / "sources"})
     root = service.config.literature_root
     root.mkdir(parents=True)

@@ -133,7 +133,7 @@ def test_report_only_informed_context_selects_report_and_saved_cited_records(cas
         ctx,
         "cited",
         evidence_refs=["paper#/data/value/content"],
-        targets=[{"kind": "plan", "id": "plan"}],
+        targets=[{"kind": "analysis", "id": "analysis"}],
     )
     save_record(
         runtime,
@@ -152,14 +152,14 @@ def test_report_only_informed_context_selects_report_and_saved_cited_records(cas
                     "origin": {"actor": "user"},
                     "version": 1,
                     "text": "Interpret this report carefully.",
-                    "targets": [{"kind": "plan", "id": "plan"}],
+                    "targets": [{"kind": "analysis", "id": "analysis"}],
                 },
                 {
                     "id": "unrelated",
                     "origin": {"actor": "user"},
                     "version": 1,
                     "text": "Unrelated instruction.",
-                    "targets": [{"kind": "plan", "id": "other"}],
+                    "targets": [{"kind": "analysis", "id": "other"}],
                 },
             ],
         }

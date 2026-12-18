@@ -23,13 +23,9 @@ it("opens the original clarification instead of resuming a delivery that needs a
         {
           id: "d",
           targets: [],
-          initial_materials: [],
           request: "解释结果",
-          plan: { title: "P" },
           status: "needs_input",
           task_id: "clarification",
-          deliverable: "analysis_result",
-          result: { result_handle: "original" },
         },
       ],
     },
@@ -41,7 +37,7 @@ it("opens the original clarification instead of resuming a delivery that needs a
       openTask={open}
     />,
   );
-  expect(screen.queryByText("继续交付")).toBeNull();
+  expect(screen.queryByText("继续研究")).toBeNull();
   fireEvent.click(screen.getByText("补充原委托"));
   expect(open).toHaveBeenCalledWith("clarification");
   expect(request).not.toHaveBeenCalled();
@@ -54,12 +50,9 @@ it("keeps original request and pending delivery visible, and opens delivery only
   const value = {
     id: "d",
     targets: [],
-    initial_materials: [],
     request: "按方案完成分析并解释",
-    plan: { title: "原方案" },
+feedback:"检查共同样本后解释原问题",
     status: "waiting",
-    deliverable: "analysis_result",
-    waiting: { kind: "run", id: "original-run", generation: 1 },
     task_id: "original-task",
   };
   const study = {
@@ -68,8 +61,8 @@ it("keeps original request and pending delivery visible, and opens delivery only
   } as unknown as Study;
   const view = render(<Delegations study={study} openTask={open} />);
   expect(screen.getByText("按方案完成分析并解释")).toBeTruthy();
-  expect(screen.getByText("等待后台工作 · 分析计算")).toBeTruthy();
-  expect(screen.getByText("尚需交付：读取本次结果并解释")).toBeTruthy();
+expect(screen.getByText("等待后台工作")).toBeTruthy();
+ expect(screen.getByText("检查共同样本后解释原问题")).toBeTruthy();
   view.rerender(
     <Delegations
       study={
@@ -82,7 +75,6 @@ it("keeps original request and pending delivery visible, and opens delivery only
                 ...value,
                 status: "completed",
                 task_id: "delivery-task",
-                waiting: null,
               },
             ],
           },
@@ -104,30 +96,26 @@ it("keeps original request and pending delivery visible, and opens delivery only
   view.unmount();
 });
 
-it("resumes delivery from ready original materials but not completed or stopped work", async () => {
+it("resumes failed research without re-opening a completed delegation",async()=>{
   const refresh = vi.fn();
   const value = {
     id: "d",
     targets: [],
-    initial_materials: [],
-    plan: { title: "P" },
     request: "解释本次结果",
     status: "failed",
-    deliverable: "analysis_result",
-    result: { result_handle: "original" },
   };
   const study = {
     server: { id: "r", delegations: [value] },
     refresh,
   } as unknown as Study;
   const view = render(<Delegations study={study} openTask={vi.fn()} />);
-  await act(async () => fireEvent.click(screen.getByText("继续交付")));
+  await act(async () => fireEvent.click(screen.getByText("继续研究")));
   expect(request).toHaveBeenCalledWith(
     "/researches/r/delegations/d/resume",
     expect.objectContaining({ method: "POST" }),
   );
   expect(refresh).toHaveBeenCalledOnce();
-  for (const status of ["completed", "stopped"]) {
+  for (const status of ["completed"]) {
     view.rerender(
       <Delegations
         study={
@@ -139,21 +127,18 @@ it("resumes delivery from ready original materials but not completed or stopped 
         openTask={vi.fn()}
       />,
     );
-    expect(screen.queryByText("继续交付")).toBeNull();
+    expect(screen.queryByText("继续研究")).toBeNull();
   }
   view.unmount();
 });
 
-it("shows an active research request without a plan and stops or resumes through the existing delegation", async () => {
+it("shows an active research request and stops or resumes through the existing delegation", async () => {
   vi.mocked(request).mockClear();
   const refresh = vi.fn();
   const value = {
     id: "d",
     request: "寻找亲属与领属表达的材料",
-    plan: null,
     targets: [],
-    initial_materials: [],
-    deliverable: "research",
     status: "active",
     task_id: "research-task",
   };
@@ -164,7 +149,7 @@ it("shows an active research request without a plan and stops or resumes through
   const view = render(<Delegations study={study} openTask={vi.fn()} />);
   expect(screen.getByText(value.request)).toBeTruthy();
   expect(screen.getByText("研究未完成")).toBeTruthy();
-  expect(screen.getByText("尚需交付：继续原研究请求")).toBeTruthy();
+expect(screen.queryByText(/尚需交付/)).toBeNull();
   await act(async () => fireEvent.click(screen.getByText("停止此委托")));
   expect(request).toHaveBeenLastCalledWith(
     "/researches/r/delegations/d/stop",
@@ -198,10 +183,7 @@ it("continues idle or stopped research through the original delegation after its
   const value = {
     id: "d",
     request: "寻找材料后继续分析",
-    plan: null,
     targets: [],
-    initial_materials: [],
-    deliverable: "research",
     status: "active",
     task_id: "t",
   };
@@ -252,10 +234,7 @@ it("does not repeat active research and returns clarification to the existing ta
         {
           id: "d",
           request: "继续研究",
-          plan: null,
           targets: [],
-          initial_materials: [],
-          deliverable: "research",
           status: "active",
           task_id: "t",
         },

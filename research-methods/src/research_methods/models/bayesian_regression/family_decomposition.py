@@ -6,6 +6,8 @@ import math
 
 import numpy as np
 
+from ...contributions import Contributions, within_between
+
 
 def observed_design_null_space(values):
     """Use the frozen design scale as a floor when a centered matrix is all roundoff."""
@@ -51,20 +53,15 @@ def decompose_design(
     )
     indices = [columns.index(n) for n in names]
     original = np.column_stack([matrix_columns[i] for i in indices])
-    language = np.stack(
-        [
-            weights[rows] @ original[rows]
-            for k in keys
-            for rows in [[i for i, r in enumerate(included) if r["identity"][0] == k]]
-        ]
-    )
-    overall = language.mean(axis=0)
-    family_means = {
-        f: language[np.array(families) == f].mean(axis=0) for f in sorted(set(families))
-    }
-    within = language - np.stack([family_means[f] for f in families])
-    between = np.stack([family_means[f] - overall for f in families])
-    row_language = [keys.index(r["identity"][0]) for r in included]
+    pairs = [r["identity"] for r in included]
+    axis = Contributions.align(pairs, weights=dict(zip(pairs, weights, strict=True)))
+    language = axis.project(original)
+    factors = within_between(language, families)
+    overall = factors["mean"]
+    family_means = factors["group_means"]
+    within = factors["within"]
+    between = factors["between"]
+    row_language = axis.unit_indices
     for j, i in enumerate(indices):
         matrix_columns[i] = within[row_language, j]
     first = len(columns)

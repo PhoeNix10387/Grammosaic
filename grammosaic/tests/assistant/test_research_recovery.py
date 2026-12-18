@@ -11,7 +11,7 @@ from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
 from grammosaic.errors import ConflictError
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.discussion import discussion_frame
-from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start  # noqa: F401
+from tests.fixtures.assistant.actions import action_lab, clients, start  # noqa: F401
 from tests.fixtures.inquiry import decide, ok, save
 from tests.fixtures.workspace import op
 
@@ -351,7 +351,6 @@ def test_restart_counts_paid_steps_of_withdrawn_turn_without_readmitting_text(st
     )
     replacement = replace(lab)
     report = ResearchUsage(lab.store.database)
-    report.provider = "codex"
     assert report.total(lab.rid) == (100, False)
     lab.store.late_audit(
         old["task_id"],
@@ -475,7 +474,7 @@ def test_restart_between_completion_and_edit_does_not_activate_old_work(study):
     lab.store.recover()
     with lab.store.database.session() as session:
         notice = session.get(db.CodeRunRow, run.id).payload["continuation_task_id"]
-        assert session.get(db.TaskRow, notice).status == "interrupted"
+        assert session.get(db.TaskRow, notice).status == "queued"
     new = replace(lab)
     with pytest.raises(ConflictError):
         lab.store.command(lab.owner, lab.rid, "start", sent)

@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from grammosaic.data.exploration import explore_data
 from grammosaic.data.exploration.coverage import grouped_coverage
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
 
 
 def original(key, language=False, family="f", area=None):

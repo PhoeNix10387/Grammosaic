@@ -6,25 +6,18 @@ from dataclasses import dataclass
 OBJECT_READERS = {
     "report": {"workspace.report.read", "evidence.sources"},
     "upload": {"research.files"},
-    "comparison": {"analysis.model_comparison", "analysis.result"},
     "reduction": {"workspace.reduction.read"},
     "transform": {"workspace.transform.read"},
     "literature": {"literature.contents", "literature.read", "evidence.sources"},
     "material": {"measurement.read", "variables.read"},
     "variable": {"variables.read"},
-    "plan": {"workspace.plan.read"},
-    "input": {"analysis.input"},
     "exploration": {"exploration.read"},
     "common_sample": {"exploration.sample"},
     "trial": {"exploration.read"},
-    "wide": {"data.wide_summary", "data.wide_page"},
     "code": {"code.read", "code.list", "code.workspace"},
     "research_path": {"workspace.path.read"},
     "activity": {"workspace.activity.read", "workspace.activity.source"},
     "visualization": {"workspace.visualization.read"},
-    "result": {"analysis.result"},
-    "inclusion": {"inclusion.result", "inclusion.source"},
-    "predictive": {"analysis.predictive"},
 }
 
 
@@ -48,146 +41,312 @@ def capability(name, terms, tools, objects=""):
 
 
 DOMAINS = (
-    Domain("sources", "Find literature, public sources, or uploaded files and read original text.", (
-        capability("literature search", "scholarship sources search by terms or meaning",
-                   "literature.keyword literature.hybrid"),
-        capability("library catalogue", "installed bibliography holdings text availability metadata",
-                   "literature.catalogue"),
-        capability("literature reading", "paper article passage citation quote original text",
-                   "literature.contents literature.read literature.quote", "literature"),
-        capability("public web", "website webpage url public page internet original html pdf",
-                   "web.fetch"),
-        capability("uploads", "uploaded file attachment private pdf csv spreadsheet",
-                   "research.files", "upload"),
-        capability("saved evidence", "citation passage original source previously read",
-                   "evidence.sources evidence.find_passages evidence.result"),
-        capability("literature shelf", "bookmark save article reference bibliography",
-                   "workspace.literature.add workspace.literature.remove"),
-    )),
-    Domain("measurements", "Find variables, inspect source definitions, or interpret adopted measurements.", (
-        capability("variable search", "find measurement feature dataset",
-                   "variables.keyword variables.semantic variables.read"),
-        capability("source documentation", "variable origin source definition documentation provenance",
-                   "variables.source.search variables.source"),
-        capability("adopted measurement", "material definition interpretation coding meaning",
-                   "measurement.read measurement.interpret", "material"),
-    )),
-    Domain("samples", "Inspect original data, population coverage, matching, and joint samples.", (
-        capability("source data", "dataset source table raw columns schema missing",
-                   "data.assets data.source_schema"),
-        capability("source lookup table", "look up records query named languages values save clickable csv extract rows",
-                   "variables.read data.source_schema code.execute"),
-        capability("language society matching", "pairing coverage attestation glottolog edge phylogeny geography",
-                   "data.connections"),
-        capability("pairing quality and alternatives", "society language dialect matching sensitivity correction uncertainty temporal geographic candidate provenance",
-                   "exploration.pairing exploration.pairing_compare", "common_sample"),
-        capability("sample exploration", "original observations sample distribution missing joint coverage",
-                   "exploration.read", "material variable exploration trial"),
-        capability("missing selection records", "original records for a selected missing pattern",
-                   "exploration.missing_records"),
-        capability("saved common sample", "fixed members subset exact match cross-tabulate frozen population",
-                   "exploration.sample", "common_sample"),
-        capability("sensitivity of a fixed estimate", "alternative population sample pairing weights attribution uncertainty",
-                   "exploration.sensitivity", "common_sample"),
-        capability("multiple imputation", "missing targets auxiliaries donors impute estimate sensitivity calibration missingness",
-                   "exploration.imputation", "common_sample"),
-        capability("masked prediction", "hide known targets predict held out language family area generalization",
-                   "exploration.masked_prediction", "common_sample"),
-        capability("compare samples", "comparison changes membership populations weights selections",
-                   "exploration.compare", "exploration trial"),
-        capability("prepared data", "wide table population counts pairing availability",
-                   "data.wide_schema data.wide_summary data.wide_page"),
-        capability("prepared definitions", "wide table measurement missing values availability",
-                   "data.wide_measurement data.availability"),
-    )),
-    Domain("materials", "Manage the material shelf, scopes, transformations, and reductions.", (
-        capability("shelf management", "material adopt add remove rename bag",
-                   "workspace.bag.add workspace.bag.remove workspace.material.rename"),
-        capability("sample exclusions", "material exclude restore",
-                   "workspace.material.exclude workspace.exclusion.restore"),
-        capability("material scope", "category restrict population lineage area",
-                   "materials.scope materials.categories workspace.scope_options"),
-        capability("material transformation", "recode formula combine reduction components",
-                   "materials.transform workspace.transform.read"),
-        capability("reduction components", "pca principal component analysis axis select save",
-                   "workspace.reduction.read materials.reduction.select", "reduction"),
-    )),
-    Domain("planning", "Read or update study goals, requirements, proposals, plans, and authorizations.", (
-        capability("study overview", "context goal research question aim current workspace",
-                   "workspace.read research.context workspace.goal.save"),
-        capability("requirements", "condition requirement research design",
-                   "workspace.requirement.read workspace.requirement.save workspace.requirement.remove"),
-        capability("proposals", "suggest option approve feedback",
-                   "workspace.proposals.read workspace.proposal.create workspace.proposal.resolve"),
-        capability("editable plan", "model specification defaults design",
-                   "workspace.plan.read workspace.plan.save analysis.binary_defaults"),
-        capability("dependence", "phylogeny geography covariance spatial",
-                   "workspace.plan.update_dependence"),
-        capability("authorization", "execution delegation approved permitted materials",
-                   "workspace.delegation.start workspace.delegation.materials"),
-        capability("ask researcher", "clarify missing decision question researcher",
-                   "research.ask"),
-    )),
-    Domain("fitting", "Prepare and run authorized binary relationship fits and check model support.", (
-        capability("fit preparation", "fit ready model input compiled specification support",
-                   "workspace.plan.prepare analysis.plan analysis.support"),
-        capability("fit execution", "start fit run model formal estimate relationship",
-                   "workspace.plan.start analysis.start"),
-        capability("job status", "background task operations stop jobs result progress",
-                   "research.actions analysis.job analysis.stop_job"),
-        capability("paired comparison fit", "paired predictive comparative model alternatives identical observations",
-                   "workspace.plan.freeze_observations workspace.plan.frozen_observations workspace.plan.compare_start"),
-    )),
-    Domain("results", "Interpret saved fits, frozen samples, predictive checks, or inclusion results.", (
-        capability("relationship result", "probability coefficient estimates contrasts interpretation binary fit",
-                   "analysis.result analysis.location"),
-        capability("frozen sample", "final sample coverage contribution observations fitted measurements",
-                   "analysis.input analysis.measurement analysis.contributions"),
-        capability("model comparison", "compare fitted models predictive performance elpd pareto same event fit",
-                   "analysis.model_comparison", "result comparison"),
-        capability("between families", "family contrast joint draws forest lineage comparison",
-                   "analysis.family_options analysis.family_comparison"),
-        capability("predictive checks", "prior posterior model check ppc diagnostic retry",
-                   "analysis.predictive analysis.predictive.retry"),
-        capability("inclusion result", "language inclusion probability members effective outcome",
-                   "inclusion.list inclusion.result inclusion.members"),
-        capability("inclusion evidence", "inclusion predictive prior posterior diagnostics source",
-                   "inclusion.source inclusion.predictive"),
-    )),
-    Domain("computation", "Run authorized custom code and package workflows for Bernoulli, Gaussian, and ordinal models.", (
-        capability("code execution", "python r script sandbox calculation compute statistical method regression gaussian ordinal bernoulli",
-                   "code.execute"),
-        capability("reusable source files", "persistent python r script workspace reuse edit fork import revision helper source code",
-                   "code.workspace code.edit code.execute"),
-        capability("code jobs", "custom runs outputs logs stop status",
-                   "code.list code.read code.stop"),
-        capability("code artifacts", "plot file artifact inspect replace output",
-                   "code.artifact code.artifact.replace"),
-        capability("computed measurements", "derived variable saved code material",
-                   "code.measurements code.save_measurement"),
-    )),
-    Domain("delivery", "Create charts, save analysis products, or generate and read reports.", (
-        capability("visualization", "draw plot chart figure graph association",
-                   "workspace.visualize workspace.visualization.read chart.save", "csv visualization"),
-        capability("saved analysis", "record analysis output product",
-                   "workspace.analysis.save"),
-        capability("report", "write generate export document progress read",
-                   "workspace.report.generate workspace.report.progress workspace.report.read"),
-    )),
-    Domain("collaboration", "Read study history, organize activities, save findings, or request review.", (
-        capability("research questions", "inquiry concept measurement scope shared analysis purpose",
-                   "workspace.inquiry.save workspace.judgment.save"),
-        capability("research records", "memory finding guidance objection decision reasoning",
-                   "research.memory research.record.read research.record.save"),
-        capability("research history", "conversation previous turn message discussion path",
-                   "research.history workspace.path.read"),
-        capability("activity", "organize activity history source grouping",
-                   "workspace.activity.read workspace.activity.source workspace.activity.update"),
-        capability("worker", "delegate parallel task independent reading stop",
-                   "research.worker.start research.worker.read research.worker.stop"),
-        capability("review", "reviewer critique feedback independent validation",
-                   "research.review.request research.review.resolve"),
-    )),
+    Domain(
+        "sources",
+        "Find literature, public sources, or uploaded files and read original text.",
+        (
+            capability(
+                "literature search",
+                "scholarship sources search by terms or meaning",
+                "literature.keyword literature.hybrid",
+            ),
+            capability(
+                "library catalogue",
+                "installed bibliography holdings text availability metadata",
+                "literature.catalogue",
+            ),
+            capability(
+                "literature reading",
+                "paper article passage citation quote original text",
+                "literature.contents literature.read literature.quote",
+                "literature",
+            ),
+            capability(
+                "public web",
+                "website webpage url public page internet original html pdf",
+                "web.fetch",
+            ),
+            capability(
+                "uploads",
+                "uploaded file attachment private pdf csv spreadsheet",
+                "research.files",
+                "upload",
+            ),
+            capability(
+                "saved evidence",
+                "citation passage original source previously read",
+                "evidence.sources evidence.find_passages evidence.result",
+            ),
+            capability(
+                "literature shelf",
+                "bookmark save article reference bibliography",
+                "workspace.literature.add workspace.literature.remove",
+            ),
+        ),
+    ),
+    Domain(
+        "measurements",
+        "Find variables, inspect source definitions, or interpret adopted measurements.",
+        (
+            capability(
+                "variable search",
+                "find measurement feature dataset",
+                "variables.keyword variables.semantic variables.read",
+            ),
+            capability(
+                "source documentation",
+                "variable origin source definition documentation provenance",
+                "variables.source.search variables.source",
+            ),
+            capability(
+                "adopted measurement",
+                "material definition interpretation coding meaning",
+                "measurement.read measurement.interpret",
+                "material",
+            ),
+        ),
+    ),
+    Domain(
+        "samples",
+        "Inspect original data, population coverage, matching, and joint samples.",
+        (
+            capability(
+                "source data",
+                "dataset source table raw columns schema missing",
+                "data.assets data.source_schema",
+            ),
+            capability(
+                "original observations",
+                "read recorded values of a named language society or source object",
+                "variables.read data.connections",
+            ),
+            capability(
+                "source lookup table",
+                "save a table of named languages or societies extract rows export csv",
+                "variables.read data.source_schema code.execute",
+            ),
+            capability(
+                "language society matching",
+                "pairing coverage attestation glottolog edge phylogeny geography",
+                "data.connections",
+            ),
+            capability(
+                "pairing quality and alternatives",
+                "society language dialect matching sensitivity correction uncertainty temporal geographic candidate provenance",
+                "exploration.pairing exploration.pairing_compare",
+                "common_sample",
+            ),
+            capability(
+                "sample exploration",
+                "original observations sample distribution missing joint coverage",
+                "exploration.read",
+                "material variable exploration trial",
+            ),
+            capability(
+                "missing selection records",
+                "original records for a selected missing pattern",
+                "exploration.missing_records",
+            ),
+            capability(
+                "form samples",
+                "available shared support preview freeze common sample multiple outcomes baseline",
+                "exploration.form",
+                "material",
+            ),
+            capability(
+                "sample diagnosis",
+                "gap missing overlap eligibility applicability distribution family area within group contrast concentration",
+                "exploration.diagnose",
+                "common_sample",
+            ),
+            capability(
+                "saved common sample",
+                "fixed members subset exact match cross-tabulate frozen population",
+                "exploration.sample",
+                "common_sample",
+            ),
+            capability(
+                "sensitivity of a fixed estimate",
+                "alternative population sample pairing weights attribution uncertainty",
+                "exploration.sensitivity",
+                "common_sample",
+            ),
+            capability(
+                "multiple imputation",
+                "missing targets auxiliaries donors impute estimate sensitivity calibration missingness",
+                "exploration.imputation",
+                "common_sample",
+            ),
+            capability(
+                "masked prediction",
+                "hide known targets predict held out language family area generalization",
+                "exploration.masked_prediction",
+                "common_sample",
+            ),
+            capability(
+                "compare samples",
+                "comparison changes membership populations weights selections",
+                "exploration.compare",
+                "exploration trial",
+            ),
+        ),
+    ),
+    Domain(
+        "materials",
+        "Manage the material shelf, scopes, transformations, and reductions.",
+        (
+            capability(
+                "shelf management",
+                "material adopt add remove rename bag",
+                "workspace.bag.add workspace.bag.remove workspace.material.rename",
+            ),
+            capability(
+                "sample exclusions",
+                "material exclude restore",
+                "workspace.material.exclude workspace.exclusion.restore",
+            ),
+            capability(
+                "material scope",
+                "category restrict population lineage area",
+                "materials.scope materials.categories workspace.scope_options",
+            ),
+            capability(
+                "material transformation",
+                "recode formula combine reduction components",
+                "materials.transform workspace.transform.read",
+            ),
+            capability(
+                "reduction components",
+                "pca principal component analysis axis select save",
+                "workspace.reduction.read materials.reduction.select",
+                "reduction",
+            ),
+        ),
+    ),
+    Domain(
+        "planning",
+        "Read or update study goals, requirements, proposals and authorizations.",
+        (
+            capability(
+                "study overview",
+                "context goal research question aim current workspace",
+                "workspace.read research.context workspace.goal.save",
+            ),
+            capability(
+                "requirements",
+                "condition requirement research design",
+                "workspace.requirement.read workspace.requirement.save workspace.requirement.remove",
+            ),
+            capability(
+                "proposals",
+                "suggest option approve feedback",
+                "workspace.proposals.read workspace.proposal.create workspace.proposal.resolve",
+            ),
+            capability(
+                "authorization",
+                "execution delegation approved permitted materials",
+                "workspace.delegation.start workspace.delegation.materials",
+            ),
+            capability(
+                "ask researcher",
+                "clarify missing decision question researcher",
+                "research.ask research.actions",
+            ),
+        ),
+    ),
+    Domain(
+        "computation",
+        "Reuse or run Python/R methods, from descriptive summaries through model fitting and validation.",
+        (
+            capability(
+                "code execution",
+                "python r script sandbox calculation compute statistics method fit model regression gaussian ordinal bernoulli prior posterior spatial phylogeny dependence predictive checks",
+                "code.execute",
+            ),
+            capability(
+                "reusable source files",
+                "persistent python r script workspace reuse edit fork import revision helper source code",
+                "code.workspace code.edit code.execute",
+            ),
+            capability(
+                "code jobs",
+                "runs script input method logs environment stop status",
+                "code.list code.read code.stop",
+            ),
+            capability(
+                "code artifacts",
+                "result prediction scientific reading diagnostic interval compare comparison fit plot table file artifact inspect replace output",
+                "code.artifact code.artifact.replace",
+                "code",
+            ),
+            capability(
+                "computed measurements",
+                "derived variable saved code material",
+                "code.measurements code.save_measurement",
+            ),
+        ),
+    ),
+    Domain(
+        "delivery",
+        "Create charts, save analysis products, or generate and read reports.",
+        (
+            capability(
+                "visualization",
+                "draw plot chart figure graph association",
+                "workspace.visualize workspace.visualization.read chart.save",
+                "csv visualization",
+            ),
+            capability(
+                "saved analysis", "record analysis output product", "workspace.analysis.save"
+            ),
+            capability(
+                "report",
+                "write generate export document read",
+                "workspace.report.generate workspace.report.read",
+            ),
+            capability(
+                "progress snapshot",
+                "save progress snapshot",
+                "workspace.report.progress",
+            ),
+        ),
+    ),
+    Domain(
+        "collaboration",
+        "Read study history, organize activities, save findings, or request review.",
+        (
+            capability(
+                "research questions",
+                "inquiry concept measurement scope shared analysis purpose comparison design sensitivity target",
+                "workspace.inquiry.save workspace.judgment.save",
+            ),
+            capability(
+                "research records",
+                "memory finding guidance objection decision reasoning",
+                "research.memory research.record.read research.record.save",
+            ),
+            capability(
+                "research history",
+                "conversation previous turn message discussion path",
+                "research.history workspace.path.read",
+            ),
+            capability(
+                "activity",
+                "organize activity history source grouping",
+                "workspace.activity.read workspace.activity.source workspace.activity.update",
+            ),
+            capability(
+                "worker",
+                "delegate parallel task independent reading stop",
+                "research.worker.start research.worker.read research.worker.stop",
+            ),
+            capability(
+                "review",
+                "reviewer critique feedback independent validation",
+                "research.review.request research.review.resolve",
+            ),
+        ),
+    ),
 )
 
 _WORD = re.compile(r"[\w]+")
@@ -244,7 +403,7 @@ def matching_capabilities(query, permitted, objects=()):
                 terms = _words(group.terms) | set(group.objects)
                 hits = query_words & (title | terms)
                 # Distinct concepts come first. A concrete target distinguishes
-                # operations such as comparing samples and comparing fitted models.
+                # comparing samples from comparing saved estimates.
                 related = object_readers.intersection(available) or set(group.objects).intersection(objects)
                 score = (2 * len(hits) + bool(related)) if hits else 0
             if score:

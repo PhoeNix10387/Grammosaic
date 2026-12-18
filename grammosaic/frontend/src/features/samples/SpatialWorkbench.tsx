@@ -134,7 +134,7 @@ export function SpatialWorkbench({
         {tree && (
           <SpatialPane visible={layout !== "map"}>{tree}</SpatialPane>
         )}
-        {!map && !tree && <p>这批记录没有可展示的坐标或谱系位置。</p>}
+        {!map && !tree && <p className="spatial-no-view" role="status">这批记录没有可展示的坐标或谱系位置。</p>}
       </div>
       {reading || legend}
     </section>

@@ -31,9 +31,7 @@ def test_followup_reads_identified_population_from_its_actual_opening(tools):
                 return response({"step": {"kind": "answer", "text": "沿用已保存的六格。"}}), {}
             followup = "六个格子" in question
             name = "exploration.sample" if followup else "data.connections"
-            read = next(
-                (r for r in tool_receipts(messages) if r.get("tool") == name), None
-            )
+            read = next((r for r in tool_receipts(messages) if r.get("tool") == name), None)
             if read:
                 assert read["status"] == "ok", read
                 value = read["data"]["value"]
@@ -161,6 +159,22 @@ def test_object_focus_distinguishes_equal_counts_recovers_cells_and_excludes_sib
     history += turn("discuss", 7, [], common_samples=[subset])
     assert supplied(history) == [both[1]]
     assert supplied(history, parent="pair") == both
+
+    uses = [
+        {
+            **sample,
+            "sample_reading": {
+                "weighting": "members",
+                "axes": ["a", "b"],
+                "cell": ["one", "two"],
+                "metric": m,
+            },
+        }
+        for m in ("row_proportion", "column_proportion", "joint_proportion")
+    ]
+    readings = turn("rates", 20, [*uses, uses[1]])
+    assert supplied(readings) == uses
+    assert supplied(readings, references=[{"kind": "common_sample", **uses[1]}]) == [uses[1]]
     history += turn("later", 10, [{**sample, "tables": [weighted]}])
     assert supplied(history)[0]["tables"] == [weighted]
     assert supplied(history, parent="pair") == both
@@ -184,3 +198,77 @@ def test_large_scope_keeps_full_overview_available_and_does_not_repeat_member_id
     }
     assert locator["column_conditions"]["measure"]["included_codes"] == []
     assert value["selection"]["glottocodes"] == identifiers
+
+
+def test_selected_cell_reaches_save_receipt_with_json_coordinates(tools):
+    """A successful write must not come back as an invalid-parameters retry."""
+    research = create(tools)
+    columns = ["grambank:GB079", "dplace:SCCS787"]
+    cell = ["GB079-0", "SCCS787-2"]
+    metric = "row_proportion"
+    calls = []
+
+    class Reader:
+        async def respond(self, **call):
+            receipts = {r.get("tool"): r for r in tool_receipts(call["input"])}
+            if calls:
+                last = receipts[calls[-1]]
+                assert last["status"] == "ok", last
+            match len(calls):
+                case 0:
+                    name = "data.connections"
+                    args = {"kind": "coverage", "measurement_ids": columns}
+                case 1:
+                    name = "exploration.sample"
+                    source = last["data"]["value"]["summary"]["matched_sample"]
+                    args = dict(
+                        sample_ref=source["sample_ref"],
+                        column_ids=columns,
+                        cell=cell,
+                        metric=metric,
+                        view="table",
+                    )
+                case 2:
+                    name = "research.record.save"
+                    value = last["data"]["value"]
+                    assert last["denominator_read"]["arguments"]["cell"] == cell
+                    assert value["selected_cell"]["row_members"] == 17
+                    args = dict(
+                        record_type="finding",
+                        basis="program_fact",
+                        title="行内占比",
+                        summary="在这 17 对中有 10 对。",
+                        content="描述配对，不推断因果。",
+                        scope_basis="frozen",
+                        evidence_refs=[last["selected_ref"]],
+                        targets=[
+                            dict(
+                                kind="common_sample",
+                                id=value["sample_ref"],
+                                sample_reading=value["sample_reading"],
+                            )
+                        ],
+                    )
+                case _:
+                    [target] = last["data"]["value"]["targets"]
+                    assert target["sample_reading"]["cell"] == cell
+                    assert target["sample_reading"]["metric"] == metric
+                    calls.append("done")
+                    return response({"step": {"kind": "answer", "text": "已记录该格。"}}), {}
+            if name.replace(".", "__") not in {t["name"] for t in call["tools"]}:
+                return response({"step": {"kind": "tools", "names": [name]}}), {}
+            calls.append(name)
+            return response({"step": {"kind": "tool", "name": name, "arguments": args}}), {}
+
+        async def close(self):
+            pass
+
+    runtime = AssistantRuntime(tools.service, tools.config, Reader)
+    try:
+        task = start(runtime, research, "请把我选中的格子按行计算，保存为研究判断。")
+        runtime._execute("alice", research["id"], task)
+        final = runtime.store.get("alice", research["id"], task["id"])
+        assert final["status"] == "succeeded", final.get("error")
+        assert calls == ["data.connections", "exploration.sample", "research.record.save", "done"]
+    finally:
+        runtime.close()

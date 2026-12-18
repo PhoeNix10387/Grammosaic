@@ -23,7 +23,7 @@ from grammosaic.research.history_reading import (
 from grammosaic.research.judgment_state import Reading
 from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.objects import RecordTarget
-from grammosaic.research.records import read_records
+from grammosaic.research.records import project_evidence_objects, read_records
 
 
 class TurnScope(Model):
@@ -41,6 +41,7 @@ class TurnNote(Model):
         "adopt",
         "apply",
         "correct_fact",
+        "pairing",
         "challenge",
         "retain",
         "narrow",
@@ -60,6 +61,7 @@ class TurnNote(Model):
     excerpt: str | None = None
     question_at_time: str | None = None
     qualification: str | None = None
+    inference: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
     basis: RecordTarget | None = None
     replacement: RecordTarget | None = None
     analysis_id: str | None = None
@@ -67,6 +69,15 @@ class TurnNote(Model):
     previous_id: str | None = None
     scopes: list[TurnScope] = Field(default_factory=list)
     status: Literal["current", "pending", "history", "context", "closure"] | None = None
+
+
+class TurnOutcome(Model):
+    reply_id: str | None = None
+    status: Literal[
+        "delivered", "discussion", "waiting", "working", "input", "partial", "blocked",
+        "interrupted", "stopped", "superseded", "fulfilled",
+    ]
+    outstanding: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class HistoryTurn(Model):
@@ -78,6 +89,7 @@ class HistoryTurn(Model):
     notes: list[TurnNote] = Field(default_factory=list)
     later: list[TurnNote] = Field(default_factory=list)
     matches: list[str] = Field(default_factory=list)
+    outcome: TurnOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HistoryTurns(Model):
@@ -95,6 +107,10 @@ def _tasks(session, research_id):
             select(
                 task.id,
                 task.generation,
+                task.status,
+                p["created_at"].as_string().label("created"),
+                p["work_resolution"]["generation"].as_integer().label("resolution_generation"),
+                p["work_resolution"]["disposition"].as_string().label("resolution"),
                 p["origin"].as_string().label("origin"),
                 p["parent_id"].as_string().label("parent"),
                 p["session_context"]["continuation_from"]["task_id"].as_string().label("resume"),
@@ -173,6 +189,7 @@ def _annotations(session, research_id, entries, decisions):
                 record_id=entry.id,
                 previous_id=entry.supersedes,
                 qualification=entry.qualification,
+                inference=entry.basis == "inference",
                 previous=_statement(entries[entry.supersedes])
                 if entry.supersedes in entries
                 else None,
@@ -199,6 +216,7 @@ def _annotations(session, research_id, entries, decisions):
                 question_id=question,
                 question_at_time=wording.get((question, event.question_version)),
                 qualification=entry and entry.qualification,
+                inference=entry is not None and entry.basis == "inference",
                 basis=change.source
                 if change.kind == "correct_fact"
                 else getattr(change, "basis", None),
@@ -214,9 +232,57 @@ def _annotations(session, research_id, entries, decisions):
         )
 
 
+def _question_excerpt(text):
+    """Keep the request after an introductory sentence. Never paraphrase the user."""
+    text = text.strip()
+    first = _excerpt(text, "")
+    if first and len(first) < 22 and text != first:
+        second = _excerpt(text[len(first):], "")
+        if second:
+            return text[:text.find(second, len(first)) + len(second)]
+    return first
+
+
+def _outcome(events, tasks):
+    # Only a final reply for this turn (or an explicit disposition) resolves
+    # the delivery. A successful preparatory run cannot resolve a failed task.
+    reply = max((e for e in events if e.kind == "result"), key=lambda e: e.id, default=None)
+    active = max(tasks, key=lambda t: t.created or "", default=None)
+    reply_id = str(reply.id) if reply else None
+    if active:
+        if active.resolution_generation == active.generation and active.resolution:
+            return TurnOutcome(status=active.resolution, reply_id=reply_id)
+        status = {
+            "interrupted": "interrupted", "failed": "interrupted", "stale": "interrupted",
+            "stopped": "stopped", "queued": "working", "running": "working",
+            "stopping": "working", "waiting_for_input": "input",
+        }.get(active.status)
+        if status and (
+            not reply or active.id == reply.task_id or (active.created or "") > (reply.at or "")
+        ):
+            return TurnOutcome(status=status, reply_id=reply_id)
+    if not reply:
+        return None
+    outstanding = []
+    if reply.disposition == "wait_background":
+        status = "waiting"
+    elif reply.disposition == "wait_researcher":
+        status = "input"
+    elif reply.delivery_status in {"partial", "blocked"} or reply.disposition == "blocked":
+        status = "partial" if reply.delivery_status == "partial" else "blocked"
+        outstanding = list(dict.fromkeys(
+            item["description"] for item in reply.delivery_items or ()
+            if item.get("state") in {"missing", "blocked"} and item.get("description")
+            and not item.get("id","").startswith("pending:")
+        ))
+    else:
+        status = "discussion" if reply.discussion_only else "delivered"
+    return TurnOutcome(reply_id=reply_id, status=status, outstanding=outstanding)
+
+
 def _turns(session, record, needle):
     rid = record.id
-    messages = discussion_messages(session, rid)
+    messages = discussion_messages(session, rid, with_delivery=True)
     tasks = _tasks(session, rid)
     decisions = judgment_evolution.changes(session, rid)
     entries = {e.id: e for e in read_records(session, record, decisions=decisions)}
@@ -269,6 +335,8 @@ def _turns(session, record, needle):
                 elif len(candidates) == 1:
                     anchor = messages[str(next(iter(candidates.values())))]
         key = f"message:{anchor.id}" if anchor else fallback
+        if fallback is None:
+            return groups.get(key)
         turn = groups.setdefault(key, HistoryTurn(id=key, at=anchor.at if anchor else at))
         if task and task.question and task.question not in turn.question_ids:
             turn.question_ids.append(task.question)
@@ -285,7 +353,7 @@ def _turns(session, record, needle):
         kind, identity = src.ref.kind, src.ref.id
         if kind == "visualization":
             views[identity] = src
-        if kind in {"task", "operation", "job", "revision", "record"}:
+        if kind in {"task", "operation", "revision", "record"}:
             continue
         event = messages.get(identity) if kind == "message" else None
         if (
@@ -307,7 +375,9 @@ def _turns(session, record, needle):
         )
         if not turn:
             continue
-        item = HistoryReadingSource(**src.model_dump(), excerpt=_excerpt(text, needle))
+        excerpt = (_question_excerpt(text) if event and event.kind == "message" and not needle
+                   else _excerpt(text, needle))
+        item = HistoryReadingSource(**src.model_dump(), excerpt=excerpt)
         if event:
             item.read = f"/api/researches/{rid}/history/messages/{identity}"
         if (kind, identity) in owners:
@@ -369,7 +439,49 @@ def _turns(session, record, needle):
                     break
         turn.notes.append(note)
         search[turn.id].append((note.id, note.at or turn.at, searchable))
+    # Tasks without a final message still need a visible interruption. Associate a
+    # continuation only through its persisted parent and generation.
+    by_turn = defaultdict(list)
+    for task in tasks.values():
+        if task.withdrawn or task.worker:
+            continue
+        if task.generation not in anchors[task.id] and task.origin != "host_continuation":
+            continue
+        owner = locate(task.id, None, task.created, generation=task.generation)
+        if owner:
+            by_turn[owner.id].append(task)
+    # Resolve citation locations once, and only for turns that have runs.
+    # The timeline never needs to read the underlying tables or model payloads.
+    with_runs = [
+        turn for turn in groups.values() if any(s.ref.kind == "code" for s in turn.sources)
+    ]
+    if with_runs:
+        project_evidence_objects(
+            session,
+            rid,
+            entries.values(),
+            record_ids={n.record_id for turn in with_runs for n in turn.notes if n.record_id},
+            object_ids={
+                s.ref.id for turn in with_runs for s in turn.sources if s.ref.kind == "code"
+            },
+        )
     for turn in groups.values():
+        turn.outcome = _outcome(
+            [messages[s.ref.id] for s in turn.sources if s.ref.kind == "message"],
+            by_turn[turn.id],
+        )
+        originals = defaultdict(set)
+        for note in turn.notes:
+            entry = entries.get(note.record_id)
+            if entry:
+                for target in entry.evidence_objects:
+                    if target.kind == "code" and target.artifact_name and not (
+                        target.selection_ids or target.row_indices or target.pointer
+                    ):
+                        originals[target.id].add(target.artifact_name)
+        for item in turn.sources:
+            if item.ref.kind == "code" and item.ref.id in originals:
+                item.details["cited_artifacts"] = sorted(originals[item.ref.id])
         turn.notes.sort(key=lambda n: _moment(n.at) or datetime.min.replace(tzinfo=UTC))
         # A finding and its application can be recorded in one turn. Keep
         # the separate applications, including their original question versions.

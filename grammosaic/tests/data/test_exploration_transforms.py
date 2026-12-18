@@ -8,7 +8,6 @@ import pytest
 from grammosaic.data.exploration import explore_data
 from grammosaic.data.exploration.transforms import TransformCommand, execute_transform
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources  # noqa: F401, F811
 
 
 def test_partial_log_and_saved_product(exploration):
@@ -131,13 +130,8 @@ def test_category_merge_explains_how_missing_values_are_retained(exploration):
 
 
 def test_area_scope_fixed_pairs_and_unknowns(exploration, monkeypatch):
-    monkeypatch.setattr(
-        "grammosaic.data.exploration.scope.installed_areas",
-        lambda assets: (
-            {("dplace", "objects.csv", "s1"): "A", ("dplace", "objects.csv", "s2"): "B"},
-            {"A", "B"},
-        ),
-    )
+    from tests.fixtures.data.exploration import with_pairs
+
     assets, catalog = exploration
     result = explore_data(assets, catalog, {"variables": ["dplace:X1"], "society_areas": ["A"]})
     assert {r.object_id for r in result.observations} == {"s1"}
@@ -148,30 +142,7 @@ def test_area_scope_fixed_pairs_and_unknowns(exploration, monkeypatch):
     originals = explore_data(assets, catalog, {"variables": ["grambank:Y1", "dplace:X1"]})
     language = next(r for r in originals.observations if r.object_id == "l1")
     society = next(r for r in originals.observations if r.object_id == "s1")
-    original_profile = assets.matching_profile
-
-    def fixed_profile(source, collection):
-        population, matching = original_profile(source, collection)
-        if source != "grambank":
-            return population, matching
-        return population, matching.model_copy(
-            update={
-                "id": "synthetic-area-assignment",
-                "societies": tuple(
-                    m.model_copy(
-                        update={
-                            "language_object_key": language.object_key,
-                            "state": "matched",
-                        }
-                    )
-                    if m.society_object_key == society.object_key
-                    else m
-                    for m in matching.societies
-                ),
-            }
-        )
-
-    monkeypatch.setattr(assets, "matching_profile", fixed_profile)
+    with_pairs(monkeypatch, assets, language.object_key, {society.object_key})
     joint = explore_data(
         assets, catalog, {"variables": ["grambank:Y1", "dplace:X1"], "society_areas": ["A"]}
     )

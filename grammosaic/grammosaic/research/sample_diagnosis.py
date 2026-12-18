@@ -1,0 +1,465 @@
+"""Read candidate losses and within-group support from a single frozen sample."""
+
+from collections import Counter, defaultdict
+from itertools import combinations
+
+from grammosaic.data.observation_units import LANGUAGE, SOCIETY
+from grammosaic.errors import InvalidInputError
+from grammosaic.research.common_samples import formation_rows, materialize
+from grammosaic.research.sample_filters import AuditQuery
+
+GROUP_SOURCES = {
+    "family_root": "Glottolog classification root of the language endpoint",
+    "language_area": "AUTOTYP Area assigned at the language endpoint",
+    "society_area": "AUTOTYP Area assigned at the society endpoint",
+    "language_key": "Original language key or frozen cross-source join anchor",
+    "source": "Sources of the represented endpoints, including their versions",
+    "wals_family": "WALS languages.csv Family",
+    "wals_macroarea": "WALS languages.csv Macroarea",
+    "wals_genus": "WALS languages.csv Genus",
+}
+MISSING = {"no_observation", "source_missing", "unknown", "empty_value", "null_value"}
+
+
+def _single(column, endpoint):
+    return {
+        "id": endpoint["id"],
+        "site_index": endpoint.get("site_index"),
+        "language_key": endpoint["language_key"],
+        "society_key": endpoint["society_key"],
+        "label": endpoint["label"],
+        "exclusions": endpoint["exclusions"],
+        "materials": {
+            column: {
+                "object_keys": [endpoint["object_key"]],
+                "records": endpoint["records"],
+            }
+        },
+        "actual_correspondence": None,
+        "common_usable": not endpoint["exclusions"],
+        "fixed_match": None,
+    }
+
+
+def _code(rows):
+    if len(rows) == 1 and rows[0]["status"] == "usable":
+        value = rows[0]["value"]
+        return str(value) if value is not None else None
+    return None
+
+
+def _condition(probe, materials):
+    """A proxy does not turn an unobserved value into an attestation or a confirmed absence."""
+    if probe is None:
+        return None
+    target = materials[probe.target]["records"]
+    actual = {row["status"] for row in target}
+    other = _code(materials[probe.indicator]["records"])
+    positive = other in probe.supporting_codes
+    negative = other in probe.contrary_codes
+    if "usable" in actual:
+        return "conflict" if negative or "not_applicable" in actual else "attested"
+    if "not_applicable" in actual:
+        return "conflict" if positive else "not_applicable"
+    return "supported" if positive else "contrary" if negative else "unknown"
+
+
+def _one(values):
+    known = {v for v in values if v is not None}
+    return next(iter(known)) if len(known) == 1 else None
+
+
+def _attributes(row, columns, endpoints):
+    languages, societies, sources = {}, {}, set()
+    for column, material in row["materials"].items():
+        for key in material["object_keys"]:
+            endpoint = endpoints[column].get(key)
+            if not endpoint:
+                continue
+            collection = languages if columns[column]["unit"] == LANGUAGE else societies
+            collection[key] = endpoint
+            for record in endpoint["records"]:
+                source = record["source"]
+                sources.add(source["source"] + "@" + str(source.get("version") or "?"))
+    # For mixed language sources the pairing anchor determines the spatial location.
+    anchor = languages.get(row["language_key"])
+    points = [anchor] if anchor else list(languages.values())
+    groups = {
+        "family_root": _one(e["family_root"] for e in points),
+        "language_area": _one(e["society_area"] for e in points),
+        "society_area": _one(e["society_area"] for e in societies.values()),
+        "language_key": row["language_key"],
+        "source": " + ".join(sorted(sources)) or None,
+    }
+    for field in ("family", "macroarea", "genus"):
+        groups["wals_" + field] = _one(
+            (e.get("source_groups") or {}).get("wals.languages." + field)
+            for e in languages.values()
+        )
+    coords = {}
+    for name, entries in (("language", points), ("society", list(societies.values()))):
+        positions = {(e.get("longitude"), e.get("latitude")) for e in entries}
+        if len(positions) == 1:
+            lon, lat = positions.pop()
+            if lon is not None and lat is not None:
+                coords[name] = [lon, lat]
+    paths = [e["classification_path"] for e in points if e.get("classification_path")]
+    attrs = {
+        "classification_path": paths[0] if paths and all(p == paths[0] for p in paths) else [],
+        "family": groups["family_root"],
+        "family_name": _one(e.get("family_name") for e in points),
+        "language_area": groups["language_area"],
+        "society_area": groups["society_area"],
+        "positions": coords,
+        "glottocode": _one(e.get("glottocode") for e in points),
+    }
+    return groups, attrs
+
+
+def _candidate(raw, columns, endpoints, audit):
+    if len(columns) == 1:
+        connection = "single"
+    elif raw["actual_correspondence"]:
+        connection = "connected"
+    elif raw["society_key"] is None and any(c["unit"] == SOCIETY for c in columns.values()):
+        connection = "language_without_society"
+    elif raw["language_key"] is None and any(c["unit"] == LANGUAGE for c in columns.values()):
+        connection = "society_without_language"
+    else:
+        connection = "unresolved_correspondence"
+    materials = raw["materials"]
+    absent, missing = set(), set()
+    for item in raw["exclusions"]:
+        col = item.get("column_id")
+        if col and materials[col]["object_keys"]:
+            absent.add(col)
+            if item["reason"] in MISSING:
+                missing.add(col)
+    groups, attributes = _attributes(raw, columns, endpoints)
+    return {
+        "id": raw["id"],
+        "language_key": raw["language_key"],
+        "society_key": raw["society_key"],
+        "label": raw["label"],
+        "connection": connection,
+        "usable": raw["common_usable"] is True,
+        "unavailable": sorted(absent),
+        "missing": sorted(missing),
+        "causes": raw["exclusions"],
+        "groups": groups,
+        **attributes,
+        "condition": _condition(audit.condition, materials),
+        "arm": _code(materials[audit.contrast.column_id]["records"]) if audit.contrast else None,
+        "outcome": _code(materials[audit.outcome]["records"]) if audit.outcome else None,
+        "values": {
+            c: _code(materials[c]["records"])
+            for c in {f.column_id for f in audit.base_codes + audit.codes}
+        },
+        "original": raw,
+    }
+
+
+def _frame(service, study, sample, audit):
+    columns = sample["columns"]
+    endpoints = {
+        col: {
+            r["object_key"]: r
+            for r in formation_rows(service, study, sample, "enumerated_population", col)
+        }
+        for col in columns
+    }
+    if len(columns) == 1:
+        column = next(iter(columns))
+        candidates = (_single(column, e) for e in endpoints[column].values())
+    else:
+        candidates = formation_rows(service, study, sample, "candidate_pairs")
+    for index, raw in enumerate(candidates):
+        row = _candidate(raw, columns, endpoints, audit)
+        row["site_index"] = index if len(columns) > 1 else raw.get("site_index")
+        yield row
+
+
+def _in_base(row, audit):
+    if audit.base == "joint" and not row["usable"]:
+        return False
+    if audit.base == "corresponding" and row["connection"] not in ("connected", "single"):
+        return False
+    return (not audit.contrast or row["arm"] in audit.contrast.codes) and all(
+        row["values"][f.column_id] in f.codes for f in audit.base_codes
+    )
+
+
+def _in_selection(row, audit, ids):
+    selected = (
+        (ids is None or row["id"] in ids)
+        and all(row["values"][f.column_id] in f.codes for f in audit.codes)
+        and (
+            audit.pattern is None
+            or (
+                row["connection"] == audit.pattern.connection
+                and row["unavailable"] == sorted(audit.pattern.unavailable)
+            )
+        )
+        and (audit.group is None or audit.group == [row["groups"][dim] for dim in audit.by])
+        and (not audit.lineage or any(n["id"] == audit.lineage for n in row["classification_path"]))
+        and (not audit.condition_state or row["condition"] == audit.condition_state)
+    )
+    return not selected if audit.complement else selected
+
+
+def _totals(rows):
+    languages = Counter(row["language_key"] for row in rows if row["language_key"])
+    societies = {row["society_key"] for row in rows if row["society_key"]}
+    return {
+        "units": len(rows),
+        "languages": len(languages),
+        "societies": len(societies),
+        "joint": sum(row["usable"] for row in rows),
+        "repeated_languages": sum(n > 1 for n in languages.values()),
+        "largest_language_contribution": max(languages.values(), default=0),
+        "unknown_family": sum(
+            row["language_key"] is not None and not row["family"] for row in rows
+        ),
+    }
+
+
+def _variation(values):
+    outcomes = Counter(row["outcome"] for row in values if row["outcome"] is not None)
+    n = sum(outcomes.values())
+    return {
+        "observed": n,
+        "different_values": len(outcomes),
+        "variation": "unknown"
+        if n == 0
+        else "single_observation"
+        if n == 1
+        else "constant_observed"
+        if len(outcomes) == 1
+        else "observed_difference",
+    }
+
+
+def _groups(rows, base, audit):
+    result = []
+    if not audit.by:
+        return result
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[tuple(row["groups"][dim] for dim in audit.by)].append(row)
+    denominators = Counter(tuple(row["groups"][dim] for dim in audit.by) for row in base)
+    for key, values in grouped.items():
+        item = {"group": list(key), "base_units": denominators[key], **_totals(values)}
+        if audit.outcome:
+            item.update(_variation(values))
+        if audit.contrast:
+            counts = Counter(r["arm"] for r in values)
+            left, right = (counts[k] for k in audit.contrast.codes)
+            item.update(
+                arms=[left, right],
+                support="unknown_group"
+                if None in key
+                else "one_side"
+                if not min(left, right)
+                else "singleton_side"
+                if min(left, right) == 1
+                else "both",
+                shared_languages=len(
+                    set.intersection(
+                        *[
+                            {
+                                r["language_key"]
+                                for r in values
+                                if r["arm"] == code and r["language_key"]
+                            }
+                            for code in audit.contrast.codes
+                        ]
+                    )
+                ),
+            )
+        result.append(item)
+    return sorted(result, key=lambda item: (-item["units"], str(item["group"])))
+
+
+def _summary(rows, base, audit, groups):
+    patterns, missing, overlap, causes, conditions = (Counter() for _ in range(5))
+    for row in rows:
+        patterns[row["connection"], tuple(row["unavailable"])] += 1
+        missing.update(row["missing"])
+        overlap.update(combinations(row["missing"], 2))
+        causes.update({c["reason"] for c in row["causes"]})
+        if row["condition"]:
+            conditions[row["condition"]] += 1
+    result = {
+        "base": _totals(base),
+        "selected": _totals(rows),
+        "connections": dict(Counter(r["connection"] for r in rows)),
+        "patterns": [
+            {"pattern": {"connection": link, "unavailable": list(cols)}, "units": count}
+            for (link, cols), count in patterns.most_common()
+        ],
+        "reasons": dict(causes),
+        "missing_by_column": dict(missing),
+        "missing_overlaps": [
+            {"columns": list(columns), "units": n} for columns, n in overlap.most_common()
+        ],
+        "group_sources": {key: GROUP_SOURCES[key] for key in audit.by},
+        "group_count": len(groups),
+    }
+    if audit.outcome:
+        result["outcome"] = _variation(rows)
+    if audit.condition:
+        result["conditions"] = dict(conditions)
+    if audit.contrast:
+        supported = [g for g in groups if g["support"] in {"both", "singleton_side"}]
+        result["within_group"] = {
+            "codes": list(audit.contrast.codes),
+            "groups_by_support": dict(Counter(g["support"] for g in groups)),
+            "two_sided_groups": len(supported),
+            "two_sided_units": sum(g["units"] for g in supported),
+            "both_at_least_two_units": sum(g["units"] for g in supported if g["support"] == "both"),
+        }
+    return result
+
+
+def _dependencies(rows, columns):
+    """List shared originals and direct inputs without inferring independence."""
+    links = {column: set() for column in columns}
+    for column, card in columns.items():
+        ref = card.get("source_measurement") or {}
+        links[column].add(ref.get("id") or card["measurement_id"])
+    for row in rows:
+        for column, values in row["original"]["materials"].items():
+            for record in values["records"]:
+                for direct in record["inputs"]:
+                    if not direct.get("roles") or "calculation" in direct["roles"]:
+                        links[column].add(direct["measurement_id"])
+    return [
+        {"columns": [first, second], "shared_measurement_ids": sorted(shared)}
+        for first, second in combinations(sorted(columns), 2)
+        if (shared := links[first] & links[second])
+    ]
+
+
+def _check_columns(audit, columns):
+    requested = list(audit.pattern.unavailable) if audit.pattern else []
+    requested.extend(f.column_id for f in audit.base_codes + audit.codes)
+    if audit.condition:
+        requested += [audit.condition.target, audit.condition.indicator]
+    if audit.contrast:
+        requested.append(audit.contrast.column_id)
+    if audit.outcome:
+        requested.append(audit.outcome)
+    if not set(requested) <= columns.keys():
+        raise InvalidInputError("Select column IDs from the frozen sample.")
+    for criteria in (audit.base_codes, audit.codes):
+        for choice in criteria:
+            column, codes = choice.column_id, choice.codes
+            levels = columns[column].get("categories")
+            if not codes or levels and set(codes) - levels.keys():
+                raise InvalidInputError("Select existing codes from the frozen column.")
+    if audit.condition:
+        known = columns[audit.condition.indicator].get("categories")
+        codes = audit.condition.supporting_codes + audit.condition.contrary_codes
+        if known and set(codes) - known.keys():
+            raise InvalidInputError("Use the indicator's frozen category codes.")
+    if audit.contrast:
+        known = columns[audit.contrast.column_id].get("categories")
+        if known and set(audit.contrast.codes) - known.keys():
+            raise InvalidInputError("Use the grouping column's frozen category codes.")
+
+
+def _atlas(base, selected):
+    """Small visual marks over the whole frame. The paged originals never enter this layer."""
+    chosen = {row["id"] for row in selected}
+    nodes, points = {}, []
+    for row in base:
+        path = row["classification_path"]
+        for node in path:
+            nodes[node["id"]] = node["name"]
+        points.append(
+            {
+                "id": row["id"],
+                "label": row["label"],
+                "selected": row["id"] in chosen,
+                "path": [node["id"] for node in path],
+                "positions": row["positions"],
+            }
+        )
+    return {"nodes": nodes, "points": points}
+
+
+def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, atlas=False):
+    if "/" in query.sample_ref:
+        raise InvalidInputError("Use the original sample before filtering its complete pairs.")
+    sample = materialize(service, owner, study, query.sample_ref, include_members=False)
+    audit = query.audit
+    _check_columns(audit, sample["columns"])
+    base = [r for r in _frame(service, study, sample, audit) if _in_base(r, audit)]
+    ids = set(audit.members) if audit.members else None
+    if audit.site_indices is not None:
+        site_set = set(audit.site_indices)
+        positions = {row["site_index"]: row["id"] for row in base if row["site_index"] is not None}
+        if not site_set <= positions.keys():
+            raise InvalidInputError("A selected position is outside this frozen frame.")
+        site_ids = {positions[i] for i in site_set}
+        ids = ids & site_ids if ids is not None else site_ids
+    if ids and ids - {row["id"] for row in base}:
+        raise InvalidInputError("Selected candidates do not belong to this reference frame.")
+    rows = [row for row in base if _in_selection(row, audit, ids)]
+    groups = _groups(rows, base, audit)
+    position = audit.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+    result = {
+        "sample_ref": query.sample_ref,
+        "audit": position,
+        "unit": sample["unit"]
+        if audit.base != "candidates" or not sample["matching"]
+        else "pairs_and_unpaired_endpoints",
+        "read_assets_id": sample["read_assets_id"],
+        "shared_measurements": _dependencies(rows, sample["columns"]),
+        "columns": {
+            k: {"name": c["name"], "measurement_id": c["measurement_id"], "unit": c["unit"]}
+            for k, c in sample["columns"].items()
+        },
+        "view": query.view,
+        **_summary(rows, base, audit, groups),
+    }
+    if atlas:
+        result["atlas"] = _atlas(base, rows)
+        result["base_patterns"] = _summary(base, base, audit, [])["patterns"]
+    if mount:
+        return {
+            **result,
+            "sample_reading": {"weighting": "members", "audit": position},
+            "columns": sample["columns"],
+            "rows": rows,
+        }
+    if query.view != "overview":
+        items = groups if query.view == "groups" else rows
+        page = items[query.offset : query.offset + query.limit]
+        if query.view == "points":
+            keys = (
+                "id",
+                "label",
+                "language_key",
+                "society_key",
+                "positions",
+                "classification_path",
+                "family",
+                "family_name",
+                "language_area",
+                "society_area",
+                "connection",
+                "unavailable",
+            )
+            page = [{k: item[k] for k in keys} for item in page]
+        if query.view == "members":
+            page = [
+                {
+                    k: v
+                    for k, v in item.items()
+                    if k not in {"original", "groups", "classification_path"}
+                }
+                for item in page
+            ]
+        result.update(rows=page, offset=query.offset, total=len(items))
+    return result

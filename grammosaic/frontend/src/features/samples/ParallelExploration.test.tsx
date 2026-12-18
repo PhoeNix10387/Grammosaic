@@ -97,7 +97,7 @@ it("shows parallel missing columns and preserves exact reason keys", () => {
     within(table).getByRole("columnheader", { name: "另一个解释" }),
   ).toBeTruthy();
   expect(table.textContent).not.toContain("source:Y");
-  fireEvent.click(within(table).getByRole("button", { name: "组合 1" }));
+  fireEvent.click(within(table).getByRole("button", { name: /^来源标为未知，/ }));
   expect(onPatternSelection).toHaveBeenCalledWith({ [columns[1]]: "unknown" });
 });
 

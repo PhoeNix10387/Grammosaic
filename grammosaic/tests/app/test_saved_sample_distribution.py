@@ -72,9 +72,19 @@ def test_chart_table_keeps_rows_and_projects_distinct_languages(saved_table):
         "aaaa1234,bbbb1234,12,20\naaaa1234,bbbb1234,12,20\n"
         "bbbb1234,aaaa1234,,\n,,,\n"
     )
-    alias = table_distribution(service, "owner", "study", "run", "sample.csv", [0, 2], glottocode_column="language_glottocode")
+    alias = table_distribution(
+        service,
+        "owner",
+        "study",
+        "run",
+        "sample.csv",
+        [0, 2],
+        glottocode_column="language_glottocode",
+    )
     assert alias.source_rows_by_language == {"aaaa1234": [0], "bbbb1234": [2]}
-    assert table_distribution(service, "owner", "study", "run", "sample.csv", [0]).source_rows_by_language == {"bbbb1234": [0]}
+    assert table_distribution(
+        service, "owner", "study", "run", "sample.csv", [0]
+    ).source_rows_by_language == {"bbbb1234": [0]}
     table.write_text(original)
     assert selected.records == 2
     assert selected.unidentified_records == 1
@@ -82,3 +92,61 @@ def test_chart_table_keeps_rows_and_projects_distinct_languages(saved_table):
     assert table_distribution(service, "owner", "study", "run", "sample.csv", []).records == 0
     with pytest.raises(InvalidInputError):
         table_distribution(service, "owner", "study", "run", "sample.csv", [4])
+
+
+def test_location_keeps_exact_rows_for_repeated_codes_and_alternate_coordinates(saved_table):
+    service, table = saved_table
+    table.write_text(
+        "glottocode,latitude,longitude\n"
+        "aaaa1234,10,12\naaaa1234,0,0\naaaa1234,10,12\n"
+        "cccc1234,8,10\ncccc1234,,\naaaa1234,invalid,4\n"
+    )
+    args = (service, "owner", "study", "run", "sample.csv")
+    sample = table_distribution(*args)
+    assert sample.table_coordinate_rows == [0, 1, 2, 3]
+    assert [p.row_indices for p in sample.points] == [[0, 2], [1], [3], [5]]
+    catalog = table_distribution(*args, glottolog_only=True)
+    assert catalog.records == sample.records == 6
+    assert catalog.source_rows_by_language == sample.source_rows_by_language
+    assert [(p.latitude, p.longitude, p.row_indices) for p in catalog.points] == [
+        (5, 6, [0, 1, 2, 5])
+    ]
+    subset = table_distribution(*args, [4, 2])
+    assert subset.records == 2
+    assert [p.row_indices for p in subset.points] == [[2]]
+
+
+def test_namespaced_members_remain_distinct_with_shared_or_missing_code(saved_table, monkeypatch):
+    from research_data import access
+
+    service, table = saved_table
+    fallback = access.open_database
+    table.write_text("key\nwals:A\nwals:B\nwals:C\nwals:absent\nA\n")
+
+    @contextmanager
+    def open_database(name, **kwargs):
+        if name != "wals":
+            with fallback(name, **kwargs) as db:
+                yield db
+            return
+        languages = [
+            dict(
+                language_id=key, name=key, glottocode="aaaa1234" if key != "C" else None,
+                macroarea="Africa", latitude=5, longitude=11,
+            )
+            for key in "ABC"
+        ]
+        yield SimpleNamespace(
+            metadata={"source": {"snapshot_commit": "snapshot"}},
+            languages=lambda **kwargs: languages,
+        )
+
+    monkeypatch.setattr(access, "open_database", open_database)
+    sample = table_distribution(
+        service, "owner", "study", "run", table.name, language_key_column="key",
+    )
+    assert sample.records == 5
+    assert sample.source_rows_by_language == {"wals:A": [0], "wals:B": [1], "wals:C": [2]}
+    assert sample.macroarea_by_row == {0: "Africa", 1: "Africa", 2: "Africa"}
+    assert sample.catalog_coordinate_rows == [0, 1, 2]
+    assert sample.language_sources == {"wals": "snapshot"}

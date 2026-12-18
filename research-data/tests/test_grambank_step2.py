@@ -2,14 +2,13 @@
 
 import csv
 import json
-import os
 from pathlib import Path
 
 import pytest
-from test_grambank import make_source
-
 from research_data import access
 from research_data.preprocessing.grambank import prepare
+from snapshot_paths import original_source
+from test_grambank import make_source
 
 
 def append_rows(source, rows):
@@ -226,7 +225,7 @@ def test_declared_null_inheritance_controls_decoding_and_coverage(tmp_path, scop
 
 
 def test_real_source_independent_coverage_and_wide(tmp_path):
-    location = os.environ.get("RESEARCH_DATA_GRAMBANK_SOURCE")
+    location = original_source("grambank")
     if not location:
         pytest.skip("Set RESEARCH_DATA_GRAMBANK_SOURCE to verify the source snapshot")
     source = Path(location)

@@ -1,10 +1,14 @@
-import { useState, useEffect } from "react";
+import { sampleTitle } from "../samples/sampleReadings";
+import { useContext, useState, useEffect } from "react";
+import { ResearchMarkdown } from "../assistant/ResearchMarkdown";
+import { ReplyReading } from "../assistant/ReplyReading";
 import { workspaceApi } from "../../shared/api/workspace";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import type { MemoryEntry } from "../../shared/api/memory";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { LiteratureLocations } from "../../shared/LiteratureLocations";
 import Markdown from "react-markdown";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import {
   PendingReferenceReading,
   ReferenceReading,
@@ -24,6 +28,7 @@ import type { FindingOriginal, HistoryViewProps as Props } from "./ResearchHisto
 export function MessageExcerpt({ text }: { text: string }) {
   return (
     <Markdown
+      remarkPlugins={[remarkCjkFriendly]}
       allowedElements={["strong", "em", "code", "br", "img"]}
       unwrapDisallowed
       components={{ img: ({ alt }) => <span>{alt}</span> }}
@@ -93,7 +98,6 @@ export function FindingOriginals({
     }
     if (
       target.kind !== "code" &&
-      target.kind !== "result" &&
       target.kind !== "common_sample" &&
       target.kind !== "visualization"
     )
@@ -126,21 +130,6 @@ export function FindingOriginals({
           : { kind: target.kind, id: target.id };
     originals.set(JSON.stringify(original), original);
   }
-  // Bind the cited working method to the exact result saved with this judgment.
-  const methods = new Set(targets.filter((t) => t.kind === "plan").map((t) => t.id));
-  const names = new Map((work ?? []).filter((w) => w.target.result_id).map((w) => [w.target.result_id, w]));
-  for (const binding of entry.bindings ?? []) {
-    const id = binding.analysis_result;
-    if (!id) continue;
-    const originalMethod = names.get(id)?.method_id;
-    if (
-      (originalMethod && methods.has(originalMethod)) ||
-      (binding.analysis_plan && methods.has(binding.analysis_plan))
-    ) {
-      const original: FindingOriginal = { kind: "result", id };
-      originals.set(JSON.stringify(original), original);
-    }
-  }
   if (!originals.size) return null;
   const artifactLabel = (target: Extract<FindingOriginal, { kind: "code" }>) => {
     const saved = work?.find(
@@ -156,15 +145,10 @@ export function FindingOriginals({
   const resultLabel = (target: FindingOriginal) =>
     target.kind === "evidence"
       ? "查看原始依据"
-      : target.kind === "result"
-        ? names.get(target.id)?.method_id
-          ? names.get(target.id)!.title
-          : "打开原分析结果"
         : target.kind === "visualization"
           ? "打开原探索视图"
           : target.kind === "common_sample"
-            ? (target.id.endsWith("/exact_glottocode") ? "查看精确匹配的共同样本" : "查看共同样本") +
-              (target.sample_reading?.weighting === "equal_language" ? "（每种语言等权）" : "")
+            ? (target.id.endsWith("/exact_glottocode") ? "查看精确匹配的" : "查看") + sampleTitle(target.sample_reading)
             : target.selection_ids?.length
               ? `查看原图选区（${target.selection_ids.length} 项）`
               : target.row_indices?.length
@@ -191,6 +175,24 @@ export function FindingOriginals({
   );
 }
 
+function HistoricalAnswer({ text, task, openTarget, lead }:{
+  text: string; task: React.ComponentProps<typeof ResearchMarkdown>["task"];
+  openTarget: React.ComponentProps<typeof ResearchMarkdown>["onOpenDelivery"];
+  lead?: boolean;
+}) {
+  const [expanded,setExpanded] = useState(false);
+  // A self-contained opening paragraph can precede the figure. Do not break
+  // a table, an equation, a fenced program or an inline reference in two.
+  const opening=text.split(/\n\s*\n/,1)[0];
+  const fold=lead && opening.length>=24 && text.length>opening.length+80 &&
+    !/^(?:#|>|[-*]\s|\d+\.|\||~~~|\x60\x60\x60|\$\$)/.test(opening.trim());
+  return <>
+    <ResearchMarkdown text={fold&&!expanded ? opening:text} task={task} verbatim onOpenDelivery={openTarget}/>
+    {fold && <button type="button" className="turn-full-answer" aria-expanded={expanded}
+      onClick={()=>setExpanded(!expanded)}>{expanded?"收起完整答复":"展开完整答复"}</button>}
+  </>;
+}
+
 export function OriginalContent({
   research,
   source,
@@ -198,8 +200,10 @@ export function OriginalContent({
   onOpen,
   onOpenSource,
   inline,
+  lead,
 }: {
   inline?: boolean;
+  lead?: boolean;
   research: string;
   source: SourceRef;
   version: string;
@@ -226,6 +230,12 @@ export function OriginalContent({
   const current = value?.key === key ? value.body : undefined;
   const body = record(current);
   const message = originalMessage(current);
+  const workspace = useContext(ReplyReading);
+  // A retry may have reused the task id. Never resolve an old answer against
+  // a later generation's links, even if it used the same display labels.
+  const original = workspace?.research === research && message.assistant
+    ? workspace.tasks.find(t => t.research_id === research && t.id === body.task_id && t.generation === body.generation)
+    : undefined;
   const text =
     message.text ||
     [body.summary, body.description, body.content, body.text].find(
@@ -263,6 +273,9 @@ export function OriginalContent({
             />
           ) : inline && source.kind === "message" && !message.assistant ? (
             <p className="turn-literal">{text}</p>
+          ) : source.kind === "message" && message.assistant && text ? (
+            <HistoricalAnswer text={text} task={original ?? {research_id:research}} lead={lead}
+              openTarget={workspace?.openTarget}/>
           ) : text ? (
             <MarkdownReading text={text} />
           ) : (

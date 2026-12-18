@@ -44,11 +44,18 @@ export function ProcessingControls({
   method,
   setMethod,
   codes,
+  counts,
   inputs,
 }: {
   method: Method;
   setMethod: (method: Method) => void;
   codes: { ID: string; Name?: string }[];
+  counts?: {
+    byCode: ReadonlyMap<string, number>;
+    valid: number;
+    excluded: number;
+    unit: string;
+  };
   inputs: { id: string; name: string }[];
 }) {
   const field = (
@@ -88,6 +95,13 @@ export function ProcessingControls({
   );
   const patch = (values: object) =>
     setMethod({ ...method, ...values } as Method);
+  const selected =
+    method.kind === "binary" && counts && method.selected_codes.length
+      ? method.selected_codes.reduce(
+          (sum, id) => sum + (counts.byCode.get(id) ?? 0),
+          0,
+        )
+      : undefined;
   return (
     <div className="processing-controls">
       {method.kind === "reduction" && (
@@ -100,9 +114,6 @@ export function ProcessingControls({
                 ? "类别输入 · 完全析取编码"
                 : "连续与类别混合输入 · 连续列标准化，类别指示列按频率缩放"}
           </span>
-          <small>
-            按当前范围共同有效原对象估计，参数固定；计算后选择取用成分。
-          </small>
         </div>
       )}
       {method.kind === "affine" && (
@@ -169,12 +180,37 @@ export function ProcessingControls({
                   })
                 }
               />
-              <span>{code.Name ?? code.ID}</span>
+              <span className="processing-category-name">
+                {code.Name ?? code.ID}
+                {counts && (
+                  <small>
+                    {(counts.byCode.get(code.ID) ?? 0).toLocaleString("zh-CN")}{" "}
+                    {counts.unit}
+                  </small>
+                )}
+              </span>
               <output aria-label={`${code.Name ?? code.ID} 加工后的值`}>
                 {method.selected_codes.includes(code.ID) ? 1 : 0}
               </output>
             </label>
           ))}
+          {counts && selected !== undefined && (
+            <div className="processing-binary-preview" role="status">
+              <span>
+                {selected.toLocaleString("zh-CN")} {counts.unit}记为 1
+              </span>
+              <span>
+                {(counts.valid - selected).toLocaleString("zh-CN")}{" "}
+                {counts.unit}记为 0
+              </span>
+              {counts.excluded > 0 && (
+                <span>
+                  另有 {counts.excluded.toLocaleString("zh-CN")} {counts.unit}
+                  不参与编码
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
       {method.kind === "category_score" && (

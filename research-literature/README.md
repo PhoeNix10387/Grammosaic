@@ -40,7 +40,7 @@ Python 3.12及以上。普通目录／全文／关键词读取只需安装核心
 python -m pip install -e /path/to/research-literature
 ```
 
-离线整理需要`.[preparation]`，解析资源监督另需`.[parsing]`，测试使用`.[test]`；实际向量计算另需`.[encoding]`和本地模型权重。MinerU解析环境独立安装，不是普通读取的依赖。当前机器复用已有环境和权重，并已在MinerU环境中以editable方式安装本包以供执行器调用。
+`.[documents]` 提供 PDF、网页和结构化资料的读取依赖。`.[preparation]` 在此基础上加入联网整理所需的客户端，`.[parsing]` 提供解析任务的资源监测。`.[test]` 包含文档读取、资源监测和测试工具，在空馆藏中也可运行。向量计算另需 `.[encoding]` 和本地模型权重。MinerU 解析环境独立安装。
 
 可编辑安装时，命令默认定位项目内`library`及相邻`model-assets`。若安装wheel或将软件放在其他目录，应明确设置`RESEARCH_LITERATURE_LIBRARY`、`RESEARCH_LITERATURE_MODEL_CACHE`，或传入相应路径参数。读取库本身也接受显式根目录；Grammosaic发布配置已保存这些绝对路径。
 

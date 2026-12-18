@@ -167,6 +167,28 @@ def test_interjection_borrows_cursor_then_returns_updated_tools_and_addresses(st
     assert binding(store, "alice", next_turn).claim() == "word-order"
 
 
+@pytest.mark.parametrize("restricted", ["borrower", "lender"])
+def test_restricted_task_cannot_share_a_full_discussion_cursor(store, restricted):
+    study = create_research(store, "alice")
+    parent = start(store, "alice", study)
+    set_status(store, parent, "running")
+    original = binding(store, "alice", parent)
+    assert original.claim() is None
+    original.save("full-scope", prompt_state={"addresses": {"table": "private"}})
+    original.lending(True)
+    child = start(store, "alice", study, parent)
+    set_status(store, child, "running")
+    with store.database.session() as session:
+        affected = child if restricted == "borrower" else parent
+        row = session.get(TaskRow, affected["id"])
+        row.payload = {**row.payload, "worker": {"allowed_tools": ["research.history"]}}
+        session.commit()
+    reader = binding(store, "alice", child)
+    assert reader.claim() is None and reader.prompt_state == {}
+    reader.save("separate")
+    assert original.lending(False)["thread_id"] == "full-scope"
+
+
 def test_fulfilling_followup_is_the_only_successor_with_the_shared_thread(store):
     study = create_research(store, "alice")
     parent = start(store, "alice", study)

@@ -50,7 +50,7 @@ it("opens the saved highlight, publishes a changed selection, and can return to 
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ object_keys: ["L"] }));
   const attachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: /Language one · 1 种原语言/ }));
+  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
   expect(attachment.mock.calls[0][0].detail.references[0].object_keys).toEqual(["L"]);
   view.rerender(<DomainVisualization value={value} initialView="linked" objectKeys={["S2"]} onReference={onReference} />);
   expect(screen.getByTestId('["L","S1"]').getAttribute("data-selected")).toBe("false");
@@ -221,7 +221,7 @@ it("links missing pattern to exact map connection and opens the same original co
       onSelection={select}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: /^空值，Z / }));
   expect(select).toHaveBeenLastCalledWith(["L", "S1"]);
   fireEvent.click(screen.getByRole("button", { name: "在地图中查看" }));
   expect(screen.getByTestId('["L","S1"]').getAttribute("data-selected")).toBe(
@@ -257,7 +257,7 @@ it("clears the missing-pattern highlight when a linked view supplies another sel
   const { rerender } = render(
     <DomainVisualization value={value} initialView="missing" objectKeys={[]} />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: /^空值，Z / }));
   const table = screen.getByRole("table", { name: "联合完整性组合" });
   expect(table.querySelector("tr[data-selected]")).toBeTruthy();
   rerender(
@@ -356,7 +356,7 @@ it("keeps the missing combination exact while restoring joint coverage in spatia
       onReference={onReference}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: /^空值，Z / }));
   fireEvent.click(screen.getByRole("button", { name: "在地图中查看" }));
   expect(
     screen.getByRole("combobox", { name: "地图与谱系观察测量" }),
@@ -373,7 +373,7 @@ it("keeps the missing combination exact while restoring joint coverage in spatia
   );
   const attachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: /所选缺失组合/ }));
+  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
   expect(attachment.mock.calls[0][0].detail.references).toEqual([
     expect.objectContaining({
       kind: "visualization",

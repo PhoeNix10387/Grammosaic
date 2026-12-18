@@ -29,40 +29,18 @@ export function deliveredAnswerText(task: Task | undefined, events: Event[]): st
       && typeof data.text === "string" && data.text.trim()) return data.text;
 }
 
-export function comparisonDeliveryLabel(task?: Task) {
-  const progress = task?.products?.find(item => item.target.kind === "comparison_group")?.comparison_progress;
-  if (!progress || !task) return undefined;
-  const available = progress.result_ids.length - Number(progress.baseline_readable);
-  const interrupted = ["failed", "interrupted", "stopped"].includes(task.status);
-  const waiting = task.status === "waiting_for_input" || task.result?.disposition === "wait_researcher";
-  if (!progress.baseline_readable || available < progress.total - 1) {
-    const reading = !available ? "基线拟合结果可读" :
-      `${available} / ${progress.total - 1} 项候选拟合结果可读` + (progress.baseline_readable ? "" : "，基线尚未就绪");
-    return reading + (interrupted ? "，解读未完成" : waiting ? "，等待你的回答" : "");
-  }
-  if (interrupted) return "已有比较结果可读，解读未完成";
-  if (waiting) return "已有比较结果可读，等待你的回答";
-  if (task.result?.delivery?.status === "complete" && task.result.disposition === "deliver")
-    return "模型比较与解读已交付";
-  if (task.result?.delivery?.status === "partial" && task.result.disposition === "deliver")
-    return "比较结果可读，解读尚不完整";
-  if (task.background_delivery && ["running", "queued"].includes(task.status))
-    return "比较结果可读，正在整理比较解读";
-  return "比较结果可读，等待解读";
-}
-
 /** Only name saved objects that can be opened while a turn is still working. */
 export function readableWorkLabel(task?: Task) {
-  if (task?.status !== "running") return;
+  if (!task || (task.status !== "running" && task.status !== "failed")) return;
   const counts = { "张图": 0, "张数表": 0, "份报告": 0, "项结果": 0 };
   for (const {target, artifact_category} of task.products ?? []) {
     if (target.kind === "visualization" || artifact_category === "figure") counts["张图"]++;
     else if (artifact_category === "table") counts["张数表"]++;
     else if (target.kind === "report") counts["份报告"]++;
-    else if (artifact_category === "work" || (target.kind === "job" && target.result_id)) counts["项结果"]++;
+    else if (artifact_category === "work") counts["项结果"]++;
   }
   const items = Object.entries(counts).filter(([,n]) => n).map(([unit,n]) => `${n} ${unit}`);
-  if (items.length) return items.join("、") + "可查看";
+  if (items.length) return items.join("、") + (task.status === "failed" ? "可查看，本轮未完成" : "可查看");
 }
 
 /** Final branch decisions take precedence; an empty answer does not erase saved discovery progress. */
@@ -81,15 +59,12 @@ export type InterpretationTarget = Pick<components["schemas"]["RecordTarget"], "
 export function pendingInterpretations(task: Task | undefined, events: Event[]): InterpretationTarget[] {
   if (task?.status !== "running") return [];
   const current = events.filter(event => event.generation === task.generation);
-  const expected = current.find(event => event.kind === "interpretation_started")?.data.result_ids;
-  const results: InterpretationTarget[] = Array.isArray(expected)
-    ? expected.filter((id): id is string => typeof id === "string").map(id => ({kind: "result", id}))
-    : [];
+  const results: InterpretationTarget[] = [];
   const save = current.filter(event => event.data.tool === "research.record.save" &&
     (event.kind === "tool_started" || event.kind === "tool_completed")).at(-1);
   if (save?.kind !== "tool_started") return results;
   const args = save.data.arguments as {record_type?: string; targets?: InterpretationTarget[]} | undefined;
   if (args?.record_type === "finding" && Array.isArray(args.targets))
-    results.push(...args.targets.filter(target => target && ["code", "result", "visualization"].includes(target.kind)));
+    results.push(...args.targets.filter(target => target && ["code", "visualization"].includes(target.kind)));
   return results;
 }

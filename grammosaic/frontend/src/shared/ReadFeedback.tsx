@@ -15,7 +15,7 @@ export function ReadFeedback({
   const id = useId();
   return (
     <div className="read-feedback" aria-busy={pending}>
-      {pending && <p role="status">正在读取{label}…</p>}
+      {pending && !(error && retry) && <p role="status">正在读取{label}…</p>}
       {error && (
         <p id={id} role="alert">
           {label}读取失败：{error}
@@ -23,6 +23,7 @@ export function ReadFeedback({
       )}
       {error && retry && (
         <button
+          type="button"
           aria-describedby={id}
           aria-disabled={pending}
           onClick={() => {

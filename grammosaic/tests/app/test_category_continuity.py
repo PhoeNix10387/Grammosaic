@@ -10,9 +10,7 @@ from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, op
 
 
@@ -26,7 +24,7 @@ def test_current_categories_and_saved_discussion_choices_remain_independent(
     journey, attachment_kind
 ):
     f = journey
-    research = f.service.research
+    research = f.service
     original = ok(
         f.a.post(
             f.root + "/bag",
@@ -165,7 +163,7 @@ def test_trial_discussion_retains_unsaved_category_override_as_distinct_adoption
     from grammosaic.research.measurement_interpretations import store_for
 
     f = journey
-    research = f.service.research
+    research = f.service
     original = ok(
         f.a.post(
             f.root + "/bag",
@@ -190,7 +188,11 @@ def test_trial_discussion_retains_unsaved_category_override_as_distinct_adoption
             retained = next(
                 m for m in record.payload["materials"] if m["id"] == snapshot["materials"][0]["id"]
             )
-            adoption = store_for(session).adoption(record.id, retained["id"])
+            from grammosaic.data.measurements.models import ContentReference
+
+            adoption = store_for(session).adoption_content(
+                record.id, ContentReference.model_validate(retained["adoption"])
+            )
             assert retained["included_codes"] == codes
             assert adoption.included_codes == codes
             session.commit()

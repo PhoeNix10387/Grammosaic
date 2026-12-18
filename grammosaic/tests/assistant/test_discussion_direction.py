@@ -7,7 +7,7 @@ import pytest
 
 from grammosaic.app import storage as db
 from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.app.research.user_messages import read_user_message
+from grammosaic.app.research.user_messages import bound_user_message, read_user_message
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut
 from grammosaic.research import inquiry, judgment_decisions, judgment_evolution
@@ -46,7 +46,7 @@ def study(tools):
             StartTask(**operation(question=message, expected_version=version, **kwargs)),
         )
 
-    def answer(message, update=None, *, claims=(), steps=(), repair=None, **kwargs):
+    def answer(message, update=None, *, claims=(), steps=(), repair=None, on_read=None, **kwargs):
         frames = []
         task = start(message, **kwargs)
 
@@ -65,6 +65,8 @@ def study(tools):
                     }]}, {}
                 frames.append(current_frame(values["input"]))
                 assert len(frames) == 1
+                if on_read:
+                    on_read(frames[0])
                 return response(
                     {
                         "step": {
@@ -175,7 +177,7 @@ def test_turn_progress_uses_committed_facts_and_preserves_claim_addresses(study)
                 db.EventRow.task_id == task.id, db.EventRow.payload["kind"].as_string() == "result",
             ))
             assert event["data"]["discussion_only"] == task.result.discussion_only
-    reopened = {t.id: t.result for t in store.summaries("alice", rid, workbench=True)}
+    reopened = {t.id: t.result for t in store.summaries("alice", rid)}
     assert reopened[read.id].discussion_only and not reopened[changed.id].discussion_only
 
 
@@ -436,6 +438,80 @@ def test_link_repair_rechecks_question_version_before_delivery(study):
         assert not judgment_evolution.changes(session, rid)
 
 
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_shared_finding_revision_from_a_visible_directory_without_focus(study, concurrent):
+    service, rid, _, _, answer = study
+    table, _ = answer("先数语言。", claims=[claim("全部记录中的比例。", scope="frozen")])
+    original = f"task:{table.id}:claim:0"
+    first, _ = answer(
+        "记下总体比例。", {"action": "open", "text": "总体占多少？", "judgments": [
+            {"action": "apply", "finding": original, "reason": "以全部记录为准。"},
+        ]},
+    )
+    one = first.result.direction.id
+    second, _ = answer(
+        "分布也留着。", {"action": "open", "text": "分布如何？", "judgments": [
+            {"action": "apply", "finding": original, "reason": "同一份资料。"},
+        ]},
+    )
+    two = second.result.direction.id
+
+    def expert_changes_first_use(frame):
+        entry = next(i for i in frame["research_memory"]["entries"] if i["id"] == original)
+        use = next(u for u in entry["question_uses"] if u["question_id"] == one)
+        judgment_decisions.save(
+            service, "alice", rid, DecideJudgment(**operation(
+                decision={
+                    "kind": "retain", "question_id": one, "record_id": original,
+                    "previous_id": use["decision_id"],
+                },
+                reason="保留全部语言作为参照。",
+            )),
+        )
+
+    changed, frame = answer(
+        "只改第一个问题的分母。",
+        {"action": "clarify", "question_id": one, "text": "有明确分类的占多少？",
+         "clarification": "分母限于分类明确的语言。", "judgments": [
+             {"action": "revise", "previous": original, "finding": "claim:1",
+              "reason": "计数范围变化。"},
+         ]}, claims=[claim("明确分类中的比例。", scope="frozen")],
+        parent_id=table.id,
+        on_read=expert_changes_first_use if concurrent else None,
+    )
+    assert not frame["inquiry"].get("focus")
+    entry = next(i for i in frame["research_memory"]["entries"] if i["id"] == original)
+    assert {use["question_id"] for use in entry["question_uses"]} == {one, two}
+    with service.database.session() as session:
+        study_row = session.get(db.ResearchRecord, rid)
+        (new,) = judgment_evolution.reading(session, study_row, one).answers
+        (same,) = judgment_evolution.reading(session, study_row, two).answers
+        assert same.record_id == original and same.status == "current"
+        if concurrent:
+            assert "判断已变" in changed.result.direction_notice
+            assert new.record_id == original
+            assert judgment_evolution.changes(session, rid)[-1].origin.actor == "user"
+        else:
+            assert not changed.result.direction_notice
+            assert new.record_id == f"task:{changed.id}:claim:0" and new.status == "current"
+
+
+def test_visible_direction_excludes_a_past_use_and_an_unseen_question():
+    from grammosaic.assistant.tasks.discussion_scope import visible_direction
+
+    frame = {
+        "inquiry": {"questions": [{"id": q, "version": 2} for q in ("one", "two", "three")]},
+        "research_memory": {"entries": [{
+            "id": "shared",
+            "question_uses": [
+                {"question_id": "one", "status": "current", "decision_id": "active"},
+                {"question_id": "two", "status": "history", "decision_id": "old"},
+            ],
+        }]},
+    }
+    assert visible_direction(frame)["decisions"] == {"one": {"shared": "active"}}
+
+
 def test_narrow_limits_one_use_without_clearing_a_separate_objection(study):
     service, rid, _, _, answer = study
     first, _ = answer(
@@ -495,9 +571,9 @@ def test_narrow_limits_one_use_without_clearing_a_separate_objection(study):
 
 @pytest.mark.parametrize("handoff", ["retry", "restart", "supplement"])
 def test_clarification_retains_exact_input_across_attempts(study, handoff):
+    from grammosaic.research import judgment_evolution, pairing_authority
     from grammosaic.research.evidence_trace import read_trace
     from grammosaic.research.objects import RecordTarget
-    from grammosaic.research.pairing_authority import verify_pairing_decision
 
     service, rid, store, start, _ = study
     question = inquiry.save(
@@ -529,9 +605,11 @@ def test_clarification_retains_exact_input_across_attempts(study, handoff):
         TaskCommand(**operation(expected_version=store.get("alice", rid, tid)["version"])), tid,
     )
     assert resumed["delegated_request"]["event_id"] == original.event_id
-    verified = verify_pairing_decision(service, "alice", rid, original.text)
-    assert verified["event_id"] == original.event_id
     with service.database.session() as session:
+        verified = bound_user_message(session, session.get(db.TaskRow, tid))
+        assert (verified.event_id, verified.text) == (original.event_id, original.text)
+        # A free-text clarification cannot adopt a pairing choice, even on retry.
+        assert not pairing_authority.current_decisions(judgment_evolution.changes(session, rid))
         assert inquiry.initial_interest(session, rid).message_event_id == initial.event_id
     update = DiscussionUpdate(
         action="clarify", text="贡献是否过半？", clarification="使用贡献比例。",

@@ -71,69 +71,53 @@ def test_resuming_preserves_questions_selected_events_and_current_expert_correct
     assert frame == original
 
 
-def test_resume_plan_directory_keeps_frozen_mounts_and_fields_referenced_by_another_plan():
-    plans = [
-        dict(
-            id="p0",
-            read="reader0",
-            variables=[
-                {"id": "m0", "role": "x", "categories": ["no", "yes"]},
-                {"id": "m1", "role": "y", "categories": ["a", "b"], "event_codes": ["b"]},
-            ],
-            preparation={"id": "j0", "code_input": "frozen-j0"},
-        ),
-        dict(
-            id="p1",
-            read="reader1",
-            variables=[
-                {"id": "m0", "role": "x", "categories_ref": "#/plans/0/variables/0/categories"}
-            ],
-        ),
+def test_resume_product_directory_keeps_original_scopes_and_locators():
+    products = [
+        {
+            "measurement": {"id": "m0"},
+            "input_scopes": [{"material_ids": ["x"]}],
+            "meaning": {
+                "membership_read": {
+                    "tool": "workspace.transform.read",
+                    "arguments": {"variable_id": "m0", "reading": "product"},
+                }
+            },
+        },
+        {"measurement": {"id": "m1"}, "input_scopes_ref": "#/products/0/input_scopes"},
     ]
     state = {
-        "delegation": {"id": "d", "targets": [{"id": "p1"}]},
-        "research_state": {"plans": plans},
+        "delegation": {"id": "d", "targets": [{"id": "m1"}]},
+        "research_state": {"products": products},
     }
-    projected = continuation_frame(state)["research_state"]["plans"]
-    assert projected[1] == plans[1]
-    assert projected[0]["variables"][0]["categories"] == ["no", "yes"]
-    assert projected[0]["variables"][1] == {"id": "m1", "role": "y", "event_codes": ["b"]}
-    assert projected[0]["preparation"] == plans[0]["preparation"]
+    projected = continuation_frame(state)["research_state"]["products"]
+    assert projected == products
+    assert projected[0]["input_scopes"] == [{"material_ids": ["x"]}]
+    assert projected[0]["meaning"]["membership_read"]["arguments"]["variable_id"] == "m0"
 
 
 def test_reconstructed_state_after_local_change_matches_fresh_projection():
     state = {
         "delegation": {"id": "d", "targets": []},
         "research_state": {
-            "plans": [
-                {
-                    "id": "a",
-                    "read": "reader",
-                    "version": 1,
-                    "model": {"phylogeny": False},
-                    "preparation": {"id": "f1", "code_input": "frozen-f1"},
-                },
-                {"id": "b", "version": 2, "read": "reader"},
+            "materials": [
+                {"id": "a", "name": "Earlier", "scope": {"families": ["A"]}, "in_bag": True},
+                {"id": "b", "name": "Second", "scope": None, "in_bag": True},
             ]
         },
     }
     registry = SimpleNamespace(catalogue=lambda: [])
     prompt = SessionPrompt(state, [], registry)
     prompt.messages("guide", [], [])
-    plan = state["research_state"]["plans"][0]
-    plan.update(version=2, model={"phylogeny": True})
+    material = state["research_state"]["materials"][0]
+    material.update(name="Narrower", scope={"families": ["B"]})
     updated = prompt.messages("guide", [], [])
 
     delta = json.loads(updated[-1]["content"])
-    patch = delta["object_updates"]["research_state"]["directory_updates"]["plans"]
-    assert patch["upsert"] == []
+    patch = delta["object_updates"]["research_state"]["directory_updates"]["materials"]
+    assert patch["upsert"] == [material]
     assert (
         current_frame(updated)["research_state"]
         == current_frame(SessionPrompt(state, [], registry).messages("guide", [], []))[
             "research_state"
         ]
     )
-    assert patch["entry_updates"][0]["changes"]["replace"] == {
-        "version": 2,
-        "model": {"phylogeny": True},
-    }

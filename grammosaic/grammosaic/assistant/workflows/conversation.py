@@ -3,7 +3,6 @@
 from contextlib import asynccontextmanager
 
 from grammosaic.assistant.tasks.session import SessionPrompt
-from grammosaic.platform.model_requests import ModelResponseError
 
 
 class ModelExchange:
@@ -35,44 +34,10 @@ class ModelExchange:
         )
 
 
-class LocalConversation(ModelExchange):
-    recovered_output_limit = False
-
-    def request(self, messages, tools, schema):
-        return {
-            **super().request(messages, tools, schema),
-            "max_output_tokens": 32768 if self.thinking == "high" else 8192,
-        }
-
-    async def respond(self, messages, tools, schema):
-        try:
-            return await super().respond(messages, tools, schema)
-        except ModelResponseError as error:
-            if error.code != "output_limit" or self.recovered_output_limit:
-                raise
-            # LoggedClient accounts for each attempt. Reuse the completed reads,
-            # leaving the incomplete response out of the chain.
-            self.check_active()
-            self.recovered_output_limit = True
-            return await self.client.respond(**{
-                **self.request(messages, tools, schema),
-                "thinking": "disabled",
-                "max_output_tokens": 8192,
-                "input": [
-                    *messages,
-                    {"role": "developer", "content": (
-                        "The previous response exceeded its output allowance. "
-                        "Continue from the evidence already available. Give a concise "
-                        "answer or request the single missing read needed to answer."
-                    )},
-                ],
-            })
-
-
 @asynccontextmanager
 async def open_local_conversation(
     client, invocation, *, frame, history, skills, thinking, saved, check_active
 ):
     """Open or rebuild a turn from local history. The caller owns the logged client."""
     surface = SessionPrompt(frame, list(history), skills)
-    yield LocalConversation(client, invocation.owner, surface, thinking, saved, check_active)
+    yield ModelExchange(client, invocation.owner, surface, thinking, saved, check_active)

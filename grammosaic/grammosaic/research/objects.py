@@ -7,15 +7,10 @@ from pydantic import (
     Field,
     JsonValue,
     StrictInt,
-    ValidationError,
     field_validator,
     model_validator,
 )
 
-from grammosaic.research.evidence_parts import EvidencePart
-from grammosaic.app.relationships.design import (
-    ResearchDesign,
-)
 from grammosaic.data.exploration.types import (
     CoverageSelection,
     ExplorationQuery,
@@ -24,10 +19,8 @@ from grammosaic.data.exploration.types import (
     TransformDraft,
 )
 from grammosaic.data.measurements.models import ContentReference
-from grammosaic.errors import ConflictError
-from grammosaic.modeling.methods import additive_contracts as scientific
-from grammosaic.modeling.methods.model_construction import WeightedSD
 from grammosaic.platform.contracts import Model
+from grammosaic.research.evidence_parts import EvidencePart
 from grammosaic.research.operation_basis import OperationBasis
 
 VisualizationView = Literal["linked", "map", "phylogeny", "missing", "sample"]
@@ -69,44 +62,6 @@ class Material(MaterialContent):
     id: str = Field(min_length=1)
 
 
-class CategoryDifferenceCell(Model):
-    from_code_id: str = Field(min_length=1)
-    to_code_id: str = Field(min_length=1)
-
-
-class CategoryDifferenceSelection(Model):
-    variable_id: str = Field(min_length=1)
-    cells: list[CategoryDifferenceCell] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def directed_cells(self):
-        pairs = {(cell.from_code_id, cell.to_code_id) for cell in self.cells}
-        if len(pairs) != len(self.cells) or any(source == target for source, target in pairs):
-            raise ValueError("Selected cells must be distinct directed category differences")
-        return self
-
-
-class ResultDiscussion(Model):
-    kind: Literal["result"]
-    result_handle: str
-    input_id: str
-    content_result_id: str
-    contrast_index: int | None = Field(default=None, ge=0)
-    family_comparison: scientific.FamilyComparisonRequest | None = None
-    category_difference_selection: CategoryDifferenceSelection | None = None
-
-    @model_validator(mode="after")
-    def one_relationship(self):
-        if sum(
-            selection is not None
-            for selection in (
-                self.contrast_index, self.family_comparison, self.category_difference_selection
-            )
-        ) > 1:
-            raise ValueError("Select one result reading")
-        return self
-
-
 class ChoiceOrigin(Model):
     actor: Literal["user", "assistant"]
     task_id: str | None = None
@@ -116,22 +71,18 @@ class ChoiceOrigin(Model):
 class ResearchTarget(Model):
     """An existing research object to which guidance or delegated work applies."""
 
-    kind: Literal["material", "plan", "trial"]
+    kind: Literal["material", "analysis", "trial"]
     id: str = Field(min_length=1)
 
 
 RecordKind = Literal[
         "code",
         "visualization",
-        "result",
-        "plan",
         "analysis",
         "material",
         "trial",
         "task",
         "report",
-        "job",
-        "preparation",
         "reduction",
         "common_sample",
     ]
@@ -156,7 +107,14 @@ class RecordTarget(EvidencePart):
         """Whether two references share an addressed research object or part of it."""
         if (self.kind, self.id) != (other.kind, other.id):
             return False
-        if self.kind == "code" and (self.pointer and other.artifact_name or other.pointer and self.artifact_name):
+        if self.kind == "code" and (
+            self.pointer
+            and not self.artifact_name
+            and other.artifact_name
+            or other.pointer
+            and not other.artifact_name
+            and self.artifact_name
+        ):
             return False
         if self.artifact_name and other.artifact_name and self.artifact_name != other.artifact_name:
             return False
@@ -206,8 +164,12 @@ class RecordTarget(EvidencePart):
 
     @model_validator(mode="after")
     def selected_marks(self):
-        if self.kind == "code" and self.pointer and (self.pointer != "/stdout" or self.artifact_name):
-            raise ValueError("Separate standard output from saved files.")
+        if self.kind == "code" and self.pointer:
+            if self.artifact_name:
+                if not self.artifact_name.lower().endswith(".json") or self.selection_ids:
+                    raise ValueError("A file pointer identifies one part of a JSON artifact.")
+            elif self.pointer != "/stdout":
+                raise ValueError("Choose a JSON file or the run's standard output.")
         if self.sample_reading and self.kind != "common_sample":
             raise ValueError("Sample coordinates require a frozen sample")
         if self.column and not self.row_indices:
@@ -252,7 +214,32 @@ class CodeLocation(Model):
         return self
 
 
-class CodeReference(CodeLocation):
+class ChartMemberFocus(Model):
+    """One specific subset of the saved members of the selected marks."""
+
+    run_id: str = Field(min_length=1)
+    artifact_name: str = Field(min_length=1)
+    row_indices: list[Annotated[StrictInt, Field(ge=0)]]
+    role: Literal["numerator", "remainder", "denominator", "records"]
+    reference_rows: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None,
+        description="Original records used as the denominator of a selected subgroup."
+    )
+
+
+class CodeSelection(CodeLocation):
+    member_focus: ChartMemberFocus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def focus_on_marks(self):
+        if self.member_focus is not None and not self.selection_ids:
+            raise ValueError("Member records need the original chart and selected marks.")
+        return self
+
+
+class CodeReference(CodeSelection):
     kind: Literal["code"] = "code"
 
 
@@ -284,230 +271,13 @@ class RenameMaterial(Operation):
     name: str = Field(min_length=1, max_length=1000)
 
 
-class PlanChoiceReason(Model):
-    field: str
-    variable_id: str | None = None
-    reason: str
-    evidence_refs: list[str] = Field(default_factory=list)
-    origin: ChoiceOrigin
-
-
-class PlanScope(Model):
+class CombinedMaterialScope(Model):
     excluded_family_roots: list[str] | None = None
     excluded_society_areas: list[str] | None = None
     glottocodes: list[str] | None = None
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
     family_roots: list[str] | None = None
     society_areas: list[str] | None = None
-
-
-class PlanParameters(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    phylogeny: scientific.PhylogenyParameters | None = None
-    spatial: scientific.SpatialParameters | None = None
-
-
-class IndexPlanTerm(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    variable_id: str
-    kind: Literal["nominal", "ordinal"]
-    representation_reason: str = ""
-    code_ids: list[str] = Field(default_factory=list)
-    prior: scientific.CenteredIndexPrior | None = None
-    ordered_code_ids: list[str] | None = None
-
-
-class PlanGaussianPrior(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    version: Literal["independent-gaussian-v1"] = "independent-gaussian-v1"
-    center: float | None = None
-    sd: float | None = Field(default=None, gt=0)
-
-
-class PlanNaturalScale(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    kind: Literal["natural_unit"]
-    reference: float | None = None
-    amount: float | None = Field(default=None, gt=0)
-    unit: str | None = None
-
-
-class ContinuousPlanTerm(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    variable_id: str
-    kind: Literal["continuous"]
-    representation_reason: str = ""
-    transform: Literal["identity"] = "identity"
-    unit: str | None = None
-    scale: Annotated[WeightedSD | PlanNaturalScale, Field(discriminator="kind")] | None = None
-    prior: PlanGaussianPrior | None = None
-
-
-class PlanDefinition(Model):
-    """Adopted choices; null/empty values mean not yet decided, never hidden defaults."""
-
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-
-    y_id: str | None = None
-    y_codes: dict[str, Annotated[StrictInt, Field(ge=0, le=1)]] = Field(default_factory=dict)
-    society_collection_id: str | None = None
-    terms: list[Annotated[IndexPlanTerm | ContinuousPlanTerm, Field(discriminator="kind")]] = Field(
-        default_factory=list
-    )
-    intercept_prior: PlanGaussianPrior | None = None
-    parameters: PlanParameters = Field(default_factory=PlanParameters)
-    family_heterogeneity: scientific.FamilyHeterogeneity | None = None
-    family_decomposition: scientific.FamilyDecomposition | None = None
-
-    @model_validator(mode="after")
-    def unique_roles(self):
-        ids = [term.variable_id for term in self.terms]
-        if len(ids) != len(set(ids)) or self.y_id in ids:
-            raise ValueError("方案中每个变量只能采用一个角色")
-        if not self.y_id and self.y_codes:
-            raise ValueError("事件编码需要明确的 Y")
-        scientific.validate_family_decomposition(
-            self.terms,
-            self.family_decomposition,
-            self.family_heterogeneity,
-            allow_missing_focal=True,
-        )
-        return self
-
-
-class PlanObjective(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    kind: Literal["description", "association"] = "association"
-    focus_variable_ids: list[str] = Field(default_factory=list)
-    detail: str = ""
-
-
-class PlanOutputs(Model):
-    """Requested readings, not claims that a check has run or new numerical methods."""
-
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-
-    interpretation_scale: Literal["probability", "log_odds"] = "probability"
-    pairwise_contrasts: bool = True
-    prior_predictive: bool = False
-    posterior_predictive: bool = True
-    ess: bool = True
-
-
-class PlanContent(Model):
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    title: str = Field(default="新方案", min_length=1, max_length=200)
-    question: str = Field(default="", max_length=20000)
-    objective: PlanObjective = Field(default_factory=PlanObjective)
-    variables: list[Material] = Field(default_factory=list)
-    definition: PlanDefinition = Field(default_factory=PlanDefinition)
-    outputs: PlanOutputs = Field(default_factory=PlanOutputs)
-
-
-class WorkspacePlan(PlanContent):
-    scope: PlanScope | None
-    id: str
-    version: int = Field(ge=1)
-    preparation_job_id: str | None = None
-    analysis_plan_id: str | None = None
-    choice_reasons: list[PlanChoiceReason] = Field(default_factory=list)
-
-
-class SaveWorkspacePlan(Operation, PlanContent):
-    operation_basis: OperationBasis | None = None
-    analysis_id: str | None = None
-    expected_version: int | None = Field(default=None, ge=1)
-    reason: str = ""
-    evidence_refs: list[str] = Field(default_factory=list)
-
-
-class PhylogenyUpdate(Model):
-    field: Literal["phylogeny"]
-    value: scientific.PhylogenyParameters | None
-
-
-class SpatialUpdate(Model):
-    field: Literal["spatial"]
-    value: scientific.SpatialParameters | None
-
-
-class FamilyHeterogeneityUpdate(Model):
-    field: Literal["family_heterogeneity"]
-    value: scientific.FamilyHeterogeneity | None
-
-
-class FamilyDecompositionUpdate(Model):
-    field: Literal["family_decomposition"]
-    value: scientific.FamilyDecomposition | None
-
-
-class DependenceRevisionBasis(Model):
-    reason: str = Field(min_length=1)
-    evidence_refs: list[str] = Field(default_factory=list)
-
-
-class UpdateWorkspacePlanDependence(Operation):
-    plan_id: str = Field(min_length=1)
-    expected_version: int = Field(ge=1)
-    updates: list[
-        Annotated[
-            PhylogenyUpdate | SpatialUpdate | FamilyHeterogeneityUpdate | FamilyDecompositionUpdate,
-            Field(discriminator="field"),
-        ]
-    ] = Field(min_length=1, max_length=4)
-    rationale: DependenceRevisionBasis | None = None
-
-    @model_validator(mode="after")
-    def unique_fields(self):
-        if len({update.field for update in self.updates}) != len(self.updates):
-            raise ValueError("同一次修改中每种依赖配置只能出现一次")
-        return self
-
-
-def to_execution_design(
-    definition: PlanDefinition, scope: PlanScope | None = None
-) -> ResearchDesign:
-    """Require complete method choices only at execution, without supplying defaults."""
-    try:
-        value = definition.model_dump(mode="json")
-        value["scope"] = (scope or PlanScope()).model_dump(mode="json")
-        return ResearchDesign.model_validate(value)
-    except ValidationError as error:
-        details = "；".join(
-            f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in error.errors()
-        )
-        raise ConflictError("请补齐方案的方法选择后再构建模型输入：" + details) from error
-
-
-class MethodReadiness(Model):
-    complete: bool
-    issues: list[str]
-    meaning: str
-
-
-def method_readiness(definition: PlanDefinition) -> dict:
-    """Reuse execution validation without fitting, binding data, or rejecting a draft."""
-    try:
-        to_execution_design(definition)
-    except ConflictError as error:
-        cause = error.__cause__
-        if not isinstance(cause, ValidationError):
-            return {
-                "complete": False,
-                "issues": [str(error)],
-                "meaning": "保存的选择尚未具备执行支持。",
-            }
-        issues = [
-            f"{'.'.join(map(str, item['loc'])) or 'definition'}: {item['msg']}"
-            for item in cause.errors()
-        ]
-    else:
-        issues = []
-    return {
-        "complete": not issues,
-        "issues": issues,
-        "meaning": "仅检查当前方法设置是否完整；不证明样本支持、来源编码有效或科学适用性。",
-    }
 
 
 class AddBagVariables(Model):
@@ -576,7 +346,23 @@ class ExplorationReading(Model):
     variable_id: str | None = Field(default=None, min_length=1)
 
 
+class MissingGroup(Model):
+    dimension: str = Field(
+        description="Saved family, area or a qualified published grouping field."
+    )
+    key: str | None = Field(description="Null is the unclassified group.")
+
+
+class MissingScope(Model):
+    """A reading of a combination, distinct from the inclusion rules of the sample."""
+
+    base: Literal["all", "any", "column"]
+    column_id: str | None = None
+    group: MissingGroup | None = None
+
+
 class ExplorationReference(Model):
+    missing_scope: MissingScope | None = Field(default=None, exclude_if=lambda v: v is None)
     common_sample_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     kind: Literal["exploration"] = "exploration"
     coverage: CoverageSelection | None = None
@@ -600,6 +386,7 @@ class ExplorationReference(Model):
 
 
 class VisualizationReference(Model):
+    missing_scope: MissingScope | None = Field(default=None, exclude_if=lambda v: v is None)
     kind: Literal["visualization"] = "visualization"
     visualization_id: str = Field(min_length=1)
     coverage: CoverageSelection | None = None
@@ -666,22 +453,6 @@ class ResearchRequirement(Model):
 
 class SaveExploration(Model):
     query: ResearchExplorationQuery | None
-
-
-class PlanOperation(Operation):
-    expected_version: int = Field(ge=1)
-
-
-class PrepareWorkspacePlan(PlanOperation):
-    operation_basis: OperationBasis | None = None
-
-
-class StartWorkspacePlan(PlanOperation):
-    operation_basis: OperationBasis | None = None
-
-
-class CompileWorkspacePlan(PlanOperation):
-    pass
 
 
 class TrialChoice(MaterialContent):

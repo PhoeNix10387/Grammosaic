@@ -32,7 +32,7 @@ body.auth-page-active {
   background-position: 0 14px;
   border-inline-end: 1px solid var(--color-border);
 }
-.auth-wordmark { display: flex; gap: 10px; align-items: center; font: 500 32px/1.2 Georgia, serif; letter-spacing: -.035em; }
+.auth-wordmark { display: flex; gap: 10px; align-items: center; font: 600 32px/1.2 var(--font-imprint); letter-spacing: -.035em; }
 .auth-wordmark svg { width: 1em; height: 1em; }
 .auth-imprint p { margin: 0 0 auto 2px; color: var(--color-text-secondary); letter-spacing: .12em; }
 .auth-loading .auth-wordmark { justify-content: center; }

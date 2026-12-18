@@ -4,9 +4,6 @@ from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
     MemoryRow,
-    RelationshipJobRow,
-    RelationshipPlanRow,
-    RelationshipResultRow,
     ResearchRecord,
     TaskRow,
 )
@@ -29,34 +26,48 @@ def task(session, research_id, identity, claims=()):
 
 
 def numerical_result(session, research_id, identity):
-    session.add(RelationshipPlanRow(
-        id=identity + "-plan", research_id=research_id, revision=1, payload={}
-    ))
+    session.add(
+        CodeRunRow(
+            id=identity,
+            research_id=research_id,
+            operation_id=identity,
+            payload={"status": "succeeded", "artifacts": [{"name": "table.json"}]},
+        )
+    )
     session.flush()
-    session.add(RelationshipJobRow(
-        id=identity + "-run", research_id=research_id, plan_id=identity + "-plan",
-        kind="run", status="succeeded", generation=1, payload={}, binding={}
-    ))
-    session.flush()
-    session.add(RelationshipResultRow(id=identity, run_id=identity + "-run", payload={}))
-    session.flush()
-
-
-def receipt(session, task_id, research_id, ref, tool, *, input=None, value=None,
-            status="ok", binding=None):
-    session.add(ArtifactRow(task_id=task_id, ref=ref, payload={
-        "tool": tool, "status": status, "research_id": research_id, "result_ref": ref,
-        "input": input or {}, "data": {"value": value, "binding": binding},
-    }))
+def receipt(session, task_id, research_id, ref, tool, *, input=None, value=None, status="ok"):
+    session.add(
+        ArtifactRow(
+            task_id=task_id,
+            ref=ref,
+            payload={
+                "tool": tool,
+                "status": status,
+                "research_id": research_id,
+                "result_ref": ref,
+                "input": input or {},
+                "data": {"value": value},
+            },
+        )
+    )
 
 
 def result_receipt(session, task_id, research_id, ref, result_id, *, status="ok"):
     receipt(
-        session, task_id, research_id, ref, "analysis.result", status=status,
-        input={"result_id": result_id},
-        binding={"analysis_result": result_id},
-        value={"version": "v1", "input": {"input_id": "frozen"},
-               "parameters": [{"estimate": 7, "a/b": 8}], "new_computation": {"estimate": 0}},
+        session,
+        task_id,
+        research_id,
+        ref,
+        "code.artifact",
+        status=status,
+        input={"run_id": result_id, "name": "table.json", "pointer": "/parameters"},
+        value={
+            "run_id": result_id,
+            "name": "table.json",
+            "pointer": "/parameters",
+            "part": [{"estimate": 7, "a/b": 8}],
+            "new_computation": {"estimate": 0},
+        },
     )
 
 
@@ -88,49 +99,67 @@ def test_result_discovery_follows_only_the_cited_wrappers_and_preserves_claim_sc
         alias = "result:task-local"
         earlier_wrapper = "result:" + "a" * 64
         task(session, ctx.research_id, "original-turn")
-        task(session, ctx.research_id, "later-turn", [
-            ("Exact result", [
-                earlier_wrapper + "#/data/value/0/a~1b",
-                "outer#/data/value",
-                alias + "#/data/value/parameters/0/estimate",
-            ]),
-            ("Input only", [alias + "#/data/value/input"]),
-            ("Request only", [alias + "#/input/result_id"]),
-            ("Binding only", [alias + "#/data/binding"]),
-            ("Version only", [alias + "#/data/value/version"]),
-            ("Unrecognized result field", [alias + "#/data/value/new_computation/estimate"]),
-            ("Wrapper metadata only", [earlier_wrapper + "#/input/result_ref"]),
-            ("Receipt data envelope", [earlier_wrapper + "#/data"]),
-            ("Wrong wrapper pointer", [earlier_wrapper + "#/data/value/9"]),
-            ("Wrong original pointer", ["wrong-original"]),
-            ("Unread", ["result:original-turn-only"]),
-        ])
+        task(
+            session,
+            ctx.research_id,
+            "later-turn",
+            [
+                (
+                    "Exact result",
+                    [
+                        earlier_wrapper + "#/data/value/0/a~1b",
+                        "outer#/data/value",
+                        alias + "#/data/value/part/0/estimate",
+                    ],
+                ),
+                ("Request only", [alias + "#/input/run_id"]),
+                ("Metadata only", [alias + "#/data/value/name"]),
+                ("Unrecognized result field", [alias + "#/data/value/new_computation/estimate"]),
+                ("Wrapper metadata only", [earlier_wrapper + "#/input/result_ref"]),
+                ("Receipt data envelope", [earlier_wrapper + "#/data"]),
+                ("Wrong wrapper pointer", [earlier_wrapper + "#/data/value/9"]),
+                ("Wrong original pointer", ["wrong-original"]),
+                ("Unread", ["result:original-turn-only"]),
+            ],
+        )
         result_receipt(session, "original-turn", ctx.research_id, alias, "first-result")
         result_receipt(session, "later-turn", ctx.research_id, alias, "other-result")
         result_receipt(
             session, "original-turn", ctx.research_id, "result:original-turn-only", "first-result"
         )
-        wrapped(session, "original-turn", ctx.research_id, earlier_wrapper,
-                alias + "#/data/value/parameters", [{"estimate": 7, "a/b": 8}])
+        wrapped(
+            session,
+            "original-turn",
+            ctx.research_id,
+            earlier_wrapper,
+            alias + "#/data/value/part",
+            [{"estimate": 7, "a/b": 8}],
+        )
         wrapped(session, "later-turn", ctx.research_id, "outer",
                 earlier_wrapper + "#/data/value/0/estimate", 7)
-        wrapped(session, "later-turn", ctx.research_id, "wrong-original",
-                alias + "#/data/value/parameters/1", {"estimate": 99})
+        wrapped(
+            session,
+            "later-turn",
+            ctx.research_id,
+            "wrong-original",
+            alias + "#/data/value/part/1",
+            {"estimate": 99},
+        )
         session.flush()
         entries = judgments(session, ctx.research_id)
         exact = entries.pop("Exact result")
         assert [(item.kind, item.id, item.pointer) for item in exact.evidence_objects] == [
-            ("result", "first-result", "/data/value/parameters/0/a~1b"),
-            ("result", "first-result", "/data/value/parameters/0/estimate"),
-            ("result", "other-result", "/data/value/parameters/0/estimate"),
+            ("code", "first-result", "/parameters/0/a~1b"),
+            ("code", "first-result", "/parameters/0/estimate"),
+            ("code", "other-result", "/parameters/0/estimate"),
         ]
         assert exact.evidence_refs[0] == earlier_wrapper + "#/data/value/0/a~1b"
-        assert not exact.targets and not exact.bindings
+        assert not exact.targets
         new_field = entries.pop("Unrecognized result field")
-        assert [target.id for target in new_field.evidence_objects] == ["other-result"]
+        assert not new_field.evidence_objects
         envelope = entries.pop("Receipt data envelope")
         assert [target.id for target in envelope.evidence_objects] == ["first-result"]
-        assert all(not item.evidence_objects for item in entries.values())
+        assert not {k: v.evidence_objects for k, v in entries.items() if v.evidence_objects}
         scoped = judgments(session, ctx.research_id, object_ids={"first-result"})
         assert [target.id for target in scoped["Exact result"].evidence_objects] == ["first-result", "first-result"]
         assert not scoped["Unrecognized result field"].evidence_objects
@@ -149,9 +178,16 @@ def test_enumeration_omits_derived_fields_and_exact_read_queries_one_entry(tools
             (("original", "first-turn", None), ("correction", "other-turn", "original")), 1
         ):
             original = MemoryEntry(
-                id=identity, kind="evidence", record_type="finding", text=identity,
-                source_task=source_task, supersedes=prior, evidence_refs=["shared-alias"],
-                evidence_objects=[{"kind": "result", "id": "stale-snapshot"}],
+                id=identity,
+                kind="evidence",
+                record_type="finding",
+                text=identity,
+                source_task=source_task,
+                supersedes=prior,
+                evidence_refs=["shared-alias"],
+                evidence_objects=[
+                    {"kind": "code", "artifact_name": "table.json", "id": "stale-snapshot"}
+                ],
             )
             session.add(MemoryRow(
                 id=identity, research_id=ctx.research_id, revision=revision,
@@ -167,7 +203,12 @@ def test_enumeration_omits_derived_fields_and_exact_read_queries_one_entry(tools
     # durable judgment's source. A later turn can use that alias differently.
     with tools.service.database.session() as session:
         row = session.get(MemoryRow, "original")
-        row.payload = {**row.payload, "cited_locations": [{"kind": "result", "id": "first-result"}]}
+        row.payload = {
+            **row.payload,
+            "cited_locations": [
+                {"kind": "code", "artifact_name": "table.json", "id": "first-result"}
+            ],
+        }
         session.commit()
     item = records.read(tools.service, ctx.owner, ctx.research_id, "original")
     assert [target.id for target in item.evidence_objects] == ["first-result"]
@@ -180,7 +221,6 @@ def test_enumeration_omits_derived_fields_and_exact_read_queries_one_entry(tools
     assert cited == {"original": item, "correction": correction}
 
 
-
 def test_discovery_rejects_other_studies_failed_or_inconsistent_receipts_and_cycles(tools):
     ctx = begin(tools)
     foreign = create(tools, "bob")["id"]
@@ -191,33 +231,52 @@ def test_discovery_rejects_other_studies_failed_or_inconsistent_receipts_and_cyc
         duplicate_ref = "result:" + "c" * 64
         task(session, foreign, "foreign-turn")
         task(session, ctx.research_id, "other-owned-turn")
-        task(session, ctx.research_id, "reader", [
-            ("Foreign receipt", [hash_ref]),
-            ("Foreign result", ["foreign-handle"]),
-            ("Wrong envelope", ["wrong-envelope"]),
-            ("Mismatched identity", ["mismatch"]),
-            ("Failed receipt", ["failure"]),
-            ("Local failure cannot fall back", [duplicate_ref]),
-            ("Cyclic wrappers", ["cycle-a"]),
-            ("Unsupported comparison", ["comparison"]),
-        ])
+        task(
+            session,
+            ctx.research_id,
+            "reader",
+            [
+                ("Foreign receipt", [hash_ref]),
+                ("Foreign result", ["foreign-handle"]),
+                ("Wrong envelope", ["wrong-envelope"]),
+                ("Mismatched identity", ["mismatch"]),
+                ("Failed receipt", ["failure"]),
+                ("Local failure cannot fall back", [duplicate_ref]),
+                ("Cyclic wrappers", ["cycle-a"]),
+                ("Saved workspace only", ["comparison"]),
+            ],
+        )
         result_receipt(session, "foreign-turn", foreign, hash_ref, "foreign")
         result_receipt(session, "reader", ctx.research_id, "foreign-handle", "foreign")
         result_receipt(session, "reader", foreign, "wrong-envelope", "owned")
-        receipt(session, "reader", ctx.research_id, "mismatch", "analysis.result",
-                input={"result_id": "owned"}, binding={"analysis_result": "foreign"},
-                value={"parameters": []})
+        receipt(
+            session,
+            "reader",
+            ctx.research_id,
+            "mismatch",
+            "code.artifact",
+            input={"run_id": "foreign", "name": "table.json"},
+            value={"run_id": "owned", "name": "table.json", "content": "saved"},
+        )
         result_receipt(session, "reader", ctx.research_id, "failure", "owned", status="error")
         result_receipt(session, "reader", ctx.research_id, duplicate_ref, "owned", status="error")
         result_receipt(session, "other-owned-turn", ctx.research_id, duplicate_ref, "owned")
         wrapped(session, "reader", ctx.research_id, "cycle-a", "cycle-b", {})
         wrapped(session, "reader", ctx.research_id, "cycle-b", "cycle-a", {})
-        receipt(session, "reader", ctx.research_id, "comparison", "analysis.model_comparison",
-                input={"left": {"result_id": "owned"}, "right": {"result_id": "foreign"}},
-                value={"left": {"id": "owned"}})
+        receipt(
+            session,
+            "reader",
+            ctx.research_id,
+            "comparison",
+            "workspace.read",
+            input={},
+            value={"analysis_id": "owned"},
+        )
         session.flush()
         entries = judgments(session, ctx.research_id)
-        assert all(not item.evidence_objects for item in entries.values())
+        [observation] = entries.pop("Saved workspace only").evidence_objects
+        assert observation.kind == "observation" and observation.id == "comparison"
+        assert not {k: v.evidence_objects for k, v in entries.items() if v.evidence_objects}
 
 
 def test_code_discovery_keeps_stdout_on_its_run_and_exact_artifact_name(tools):
@@ -253,4 +312,4 @@ def test_code_discovery_keeps_stdout_on_its_run_and_exact_artifact_name(tools):
         assert [(x.kind, x.id, x.artifact_name) for x in artifact] == [
             ("code", "run", "table.json")
         ]
-        assert all(not item.evidence_objects for item in entries.values())
+        assert not {k: v.evidence_objects for k, v in entries.items() if v.evidence_objects}

@@ -5,14 +5,14 @@ from pydantic import ValidationError
 
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.research.materials import derive_scope, material_for, trial_query
-from grammosaic.research.objects import ResearchTrial, SaveWorkspacePlan
+from grammosaic.research.objects import ResearchTrial
 from tests.fixtures.measurements import definition, install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op, seed_trial
 
 
 def adopt_originals(client, root, values, monkeypatch):
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     install_definitions(
         service,
         monkeypatch,
@@ -65,13 +65,11 @@ def test_identity_scope_composition_and_draft_references():
     )
     assert query.variables == ["grambank:GB001"]
     assert query.family_roots == ["a", "b"]
-    with pytest.raises(ValidationError):
-        SaveWorkspacePlan(**op(definition=dict(scope={})))
 
 
-def test_publish_reuse_remove_and_preserve_exact_plan(clients, monkeypatch):
+def test_publish_reuse_remove_and_preserve_exact_adoption(clients, monkeypatch):
     a, _, _ = clients
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda values: None)
     research = create(a)
     root = "/api/researches/" + research["id"]
@@ -83,16 +81,13 @@ def test_publish_reuse_remove_and_preserve_exact_plan(clients, monkeypatch):
     result = response.json()
     assert result["trial"]["id"] == trial["id"]
     assert result["trial"]["variables"][0]["adoption"] == result["materials"][0]["adoption"]
-    assert result["plans"] == []
     assert len(result["bag"]) == len(result["materials"]) == 1
     material = result["materials"][0]
-    plan = a.post(root + "/plans", json=op(variables=[material])).json()
-    assert plan["variables"] == [material]
     response = a.delete(root + "/bag/" + material["id"])
     assert response.status_code == 200, response.text
     assert response.json()["bag"] == []
     assert response.json()["materials"] == [material]
-    assert response.json()["plans"] == [plan]
+    assert response.json()["trial"]["variables"][0]["adoption"] == material["adoption"]
     restored = a.post(
         root + "/trial/save-materials",
         json=op(expected_trial_version=trial["version"], item_ids=["draft-a"]),
@@ -128,12 +123,10 @@ def test_exploration_uses_material_scope_not_external_filters():
         exploration_query(payload, dict(variables=["grambank:GB001"]))
 
 
-def test_inconsistent_society_materials_save_as_draft_but_do_not_prepare(clients, monkeypatch):
-    """A partial plan may be retained; execution must not silently intersect X scopes."""
+def test_inconsistent_society_materials_remain_distinct_in_the_draft(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
-    monkeypatch.setattr(service.preparations.assets, "ready", lambda: None)
     monkeypatch.setattr(
         "grammosaic.research.material_scope._areas",
         lambda _: {"Area A", "Area B"},
@@ -170,36 +163,15 @@ def test_inconsistent_society_materials_save_as_draft_but_do_not_prepare(clients
         ]
         for value in values
     ]
-    response = client.post(
-        root + "/plans",
-        json=op(
-            variables=materials,
-            definition=dict(
-                y_id="grambank:GB001",
-                y_codes={"0": 0, "1": 1},
-                terms=[
-                    dict(variable_id="dplace:" + identity, kind="continuous", unit="synthetic")
-                    for identity in ("X1", "X2")
-                ],
-            ),
-        ),
-    )
-    assert response.status_code == 200, response.text
-    plan = response.json()
-    assert plan["scope"] is None
-    calls = []
-    monkeypatch.setattr(service.preparations, "create_in_session", lambda *a, **kw: calls.append(a))
-    rejected = client.post(
-        root + "/plans/" + plan["id"] + "/prepare", json=op(expected_version=plan["version"])
-    )
-    assert rejected.status_code == 409, rejected.text
-    assert not calls
-    assert client.get(root + "/plans/" + plan["id"]).json() == plan
+    assert [item["scope"]["society_areas"] for item in materials[1:]] == [["Area A"], ["Area B"]]
+    with pytest.raises((ConflictError, InvalidInputError, ValueError)):
+        derive_scope(materials)
+    assert all(m["id"] in client.get(root).json()["bag"] for m in materials)
 
 
 def test_trial_can_reuse_saved_material_after_its_shelf_entry_is_removed(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
     root = "/api/researches/" + create(client)["id"]
     original = draft()

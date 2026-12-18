@@ -167,7 +167,11 @@ def test_tsv_registration_preserves_original_fields_without_filename_extension(e
     row = frozen.population.observations[0]
     assert row.value == 2.5 and row.raw_value == "2.50"
     assert row.raw_record["record"]["note"] == "original\tvalue"
-    assert frozen.file_provenance == {"original": "frozen", "format": "tsv"}
+    assert frozen.file_provenance == {
+        "original": "frozen",
+        "format": "tsv",
+        "encoding": "utf-16" if encoding == "utf-16" else "utf-8-sig",
+    }
 
 
 def test_xlsx_registration_preserves_explicit_sheet_original_cells_and_byte_identity():
@@ -209,3 +213,24 @@ def test_xlsx_duplicate_header_is_rejected():
         read_format(
             source(sheet="Measurements"), workbook_bytes(headers=("id", "score", "score")), "xlsx"
         )
+
+
+def test_uploaded_definition_depends_on_actual_field_and_binding_not_mount_alias():
+    raw = b"id,score,note\na,001,10\nb,-99,11\n"
+    field = dict(
+        field="score",
+        declared_type="continuous",
+        definition="Count per text",
+        missing_markers=["-99"],
+    )
+    table, [original], _ = read(source(fields=[field]), raw)
+    observed, missing = table.population.observations
+    assert (observed.value, observed.raw_value) == (1, "001")
+    assert (missing.value, missing.raw_value, missing.status) == (None, "-99", "source_missing")
+    assert table.population.variables[0].measurement.definition == "Count per text"
+    note = dict(field="note", declared_type="continuous")
+    _, renamed, _ = read(source(file="different.csv", fields=[note, field]), raw)
+    assert renamed[1] == original and renamed[0] != original
+    _, [revised], _ = read(source(fields=[dict(field, missing_markers=[])]), raw)
+    _, [different_content], _ = read(source(fields=[field]), raw.replace(b"001", b"011"))
+    assert len({original, revised, different_content}) == 3

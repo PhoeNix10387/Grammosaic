@@ -3,16 +3,13 @@
 import csv
 import json
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from research_data.autotyp import AutotypReader
 from research_data.preprocessing.autotyp import prepare
+from snapshot_paths import pinned_upstream
 
-SOURCE = (
-    Path(__file__).resolve().parents[1]
-    / "databases/autotyp/original/snapshot-a8f294f4810e/upstream"
-)
+SOURCE = pinned_upstream("autotyp")
 
 
 def test_complete_source_roundtrip(tmp_path):

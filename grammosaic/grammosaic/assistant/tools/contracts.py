@@ -10,10 +10,9 @@ from grammosaic.app.research.contracts import (
     Model,
 )
 from grammosaic.research import claims as research_claims
+from grammosaic.research.evidence_trace import EvidenceTrace
 from grammosaic.research.inquiry import InquiryOverview
 from grammosaic.research.judgment_state import JudgmentReading
-from grammosaic.research.evidence_trace import EvidenceTrace
-from grammosaic.research.objects import MethodReadiness
 
 
 class Empty(Model):
@@ -156,20 +155,12 @@ class ObjectOutput(Model):
     value: dict[str, JsonValue]
 
 
-class PlanOutput(ObjectOutput):
-    analysis: dict[str, JsonValue] | None
-    method_readiness: MethodReadiness
-    reading: dict[str, JsonValue]
-    method: dict[str, JsonValue]
-
-
 class ResearchOutput(ObjectOutput):
     reading: dict[str, JsonValue]
 
 
 class WorkspaceDirectory(ResearchOutput):
     analyses: list[dict[str, JsonValue]]
-    relationship_plans: list[dict[str, JsonValue]]
     reports: list[dict[str, JsonValue]]
     visualizations: list[dict[str, JsonValue]] = Field(default_factory=list)
 
@@ -252,7 +243,6 @@ class ToolResult(Model):
     tool: str
     status: Literal["ok", "no_matches", "error"]
     research_id: str
-    evidence: str | None
     resource_versions: dict[str, str] = Field(default_factory=dict)
     result_ref: str | None = None
     object_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -263,14 +253,14 @@ class ToolResult(Model):
 class ResultInput(Model):
     result_ref: str = Field(
         description="Previously issued tool-evidence result_ref, optionally with a #/ JSON "
-        "pointer. Not an application saved-result handle or scientific content result ID. "
-        "For an unread fitted result, first call analysis.result with result_id, "
-        "then use its returned result_ref.",
+        "pointer. For a calculation artifact, read it with code.artifact first and use its result_ref.",
     )
 
 
 class PassageLookup(Model):
-    result_ref: str = Field(description="Original saved document receipt root.")
+    result_ref: str = Field(
+        description="Saved source receipt root, returned item reference, or text range."
+    )
     outline: bool = Field(default=False, description="List headings and tables with offset and limit, without reading bodies.")
     text: str | None = Field(default=None, min_length=1, description="Literal phrase, ignoring case and line wrapping.")
     include_text: bool = Field(default=False, description="Return exact source ranges with their citable references.")
@@ -283,23 +273,3 @@ class PassageLookup(Model):
     after: int = Field(default=0, ge=0, description="Extra reading lines following each hit.")
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, description="Matches or selected lines per page. Continue with next_offset.")
-
-
-class FactExplanation(Model):
-    fact_refs: list[str] = Field(min_length=1)
-    explanation: str = Field(min_length=1)
-
-
-class ResultInterpretation(Model):
-    fact_refs: list[str] = Field(default_factory=list)
-    caveats: list[FactExplanation] = Field(default_factory=list)
-    result_ref: str
-    contrast_names: list[str]
-    claims: list[research_claims.Claim] = Field(min_length=1)
-    limitations: list[str]
-
-
-class PlanReview(Model):
-    plan_ref: str
-    claims: list[research_claims.Claim] = Field(min_length=1)
-    unresolved: list[str]

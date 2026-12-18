@@ -85,3 +85,7 @@ details[open] > .reference-member-summary::before {
   min-height: 0;
   overflow: hidden;
 }
+.reference-member-focus .code-artifact-table { max-height: 30vh; overflow: auto; }
+.reference-member-focus { margin-block: 8px 20px; }
+.reference-member-focus > p { margin: 5px 0 12px; color: var(--color-text-secondary); }
+.reference-member-focus details { margin-block: 10px; }

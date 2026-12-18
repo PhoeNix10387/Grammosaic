@@ -38,6 +38,12 @@ def test_composition_overview_and_exact_detail_reads(group_field, key, populatio
             "descriptive": {
                 "basis": "language_equal_paired",
                 "candidate_units": 13,
+                "pair_coverage": {
+                    "pairs": 11,
+                    "paired_languages": 9,
+                    "unpaired_languages": 1,
+                    "unpaired_societies": 1,
+                },
                 "common_units": 10,
                 "contribution_count": 15,
                 "total_weight": 10,
@@ -58,6 +64,7 @@ def test_composition_overview_and_exact_detail_reads(group_field, key, populatio
     projected = compact(original)
     descriptive = projected["data"]["value"]["descriptive"]
     assert group_field not in descriptive
+    assert descriptive["pair_coverage"] == original["data"]["value"]["descriptive"]["pair_coverage"]
     summary = descriptive[group_field + "_summary"]
     assert summary["groups"] == len(rows)
     assert summary["named_groups"] == (2 if population == "populated" else 0)

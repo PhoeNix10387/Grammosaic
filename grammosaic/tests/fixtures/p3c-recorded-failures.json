@@ -1,8 +1,6 @@
 [
   {
     "id": "unsupported_inference",
-    "task_id": "dddeb26b-fc92-4697-8e83-3639f2313398",
-    "report_sha256": "f778646f14ea15263e36d21dec47f5e8bcc7bd9bcb9de092c9760fcf3492f01d",
     "question": "仅检查 EA066 关系可用阶段的当前样本，说明观察单位、缺失和时期未知。不要读取其他阶段、其他关系、文献，不要建模或创建提议。",
     "payload": {
       "text": "该限制下的样本支持多样性描述，但不支持把社会特征与语言特征视为独立可比的关联估计；限制会改变解释范围，不宣称全球代表性。",
@@ -13,8 +11,6 @@
   },
   {
     "id": "wrong_stage",
-    "task_id": "e16b3754-2201-421a-9f7f-a2949b9d7104",
-    "report_sha256": "37555fd0529cac18ee57b0a2ce22525849dd3806d69200a2d0616311eb55612e",
     "question": "核查 GB059 和 EA066 的源定义，并检查 EA066 当前关系可用样本。结合定义与成员解释目前能探索什么、哪些解释仍未知。只用测量与样本技能，不查文献、不建模、不比较其他阶段或关系，不创建或采纳提议。不要把多社会共享语言说成变量缺失。",
     "payload": {
       "mode": "research",
@@ -43,8 +39,6 @@
   },
   {
     "id": "empty_clarification",
-    "task_id": "2dced98b-09fc-4b38-b8d0-3d0a1f6d731c",
-    "report_sha256": "eb0e673777403b3ec71edfd4995b522b2507b1ad792cce93e6a3cfcd5394ba89",
     "question": "我想换成更好的社会等级指标，但还不确定关心阶层分化还是社区以上政治层级。请先澄清我的研究意图，不要替我选择或创建提议。",
     "payload": {
       "mode": "clarify",

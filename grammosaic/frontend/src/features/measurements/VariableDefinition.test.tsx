@@ -10,7 +10,9 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { Card } from "./VariableDefinition";
 import { request } from "../../shared/api/client";
-vi.mock("../../shared/api/client", () => ({ request: vi.fn() }));
+vi.mock("../../shared/api/client", async (load) => ({
+  ...await load<typeof import("../../shared/api/client")>(), request: vi.fn(),
+}));
 import { httpAdapter } from "../../shared/data";
 import type { CardRef } from "../../shared/contracts";
 vi.mock("../../shared/data", () => ({
@@ -90,6 +92,78 @@ it("reads the domain definition and code meanings without transmitting an origin
   expect(body.getByText("NA")).toBeTruthy();
   expect(body.getByText("Missing /p/")).toBeTruthy();
 });
+it("distinguishes source objects, missing codes and absent observations without re-reading the directory", async () => {
+  vi.mocked(httpAdapter.measurement).mockResolvedValue({
+    ...reading,
+    measurement: {
+      ...reading.measurement,
+      bindings: [{ ...reading.measurement.bindings![0], table: "observations",
+        source: {source: "grambank", version: "v1"}, selector: {variable_id: "GB001"} }],
+    },
+  });
+  vi.mocked(request).mockResolvedValue({
+    source: {database: "grambank", version: "v1"},
+    source_coverage: [{total: 30, with_value: 10, only_missing: 3, unrecorded: 17}],
+  });
+  render(<Card reference={ref} position={0} savePosition={() => {}} />);
+  const counts = await screen.findByRole("region", { name: "来源覆盖" });
+  expect(counts.textContent).toContain("10 / 30 种语言有值");
+  const strip = counts.querySelector<HTMLElement>(".source-coverage-strip span");
+  expect(parseFloat(strip!.style.width)).toBeCloseTo(100 / 3);
+  expect(counts.textContent).toContain("3 种语言只记录了缺失值");
+  expect(counts.textContent).toContain("17 种语言无记录");
+  fireEvent.click(screen.getByRole("tab", { name: "来源" }));
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the denominator of each D-PLACE collection separate", async () => {
+  const place = { ...ref, database: "dplace", id: "dplace:EcoRegion" } as CardRef;
+  vi.mocked(httpAdapter.measurement).mockResolvedValue({
+    ...reading,
+    measurement: {
+      ...reading.measurement, id: place.id, observation_unit: "society",
+      bindings: [{ ...reading.measurement.bindings![0], table: "observations",
+        source: {source: "dplace", version: "v1"}, selector: {variable_id: "EcoRegion"} }],
+    },
+  });
+  vi.mocked(request).mockResolvedValue({
+    source: { database: "dplace", version: "v1" },
+    coding_reference: {variable_id: "Other042", source_note: "[Note, identical to Other042]"},
+    source_coverage: [
+      {collection: "dplace-dataset-ea", total: 18, with_value: 15, only_missing: 3, unrecorded: 0},
+      {collection: "dplace-dataset-sccs", total: 12, with_value: 11, only_missing: 0, unrecorded: 1},
+    ],
+  });
+  render(<Card reference={place} position={0} savePosition={() => {}} />);
+  const section = await screen.findByRole("region", {name: "来源覆盖"});
+  expect(screen.getByText(/与 Other042 的编码相同/)).toBeTruthy();
+  const str = within(section);
+  expect(section.querySelector("details")?.open).toBe(false);
+  fireEvent.click(str.getByText(/按 2 个社会名录/));
+  expect(str.getByText("EA").parentElement?.textContent).toContain("15 / 18 个社会有值");
+  expect(str.getByText("SCCS").parentElement?.textContent).toContain("11 / 12 个社会有值");
+  expect(section.textContent).not.toContain("26 / 30");
+});
+
+it("never presents counts of a different edition and keeps the saved definition available", async () => {
+  const saved = {
+    ...reading, measurement: {
+      ...reading.measurement,
+      bindings: [{ ...reading.measurement.bindings![0], table: "observations",
+        source: {source: "grambank", version: "initial"}, selector: {variable_id: "GB001"} }],
+    },
+  };
+  vi.mocked(request).mockResolvedValueOnce(saved).mockResolvedValueOnce({
+    source: { database: "grambank", version: "later" },
+    source_coverage: [{total: 30, with_value: 10, only_missing: 3, unrecorded: 17}],
+  });
+  render(<Card reference={ref} position={0} savePosition={() => {}}
+    materialReading={{ research: "r", id: "saved" }} />);
+  expect((await screen.findByRole("alert")).textContent).toContain("来源版本");
+  expect(screen.getByText("Original wording")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "来源覆盖" })).toBeNull();
+});
+
 it("retries a failed definition without duplicate pending requests", async () => {
   let finish!: (value: typeof reading) => void;
   vi.mocked(httpAdapter.measurement)
@@ -177,7 +251,7 @@ it("loads a source directory, then only the selected section or full document", 
   });
   expect(request).toHaveBeenCalledTimes(1);
   expect(
-    screen.getByRole("option", { name: "Procedure · 编码判据 · 章内共享" }),
+    screen.getByRole("option", { name: "Procedure（编码判据）（章内共享）" }),
   ).toBeTruthy();
   expect(screen.queryByText("Original chapter text")).toBeNull();
   fireEvent.change(select, { target: { value: "part:1" } });

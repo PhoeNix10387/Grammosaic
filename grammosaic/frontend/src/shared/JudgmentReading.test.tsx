@@ -43,7 +43,6 @@ it("reads the same current judgment and check reasons in the shared record detai
     scope_basis: "unspecified",
     text: "总体关联仍成立。",
     status: "active",
-    applicability: "matches",
     judgment_checks: [{ record_id: "check", judgment_review: review }],
   };
   render(<ResearchRecordContent entry={entry} />);
@@ -82,7 +81,6 @@ it("shows a revised finding's own review only once", () => {
         scope_basis: "unspecified",
         text: "总体关联仍成立。",
         status: "active",
-        applicability: "matches",
         judgment_review: review,
         judgment_checks: [{ record_id: "current", judgment_review: review }],
       }}

@@ -4,11 +4,6 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from grammosaic.app.preparations.contracts import PreparationOut
-from grammosaic.app.relationships.contracts import (
-    JobOut,
-    PlanOut,
-)
 from grammosaic.app.research.contracts.views import ViewState
 from grammosaic.app.research.discussion_contracts import (
     ResearchObjectReference,
@@ -23,41 +18,6 @@ class ActionContext(Model):
     generation: int = Field(ge=1)
 
 
-class HostStartContext(ActionContext):
-    """Trusted host target bound to an actual user message, never a model tool argument."""
-
-    user_message_event_id: int = Field(ge=1)
-    workspace_plan_id: str | None = Field(
-        default=None, min_length=1, exclude_if=lambda value: value is None
-    )
-    workspace_plan_version: int | None = Field(
-        default=None, ge=1, exclude_if=lambda value: value is None
-    )
-    input_job_id: str | None = Field(
-        default=None, min_length=1, exclude_if=lambda value: value is None
-    )
-    input_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
-
-    @model_validator(mode="after")
-    def exact_target(self):
-        plan = (self.workspace_plan_id is not None, self.workspace_plan_version is not None)
-        frozen = (self.input_job_id is not None, self.input_id is not None)
-        if (plan, frozen) not in {
-            ((True, True), (False, False)),
-            ((False, False), (True, True)),
-        }:
-            raise ValueError("Start requires either an exact attached input or a saved plan")
-        return self
-
-
-class StartRequestedAnalysis(Operation):
-    context: HostStartContext
-
-
-class ActionCommand(Operation):
-    context: ActionContext
-
-
 class ActionOrigin(ActionContext):
     research_version: int
     resources: dict[str, str]
@@ -66,8 +26,6 @@ class ActionOrigin(ActionContext):
 
 class ActionTarget(Model):
     proposal_id: str | None = None
-    workspace_plan_id: str | None = None
-    workspace_plan_version: int | None = Field(default=None, ge=1)
 
 
 class ResearchChoiceOption(Model):
@@ -77,8 +35,7 @@ class ResearchChoiceOption(Model):
     evidence_refs: list[str] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
     consequence: str = Field(min_length=1)
-    # execute means starting this exact ready input, not discussing a possible run.
-    action: Literal["read", "adopt_proposal", "execute", "defer"]
+    action: Literal["read", "adopt_proposal", "defer"]
     target: ActionTarget = Field(default_factory=ActionTarget)
     recommended_reason: str | None = None
 
@@ -87,7 +44,6 @@ class ResearchChoiceOption(Model):
         keys = {k for k, v in self.target.model_dump().items() if v is not None}
         expected = {
             "adopt_proposal": {"proposal_id"},
-            "execute": {"workspace_plan_id", "workspace_plan_version"},
         }.get(self.action, set())
         if keys != expected:
             raise ValueError("Action requires an exact saved target")
@@ -108,7 +64,7 @@ class VisualDiscussion(Model):
     changes_scope: Literal[False] = False
 
 
-class PublishQuestion(ActionCommand):
+class AskInput(Operation):
     researcher_action: Literal["upload_file"] | None = Field(default=None, description="Use upload_file when the researcher needs to supply a file for this question.")
     rationale: str | None = Field(default=None, min_length=1)
     affected_work: list[str] = Field(default_factory=list)
@@ -125,9 +81,18 @@ class PublishQuestion(ActionCommand):
         ids = [v.id for v in self.options]
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate option identity")
-        if not self.options and not self.evidence_refs and not any(g.strip() for g in self.gaps):
-            raise ValueError("An open question needs evidence or a concrete gap")
+        if not (
+            self.options
+            or self.evidence_refs
+            or (self.rationale or "").strip()
+            or any(g.strip() for g in self.gaps)
+        ):
+            raise ValueError("Explain why the question matters in rationale, gaps or evidence_refs")
         return self
+
+
+class PublishQuestion(AskInput):
+    context: ActionContext
 
 
 class QuestionOut(Model):
@@ -182,29 +147,7 @@ class ChoiceOut(Model):
     continuation_task_id: str | None = None
 
 
-class ActionReceipt(Model):
-    version: Literal["research-action-receipt-v1"] = "research-action-receipt-v1"
-    id: str
-    research_id: str
-    action: Literal["start"]
-    origin: ActionOrigin
-    choice_id: str | None = None
-    user_message_event_id: int | None = None
-    plan: PlanOut | None = None
-    preparation: PreparationOut | None = None
-    job: JobOut | None = None
-    continuation_task_id: str | None = None
-    created_at: str
-
-
 class ActionState(Model):
     questions: list[QuestionOut]
     choices: list[ChoiceOut]
-    receipts: list[ActionReceipt]
     applicable: bool
-    preparations: list[PreparationOut] = Field(default_factory=list)
-
-
-class StopResearchJob(ActionCommand):
-    job_id: str
-    expected_generation: int = Field(ge=1)

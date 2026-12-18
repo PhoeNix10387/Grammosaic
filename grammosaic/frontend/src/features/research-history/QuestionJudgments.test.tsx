@@ -89,6 +89,35 @@ const full = {
   ],
 };
 
+it("opens the record chosen on the graph, keeping other answers and their review status discoverable", async () => {
+  vi.spyOn(api, "request").mockResolvedValueOnce({
+    ...view,
+    answers: [first, { ...current, evidence: [
+      { kind: "code", id: "run" },
+      { kind: "code", id: "run", artifact_name: "chart.view.json" },
+      { kind: "measurement", id: "measure" },
+    ] }],
+  });
+  const { container } = render(<QuestionJudgments question="q1" research="study" record="new" />);
+  await screen.findByText(current.statement);
+  expect(container.querySelector(".judgment-statement")?.textContent).toContain(current.statement);
+  expect(screen.getByText(/代码运行/)).toBeTruthy();
+  expect(screen.getByText(/图表依据/)).toBeTruthy();
+  expect(screen.getByText(/测量定义/)).toBeTruthy();
+  const rest = screen.getByText("1 条需复核").closest("details")!;
+  expect(rest.open).toBe(false);
+  expect(rest.textContent).toContain(first.statement);
+  fireEvent.click(rest.querySelector("summary")!);
+  expect(rest.open).toBe(true);
+});
+
+it("never substitutes a different answer when the selected record has left this question", async () => {
+  vi.spyOn(api, "request").mockResolvedValueOnce({ ...view, answers: [current] });
+  render(<QuestionJudgments question="q1" research="study" record="old" />);
+  expect(await screen.findByText(/当前判断中找不到所选记录/)).toBeTruthy();
+  expect(screen.getByText(current.statement).closest("details")?.open).toBe(false);
+});
+
 it("shows why the observation is used for the current question", async () => {
   vi.spyOn(api, "request").mockResolvedValueOnce({
     ...view,

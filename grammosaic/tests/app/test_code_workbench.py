@@ -28,7 +28,7 @@ def test_file_input_tool_display_discussion_and_report_use_the_same_product(clie
         ),
     ).json()
     assert source["status"] == "succeeded", source
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     tools = ResearchTools(service, config)
     ctx = tools.begin(owner, research["id"])
@@ -39,7 +39,7 @@ def test_file_input_tool_display_discussion_and_report_use_the_same_product(clie
     assert "files" in execute["parameters"]["required"]
     assert all(
         kind in json.dumps(execute)
-        for kind in ("materials", "matching", "context", "sample", "preparation", "artifact")
+        for kind in ("materials", "matching", "context", "sample", "common_sample", "artifact")
     )
 
     # This task has never read the original CSV into its evidence/context.
@@ -87,7 +87,6 @@ print(len(values))
             view={
                 **research["view"],
                 "center": "analysis",
-                "results_view": "code",
                 "code_reading": reading,
             },
         ),
@@ -117,7 +116,6 @@ print(len(values))
     )
     report = reports.generate_report(
         service,
-        a.app.state.relationships,
         owner,
         research["id"],
         narrative=ReportDraft.model_validate(
@@ -165,7 +163,6 @@ print(len(values))
             view={
                 **other["view"],
                 "center": "analysis",
-                "results_view": "code",
                 "code_reading": reading,
             },
         ),

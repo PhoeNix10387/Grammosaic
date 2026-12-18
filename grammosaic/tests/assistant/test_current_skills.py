@@ -15,16 +15,21 @@ PARTS = {
         "data",
         "transforms",
         "measurement-format",
-        "sample-formation", "pairing", "missingness", "sample-validation", "imputation",
+        "sample-formation",
+        "pairing",
+        "missingness",
+        "sample-validation",
+        "validation",
+        "imputation",
         "uploads",
     },
     "analysis": {
         "entry",
         "computation",
         "methods",
-        "binary-design",
-        "binary-settings",
-        "binary-results",
+        "design",
+        "regression",
+        "interpretation",
         "diagnostics",
         "inclusion",
         "review",
@@ -56,21 +61,26 @@ def test_owned_fact_aliases_preserve_envelope_locations():
     from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 
+    item = {
+        "values": {"point": 7},
+        "record_target": {
+            "kind": "code",
+            "id": "run",
+            "pointer": "/items/2",
+            "artifact_name": "a.science.json",
+        },
+    }
     result = {
-        "result_ref": "result:wide",
-        "tool": "data.wide_summary",
+        "result_ref": "result:subset",
+        "tool": "code.artifact",
         "status": "ok",
-        "data": {"value": {"status": "ready", "value": {"status": "observed", "value": 7}}},
+        "data": {"value": {"results": {"items": [item]}}},
     }
     handles = EvidenceHandles()
     handles.register(result)
-    assert (
-        resolve({result["result_ref"]: result}, handles.decode("E1.value"))
-        == result["data"]["value"]["value"]
-    )
-    assert handles.decode("E1.status") == "result:wide#/data/value/status"
-    assert handles.decode("E1.value.status") == "result:wide#/data/value/value/status"
-    assert handles.decode("E1.value.value") == "result:wide#/data/value/value/value"
+    address = handles.decode("E1.item1")
+    assert address == "result:subset#/data/value/results/items/0"
+    assert resolve({result["result_ref"]: result}, address) == item
 
 
 def test_native_chart_skill_examples_parse_with_the_current_contract():

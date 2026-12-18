@@ -8,16 +8,14 @@ from grammosaic.app.research.user_messages import read_user_message
 from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.session import initialize_turn, new_turn
 from grammosaic.assistant.tasks.store import StartTask
-from grammosaic.research.delegations import ResearchDelegation
 from tests.fixtures.assistant.native import current_frame, response
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
-@pytest.mark.parametrize("deliverable", ["analysis_result", "model_comparison"])
 @pytest.mark.parametrize("original", ["user", "host", "worker"])
 def test_bounded_result_report_delivery_preserves_original_scope(
-    clients, monkeypatch, deliverable, original
+    clients, monkeypatch, original
 ):
     client, _, _ = clients
     research = create(client)
@@ -43,17 +41,6 @@ def test_bounded_result_report_delivery_preserves_original_scope(
         message = read_user_message(session, source_row)
         if original == "worker":
             source_row.payload = {**source_row.payload, "worker": {"allow_computation": False}}
-        delegation = ResearchDelegation(
-            id="bounded-delivery",
-            request=request,
-            origin="user_message",
-            message_event_id=message.event_id,
-            source_task_id=source["id"],
-            deliverable=deliverable,
-            status="delivering",
-            created_at="synthetic",
-            updated_at="synthetic",
-        )
         row = new_turn(
             session,
             record,
@@ -64,14 +51,11 @@ def test_bounded_result_report_delivery_preserves_original_scope(
             origin="host_continuation",
             extra={
                 "background_delivery": True,
-                "delegation_id": delegation.id,
                 "delegated_request": message.model_dump(mode="json")
                 if original != "host"
                 else None,
             },
         )
-        delegation.task_id = row.id
-        record.payload = {**record.payload, "delegations": [delegation.model_dump(mode="json")]}
         initialize_turn(
             session, record, row, source="host_continuation", message="Saved work is ready"
         )

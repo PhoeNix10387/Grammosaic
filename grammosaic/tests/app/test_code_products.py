@@ -15,7 +15,7 @@ from tests.fixtures.workspace import clients, create
 def test_code_tool_feedback_discussion_and_report_share_original_artifact(clients, monkeypatch):
     a, _, config = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     tools = ResearchTools(service, config)
     ctx = tools.begin(owner, research["id"])
@@ -185,7 +185,7 @@ print(sum(v)/len(v))
         }
     )
     saved = reports.generate_report(
-        service, a.app.state.relationships, owner, research["id"], narrative=narrative
+        service, owner, research["id"], narrative=narrative
     )
     assert len(saved.materials.code_artifacts) == 2
     for artifact in saved.materials.code_artifacts:
@@ -201,6 +201,12 @@ print(sum(v)/len(v))
     assert 'sandbox=""' in saved.html and "&lt;p&gt;4.0&lt;/p&gt;" in saved.html
     original = saved.html
     # Reading the report is independent of later file loss or rewriting.
-    path = config.runtime_root / "code-runs" / run["id"] / "work/outputs/summary.html"
+    path = (
+        config.runtime_root
+        / "code-runs"
+        / run["research_id"]
+        / run["id"]
+        / "work/outputs/summary.html"
+    )
     path.write_text("changed local file")
     assert reports.read_report(service, owner, research["id"], saved.id).html == original

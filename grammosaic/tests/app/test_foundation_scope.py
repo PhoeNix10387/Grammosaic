@@ -1,6 +1,5 @@
 """Scope directories read real source classification and Areas without preparations."""
 
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -23,7 +22,6 @@ def foundation_scope(tmp_path_factory):
         database_url_override=None,
         registration_invite_code="isolated-test-invitation",
         runtime_root=tmp_path_factory.mktemp("foundation-scope"),
-        research_data_root=Path(__file__).resolve().parents[3] / "research-data",
     )
     app = create_app(config)
     initialize_accounts(app.state.database)
@@ -31,10 +29,10 @@ def foundation_scope(tmp_path_factory):
     service = app.state.assistant.store.service
     patch = pytest.MonkeyPatch()
 
-    def no_prepared_assets():
-        raise AssertionError("Scope directories must not load frozen preparation assets")
+    def no_warmup():
+        raise AssertionError("Scope lookups must not warm up unrelated sources")
 
-    patch.setattr(service.preparations.assets, "ready", no_prepared_assets)
+    patch.setattr(service.assets, "warmup", no_warmup)
     client = TestClient(app, headers={"Origin": "http://localhost:9019"})
     client.post(
         "/api/auth/register",
@@ -50,9 +48,8 @@ def foundation_scope(tmp_path_factory):
         client.close()
         patch.undo()
         app.state.assistant.close()
-        service.numerical_executor.shutdown(wait=True, cancel_futures=True)
-        app.state.preparations.close()
-        app.state.preparations.assets.close()
+        service.numerical_executor.shutdown()
+        app.state.assets.close()
         app.state.database.dispose()
 
 
@@ -97,8 +94,8 @@ def test_http_and_assistant_share_real_classification_and_area_directory(foundat
 
 def test_foundation_normalization_and_execution_follow_real_ancestry(foundation_scope):
     from grammosaic.errors import InvalidInputError
-    from grammosaic.research.material_scope import execution_scope, normalize_scope
-    from grammosaic.research.objects import LanguageMaterialScope, PlanScope, SocietyMaterialScope
+    from grammosaic.research.material_scope import normalize_scope
+    from grammosaic.research.objects import LanguageMaterialScope, SocietyMaterialScope
 
     _, service = foundation_scope
     foundation = service.evidence.foundation
@@ -115,16 +112,42 @@ def test_foundation_normalization_and_execution_follow_real_ancestry(foundation_
     )
     assert normalized.family_roots == [root]
     assert normalized.excluded_family_roots == [parent]
-    compiled = execution_scope(
-        foundation, PlanScope(family_roots=[root], excluded_family_roots=[parent])
+    from grammosaic.data.exploration import explore_data
+
+    lookup = {row["glottocode"]: {*row["ancestors"], row["glottocode"]} for row in nodes}
+
+    def selected(**scope):
+        rows = explore_data(
+            foundation, service.evidence, {"variables": ["wals:81A"], **scope}, full_population=True
+        ).observations
+        return {o.object_key: lookup.get(o.glottocode, {"__unknown__"}) for o in rows}
+
+    full = selected()
+    # Require nested subgroups that both include real languages, not an empty intersection.
+    paths = [path for path in full.values() if len(path) >= 3]
+    assert paths
+    from collections import Counter
+
+    sizes = Counter(code for path in paths for code in path)
+    parent, child = next(
+        (p, c)
+        for path in paths
+        for c in path
+        for p in lookup.get(c, set())
+        if sizes[p] > sizes[c] >= 2
     )
-    assert root in compiled.glottocodes
-    assert leaf["glottocode"] not in compiled.glottocodes
-    unknown = execution_scope(foundation, PlanScope(family_roots=["__unknown__"]))
-    assert unknown.glottocodes == ["__unknown__"]
+    actual = selected(family_roots=[parent], excluded_family_roots=[child])
+    assert actual == {
+        key: path for key, path in full.items() if parent in path and child not in path
+    }
+    assert selected(family_roots=["__unknown__"]) == {
+        key: path for key, path in full.items() if "__unknown__" in path
+    }
     area = foundation.connections.areas()[0]["Area"]
     assert normalize_scope(
         foundation, SocietyMaterialScope(kind="society", society_areas=[area])
     ).society_areas == [area]
     with pytest.raises(InvalidInputError):
-        execution_scope(foundation, PlanScope(society_areas=["absent area"]))
+        normalize_scope(
+            foundation, SocietyMaterialScope(kind="society", society_areas=["absent area"])
+        )

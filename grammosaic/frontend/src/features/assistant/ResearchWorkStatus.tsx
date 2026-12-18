@@ -1,28 +1,33 @@
-import { taskProgress, useGroupProgress } from "../analysis/groupProgress";
 import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import type { components } from "../../shared/api/generated";
+import { runStatus } from "../code/runStatus";
 import type { CodeRunSummary } from "../../shared/api/code";
-import type { RelationshipJob } from "../../shared/api/relationships";
 import {
   researchActionsApi,
   type ResearchQuestion,
 } from "../../shared/api/researchActions";
 import type { Study } from "../../shared/study";
-import { predictiveActive } from "../analysis/useRelationships";
 import {
-  assistantPhase,
+  useAssistantPhase,
+  AssistantOperationHistory,
+  AssistantWebSources,
   interimActivityEvents,
   savedWorkOnFailure,
   type AssistantEventState,
 } from "./AssistantActivity";
 import { FloatingWorkHud } from "./FloatingWorkHud";
 import { ResearchMarkdown } from "./ResearchMarkdown";
-import { activeTask, comparisonDeliveryLabel, labels, readableWorkLabel, type Event, type Task } from "./taskState";
+import {
+  activeTask,
+  labels,
+  readableWorkLabel,
+  type Event,
+  type Task,
+} from "./taskState";
 import "./research-work-status.css";
 
 type Delegation = components["schemas"]["ResearchDelegation"];
-type Preparation = components["schemas"]["PreparationOut"];
 
 // Creation order describes the discussion sequence. An older task's later stop
 // or failure update must not replace the continuation that superseded it.
@@ -42,7 +47,12 @@ const liveTask = (task: Task) =>
 
 function workerPhase(task: Task) {
   const review = task.worker?.review;
-  if (review && typeof review === "object" && "subject" in review && review.subject === "report") {
+  if (
+    review &&
+    typeof review === "object" &&
+    "subject" in review &&
+    review.subject === "report"
+  ) {
     if (task.status === "queued") return "报告独立审阅排队中";
     if (task.status === "stopping") return "报告独立审阅正在停止";
     return "正在独立审阅报告";
@@ -54,8 +64,12 @@ function workerPhase(task: Task) {
 
 export function selectCurrentTask(tasks: Task[], delegations: Delegation[]) {
   tasks = tasks.filter((task) => !task.worker);
-  const executing = tasks.filter((item) => item.status === "running" || item.status === "stopping");
-  const inProgress = newest(executing.filter((item) => item.origin === "user")) ?? newest(executing);
+  const executing = tasks.filter(
+    (item) => item.status === "running" || item.status === "stopping",
+  );
+  const inProgress =
+    newest(executing.filter((item) => item.origin === "user")) ??
+    newest(executing);
   if (inProgress) return inProgress;
   const superseded = new Set(
     tasks.flatMap((task) => (task.parent_id ? [task.parent_id] : [])),
@@ -113,49 +127,9 @@ function latestMessage(task: Task | undefined, events: Event[]) {
   return "";
 }
 
-function backgroundStatus(
-  delegation: Delegation | undefined,
-  jobs: RelationshipJob[],
-  preparations: Preparation[],
-  continuing: boolean,
-) {
-  const waiting = delegation?.waiting;
-  if (!waiting) return undefined;
-  const label = { preparation: "资料准备", input: "分析输入", run: "分析计算" }[
-    waiting.kind
-  ];
-  const work = (waiting.kind === "preparation" ? preparations : jobs).find(
-    (value) =>
-      value.id === waiting.id && value.generation === waiting.generation,
-  );
-  if (!work) return { text: `${label}状态尚未读取，尚不能确认完成` };
-  if (work.status === "queued" || work.status === "running")
-    return {
-      status: work.status,
-      text: `后台${label}${work.status === "queued" ? "排队中" : "进行中"}`,
-    };
-  const next = continuing ? "" : "，等待研究接续";
-  const state = {
-    ready: `已就绪${next}`,
-    succeeded: `已完成${next}`,
-    failed: "失败",
-    stopped: "已停止",
-    interrupted: "已中断",
-  }[work.status];
-  const problem = work.status === "failed" || work.status === "interrupted";
-  const brief = `${problem || work.status === "stopped" ? "后台" : ""}${label}${state}`;
-  return {
-    status: work.status,
-    problem,
-    brief,
-    text: `${brief}${problem && work.error ? `：${work.error}` : ""}`,
-  };
-}
-
 function taskSummary(
   task: Task | undefined,
   delegation: Delegation | undefined,
-  backgroundKnown = false,
 ) {
   if (task?.status === "queued")
     return task.origin === "host_continuation"
@@ -168,8 +142,7 @@ function taskSummary(
   if (task?.status === "stale") return "研究输入已变化，原任务未接续";
   if (task?.status === "waiting_for_input") return "等待补充回答";
   if (task?.status === "stopped") return "研究任务已停止";
-  if (delegation?.status === "completed")
-    return delegation.deliverable === "research" ? "研究已交付" : "本段已完成";
+  if (delegation?.status === "completed") return "研究已交付";
   if (delegation?.status === "failed") return "研究委托失败，尚未完成";
   if (delegation?.status === "interrupted") return "研究委托已中断";
   if (delegation?.status === "stopped") return "研究委托已停止";
@@ -177,7 +150,7 @@ function taskSummary(
   if (task?.result?.disposition === "blocked") return "研究遇到阻碍，尚未完成";
   if (task?.result?.report_review_wait) return "报告草稿已保存，等待独立审阅";
   if (task?.result?.disposition === "wait_background")
-    return backgroundKnown ? "等待后台工作，完成后继续" : "等待后台反馈接续";
+    return "等待后台反馈接续";
   if (task?.result?.disposition === "answer" && delegation?.status === "active")
     return "本次答复已完成，研究尚未结束";
   if (
@@ -185,56 +158,13 @@ function taskSummary(
     task.result?.disposition !== "wait_researcher"
   )
     return "本段已完成";
-  if (delegation?.waiting) return "研究等待后台工作接续";
+  if (delegation?.status === "waiting") return "研究等待后台工作接续";
   if (delegation && ["active", "delivering"].includes(delegation.status))
     return "研究尚未交付，等待接续";
   return task ? labels[task.status] : "暂无研究工作记录";
 }
 
-const jobLabels = {
-  input: "准备分析输入",
-  run: "拟合模型",
-  inclusion: "计算纳入分析",
-};
-
-const postprocessingLabels = {
-  loo: "计算留一预测评分",
-  probability: "计算类别概率",
-  ess: "计算局部 ESS",
-  predictive: "运行预测检查",
-};
-
-function jobActivity(job: RelationshipJob) {
-  const hasResult =
-    job.kind === "run" &&
-    !!job.input_job_id &&
-    !!job.input_id &&
-    !!job.result_handle &&
-    !!job.content_result_id;
-  const prior = job.predictive?.prior === "running";
-  const posterior = job.predictive?.posterior === "running";
-  const work = prior && posterior ? "运行先验与后验预测检查"
-    : prior ? "运行先验预测检查"
-    : posterior ? "运行后验预测检查"
-    : job.ess_status === "running"
-      ? postprocessingLabels.ess
-      : job.postprocessing_stage && job.status === "running"
-        ? postprocessingLabels[job.postprocessing_stage]
-        : jobLabels[job.kind];
-  return {
-    key: `job:${job.id}`,
-    title: undefined,
-    status: job.status === "queued" ? "queued" : "running",
-    text:
-      job.status === "queued"
-        ? `${work}排队中`
-        : `${hasResult ? "拟合结果可读 · " : ""}正在${work}`,
-  } as const;
-}
-
 export type ResearchWorkStatusProps = {
-  usagePaused?: boolean;
-  usagePauseReason?: string;
   discussionVisible?: boolean;
   submitting?: boolean;
   connectionError?: string;
@@ -246,8 +176,6 @@ export type ResearchWorkStatusProps = {
   task?: Task;
   tasks: Task[];
   workerTasks?: Task[];
-  jobs: RelationshipJob[];
-  preparations?: Preparation[];
   codeRuns?: CodeRunSummary[];
   activity: AssistantEventState;
   onOpenTask: (taskId: string, questionId?: string) => void;
@@ -255,8 +183,6 @@ export type ResearchWorkStatusProps = {
 
 /** Research-wide work summary with the original discussion and records on demand. */
 export function ResearchWorkStatus({
-  usagePaused = false,
-  usagePauseReason,
   discussionVisible = false,
   submitting = false,
   connectionError,
@@ -268,8 +194,6 @@ export function ResearchWorkStatus({
   task,
   tasks,
   workerTasks = [],
-  jobs,
-  preparations = [],
   codeRuns = [],
   activity,
   onOpenTask,
@@ -359,39 +283,17 @@ export function ResearchWorkStatus({
       (value) => value.id === task?.delegation_id || value.task_id === task?.id,
     ) ?? (!task ? newest(study.server.delegations ?? []) : undefined);
   const foreground = task && liveTask(task) ? task : undefined;
-  const phase = foreground && assistantPhase(foreground, activity.events, {
-    materials: Object.fromEntries((study.server.materials ?? []).map(item => [item.id, item.name])),
-  });
-  const queuedQuestion = foreground?.status === "running" && tasks.find(
-    (item) => item.origin === "user" && !item.worker && item.status === "queued",
-  );
-  const background = backgroundStatus(
-    currentDelegation,
-    jobs,
-    preparations,
-    !!foreground,
-  );
-  const associatedInputs = new Set(
-    preparations
-      .filter(
-        (value) =>
-          value.id === currentDelegation?.preparation_job_id ||
-          (currentDelegation?.waiting?.kind === "preparation" &&
-            value.id === currentDelegation.waiting.id &&
-            value.generation === currentDelegation.waiting.generation),
-      )
-      .flatMap((value) => [
-        value.analysis_input_job_id,
-        ...(value.comparison_input_job_ids ?? []),
-      ])
-      .filter((id): id is string => !!id),
-  );
-  const readyInputs = jobs.filter(
-    (job) =>
-      associatedInputs.has(job.id) &&
-      job.kind === "input" &&
-      job.status === "ready",
-  );
+  const phase = useAssistantPhase(foreground, activity.events, {
+    materials: Object.fromEntries(
+      (study.server.materials ?? []).map((item) => [item.id, item.name]),
+    ),
+  }, workUnknown);
+  const queuedQuestion =
+    foreground?.status === "running" &&
+    tasks.find(
+      (item) =>
+        item.origin === "user" && !item.worker && item.status === "queued",
+    );
   const message = latestMessage(task, activity.events);
   const savedOnFailure = savedWorkOnFailure(task, activity.events);
   const taskFailure =
@@ -404,23 +306,36 @@ export function ResearchWorkStatus({
   const stopped =
     task?.status === "stopped" ||
     (!foreground && currentDelegation?.status === "stopped");
-  const sharedProgress = taskProgress(useGroupProgress(), task);
-  const groupSummary = comparisonDeliveryLabel(task);
   const waitingForExpert =
     task?.status === "waiting_for_input" ||
     (!foreground && currentDelegation?.status === "needs_input");
-  const runningJobs = jobs.filter(
-    (job) =>
-      ["queued", "running"].includes(job.status) ||
-      predictiveActive(job) ||
-      job.ess_status === "running",
+  const expected = new Set(
+    task?.result?.delivery?.items
+      .filter((item) => item.state === "blocked")
+      .flatMap((item) => item.expected_ids ?? []),
   );
-  const runningPreparations = preparations.filter((value) =>
-    ["queued", "running"].includes(value.status),
+  const ownRuns = codeRuns.filter((run) => run.research_id === study.server.id);
+  const runningCode = ownRuns.filter(
+    (run) => run.status === "queued" || run.status === "running",
   );
-  const runningCode = codeRuns.filter((value) =>
-    ["queued", "running"].includes(value.status),
+  const promised = ownRuns.filter((run) => expected.has(run.id));
+  const settled = promised.filter(
+    (run) => run.status !== "queued" && run.status !== "running",
   );
+  const waitingOnRuns =
+    task?.status === "succeeded" &&
+    task.result?.disposition === "wait_background" &&
+    !foreground;
+  const unsuccessful = settled.filter((run) => run.status !== "succeeded");
+  const failedCalculation = unsuccessful.some(
+    (run) => run.status === "failed" || run.status === "timed_out",
+  );
+  const outcome =
+    waitingOnRuns && unsuccessful.length
+      ? failedCalculation
+        ? "后台计算未成功"
+        : "后台计算已停止"
+      : undefined;
   const mainLineage = new Set<string>();
   let ancestor = task;
   while (ancestor && !mainLineage.has(ancestor.id)) {
@@ -457,18 +372,11 @@ export function ResearchWorkStatus({
     ),
   ];
   const backgroundWork = [
-    ...runningJobs.map(jobActivity),
-    ...runningPreparations.map((item) => ({
-      key: `preparation:${item.id}`,
-      title: undefined,
-      status: item.status,
-      text: item.status === "queued" ? "资料准备排队中" : "正在准备资料",
-    })),
     ...runningCode.map((item) => ({
       key: `code:${item.id}`,
       title: item.title,
       status: item.status,
-      text: item.status === "queued" ? "代码排队中" : "正在执行代码",
+      text: item.status === "queued" ? "计算排队中" : "正在计算",
     })),
     ...runningWorkers.map((item) => ({
       key: `worker:${item.id}`,
@@ -481,89 +389,72 @@ export function ResearchWorkStatus({
     })),
   ];
   const backgroundCount = backgroundWork.length;
-  const backgroundStopped = background?.status === "stopped";
-  const summary = groupSummary ?? (task?.status === "succeeded" && ["answer", "deliver"].includes(task.result?.disposition ?? "")
-    ? sharedProgress?.label : undefined) ?? taskSummary(
-    task,
-    currentDelegation,
-    background?.status === "queued" || background?.status === "running",
-  );
-  const backgroundDeterminesSummary =
-    background &&
-    (backgroundStopped || background.problem) &&
-    !foreground &&
-    !taskFailure &&
-    !delegationProblem &&
-    !stopped &&
-    !waitingForExpert;
-  const boundBackground = currentDelegation?.waiting;
-  const boundWork = backgroundWork.find(
-    (item) =>
-      item.key ===
-        `${boundBackground?.kind === "preparation" ? "preparation" : "job"}:${boundBackground?.id}` &&
-      (background?.status === "queued" || background?.status === "running"),
-  );
+  const summary = outcome ?? taskSummary(task, currentDelegation);
   const activeBackground =
-    boundWork ??
     backgroundWork.find((item) => item.status === "running") ??
     backgroundWork.at(0);
   const taskWarning =
-    task?.status === "interrupted" ||
+    outcome ??
+    (task?.status === "interrupted" ||
     (delegationProblem && currentDelegation?.status === "interrupted")
       ? "任务已中断"
       : task?.status === "stale"
         ? "输入已变化"
         : taskFailure || delegationProblem
           ? "任务失败"
-          : "";
-  const backgroundWarning =
-    !foreground && (background?.problem || backgroundStopped)
-      ? background?.brief
-      : undefined;
+          : "");
   const pendingSubmission = submitting && !foreground;
-  const foregroundSummary = phase?.event && foreground?.status === "running"
-    ? phase.label
-    : foreground?.status === "running" &&
-        foreground.background_delivery &&
-        currentDelegation?.deliverable === "analysis_result"
-      ? "正在解释已保存的拟合结果"
-      : summary;
-  const activePhase = phase?.event && foreground?.status === "running" &&
-    ["model_progress", "tool_started", "tool_completed", "code_work"].includes(phase.event.kind);
+  const foregroundSummary =
+    phase?.event && foreground?.status === "running"
+      ? phase.label
+      : foreground?.status === "running" && foreground.background_delivery
+        ? "正在整理后台计算结果"
+        : summary;
+  const activePhase =
+    phase?.event &&
+    foreground?.status === "running" &&
+    ["model_progress", "tool_started", "tool_completed", "code_work"].includes(
+      phase.event.kind,
+    );
   const primary = workUnknown
     ? "暂时无法确认工作状态"
     : pendingSubmission
       ? "正在确认发送"
-      : groupSummary && !pending.some(question => question.blocking) && !stopped
-        ? groupSummary
       : foreground
-        ? (!activePhase && !discussionVisible && readableWorkLabel(foreground)) || foregroundSummary
+        ? (!activePhase &&
+            !discussionVisible &&
+            readableWorkLabel(foreground)) ||
+          foregroundSummary
         : taskWarning ||
           (task?.result?.report_review_wait ? summary : undefined) ||
-          activeBackground?.text || backgroundWarning || summary;
+          activeBackground?.text ||
+          summary;
   const state = workUnknown
     ? "unknown"
     : pendingSubmission
       ? "queued"
-      : (foreground?.status === "running" && phase && !phase.active
-          ? "waiting"
-          : foreground?.status ??
-        (taskWarning ? "failed" : activeBackground?.status) ??
-        (background?.problem || task?.result?.disposition === "blocked"
-          ? "failed"
-          : stopped || backgroundStopped
+      : foreground?.status === "running" && phase && !phase.active
+        ? "waiting"
+        : (foreground?.status ??
+          (outcome && !failedCalculation
             ? "stopped"
-            : waitingForExpert ||
-                pending.some((question) => question.blocking) ||
-                task?.result?.disposition === "wait_researcher" ||
-                task?.result?.disposition === "wait_background" ||
-                (currentDelegation?.waiting &&
-                  currentDelegation.status !== "completed")
-              ? "waiting"
-              : task?.status === "succeeded" ||
-                  currentDelegation?.status === "completed"
-                ? "completed"
-                : "idle"));
+            : taskWarning
+              ? "failed"
+              : activeBackground?.status) ??
+          (task?.result?.disposition === "blocked"
+            ? "failed"
+            : stopped
+              ? "stopped"
+              : waitingForExpert ||
+                  pending.some((question) => question.blocking) ||
+                  task?.result?.disposition === "wait_researcher" ||
+                  task?.result?.disposition === "wait_background" ||
+                  currentDelegation?.status === "waiting"
+                ? "waiting"
+                : task?.status === "succeeded" ||
+                    currentDelegation?.status === "completed"
+                  ? "completed"
+                  : "idle"));
   const workTitle =
     workUnknown || pendingSubmission
       ? undefined
@@ -574,20 +465,14 @@ export function ResearchWorkStatus({
         : taskWarning
           ? undefined
           : (activeBackground?.title ??
-            (task?.status === "succeeded" && !taskWarning && !backgroundWarning
-              ? task.result?.data_overview
-                ? "材料概览"
-                : task.result?.candidate_groups?.length
-                  ? "变量候选"
-                  : task.result?.result_interpretations?.length
-                    ? "结果解释"
-                    : undefined
+            (task?.status === "succeeded" && !taskWarning
+              ? task.result?.candidate_groups?.length
+                ? "变量候选"
+                : undefined
               : undefined));
   const lastSavedAt = [
     task?.updated_at,
     activity.events.at(-1)?.at,
-    ...jobs.map((job) => job.updated_at),
-    ...preparations.map((item) => item.updated_at),
     ...workerTasks.map((item) => item.updated_at),
     ...codeRuns.map((item) => item.finished_at ?? item.created_at),
   ]
@@ -605,7 +490,7 @@ export function ResearchWorkStatus({
         : undefined;
   const resumeDelegation =
     task?.status === "stopped" &&
-    currentDelegation?.deliverable === "research" &&
+    currentDelegation &&
     currentDelegation.status === "stopped" &&
     currentDelegation.task_id === task.id
       ? currentDelegation.id
@@ -614,13 +499,13 @@ export function ResearchWorkStatus({
     onContinueTask &&
     !(task?.status === "stopped" && task.background_delivery) &&
     !(
-      currentDelegation?.deliverable === "research" &&
+      currentDelegation &&
       (currentDelegation.status === "stopped" ||
         currentDelegation.status === "completed" ||
         currentDelegation.task_id !== task?.id)
     );
   const canContinue =
-    !usagePaused && recoveryLabel &&
+    recoveryLabel &&
     !workUnknown &&
     !pendingSubmission &&
     (resumeDelegation ? onResumeDelegation : continueTask);
@@ -633,8 +518,7 @@ export function ResearchWorkStatus({
       ? continueRequest
       : undefined;
   const continueWork = async () => {
-    if (!continueKey || !task || stopDisabled || recovery?.pending)
-      return;
+    if (!continueKey || !task || stopDisabled || recovery?.pending) return;
     setContinueRequest({ key: continueKey, pending: true });
     try {
       if (resumeDelegation) await onResumeDelegation?.(resumeDelegation);
@@ -692,7 +576,9 @@ export function ResearchWorkStatus({
   };
   const secondaryWarning =
     !workUnknown && !submitting && !foreground && activeBackground
-      ? backgroundWarning || (stopped ? summary : undefined)
+      ? stopped
+        ? summary
+        : undefined
       : undefined;
   const secondaryWork =
     !workUnknown && !submitting && !foreground && taskWarning
@@ -700,13 +586,11 @@ export function ResearchWorkStatus({
       : undefined;
   const mainSummary = (
     <>
-      {usagePaused && !activeBackground && !foreground && !workUnknown
-        ? [groupSummary, usagePauseReason === "usage-unavailable" ? "调用用量待核对，助手已暂停" : "助手已达用量上限，已暂停"].filter(Boolean).join("，")
-        : primary}
+      {primary}
       {workUnknown && lastUpdatedAt && (
         <>
           {" "}
-          · 上次更新{" "}
+          上次更新{" "}
           <time dateTime={lastUpdatedAt}>
             {new Date(lastUpdatedAt).toLocaleTimeString([], {
               hour: "2-digit",
@@ -733,6 +617,11 @@ export function ResearchWorkStatus({
     secondaryWarning ||
     stop?.error
   );
+  const waitingHere = waitingForExpert && !activeBackground && pending.some(question =>
+    question.origin.task_id === task?.id && question.origin.generation === task?.generation && question.blocking,
+  );
+  const showSummary = workUnknown || pendingSubmission || !!queuedQuestion ||
+    (!waitingHere && !(discussionVisible && foreground?.status === "running"));
   const details = detailsOpen && (
     <div className="research-work-details-body">
       <p role="status">
@@ -740,8 +629,6 @@ export function ResearchWorkStatus({
           ? primary
           : queuedQuestion
             ? `等待接续：${queuedQuestion.question}`
-          : backgroundDeterminesSummary
-            ? background.text
             : foreground
               ? foregroundSummary
               : summary}
@@ -780,7 +667,9 @@ export function ResearchWorkStatus({
       {connectionError && <p role="alert">{connectionError}</p>}
       {stop?.error && <p role="alert">停止未确认。{stop.error}</p>}
       {recovery?.error && (
-        <p role="alert">{recoveryLabel}失败。{recovery.error}</p>
+        <p role="alert">
+          {recoveryLabel}失败。{recovery.error}
+        </p>
       )}
       {task?.result?.disposition === "blocked" && task.result.reason && (
         <p>{task.result.reason}</p>
@@ -791,7 +680,8 @@ export function ResearchWorkStatus({
         </p>
       ))}
       {savedOnFailure && <p>{savedOnFailure}</p>}
-      {background && !backgroundDeterminesSummary && <p>{background.text}</p>}
+      {task && <AssistantOperationHistory task={task} events={activity.events} full />}
+      {task && <AssistantWebSources events={activity.events} completed />}
       {workerTasks.length > 0 && (
         <details
           aria-label="研究子任务"
@@ -896,19 +786,22 @@ export function ResearchWorkStatus({
             ))}
         </details>
       )}
-      {!!readyInputs.length && currentDelegation?.status !== "completed" && (
-        <p>当前准备的分析输入：{readyInputs.length} 项已就绪。</p>
+      {settled.length > 0 && (
+        <ul aria-label="本次等待的计算结果">
+          {settled.map((run) => (
+            <li key={run.id}>
+              {run.title}　{runStatus[run.status]}
+              {run.error ? "。" + run.error : ""}
+            </li>
+          ))}
+        </ul>
       )}
       {backgroundCount > 0 && (
         <div aria-label="后台工作">
           <p>
             后台工作：
             {[
-              runningPreparations.length
-                ? `${runningPreparations.length} 项资料准备`
-                : "",
-              runningJobs.length ? `${runningJobs.length} 项分析／检查` : "",
-              runningCode.length ? `${runningCode.length} 项代码执行` : "",
+              runningCode.length ? `${runningCode.length} 项计算` : "",
               runningWorkers.length
                 ? `${runningWorkers.length} 项资料核查／计算子任务`
                 : "",
@@ -919,11 +812,7 @@ export function ResearchWorkStatus({
           </p>
           <ul>
             {backgroundWork.map((item) => (
-              <li key={item.key}>
-                {item.key.startsWith("code:") || item.key.startsWith("worker:")
-                  ? `${item.title} · ${item.text}`
-                  : item.text}
-              </li>
+              <li key={item.key}>{`${item.title}　${item.text}`}</li>
             ))}
           </ul>
         </div>
@@ -954,21 +843,31 @@ export function ResearchWorkStatus({
       )}
     </div>
   );
-  if (state === "idle" && !task && !currentDelegation && !background &&
-      !workerTasks.length && !knownQuestions.length && !questionError && !usagePaused && !groupSummary) {
+  if (
+    state === "idle" &&
+    !task &&
+    !currentDelegation &&
+    !workerTasks.length &&
+    !knownQuestions.length &&
+    !questionError
+  ) {
     return null;
   }
   return (
     <FloatingWorkHud
       state={state}
-      compactLabel={[primary, ...extraStatus].join(" · ")}
+      compactLabel={[primary, ...extraStatus].join("，")}
       compactStatus={
         <>
           {mainSummary}
-          {extraStatus.length > 0 && ` · ${extraStatus.join(" · ")}`}
+          {extraStatus.length > 0 && `，${extraStatus.join("，")}`}
         </>
       }
-      needsAnswer={waitingForExpert || pending.some((q) => q.blocking) || task?.result?.disposition === "wait_researcher"}
+      needsAnswer={
+        waitingForExpert ||
+        pending.some((q) => q.blocking) ||
+        task?.result?.disposition === "wait_researcher"
+      }
       compactAttention={compactAttention}
       detailsId={detailsId}
       onCloseDetails={closeDetails}
@@ -976,13 +875,19 @@ export function ResearchWorkStatus({
     >
       <div className="research-work-primary">
         <span className="research-work-dot" aria-hidden="true" />
-        <span className="research-work-summary" role="status">
-          {mainSummary}{queuedQuestion && " · 你的消息已收到，等待接续"}
-        </span>
-        {continueKey && (
+        {showSummary && (
+          <span className="research-work-summary" role="status">
+            {queuedQuestion && discussionVisible && !workUnknown ? "你的消息已收到，等待接续" : <>
+              {mainSummary}
+              {queuedQuestion && "，你的消息已收到，等待接续"}
+            </>}
+          </span>
+        )}
+        {continueKey && !(discussionVisible && task?.status === "failed") && (
           <button
             type="button"
             className="research-work-attention"
+            title={task?.status === "failed" ? "重新尝试未完成的请求，保留已保存的成果" : "接着处理未完成的请求"}
             disabled={stopDisabled || recovery?.pending}
             onClick={() => void continueWork()}
           >
@@ -992,7 +897,7 @@ export function ResearchWorkStatus({
         {workUnknown && !lastUpdatedAt && (
           <span className="research-work-note">尚未收到状态</span>
         )}
-        {workTitle && (
+        {workTitle && !(foreground && discussionVisible) && (
           <span className="research-work-name" title={workTitle}>
             {workTitle}
           </span>
@@ -1025,13 +930,7 @@ export function ResearchWorkStatus({
           </span>
         )}
         {secondaryWarning && (
-          <span
-            className={
-              taskWarning || background?.problem
-                ? "research-work-failed"
-                : undefined
-            }
-          >
+          <span className={taskWarning ? "research-work-failed" : undefined}>
             {secondaryWarning}
           </span>
         )}
@@ -1057,6 +956,9 @@ export function ResearchWorkStatus({
         {showStop && (
           <button
             type="button"
+            title={stopTarget.worker ? "停止该子任务"
+              : stopTarget.status === "waiting_for_input" ? "结束这轮等待，已有成果仍可查看"
+              : "停止当前讨论任务，保留已保存的成果"}
             disabled={stopDisabled || stop?.pending}
             onClick={() => void stopWork()}
           >

@@ -3,10 +3,9 @@
 import pytest
 
 from grammosaic.app.storage import ResearchRecord, TaskRow
-from tests.fixtures.modeling.additive_saved import saved as saved  # noqa: F401
-from tests.fixtures.relationships import owned as owned  # noqa: F401
-from tests.fixtures.requested_analysis import context, task
-from tests.fixtures.requested_analysis import requested as requested  # noqa: F401
+from tests.fixtures.assistant.actions import action_lab as action_lab
+from tests.fixtures.assistant.actions import context
+from tests.fixtures.assistant.actions import start as task
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
 
@@ -26,8 +25,8 @@ def publish(o):
     return root, original, response.json()
 
 
-def test_pending_question_removed_after_original_reply(requested):
-    o = requested
+def test_pending_question_removed_after_original_reply(action_lab):
+    o = action_lab
     root, original, question = publish(o)
     response = o.a.get(root + "/questions")
     assert response.status_code == 200, response.text
@@ -38,29 +37,29 @@ def test_pending_question_removed_after_original_reply(requested):
     assert o.a.get(root + "/questions").json() == []
 
 
-def test_pending_questions_check_research_ownership(requested):
-    root, _, _ = publish(requested)
-    assert requested.b.get(root + "/questions").status_code == 404
-    assert requested.a.get("/api/researches/missing/actions/questions").status_code == 404
+def test_pending_questions_check_research_ownership(action_lab):
+    root, _, _ = publish(action_lab)
+    assert action_lab.b.get(root + "/questions").status_code == 404
+    assert action_lab.a.get("/api/researches/missing/actions/questions").status_code == 404
 
 
-@pytest.mark.parametrize("invalid", ["stopped", "failed", "stale", "generation", "evidence"])
-def test_pending_questions_follow_current_context_and_reject_ended_scope(requested, invalid):
-    o = requested
+@pytest.mark.parametrize("invalid", ["stopped", "failed", "stale", "generation", "notes"])
+def test_pending_questions_follow_current_context_and_reject_ended_scope(action_lab, invalid):
+    o = action_lab
     root, original, question = publish(o)
     with o.service.database.session() as session:
         row = session.get(TaskRow, original["id"])
         if invalid == "generation":
             row.generation += 1
-        elif invalid == "evidence":
+        elif invalid == "notes":
             research = session.get(ResearchRecord, o.research["id"])
-            research.payload = {**research.payload, "evidence": "changed-evidence"}
+            research.payload = {**research.payload, "notes": "changed notes"}
         else:
             row.status = invalid
         session.commit()
     response = o.a.get(root + "/questions")
     assert response.status_code == 200, response.text
-    if invalid in {"failed", "generation", "evidence"}:
+    if invalid in {"failed", "generation", "notes"}:
         # An unanswered expert question survives a failed attempt or generation
         # advance or unrelated workspace selection edit.
         assert response.json() == [question]

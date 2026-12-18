@@ -56,6 +56,22 @@ def catalogue_result(**filters):
     }
 
 
+def test_readable_work_has_a_direct_reader_without_requiring_a_search_index():
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+
+    original = catalogue_result(query="Scientific")
+    receipt = compact(original)
+    first, second = receipt["data"]["items"]
+    assert first["read"] == {
+        "tool": "literature.contents",
+        "arguments": {"document_id": "document:one", "view": "units"},
+    }
+    assert "read" not in second
+    assert direct_readers({"literature.contents"}, receipt) == ["literature.contents"]
+    assert not direct_readers({"literature.read"}, receipt)
+    assert not direct_readers({"literature.contents"}, compact(catalogue_result()))
+
+
 def catalogue_reread(original, pointer):
     from grammosaic.app.evidence.references import resolve
 
@@ -250,6 +266,9 @@ def test_existing_block_precision_is_retained_without_upgrade():
 def test_selected_reader_directory_and_quote_boundaries():
     # Read-only regression on the selected release: no pipeline, model or provider calls.
     with LiteratureKnowledgeBase(ResourceConfig().literature_root) as library:
+        if library.release.get("empty"):
+            assert not library.documents
+            pytest.skip("A nonempty library is required to verify source quotation boundaries")
         document = next(iter(library.documents))
         page = library.contents(document, limit=1)
         assert len(page["units"]) == 1 and page["offset"] == 0

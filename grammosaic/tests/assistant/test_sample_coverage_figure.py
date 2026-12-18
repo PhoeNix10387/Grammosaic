@@ -32,6 +32,8 @@ def test_coverage_keeps_units_scopes_and_recommendation_when_a_page_is_read_twic
             "language_count": 2,
             "society_count": 3,
             "contribution_count": 4,
+            "candidate_units": 37,
+            "pair_coverage": {"pairs": 6},
         },
     }
     reads = {
@@ -44,12 +46,14 @@ def test_coverage_keeps_units_scopes_and_recommendation_when_a_page_is_read_twic
         for r in ["a", "b", "c"]
     }
     reads["c"]["data"]["value"]["variables"][0]["scope"]["family_roots"] = ["subset"]
+    reads["c"]["data"]["value"]["descriptive"].pop("pair_coverage")
     choice = CoverageChoice(
         result_refs=["a", "b", "c"], recommended_ref="b", caption="Read these together."
     )
     figure = coverage_figure(choice, reads.get, "study")
     assert figure.recommended_ref == "a"
     assert [r.result_ref for r in figure.rows] == ["a", "c"]
+    assert [r.actual_pairs for r in figure.rows] == [6, None]
     assert (figure.rows[0].languages, figure.rows[0].societies, figure.rows[0].contributions) == (
         2,
         3,

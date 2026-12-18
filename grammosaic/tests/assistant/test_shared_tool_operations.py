@@ -11,9 +11,6 @@ from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
-from tests.fixtures.relationships import owned, saved
 from tests.fixtures.workspace import clients, create, op, seed_trial
 
 
@@ -22,9 +19,8 @@ def synthetic_tools(clients, code_foundation):
     client, _, config = clients
     assets, catalog = code_foundation
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     service.evidence = catalog
-    service.preparations = SimpleNamespace(assets=SimpleNamespace(ready=lambda: assets))
     owner = client.get("/api/auth/me").json()["id"]
     materials = service.add_variables(
         owner, research["id"], [{key: catalog.cards["dplace:X1"][key] for key in ("id", "sha256")}]
@@ -76,7 +72,7 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
         "chart.save",
         "code.execute",
         "research.record.save",
-        "analysis.result",
+        "code.artifact",
     ]
     driver = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=names))
     functions, _, dispatch = driver.native_surface()
@@ -93,9 +89,9 @@ def test_native_strict_surface_exposes_shared_operations_and_saved_science(synth
     assert "/work/outputs/" in code["properties"]["code"]["description"]
     assert code["properties"]["background"]["type"] == "boolean"
     encoded = json.dumps(code)
-    assert '"const": "model_input"' in encoded and '"const": "posterior"' in encoded
+    assert '"const": "run_input"' in encoded and '"const": "artifact"' in encoded
     assert code["properties"]["timeout_seconds"]["maximum"] == 3600
-    assert {"result_id", "reading"} <= native["analysis__result"]["parameters"]["properties"].keys()
+    assert {"run_id", "result_keys"} <= native["code__artifact"]["parameters"]["properties"].keys()
 
 
 def test_direct_material_to_method_free_code_and_chart_preserves_current_trial(synthetic_tools):
@@ -120,18 +116,6 @@ def test_direct_material_to_method_free_code_and_chart_preserves_current_trial(s
     assert material["id"] != scoped["id"] != original["id"]
     assert material["scope"] == scoped["scope"]
     assert transformed["product"]["fixed_parameters"]
-    method = checked(
-        tools,
-        ctx,
-        "workspace.plan.save",
-        **op(
-            plan_id=None,
-            expected_version=None,
-            title="Synthetic derived input",
-            variables=[material],
-        ),
-    )
-    assert method["value"]["variables"] == [material]
     run = checked(
         tools,
         ctx,
@@ -197,41 +181,3 @@ Path('outputs/values.csv').write_text('category,value\\noriginal,1\\nderived,2\\
     )
     assert saved["value"]["targets"][0] == chart["record_target"]
     assert tools.service.get(ctx.owner, ctx.research_id)["trial"] == trial
-
-
-def test_scientific_files_and_single_result_handle_work_through_dispatcher(owned):
-    tools = ResearchTools(owned.service.research, owned.config)
-    try:
-        ctx = tools.begin(owned.owner, owned.research["id"])
-        result = checked(tools, ctx, "analysis.result", result_id="saved-result")
-        assert result["binding"]["analysis_input_id"] == owned.input_id
-        run = checked(
-            tools,
-            ctx,
-            "code.execute",
-            title="Synthetic owned scientific files",
-            language="python",
-            files=[
-                {"kind": "model_input", "name": "model.json", "input_job_id": "input-job"},
-                {"kind": "posterior", "name": "draws.json", "result_id": "saved-result"},
-            ],
-            code="""import json
-from pathlib import Path
-files=json.loads(Path('files.json').read_text())
-values={f['kind']:json.loads(Path(f['path']).read_text()) for f in files}
-a,b=values['model_input'],values['posterior']
-assert a['identity']['input_id']==b['identity']['input_id']
-assert 'phylogeny_basis.mtx' in a['artifacts']
-assert len(b['posterior']['linear_predictors'])==b['posterior']['draws']==2000
-Path('outputs/identity.json').write_text(json.dumps(b['identity']))
-""",
-        )["value"]
-        assert run["status"] == "succeeded", run
-        assert {f["kind"] for f in run["resolved_files"]} == {"model_input", "posterior"}
-        posterior = next(f for f in run["resolved_files"] if f["kind"] == "posterior")
-        structure = posterior["preview"]["structure"]["objects"]["posterior"]
-        assert "linear_predictors" in structure["fields"]
-        assert "linear_predictors" not in structure["example_fields"]
-        assert posterior["rows"] == 2000
-    finally:
-        tools.close()

@@ -1,0 +1,158 @@
+.completion-comparison {
+  --estimate-color: var(--color-primary);
+  --range-color: var(--color-text-secondary);
+}
+.completion-roster,
+.completion-explainer {
+  margin: 0 0 12px;
+  line-height: 1.6;
+  font-size: 0.92rem;
+}
+.completion-explainer {
+  color: var(--color-text-secondary);
+}
+.completion-key,
+.completion-key span,
+.completion-axis,
+.completion-row,
+.completion-comparison small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.completion-key,
+.completion-axis {
+  padding: 0 12px;
+  color: var(--color-text-secondary);
+  font-size: 0.84rem;
+}
+.completion-key {
+  margin-block: 4px 14px;
+  gap: 8px 16px;
+}
+.completion-key span:last-child {
+  margin-left: auto;
+}
+.completion-key i {
+  position: relative;
+  width: 21px;
+  height: 2px;
+  background: var(--estimate-color);
+}
+.completion-key i:not(.is-range)::after,
+.completion-point {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  background: var(--estimate-color);
+  box-shadow: 0 0 0 1px var(--color-surface);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.completion-key .is-range,
+.completion-bound {
+  height: 10px;
+  border: 1px solid var(--range-color);
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 3px,
+    color-mix(in srgb, var(--range-color) 45%, transparent) 3px 4px
+  );
+}
+.completion-axis,
+.completion-comparison small,
+.completion-row {
+  justify-content: space-between;
+}
+.completion-axis {
+  padding-block: 0 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+.completion-comparison .scientific-list {
+  max-height: 62vh;
+  align-content: start;
+}
+.completion-comparison .scientific-list button {
+  display: block;
+  padding: 10px 12px;
+}
+.completion-row strong {
+  font-size: 1.02rem;
+}
+.completion-comparison .scientific-list small {
+  display: flex;
+  gap: 0 6px;
+  font-size: 0.82rem;
+}
+.completion-rail {
+  position: relative;
+  display: block;
+  background: linear-gradient(var(--color-border), var(--color-border))
+    no-repeat center / 100% 1px;
+  height: 17px;
+  margin-block: 1px;
+}
+.completion-rail .completion-zero {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--color-text-secondary);
+}
+.completion-interval,
+.completion-bound {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.completion-interval {
+  border-inline: 1px solid var(--estimate-color);
+  background: linear-gradient(var(--estimate-color), var(--estimate-color))
+    no-repeat center / 100% 2px;
+  height: 9px;
+}
+
+.completion-switch {
+  display: flex;
+  width: fit-content;
+  gap: 2px;
+  margin: 0 0 12px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--color-border);
+}
+.completion-switch button {
+  background: transparent;
+  border: 0;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 0.92rem;
+  color: var(--color-text-secondary);
+}
+.completion-switch button:hover,
+.completion-switch button[aria-pressed="true"] {
+  background: var(--color-surface-soft);
+  color: var(--color-primary);
+}
+.completion-switch button[aria-pressed="true"] {
+  font-weight: 600;
+}
+.completion-key i.is-point {
+  background: transparent;
+}
+.completion-details {
+  margin-block: 18px;
+  color: var(--color-text-secondary);
+  font-size: 0.94rem;
+}
+.completion-details summary {
+  cursor: pointer;
+  color: var(--color-primary);
+  font-size: 1rem;
+}
+.completion-comparison .scientific-list button {
+  padding-block: 5px;
+}

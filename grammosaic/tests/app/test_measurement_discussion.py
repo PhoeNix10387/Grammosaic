@@ -101,7 +101,7 @@ def test_adopted_trial_discussion_retains_meaning_after_original_changes(
 ):
     client, _, _ = clients
     study = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service, "validate_measurements", lambda *args: None)
     trial = seed_trial(
         client,

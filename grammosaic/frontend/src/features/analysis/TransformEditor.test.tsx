@@ -36,6 +36,82 @@ function chooseMerge() {
   });
 }
 
+it("previews original objects by category before creating a separate material", () => {
+  const execute = vi.fn();
+  const source = {
+    descriptive: {
+      basis: "language_equal",
+      variables: [
+        {
+          valid_units: 1376,
+          excluded_units: 1286,
+          categories: [
+            { code: "0", weight: 564 },
+            { code: "1", weight: 623 },
+            { code: "2", weight: 189 },
+          ],
+        },
+      ],
+    },
+  } as never;
+  render(
+    <TransformEditor
+      numeric={false}
+      codes={mergeCodes}
+      source={source}
+      busy={false}
+      execute={execute}
+      inputs={[
+        { id: "saved", name: "语序", sourceNumber: "WALS 81A", numeric: false },
+      ]}
+    />,
+  );
+  expect(screen.getByText("WALS 81A")).toBeTruthy();
+  expect(screen.queryByText("x1")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^二值事件/ }));
+  expect(
+    screen.getByLabelText("事件类别 丙").closest("label")?.textContent,
+  ).toContain("189");
+  fireEvent.click(screen.getByLabelText("事件类别 甲"));
+  expect(screen.getByText("564 种语言记为 1")).toBeTruthy();
+  expect(screen.getByText("812 种语言记为 0")).toBeTruthy();
+  expect(screen.getByText("另有 1,286 种语言不参与编码")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("事件类别 丙"));
+  expect(screen.getByText("753 种语言记为 1")).toBeTruthy();
+  expect(screen.getByText("623 种语言记为 0")).toBeTruthy();
+  expect(execute).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  expect(execute).toHaveBeenCalledOnce();
+  expect(execute.mock.calls[0][0].method.selected_codes).toEqual(["0", "2"]);
+});
+
+it("does not call the weights of paired observations original language counts", () => {
+  render(
+    <TransformEditor
+      numeric={false}
+      codes={mergeCodes}
+      busy={false}
+      execute={vi.fn()}
+      source={
+        {
+          descriptive: {
+            basis: "language_equal_paired",
+            variables: [
+              { valid_units: 2, categories: [{ code: "0", weight: 2 }] },
+            ],
+          },
+        } as never
+      }
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("加工工具"), {
+    target: { value: "binary" },
+  });
+  fireEvent.click(screen.getByLabelText("事件类别 甲"));
+  expect(screen.queryByText(/种语言记为/)).toBeNull();
+  expect(screen.getByLabelText("甲 加工后的值").textContent).toBe("1");
+});
+
 it("starts with an editable target area and submits a single-member recoding without changing other categories", () => {
   const execute = vi.fn();
   const source = {
@@ -357,7 +433,11 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
   expect(screen.getByLabelText("加工输入").textContent).toContain("人口");
   expect(screen.getByRole("button", { name: "降维" })).toBeTruthy();
   expect(screen.queryByLabelText("加工工具")).toBeNull();
+  expect(screen.queryByText("x1")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /公式.*输入代号/ }));
+  expect(
+    within(screen.getByLabelText("加工输入")).getByText("x1"),
+  ).toBeTruthy();
   expect(screen.getByText("请输入公式。")).toBeTruthy();
   expect(screen.getByLabelText("加工工具")).toHaveProperty("value", "formula");
   expect(screen.queryByRole("img")).toBeNull();
@@ -706,10 +786,11 @@ it("reads actual saved reduction scales and coefficients without exposing techni
     name: "成分变量",
     measurement: { id: "secret-product" },
     input_variable_ids: ["secret-input"],
+    input_materials: [{ measurement: { id: "secret-input" }, name: "原输入" }],
     method: { kind: "reduction", algorithm: "pca" },
     fixed_parameters: parameters,
     counts: { usable: 3 },
-    estimation_scope: null,
+    estimation_scope: { sample_variables: ["secret-input"] },
   } as unknown as TransformSummary;
   vi.mocked(workspaceApi.transformProduct).mockResolvedValue({
     definition: {
@@ -729,6 +810,7 @@ it("reads actual saved reduction scales and coefficients without exposing techni
       inputNames={["原输入"]}
     />,
   );
+  expect(screen.getByText(/要求这些材料都有值：原输入/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "查看保存的加工依据" }));
   await screen.findByText("原成分定义");
   expect(screen.getByText("7.25")).toBeTruthy();

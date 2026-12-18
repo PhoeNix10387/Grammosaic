@@ -2,8 +2,8 @@
 
 import pytest
 
-from research_methods.models.binary.predictive import summarize_predictive_review
-from research_methods.models.binary.predictive_types import LANGUAGE_BERNOULLI_REPLICATION_LAW
+from research_methods.bernoulli.predictive import summarize_predictive_review
+from research_methods.bernoulli.predictive_types import LANGUAGE_BERNOULLI_REPLICATION_LAW
 
 
 def request(**overrides):
@@ -89,7 +89,7 @@ def test_fixed_only_prior_can_be_full_model_without_claiming_ppc():
     assert any("no observed-data check" in w for w in review.warnings)
 
 
-def test_relationship_shared_language_probabilities_and_explanation():
+def test_shared_language_probabilities_and_explanation():
     review = request(
         replication_law=LANGUAGE_BERNOULLI_REPLICATION_LAW,
         probability_draws=[[0.4, 0.4, 0.1], [0.8, 0.8, 0.3]],
@@ -129,7 +129,7 @@ def test_inconsistent_shared_y_and_reweighted_contributions_are_rejected():
         request(contributions=rows)
     rows[1]["y"] = 1
     rows[0]["weight"] = 0.25
-    with pytest.raises(ValueError, match="original equal 1/n"):
+    with pytest.raises(ValueError, match="sum to one"):
         request(contributions=rows)
 
 
@@ -317,7 +317,7 @@ def test_structural_curve_detects_clustered_y_missed_by_replicated_y():
 
 
 def test_inclusion_joint_summaries_preserve_axis_and_undefined_draws():
-    from research_methods.models.binary.inclusion_predictive import summarize_inclusion_predictive
+    from research_methods.bernoulli.inclusion_predictive import summarize_inclusion_predictive
 
     rows = [
         dict(
@@ -356,10 +356,49 @@ def test_inclusion_joint_summaries_preserve_axis_and_undefined_draws():
 
 
 def test_inclusion_rejects_nonbinary_states_before_integer_conversion():
-    from research_methods.models.binary.inclusion_predictive import summarize_inclusion_predictive
+    from research_methods.bernoulli.inclusion_predictive import summarize_inclusion_predictive
 
     rows = [dict(language_object_key="a", included=0.2)]
     with pytest.raises(ValueError, match="binary"):
         summarize_inclusion_predictive(
             {"0": 0, "1": 1}, rows, {}, [], [[0.5]], kind="prior", result_id=None, seed=42
         )
+
+
+def test_nonuniform_exposure_preserves_one_draw_per_language():
+    from copy import deepcopy
+
+    rows = deepcopy(request().contributions)
+    rows[0]["weight"], rows[1]["weight"] = 0.25, 0.75
+    check = request(contributions=rows)
+    assert check.weight_sum == 2
+    assert check.replicated_language_y == ((0, 1), (1, 0))
+    assert check.joint_probability_draws == request().joint_probability_draws
+
+
+def test_predictive_distance_includes_grafts_by_saved_kind_without_prefix_inference():
+    import numpy as np
+
+    rows = [dict(r) for r in request().contributions]
+    for row in rows:
+        kind = "grafted_leaf" if row["language_object_key"] == "b" else "exact_leaf"
+        row.update(
+            phylogeny_reference_id="arbitrary-" + row["language_object_key"],
+            phylogeny_reference_kind=kind,
+            language_phylogeny=dict(
+                match_kind=(
+                    "parent_language_reference" if kind == "grafted_leaf" else "exact_leaf"
+                )
+            ),
+        )
+    check = next(
+        c
+        for c in request(
+            contributions=rows, phylogeny_basis=np.array([[1.0, 0], [1.0, 0], [0.0, 1.0]])
+        ).checks
+        if c.kind == "phylogenetic_disagreement"
+    )
+    assert check.status == "available"
+    assert check.support["eligible_language_count"] == 2
+    assert check.support["borrowed_language_count"] == 1
+    assert check.support["grafted_language_count"] == 1

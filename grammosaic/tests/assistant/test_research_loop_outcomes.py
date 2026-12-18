@@ -27,7 +27,7 @@ def finish(disposition, text):
     )
 
 
-def test_sparse_trial_receipts_never_become_current_material_or_plan_registry():
+def test_sparse_trial_receipts_never_become_current_materials():
     agent = driver()
     current = {
         "id": "material",
@@ -37,13 +37,6 @@ def test_sparse_trial_receipts_never_become_current_material_or_plan_registry():
     }
     agent.ctx.research.update(
         materials=[current],
-        plans=[
-            {
-                "id": "plan",
-                "variables": [current],
-                "definition": {"y_id": "grambank:Y", "y_codes": {"current-source": 1}},
-            }
-        ],
     )
     agent.ctx.results["sparse"] = {
         "tool": "workspace.trial.save",
@@ -51,7 +44,7 @@ def test_sparse_trial_receipts_never_become_current_material_or_plan_registry():
         "data": {"value": {"trial_id": "trial", "version": 2}},
     }
     agent.ctx.results["old"] = {
-        "tool": "workspace.plan.read",
+        "tool": "workspace.trial.read",
         "status": "ok",
         "data": {
             "value": {
@@ -62,10 +55,6 @@ def test_sparse_trial_receipts_never_become_current_material_or_plan_registry():
             }
         },
     }
-    agent.requirements.allowed_tools = ["workspace.plan.save"]
-    schema = native_parameters(agent, "workspace.plan.save")
-    assert schema["$defs"]["PlanDefinition"]["properties"]["y_codes"]["type"] == "array"
-    assert agent.source_codes([current]) == {"grambank:Y": {"current-source"}}
     assert agent.measurement_references()["grambank:Y"]["sha256"] == "current"
 
 
@@ -113,8 +102,8 @@ def test_ongoing_stage_text_and_explicit_continue_keep_same_loop_working(tools):
     assert len([item for item in progress if item[0] == "progress"]) == 2
     assert any(
         item["feedback"]["status"] == "invalid_parameters"
-        for item in agent.records
-        if "feedback" in item
+        for kind, item in progress
+        if kind == "decision" and "feedback" in item
     )
     assert any(item.get("tool") == "research.history" for item in ctx.results.values())
     assert agent.current_delegation()["task_id"] == source["id"]
@@ -220,68 +209,10 @@ def test_actual_pending_question_and_selected_disposition_control_waiting():
         agent.finish_turn(Report(text="Waiting"), "wait_researcher")
 
 
-@pytest.mark.parametrize("mismatch", [None, "retired", "foreign", "unread"])
-def test_saved_shared_finding_satisfies_only_its_original_read_result(tools, mismatch):
-    research = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))
-    ctx = tools.begin("alice", research["id"])
-    binding = {
-        "analysis_contract": "synthetic-contract",
-        "analysis_plan": "original-plan",
-        "analysis_revision": 1,
-        "analysis_input_job": "input-job",
-        "analysis_input_id": "frozen-input",
-        "analysis_result": "original-result",
-        "analysis_content_result_id": "content-result",
-    }
-    entry = MemoryEntry(
-        id="saved-finding",
-        kind="evidence",
-        status="active",
-        record_type="finding",
-        text="Original explanation",
-        content="Original explanation",
-        basis="inference",
-        evidence_refs=["original-read"],
-        targets=[{"kind": "result", "id": "original-result"}],
-        bindings=[
-            {**binding, **({"analysis_input_id": "foreign-input"} if mismatch == "foreign" else {})}
-        ],
-        action="retire" if mismatch == "retired" else "note",
-    )
-    with tools.service.database.session() as session:
-        session.add(
-            MemoryRow(
-                id=entry.id,
-                research_id=research["id"],
-                revision=1,
-                payload=entry.model_dump(mode="json"),
-            )
-        )
-        session.commit()
-    ctx.results["record-read"] = {
-        "result_ref": "record-read",
-        "status": "ok",
-        "tool": "research.record.read",
-        "data": {"value": {"id": entry.id}},
-    }
-    if mismatch != "unread":
-        ctx.results["original-read"] = {
-            "result_ref": "original-read",
-            "status": "ok",
-            "tool": "analysis.result",
-            "input": {"result_id": "original-result"},
-            "data": {"binding": binding, "value": {}},
-        }
-    agent = ResearchAgent(tools, ctx, TaskRequirements(result_ids=["original-result"]))
-    agent.complete(Report(text="The shared explanation is saved."))
-    assert (agent.delivery.status == "complete") is (mismatch is None)
-
-
 def test_optional_unperformed_diagnostic_is_not_a_new_calculation_but_pending_work_is_partial(
     tools,
 ):
     from grammosaic.app.storage import CodeRunRow
-    from grammosaic.assistant.workflows.frozen_reviews import diagnostic_items
     from grammosaic.research.code import CodeRun
     from grammosaic.research.workspace import now
 
@@ -302,10 +233,15 @@ def test_optional_unperformed_diagnostic_is_not_a_new_calculation_but_pending_wo
     ctx.task_id, ctx.task_generation = source["id"], source["generation"]
     ctx.results["optional-diagnostic"] = {
         "result_ref": "optional-diagnostic",
+        "tool": "code.artifact",
         "status": "ok",
-        "tool": "analysis.predictive",
-        "input": {"input_job_id": "original-input", "kind": "posterior"},
-        "data": {"value": {"status": "not_performed", "kind": "posterior", "value": None}},
+        "data": {
+            "value": {
+                "run_id": "original",
+                "name": "diagnostics.csv",
+                "rows": [{"check": "PPC", "status": "not_performed"}],
+            }
+        },
     }
     agent = ResearchAgent(tools, ctx)
     explanation = Report(
@@ -313,9 +249,8 @@ def test_optional_unperformed_diagnostic_is_not_a_new_calculation_but_pending_wo
     )
     delivered = agent.finish_turn(explanation, "deliver")
     assert delivered["delivery"]["status"] == "complete"
-    # Progress still reports the scientific check as unperformed, never passed.
-    progress = diagnostic_items(ctx.results)
-    assert progress[0].state == "missing" and "not performed" in progress[0].description
+    assert not delivered["delivery"]["items"]
+    assert "not performed" in delivered["text"]
     queued = CodeRun(
         id=uuid4().hex,
         research_id=research["id"],
@@ -362,37 +297,13 @@ def test_review_followup_needs_treatment_of_its_own_review(step):
     assert agent.apply(decision)["disposition"] == step.get("disposition", "answer")
 
 
-@pytest.mark.parametrize("fit", [False, True])
-def test_unbound_start_returns_choices_to_current_turn(fit, monkeypatch):
+@pytest.mark.parametrize("text", ["请拟合模型", "请在共同样本上重算比例，仍然只做描述性计算。"])
+def test_natural_language_request_cannot_invent_a_start_command(text):
     agent = driver()
-    question = (
-        "请拟合模型" if fit else
-        '请把三个社会变量设计限制到共享的 Grambank 语言子集，重算同一批五个特征的"取 1 / 联合可得"比例，仍然只做描述性计算：比较差值在限制后是否缩小。'
-    )
-    plans = [{"id": "within", "title": "语系内比较"}, {"id": "all", "title": "全部语言"}]
-    agent.ctx.research["plans"] = plans if fit else []
-    agent.start_request = SimpleNamespace(text=question, references=[])
-    first = response({"step": {"kind": "start", "target": None, "excerpt": question}})
-    original_apply = agent.apply
-    reads = []
-
-    def apply(decision):
-        if decision.step.kind == "tool":
-            reads.append(decision.step.name)
-            return {"status": "ok", "total": 0}
-        return original_apply(decision)
-
-    monkeypatch.setattr(agent, "apply", apply)
-    if not fit:
-        for name, args in [("code.list", {"view": "runs"}), ("code.read", {"run_id": "saved-run"})]:
-            agent.requirements.allowed_tools.append(name)
-            first["output"].extend(call(name, **args)["output"])
-    result = asyncio.run(agent.run(None, {}, saved=[
-        first, finish("answer", "请选择语系内比较或全部语言。" if fit else "继续使用共同样本。"),
-    ]))
-    feedback = next(row["feedback"] for row in agent.records if "feedback" in row)
-    assert feedback["error"]["code"] == "unbound_fit_target"
-    assert ("语系内比较" in feedback["error"]["message"]) == fit
-    assert reads == ([] if fit else ["code.list", "code.read"])
+    initial = agent.ctx.results.copy()
+    agent.ctx.research["question"] = text
+    assert "start" not in agent.requirements.allowed_tools
+    assert not any(name.startswith(("analysis.", "workspace.plan.")) for name in agent.tools.tools)
+    result = asyncio.run(agent.run(None, {}, saved=[finish("answer", "请说明希望比较的对象。")]))
     assert result["disposition"] == "answer"
-    assert agent.ctx.start_context is None
+    assert agent.ctx.results == initial

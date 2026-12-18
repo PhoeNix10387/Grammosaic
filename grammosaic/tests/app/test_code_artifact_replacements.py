@@ -36,7 +36,7 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
             ("adopted", adopted_body, research_id),
             ("foreign", adopted_body, foreign_id),
         ):
-            root = config.runtime_root / "code-runs" / run_id / "work/outputs"
+            root = config.runtime_root / "code-runs" / study / run_id / "work/outputs"
             root.mkdir(parents=True)
             (root / name).write_text(body)
             outputs = [
@@ -59,6 +59,9 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
                 status="succeeded",
                 artifacts=outputs,
             )
+            from tests.fixtures.saved_chart import record_invocation
+
+            record_invocation(service, run)
             session.add(
                 CodeRunRow(
                     id=run.id,
@@ -104,7 +107,6 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
     task_context = {"task_id": ctx.task_id, "generation": ctx.task_generation}
     historical = generate_report(
         service,
-        state.relationships,
         ctx.owner,
         research_id,
         narrative=draft,
@@ -163,14 +165,13 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
             service, ctx.owner, research_id, historical.id, task_context=task_context
         )
     with pytest.raises(ReportContentError, match=f"run_id=adopted、name={name}"):
-        generate_report(service, state.relationships, ctx.owner, research_id, narrative=draft)
+        generate_report(service, ctx.owner, research_id, narrative=draft)
     draft.findings[0].artifacts[0].run_id = "adopted"
     evidence = report_evidence("result:archive", {"tool": "code.artifact", "data": old}, None)
     draft.answer.evidence_refs = [evidence.reference]
     with pytest.raises(ReportContentError, match="run_id=adopted"):
         generate_report(
             service,
-            state.relationships,
             ctx.owner,
             research_id,
             narrative=draft,
@@ -179,6 +180,6 @@ def test_archived_diagnostics_keep_original_content_and_point_to_adopted_report_
     evidence = report_evidence("result:adopted", {"tool": "code.artifact", "data": new}, None)
     draft.answer.evidence_refs = [evidence.reference]
     report = generate_report(
-        service, state.relationships, ctx.owner, research_id, narrative=draft, evidence=[evidence]
+        service, ctx.owner, research_id, narrative=draft, evidence=[evidence]
     )
     assert [item["run_id"] for item in report.materials.code_artifacts] == ["adopted"]

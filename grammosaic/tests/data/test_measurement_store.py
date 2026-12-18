@@ -38,7 +38,6 @@ def test_exact_adoption_survives_current_revision(store):
     second = store.adopt(revised)
 
     assert first != second
-    assert store.adoption("study-a", "material-a") == revised
     assert store.adoption_content("study-a", first) == original
     assert store.adoption_content("study-a", second) == revised
     detached = store.adoption_content("study-a", first)
@@ -57,29 +56,6 @@ def test_exact_adoption_cannot_cross_research(store):
     with pytest.raises(KeyError, match="this research"):
         store.adoption_content("study-b", first)
     assert store.adoption_content("study-b", second) == other
-
-
-def test_revising_current_preserves_frozen_execution(store):
-    original = adopted(store)
-    first = store.adopt(original)
-    frozen = store.freeze_input("study-a", "execution-a", ["material-a"])
-    store.adopt(original.model_copy(update={"scope": {"period": "recent"}}))
-
-    assert store.execution_input("study-a", "execution-a") == frozen
-    assert frozen.materials == [store.adoption_content("study-a", first)]
-    with pytest.raises(ValueError, match="input is fixed"):
-        store.freeze_input("study-a", "execution-a", ["material-a"])
-
-
-def test_replacing_legacy_current_preserves_its_content(store):
-    original = adopted(store)
-    store.db.execute(
-        "INSERT INTO measurement_adoptions VALUES (?, ?, ?)",
-        (original.research_id, original.material_id, original.model_dump_json()),
-    )
-    store.adopt(original.model_copy(update={"reason": "Revised choice"}))
-
-    assert store.adoption_content("study-a", adoption_reference(original)) == original
 
 
 def test_exact_adoption_checks_stored_content(store):

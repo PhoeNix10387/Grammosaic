@@ -23,6 +23,7 @@
     "react": "19.1.1",
     "react-dom": "19.1.1",
     "react-markdown": "10.1.0",
+    "remark-cjk-friendly": "2.3.5",
     "remark-gfm": "4.0.1",
     "topojson-client": "3.1.0"
   },

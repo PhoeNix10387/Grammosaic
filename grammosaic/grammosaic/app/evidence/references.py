@@ -8,27 +8,36 @@ from grammosaic.research.bibliography import web_source
 from grammosaic.research.passages import selected_text, source_units, span_location, split_span
 
 
-def read_saved_evidence(service, owner, research_id, reference):
-    """Read exact evidence owned by this research, independent of its consumer."""
+def read_evidence_roots(service, owner, research_id, roots):
+    """Resolve a set of immutable receipt identities in one owner-scoped read."""
     from sqlalchemy import select
 
     from grammosaic.app.storage import ArtifactRow, TaskRow
-    from grammosaic.errors import NotFoundError
 
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
-        artifact = session.scalar(
-            select(ArtifactRow)
-            .join(TaskRow)
-            .where(
-                TaskRow.research_id == research_id, ArtifactRow.ref == reference.partition("#")[0]
-            )
+        if not roots:
+            return {}
+        query = (
+            select(ArtifactRow.ref, ArtifactRow.payload)
+            .join(TaskRow, TaskRow.id == ArtifactRow.task_id)
+            .where(TaskRow.research_id == research_id, ArtifactRow.ref.in_(roots))
             .order_by(TaskRow.id)
-            .limit(1)
         )
-        if artifact is None:
-            raise NotFoundError("Saved research evidence not found")
-        saved = artifact.payload
+        saved = {}
+        for ref, payload in session.execute(query.limit(1) if len(roots) == 1 else query):
+            saved.setdefault(ref, payload)
+        return saved
+
+
+def read_saved_evidence(service, owner, research_id, reference):
+    """Read exact evidence owned by this research, independent of its consumer."""
+    from grammosaic.errors import NotFoundError
+
+    root = reference.partition("#")[0]
+    saved = read_evidence_roots(service, owner, research_id, {root}).get(root)
+    if saved is None:
+        raise NotFoundError("Saved research evidence not found")
     return restore_saved_selection(service, owner, research_id, saved)
 
 
@@ -369,7 +378,8 @@ def saved_library_unit(artifact, pointer):
     """Keep an exact unit or its text citable against the original document."""
     if artifact.get("tool") != "literature.contents":
         return None
-    match = re.fullmatch(r"/data/value/units/(0|[1-9][0-9]*)(?:/text)?", pointer)
+    base, span = split_span(pointer)
+    match = re.fullmatch(r"/data/value/units/(0|[1-9][0-9]*)(?:/text)?", base)
     if not match:
         return None
     value = artifact["data"]["value"]
@@ -380,13 +390,23 @@ def saved_library_unit(artifact, pointer):
     source = value["source"]
     if unit.get("chapter"):
         source = {**source, "chapter": unit["chapter"]}
+    fields = ("id", "anchor", "page", "chapter", "section_path")
+    location = {k: unit[k] for k in fields if k in unit}
+    if span:
+        position = span_location(artifact, base, span)
+        if not position:
+            return None
+        location.update(position)
+        content = {"text": selected_text(unit["text"], span)}
+    else:
+        content = {k: v for k, v in unit.items() if k not in {"raw", "segments"}}
     return {
         "source": source,
         "reading": {
             "scope": "selected_source_unit" if has_source_wording(unit) else "citation_only",
-            "location": {k: unit[k] for k in ("id", "anchor", "page", "chapter", "section_path") if k in unit},
+            "location": location,
         },
-        "content": {k: v for k, v in unit.items() if k not in {"raw", "segments"}},
+        "content": content,
     }
 
 
@@ -569,7 +589,7 @@ def snapshot_location(root, data):
 
 
 def storable_selection(result, results):
-    """Keep a receipt for a re-read without copying its immutable document or PPC array."""
+    """Keep a receipt for a re-read without copying its immutable document."""
     if result.get("status") != "ok" or result.get("tool") not in {"evidence.result", "literature.read"}:
         return result
     target = result.get("object_ref") or result["input"].get("result_ref")
@@ -589,29 +609,7 @@ def storable_selection(result, results):
     if original and original["tool"] in {"web.fetch", "literature.contents", "research.files"}:
         if any(_encloses(pointer, u.path) for u in source_units(original) or ()):
             return {**result, "data": {"document_selection": target}}
-    if original and original.get("tool") == "evidence.result" and (
-        pointer == "/data/value" or pointer.startswith("/data/value/")
-    ):
-        original, location = original_evidence_location(original, results.get, result["input"]["result_ref"])
-        pointer = location.partition("#")[2]
-    if not original or original.get("tool") != "analysis.predictive" or not (
-        pointer == "/original" or pointer.startswith("/original/")
-    ):
-        return result
-    owned = original["data"]["value"]
-    binding = {key: owned[key] for key in
-               ("edition", "kind", "input_id", "input_job_id", "result_handle", "content_result_id")}
-    return {**result, "data": {"predictive_selection": {**binding, "pointer": pointer}}}
-
-
-def _original_value(service, owner, research_id, owned, pointer):
-    original = service.relationships.predictive_review(
-        owner, research_id, owned["input_job_id"], owned["input_id"], owned["kind"],
-        result_handle=owned["result_handle"], content_result_id=owned["content_result_id"],
-        edition=owned["edition"],
-    )
-    from grammosaic.assistant.tools.types import public
-    return public(resolve({"source": {"status": "ok", "original": original}}, "source#" + pointer))
+    return result
 
 
 def restore_saved_selection(service, owner, research_id, artifact):
@@ -629,25 +627,12 @@ def restore_saved_selection(service, owner, research_id, artifact):
         else:
             value = resolve({root: source}, reference)
         return {**artifact, "data": {"value": value}}
-    binding = data.get("predictive_selection")
-    if artifact.get("tool") == "evidence.result" and binding:
-        if artifact["research_id"] != research_id:
-            raise ValueError("Predictive selection belongs to another research")
-        return {**artifact, "data": {"value": _original_value(
-            service, owner, research_id, binding, binding["pointer"])}}
     return artifact
 
 
 def resolve_owned(service, owner, research_id, artifact, reference):
-    """Existing inline receipts keep their pointers; new PPC details pin an owned file edition."""
-    root, _, pointer = reference.partition("#")
-    if artifact.get("tool") == "analysis.predictive" and (
-        pointer == "/original" or pointer.startswith("/original/")
-    ):
-        owned = artifact["data"]["value"]
-        if artifact["status"] != "ok" or artifact["research_id"] != research_id or not owned.get("edition"):
-            raise ValueError("Missing owned predictive edition")
-        return _original_value(service, owner, research_id, owned, pointer)
+    """Resolve an original task observation or a selected part of an owned document."""
+    root = reference.partition("#")[0]
     artifact = restore_saved_selection(service, owner, research_id, artifact)
     return resolve({root: artifact}, reference)
 
@@ -672,7 +657,12 @@ def resolve(results, reference):
     return value
 
 
-_OBJECT_REFS = {"sample_ref": ("sample:", "sample"), "scenario_ref": ("pairing-scenario:", "pairing")}
+_OBJECT_REFS = {
+    "sample_ref": ("sample:", "sample"),
+    "scenario_ref": ("pairing-scenario:", "pairing"),
+    "design_ref": ("design:", "design"),
+    "preview_id": ("sample-preview:", "preview"),
+}
 
 
 def _object_ref_field(key, value):
@@ -697,7 +687,9 @@ class EvidenceHandles:
         self.locations[handle] = ref
         value = (result.get("data") or {}).get("value", {})
         if isinstance(value, dict):
-            for index, _ in enumerate(value.get("review_groups", [])):
+            for index, _ in enumerate(
+                value["review_groups"] if isinstance(value.get("review_groups"), list) else ()
+            ):
                 ref_field = ref + f"#/data/value/review_groups/{index}"
                 self.locations[f"{handle}.group{index + 1}"] = ref_field
             if result.get("tool") == "data.context":
@@ -710,29 +702,37 @@ class EvidenceHandles:
             elif result.get("tool") in {"data.page", "data.lookup"}:
                 for index, _ in enumerate(value.get("rows", [])):
                     self.locations[f"{handle}.row{index + 1}"] = ref + f"#/data/value/rows/{index}"
-            elif result.get("tool") == "analysis.result" and value.get("version") in (
-                "relationship-result-view-v1",
-                "relationship-result-view-v2",
-                "relationship-result-view-v3",
-            ):
-                for index, fact in enumerate(value.get("facts", [])):
-                    location = ref + "#/data/value" + fact["pointer"]
-                    if resolve({ref: result}, location) != fact["value"]:
-                        raise ValueError("Relationship fact does not match its saved location")
-                    self.locations[f"{handle}.fact{index + 1}"] = location
-        items = value.get("items", []) if isinstance(value, dict) else []
-        if isinstance(value, dict) and "society" in value:
-            items = [value]
+            elif result.get("tool") == "code.artifact":
+                for index, _ in enumerate((value.get("comparison") or {}).get("shared") or []):
+                    self.locations[f"{handle}.change{index + 1}"] = (
+                        ref + f"#/data/value/comparison/shared/{index}"
+                    )
+                for index, item in enumerate((value.get("results") or {}).get("items") or []):
+                    if item.get("record_target") and "values" in item:
+                        self.locations[f"{handle}.item{index + 1}"] = (
+                            ref + f"#/data/value/results/items/{index}"
+                        )
+        if not isinstance(value, dict):
+            return
+        direct = isinstance(value.get("society"), dict)
+        items = [value] if direct else value.get("items")
+        if not isinstance(items, list):
+            return
         for index, item in enumerate(items):
-            if not isinstance(item, dict) or "society" not in item:
+            if not isinstance(item, dict) or not isinstance(item.get("society"), dict):
                 continue
-            base = f"/data/value/items/{index}" if "items" in value else "/data/value"
-            for suffix, path in (
-                ("source", "/society"),
-                ("observations", "/member/values"),
-                ("languages", "/languages"),
+            base = "/data/value" if direct else f"/data/value/items/{index}"
+            for suffix, path, present in (
+                ("source", "/society", True),
+                (
+                    "observations",
+                    "/member/values",
+                    isinstance(item.get("member"), dict) and "values" in item["member"],
+                ),
+                ("languages", "/languages", "languages" in item),
             ):
-                self.locations[f"{handle}.m{index + 1}.{suffix}"] = ref + "#" + base + path
+                if present:
+                    self.locations[f"{handle}.m{index + 1}.{suffix}"] = ref + "#" + base + path
 
     def encode(self, value):
         # One snapshot per payload preserves alias precedence even when a new

@@ -1,5 +1,8 @@
 """Helpers for commands against the research inquiry HTTP API."""
 
+from grammosaic.app.storage import MemoryRow
+from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.research.records import revision
 from tests.fixtures.workspace import op
 
 
@@ -21,3 +24,30 @@ def decide(client, root, kind, **fields):
             root + "/judgments", json=op(decision={"kind": kind, **fields}, reason=kind + "理由")
         )
     )
+
+
+def answers(client, root, question, mode="current"):
+    view = ok(client.get(f"{root}/inquiry/{question}/judgments", params={"mode": mode}))
+    return {a["record_id"]: a for a in view["answers"]}
+
+
+def seed(service, study, identity, addresses, parents=(), scope_basis="frozen"):
+    entry = MemoryEntry(
+        id=identity,
+        kind="evidence",
+        text=identity,
+        record_type="finding",
+        scope_basis=scope_basis,
+        summary=identity,
+        related_record_ids=list(parents),
+    )
+    with service.database.session() as s:
+        s.add(
+            MemoryRow(
+                id=identity,
+                research_id=study,
+                revision=revision(s, study) + 1,
+                payload={**entry.model_dump(mode="json"), "cited_locations": addresses},
+            )
+        )
+        s.commit()

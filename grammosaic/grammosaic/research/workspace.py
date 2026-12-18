@@ -4,12 +4,11 @@ import json
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import JSON, func, select, text
 
 from grammosaic.app.research.contracts import ViewState
 from grammosaic.app.storage import (
     ActivitySourceRow,
-    PreparationRow,
     ProposalRecord,
     ReceiptRecord,
     ResearchRecord,
@@ -19,12 +18,12 @@ from grammosaic.app.storage import (
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import AssetChangedError, ConflictError, NotFoundError, StaleVersionError
 from grammosaic.platform.time import utc_now
-from grammosaic.research import choices, plan_adoption, plan_execution
+from grammosaic.research import choices
 from grammosaic.research.deletion import delete_research
-from grammosaic.research.materials import derive_scope
 from grammosaic.research.objects import ChoiceOrigin
 from grammosaic.research.operation_basis import record_operation, resolve_basis
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
+from grammosaic.research.privacy import finish_deletion
 
 
 def now():
@@ -67,9 +66,11 @@ def validate_output(value):
 class ResearchService:
     def __init__(self, database, evidence, *, config=None):
         from grammosaic.config import ResourceConfig
+        from grammosaic.research.code_scheduling import CalculationScheduler
 
         self.config = config or ResourceConfig()
         self.database, self.evidence = database, evidence
+        self.numerical_executor = CalculationScheduler(self.config.calculation_slots)
 
     def exploration_assets(self):
         """Use current public facts independently of prepared scientific inputs."""
@@ -106,6 +107,23 @@ class ResearchService:
             raise NotFoundError
         return row
 
+    def delivery_index(self, session, owner, identity):
+        """The delivery list needs only material identities and their current labels."""
+        items = func.json_each(ResearchRecord.payload, "$.materials").table_valued("value")
+        labels = (
+            select(func.json_group_array(func.json_object(
+                "id", func.json_extract(items.c.value, "$.id"),
+                "name", func.json_extract(items.c.value, "$.name"),
+            )))
+            .select_from(items)
+            .correlate(ResearchRecord)
+            .scalar_subquery()
+        )
+        return self._owned_columns(
+            session, owner, identity, ResearchRecord.id,
+            func.json_object("materials", func.json(labels), type_=JSON).label("payload"),
+        )
+
     def read_requirement(self, owner, identity, requirement_id):
         """Return the original wording, scope and revisions for one owned requirement."""
         with self.database.session() as session:
@@ -130,38 +148,16 @@ class ResearchService:
                 ResearchRecord.view_version,
                 ResearchRecord.updated_at,
             )
-            evidence = record.payload.get("evidence")
-            view = ViewState(evidence=evidence if isinstance(evidence, str) else None).model_dump(
-                mode="json"
-            )
+            view = ViewState().model_dump(mode="json")
             value = output(record, view=view)
             validated = validate_output(value)
         return validated.model_dump() if normalized else value
 
     def list(self, owner):
-        from grammosaic.app.research.contracts.research import ResearchOut
+        from grammosaic.research.directory import owned_summaries
 
-        with self.database.session() as s:
-            summaries = []
-            for record in s.scalars(
-                select(ResearchRecord)
-                .where(ResearchRecord.owner_id == owner)
-                .order_by(ResearchRecord.updated_at.desc())
-            ):
-                value = output(record)
-                try:
-                    ResearchOut.model_validate(value)
-                    reason = None
-                except ValidationError:
-                    reason = "保存内容不符合当前研究格式，无法打开；原资料保留，可新建研究。"
-                summaries.append(
-                    {
-                        **{k: value[k] for k in ("id", "title", "version", "updated_at")},
-                        "available": reason is None,
-                        "unavailable_reason": reason,
-                    }
-                )
-            return summaries
+        with self.database.session() as session:
+            return owned_summaries(session, owner)
 
     def get(self, owner, identity):
         with self.database.session() as s:
@@ -231,6 +227,9 @@ class ResearchService:
             s.execute(text("BEGIN IMMEDIATE"))
             previous = read_receipt(s, owner, operation, digest)
             if previous is not None:
+                if action == "delete":
+                    s.rollback()
+                    finish_deletion(self, previous["id"])
                 return previous
             task = self.check_task(s, identity, task_context)
             origin = self.choice_origin(s, task)
@@ -253,27 +252,6 @@ class ResearchService:
                     measurement_readings=measurement_readings,
                 )
             )
-            saved_plan = result if action == "save_plan" else None
-            if action == "update_plan_dependence" and result["changes"]:
-                saved_plan = self.plan_from_record(record, result["id"])
-            if action == "resolve_proposal" and body["outcome"] == "adopt":
-                proposal = s.get(ProposalRecord, proposal_id).payload
-                if proposal["kind"] == "plan":
-                    saved_plan = self.plan_from_record(record, proposal["plan_id"])
-            if saved_plan is not None and task is not None:
-                from grammosaic.research.autoresearch import plan_saved
-
-                plan_saved(record, task, saved_plan)
-                task.payload = {
-                    **task.payload,
-                    "saved_plans": {
-                        **task.payload.get("saved_plans", {}),
-                        saved_plan["id"]: {
-                            "generation": task_context["generation"],
-                            "value": saved_plan,
-                        },
-                    },
-                }
             if task is not None and result.get("status") == "pending":
                 task.payload = {
                     **task.payload,
@@ -319,7 +297,9 @@ class ResearchService:
                 )
             )
             s.commit()
-            return result
+        if action == "delete":
+            finish_deletion(self, result["id"])
+        return result
 
     def revision(self, session, record, reason):
         session.add(
@@ -356,12 +336,10 @@ class ResearchService:
                     "requirements": [],
                     "delegations": [],
                     "exploration": None,
-                    "plans": [],
                     "analyses": [],
                     "trial": None,
                     "products": [],
                     "reductions": [],
-                    "evidence": None,
                 },
                 view=ViewState().model_dump(),
             )
@@ -468,8 +446,6 @@ class ResearchService:
             body["view"] = preserve_view_continuity(
                 r.view, body["view"], continuity_explicit="continuity" in body["view"]
             )
-            if body["view"]["evidence"] is not None or r.payload["evidence"] is not None:
-                raise ConflictError("Use an owned preparation for evidence")
             if body["view"].get("card"):
                 self.validate_measurements(r, [body["view"]["card"]])
             from grammosaic.research.materials import saved_materials
@@ -489,35 +465,14 @@ class ResearchService:
             ]:
                 if analysis_id is not None:
                     get_analysis(r, analysis_id)
-            if body["view"].get("active_plan_id"):
-                self.plan_from_record(r, body["view"]["active_plan_id"])
-            if body["view"].get("analysis_plan"):
-                self.relationships.validate_focus(s, owner, r.id, body["view"])
             code_reading = body["view"].get("code_reading")
             if code_reading:
                 from grammosaic.research.code import validate_reading
 
                 validate_reading(s, r.id, **code_reading)
-            prepared = body["view"].get("preparation")
-            if prepared and prepared["id"]:
-                row = s.get(PreparationRow, prepared["id"])
-                if row is None or row.owner_id != owner or row.research_id != r.id:
-                    raise NotFoundError
             r.view = body["view"]
             r.view_version += 1
             return output(r)
-        if action == "save_plan":
-            from grammosaic.research.objects import SaveWorkspacePlan
-
-            return self.save_plan_in_session(
-                s, owner, r.id, SaveWorkspacePlan.model_validate(body), proposal_id, origin=origin
-            )
-        if action == "update_plan_dependence":
-            from grammosaic.research.objects import UpdateWorkspacePlanDependence
-
-            return plan_adoption.update_dependence_in_session(
-                self, s, r, UpdateWorkspacePlanDependence.model_validate(body), origin=origin
-            )
         if action in {"save_trial_materials", "discard_trial"}:
             basis = resolve_basis(s, r, body.get("operation_basis"))
             inputs = [
@@ -545,13 +500,10 @@ class ResearchService:
                     origin=origin,
                 )
             return result
-        if action in {"propose_measurements", "propose_plan"}:
-            command_type = (
-                choices.ProposeMeasurements
-                if action == "propose_measurements"
-                else choices.ProposePlan
+        if action == "propose_measurements":
+            result = choices.create_proposal(
+                self, s, r, choices.ProposeMeasurements.model_validate(body), origin
             )
-            result = choices.create_proposal(self, s, r, command_type.model_validate(body), origin)
             r.updated_at = now()
             return result
         if action == "resolve_proposal":
@@ -591,136 +543,12 @@ class ResearchService:
             return output(r)
         raise ValueError("Unknown command")
 
-    @staticmethod
-    def plan_from_record(record, plan_id):
-        for plan in record.payload["plans"]:
-            if plan["id"] == plan_id:
-                return dict(plan)
-        raise NotFoundError
-
-    def plan(self, owner, research_id, plan_id):
-        with self.database.session() as session:
-            return self.plan_from_record(self.owned(session, owner, research_id), plan_id)
-
-    def plans(self, owner, research_id):
-        return self.get(owner, research_id)["plans"]
-
-    def plan_reading(self, owner, research_id, plan):
-        """Actual adopted meanings and numeric capability; readiness is not execution approval."""
-        from grammosaic.data.measurements.semantics import numeric_measurement
-        from grammosaic.research.code_inputs import preparation_mount
-        from grammosaic.research.measurement_interpretations import saved_reading, store_for
-        from grammosaic.research.objects import PlanDefinition, method_readiness
-
-        with self.database.session() as session:
-            record = self.owned(session, owner, research_id)
-            self.validate_measurements(record, [v["measurement"] for v in plan["variables"]])
-            store = store_for(session)
-            readings = {}
-            for material in plan["variables"]:
-                reading = saved_reading(store, research_id, material)
-                if reading is None:
-                    raise ConflictError("方案材料缺少实际采用，请重新取用该材料。")
-                readings[material["id"]] = reading
-            preparation = (
-                self.preparations._owned(
-                    session, owner, research_id, plan["preparation_job_id"]
-                ).payload
-                if plan["preparation_job_id"]
-                else None
-            )
-        definition = plan["definition"]
-        terms = {term["variable_id"]: term for term in definition["terms"]}
-        variables = []
-        for material in plan["variables"]:
-            measurement = material["measurement"]
-            identity = measurement["id"]
-            reading = readings[material["id"]]
-            measurement_definition = reading.measurement
-            codes = measurement_definition.value_domain.categories
-            role = "y" if identity == definition["y_id"] else "x" if identity in terms else None
-            chosen = (
-                definition["y_codes"]
-                if role == "y"
-                else terms[identity].get("code_ids", [])
-                if role == "x"
-                else []
-            )
-            variables.append(
-                {
-                    "id": identity,
-                    "material_id": material["id"],
-                    "scope": material["scope"],
-                    "included_codes": material.get("included_codes"),
-                    "name": material["name"],
-                    "role": role,
-                    "numeric": numeric_measurement(measurement_definition, reading.interpretations),
-                    **(
-                        {
-                            "representation": {
-                                key: terms[identity][key]
-                                for key in ("kind", "representation_reason", "transform", "scale")
-                                if key in terms[identity]
-                            },
-                            "prior_saved": terms[identity]["prior"] is not None,
-                        }
-                        if role == "x"
-                        else {}
-                    ),
-                    "categories": [
-                        {
-                            "code_id": str(code.code),
-                            "label": code.description or code.label,
-                            "event": definition["y_codes"].get(str(code.code))
-                            if role == "y"
-                            else None,
-                        }
-                        for code in codes
-                        if role is None or str(code.code) in chosen
-                    ],
-                }
-            )
-        preparation_reading = None
-        if preparation:
-            preparation_reading = {
-                **{key: preparation[key] for key in ("id", "status", "error")},
-                **preparation_mount(preparation),
-            }
-            if preparation_reading["code_input"]:
-                preparation_reading["reads"] = {
-                    purpose: {
-                        "tool": tool,
-                        "arguments": {"preparation_job_id": preparation["id"]},
-                    }
-                    for purpose, tool in (
-                        ("columns_and_provenance", "data.wide_schema"),
-                        ("coverage", "data.wide_summary"),
-                        ("original_rows", "data.wide_page"),
-                    )
-                }
-        return {
-            "variables": variables,
-            "method_readiness": method_readiness(PlanDefinition.model_validate(definition)),
-            "objective": plan["objective"],
-            "planned_outputs": plan["outputs"],
-            "method": {
-                "intercept_prior_saved": definition["intercept_prior"] is not None,
-                "family_heterogeneity": definition.get("family_heterogeneity"),
-                "family_decomposition": definition.get("family_decomposition"),
-                "saved_parameter_fields": [
-                    key for key, value in definition["parameters"].items() if value is not None
-                ],
-            },
-            "preparation": preparation_reading,
-        }
 
     def require_adopted_variables(self, record, identities):
         """New work uses adopted materials; removing shelf items preserves saved research."""
         payload = record.payload
         adopted = {item["measurement"]["id"] for item in payload["materials"]}
         adopted.update(item["measurement"]["id"] for item in payload.get("products", []))
-        for plan in payload["plans"]:
-            adopted.update(item["measurement"]["id"] for item in plan["variables"])
         trial = payload.get("trial")
         if trial:
             adopted.update(item["measurement"]["id"] for item in trial["variables"])
@@ -783,13 +611,19 @@ class ResearchService:
     def read_literature(self, owner, research_id, request):
         from research_literature.search.knowledge_base import material_metadata
 
-        from grammosaic.research.bibliography import acquired_material, catalogue_material, selection_key
+        from grammosaic.research.bibliography import (
+            acquired_material,
+            catalogue_material,
+            selection_key,
+        )
         from grammosaic.research.objects import AddLiterature
 
         request = AddLiterature.model_validate(request)
         if request.source_ref:
             from grammosaic.app.evidence.references import (
-                LocatedValue, saved_literature_context, selected_source_observation,
+                LocatedValue,
+                saved_literature_context,
+                selected_source_observation,
             )
 
             try:
@@ -1093,15 +927,6 @@ class ResearchService:
 
         return read_reduction(self, owner, research_id, calculation_id)
 
-    def save_plan(self, owner, research_id, command, plan_id=None, *, task_context=None):
-        return self.command(
-            owner, "save_plan", command, research_id, plan_id, task_context=task_context
-        )
-
-    def update_plan_dependence(self, owner, research_id, command, *, task_context=None):
-        return self.command(
-            owner, "update_plan_dependence", command, research_id, task_context=task_context
-        )
 
     def save_goal(self, owner, research_id, command, *, task_context=None):
         return self.command(owner, "save_goal", command, research_id, task_context=task_context)
@@ -1121,8 +946,6 @@ class ResearchService:
             task_context=task_context,
         )
 
-    def propose_plan(self, owner, research_id, command, *, task_context=None):
-        return self.command(owner, "propose_plan", command, research_id, task_context=task_context)
 
     def propose_measurements(self, owner, research_id, command, *, task_context=None):
         return self.command(
@@ -1192,43 +1015,6 @@ class ResearchService:
         record.updated_at = now()
         return output(record)
 
-    def save_plan_in_session(
-        self, session, owner, research_id, command, plan_id=None, *, origin=None
-    ):
-        return plan_adoption.save_plan_in_session(
-            self, session, owner, research_id, command, plan_id, origin=origin
-        )
-
-    def execution_design(self, plan, *, frozen_scope=None):
-        from grammosaic.research.material_scope import execution_scope
-        from grammosaic.research.objects import PlanScope, WorkspacePlan, to_execution_design
-
-        value = WorkspacePlan.model_validate(plan)
-        if frozen_scope is not None:
-            compiled = PlanScope.model_validate(frozen_scope)
-        else:
-            active = {value.definition.y_id, *[term.variable_id for term in value.definition.terms]}
-            scope = derive_scope(
-                [material for material in value.variables if material.measurement.id in active]
-            )
-            compiled = execution_scope(self.exploration_assets(), scope)
-        return to_execution_design(value.definition, compiled)
-
-    @staticmethod
-    def replace_plan(record, value):
-        from grammosaic.research.analyses import owner_of, register
-
-        analysis_id = owner_of(record, "workspace_plan_ids", value["id"])
-        if analysis_id and value.get("analysis_plan_id"):
-            register(record, "relationship_plan_ids", value["analysis_plan_id"], analysis_id)
-        plans = list(record.payload["plans"])
-        index = next((i for i, p in enumerate(plans) if p["id"] == value["id"]), None)
-        if index is None:
-            plans.append(value)
-        else:
-            plans[index] = value
-        record.payload = {**record.payload, "plans": plans}
-        record.updated_at = now()
 
     @staticmethod
     def choice_origin(session, task):
@@ -1260,27 +1046,3 @@ class ResearchService:
 
         record_turn_changes(session, task)
         return task
-
-    def prepare_plan(self, owner, research_id, plan_id, command, *, task_context=None):
-        return plan_execution.prepare_plan(self, owner, research_id, plan_id, command, task_context=task_context)
-
-    def start_common_sample(self, owner, research_id, command, *, task_context=None):
-        from grammosaic.app.relationships.comparison import start_common_sample
-
-        return start_common_sample(self, owner, research_id, command, task_context=task_context)
-
-    def freeze_plan_observations(self, owner, research_id, command, *, task_context=None):
-        from grammosaic.app.relationships.comparison import start_common_sample
-
-        return start_common_sample(self, owner, research_id, command, task_context=task_context)
-
-    def frozen_plan_observations(self, owner, research_id, identity):
-        from grammosaic.app.relationships.comparison import read_fixed_observations
-
-        return read_fixed_observations(self, owner, research_id, identity)
-
-    def start_plan(self, owner, research_id, plan_id, command, *, task_context=None):
-        return plan_execution.start_plan(self, owner, research_id, plan_id, command, task_context=task_context)
-
-    def compile_plan(self, owner, research_id, plan_id, command):
-        return plan_execution.compile_plan(self, owner, research_id, plan_id, command)

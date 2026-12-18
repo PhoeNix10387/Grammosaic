@@ -31,7 +31,7 @@ from tests.fixtures.workspace import ManualExecutor, clients, create  # noqa: F4
 def test_queue_pins_helper_and_method_reader(clients, language, entry, helper, program, function):  # noqa: F811
     client, visitor, _ = clients
     rid = create(client)["id"]
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     scope = (service, client.get("/api/auth/me").json()["id"], rid)
     executor = ManualExecutor()
     service.numerical_executor = executor
@@ -66,7 +66,7 @@ def test_import_retains_frozen_inputs_and_can_override_them(clients):  # noqa: F
     client, _, _ = clients
     rid = create(client)["id"]
     url = f"/api/researches/{rid}/code-runs"
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     script = "import json\nprint(json.load(open('input.json')))"
     original = client.post(
         url,
@@ -120,7 +120,7 @@ def test_named_working_copy_runs_with_original_helpers_and_overlay(clients):  # 
     app = client.app.state
     rid = create(client)["id"]
     owner = client.get("/api/auth/me").json()["id"]
-    scope = (app.relationships.research, owner, rid)
+    scope = (app.research, owner, rid)
     url = f"/api/researches/{rid}/code-runs"
     program = (
         "import json\nfrom helper import offset\n"
@@ -128,28 +128,47 @@ def test_named_working_copy_runs_with_original_helpers_and_overlay(clients):  # 
     )
     entry = save_file(*scope, "before.py", text=program)
     helper = save_file(*scope, "helper.py", text="offset = 1")
-    original = client.post(url, json={
-        "operation_id": "initial", "title": "Start", "language": "python", "inputs": {"a": 5},
-        "workspace_snapshot": {"entry": "before.py", "files": {
-            "before.py": entry["revision"], "helper.py": helper["revision"],
-        }},
-    }).json()
+    original = client.post(
+        url,
+        json={
+            "operation_id": "initial",
+            "title": "Start",
+            "language": "python",
+            "inputs": {"a": 5},
+            "workspace_snapshot": {
+                "entry": "before.py",
+                "files": {
+                    "before.py": entry["revision"],
+                    "helper.py": helper["revision"],
+                },
+            },
+        },
+    ).json()
     assert original["stdout"].strip() == "6"
     save_file(*scope, "helper.py", base_revision=helper["revision"], old_text="1", new_text="20")
     copy = save_file(*scope, "after.py", from_run_id=original["id"])
     tools = ResearchTools(scope[0], app.assistant.config)
     try:
         ctx = tools.begin(owner, rid)
-        result = tools.call(ctx, "code.execute", {
-            "title": "Continue", "workspace_entry": "after.py",
-            "inputs": [{"name": "b", "value_json": "7"}],
-        })
+        result = tools.call(
+            ctx,
+            "code.execute",
+            {
+                "title": "Continue",
+                "workspace_entry": "after.py",
+                "inputs": [{"name": "b", "value_json": "7"}],
+            },
+        )
         assert result.status == "ok", result
         value = result.data["value"]
         assert value["stdout"].strip() == "13"
-        assert value["workspace_snapshot"] == {"entry": "after.py", "files": {
-            "after.py": copy["revision"], "helper.py": helper["revision"],
-        }}
+        assert value["workspace_snapshot"] == {
+            "entry": "after.py",
+            "files": {
+                "after.py": copy["revision"],
+                "helper.py": helper["revision"],
+            },
+        }
         assert value["inherit_inputs_from_run_id"] == original["id"]
         assert client.get(f"{url}/{original['id']}").json()["stdout"].strip() == "6"
     finally:
@@ -164,7 +183,7 @@ def test_repair_named_entry_reuses_failed_runs_added_input(clients):  # noqa: F8
     app = client.app.state
     rid = create(client)["id"]
     owner = client.get("/api/auth/me").json()["id"]
-    tools = ResearchTools(app.relationships.research, app.assistant.config)
+    tools = ResearchTools(app.research, app.assistant.config)
     ctx = tools.begin(owner, rid)
 
     def invoke(tool, **arguments):
@@ -173,11 +192,17 @@ def test_repair_named_entry_reuses_failed_runs_added_input(clients):  # noqa: F8
         return compact(receipt.model_dump())["data"]["value"]
 
     try:
-        invoke("code.workspace", action="create", name="counts.py", text=(
-            "import json\nobs = json.load(open('input.json'))\nprint(obs['wrong_field'])\n"
-        ))
+        invoke(
+            "code.workspace",
+            action="create",
+            name="counts.py",
+            text=("import json\nobs = json.load(open('input.json'))\nprint(obs['wrong_field'])\n"),
+        )
         failed = invoke(
-            "code.execute", title="Counts", language="python", workspace_entry="counts.py",
+            "code.execute",
+            title="Counts",
+            language="python",
+            workspace_entry="counts.py",
             inputs=[{"name": "count", "value_json": "9"}],
         )
         assert failed["status"] == "failed"
@@ -186,7 +211,11 @@ def test_repair_named_entry_reuses_failed_runs_added_input(clients):  # noqa: F8
         assert (site["name"], site["line"]) == ("counts.py", 3)
         locator = site["context_read"]
         invoke(locator["tool"], **locator["arguments"])
-        invoke("code.edit", name="counts.py", edits=[{"old_text": "'wrong_field'", "new_text": "'count'"}])
+        invoke(
+            "code.edit",
+            name="counts.py",
+            edits=[{"old_text": "'wrong_field'", "new_text": "'count'"}],
+        )
         retry = failure["retry"]
         succeeded = invoke(retry["tool"], **retry["arguments"], return_stdout=True)
         assert succeeded["status"] == "succeeded"
@@ -197,3 +226,37 @@ def test_repair_named_entry_reuses_failed_runs_added_input(clients):  # noqa: F8
         assert saved["workspace_snapshot"]["files"]["counts.py"] == site["revision"]
     finally:
         tools.close()
+
+
+def test_isolated_python_keeps_virtual_environment_and_package_identity(tmp_path, monkeypatch):
+    """An editable uv installation links to the base interpreter outside the project."""
+    import subprocess
+    import sys
+    import venv
+
+    from grammosaic.research.code import _sandbox
+
+    environment = tmp_path / ".venv"
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(environment)
+    executable = environment / "bin" / "python"
+    packages = next((environment / "lib").glob("python*/site-packages"))
+    (packages / "isolated_marker.py").write_text("value = 17\n")
+    (tmp_path / "files").mkdir()
+    (tmp_path / "work").mkdir()
+    for name in ("input.json", "files.json"):
+        (tmp_path / name).write_text("{}")
+    (tmp_path / "private").write_text("hidden")
+    (tmp_path / "script").write_text(
+        "import sys, pathlib, isolated_marker\n"
+        f"assert sys.prefix == {str(environment)!r}, sys.prefix\n"
+        f"assert not pathlib.Path({str(tmp_path / 'private')!r}).exists()\n"
+        "print(isolated_marker.value)"
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "prefix", str(environment))
+        patch.setattr(sys, "executable", str(executable))
+        args, inventory_executable = _sandbox(tmp_path, "python")
+    assert inventory_executable == str(executable)
+    result = subprocess.run(args, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "17"

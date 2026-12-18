@@ -6,19 +6,13 @@ import re
 from grammosaic.assistant.skills.registry import SkillRegistry
 
 
-def test_method_sources_follow_the_saved_predictive_check():
-    from grammosaic.assistant.workflows.predictive_feedback import predictive_overview
+def test_prediction_check_sources_available_independently_of_calculation():
+    from research_methods.method_references import method_references
 
-    base = "result:check#/data/value"
-    def sources(kind, status):
-        saved = {"edition": "a" * 64, "kind": kind, "value": {"status": status}}
-        overview = predictive_overview(saved, base)
-        return {r["url"] for r in overview.get("method_references", [])}
-
-    assert not sources("posterior", "probabilities_only")
-    prior = sources("prior", "replicated_data_check")
-    assert prior == {"https://mc-stan.org/docs/stan-users-guide/posterior-predictive-checks.html"}
-    assert sources("posterior", "replicated_data_check") > prior
+    sources = SkillRegistry().load("analysis", "diagnostics")["method_references"]
+    required = method_references("ppc-discrepancy", "predictive-check", "blocked-validation")
+    assert all(source in sources for source in required)
+    assert all(source["supports"] and source["url"] for source in sources)
 
 
 def test_documented_independent_method_entry_points_exist():

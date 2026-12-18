@@ -6,15 +6,11 @@ for every requested variable. It performs no descriptive statistics or new match
 
 from collections import Counter, defaultdict
 from math import fsum
-from pathlib import Path
 from types import SimpleNamespace
 
+from research_methods.alignment import original_language_groups
+
 from grammosaic.data.exploration.types import SampleMatchingBinding
-from grammosaic.data.samples.domain import original_language_groups
-from grammosaic.data.samples.preparation import _identity, _key
-from grammosaic.data.samples.preparation_selection import installed_collections
-from grammosaic.data.samples.readable_utils import object_key
-from grammosaic.data.sources.database import SourceDatabase
 from grammosaic.errors import InvalidInputError, SocietyCollectionRequiredError
 
 UNRESOLVED_REASONS = {
@@ -127,6 +123,16 @@ def coverage_stages(population, sample=None):
     }
 
 
+def contribution_weights(members, weighting):
+    """Assign weight on *these* contributions, including after an exact-match restriction."""
+    if weighting == "members":
+        return [1.0] * len(members)
+    counts = Counter(row["language_key"] for row in members)
+    if weighting != "equal_language" or None in counts:
+        raise InvalidInputError("Equal language weights require language identities.")
+    return [1 / counts[row["language_key"]] for row in members]
+
+
 def select_population_sample(assets, population, observations, required):
     """Apply the original query's matching settings to a complete population."""
     return select_sample(
@@ -141,83 +147,31 @@ def select_population_sample(assets, population, observations, required):
 
 def _joint_society_collection(cards, observations, assets, language_source, requested=None):
     """Resolve population from authoritative society identities, never measurement origin."""
-    if hasattr(assets, "connections"):
-        profiles = assets.connections.profiles(language_source)
-        available = {row["collection_id"] for row in profiles}
-        if requested is not None and requested not in available:
-            raise InvalidInputError("Unknown society collection in installed D-PLACE societies")
-        variables = {card.column_id for card in cards}
-        keys = {o.object_key for o in observations if o.column_id in variables}
-        objects = assets.connections.objects(keys) if keys else []
-        collections = {row["collection_id"] for row in objects}
-        collections.update(card.collection_id for card in cards if card.collection_id is not None)
-        if requested is not None:
-            if collections - {requested}:
-                raise InvalidInputError(
-                    "Sample observations fall outside the requested society collection"
-                )
-            return requested
-        if len(collections) == 1 and collections <= available:
-            return next(iter(collections))
-        options = [
-            dict(id=row["collection_id"], name=row["collection_id"])
-            for row in profiles
-            if row["collection_id"] in collections
-        ]
-        if options:
-            raise SocietyCollectionRequiredError(options)
-        raise InvalidInputError("这些材料没有可用于联合探索的已安装社会集合。")
-    assets.check()
-    source = SourceDatabase(Path(assets.manifest["data_root"]) / "databases/prepared/dplace")
-    assets.dependency_digest(source.path)
-    identity = _identity(assets.metadata("reports")["dplace"])
-    objects = {}
-    for table in dict.fromkeys(card.object_binding.object_table for card in cards):
-        key_fields = {
-            card.object_binding.object_key_fields[0]
-            for card in cards
-            if card.object_binding.object_table == table
-        }
-        if len(key_fields) != 1:
-            raise ValueError("Selected variables disagree about the original object identity")
-        key_field = next(iter(key_fields))
-        for row in source.records(table):
-            if row.get("type") != "society":
-                continue
-            native_id = _key(row.get(key_field))
-            original_key = object_key("dplace", identity, table, native_id)
-            if original_key is None or original_key in objects:
-                raise ValueError("Missing or repeated original society identity")
-            objects[original_key] = _key(row.get("Contribution_ID"))
-    native_collections = set(objects.values()) - {None}
-    if requested is not None and requested not in native_collections:
+    profiles = assets.connections.profiles(language_source)
+    available = {row["collection_id"] for row in profiles}
+    if requested is not None and requested not in available:
         raise InvalidInputError("Unknown society collection in installed D-PLACE societies")
-    declared = {card.collection_id for card in cards} - {None}
-    collections = set(declared) if requested is None else set()
     variables = {card.column_id for card in cards}
-    for observation in observations:
-        if observation.column_id not in variables:
-            continue
-        if observation.object_key not in objects:
-            raise ValueError("Observation refers to an absent original society")
-        collections.add(objects[observation.object_key])
-    assets.check()
+    keys = {o.object_key for o in observations if o.column_id in variables}
+    objects = assets.connections.objects(keys) if keys else []
+    collections = {row["collection_id"] for row in objects}
+    collections.update(card.collection_id for card in cards if card.collection_id is not None)
     if requested is not None:
         if collections - {requested}:
             raise InvalidInputError(
                 "Sample observations fall outside the requested society collection"
             )
         return requested
-    if len(collections) != 1 or None in collections:
-        options = [
-            item
-            for item in installed_collections(assets, language_source)
-            if item["id"] in collections and (not declared or declared == {item["id"]})
-        ]
-        if options:
-            raise SocietyCollectionRequiredError(options)
-        raise InvalidInputError("这些材料没有可用于联合探索的已安装社会集合。")
-    return next(iter(collections))
+    if len(collections) == 1 and collections <= available:
+        return next(iter(collections))
+    options = [
+        dict(id=row["collection_id"], name=row["collection_id"])
+        for row in profiles
+        if row["collection_id"] in collections
+    ]
+    if options:
+        raise SocietyCollectionRequiredError(options)
+    raise InvalidInputError("这些材料没有可用于联合探索的已安装社会集合。")
 
 
 def select_sample(
@@ -337,6 +291,8 @@ def select_sample(
                         for _, matches in group.get(other, [])
                         for row in matches
                     )
+                    else "no_corresponding_object"
+                    if not domain_keys
                     else "no_observation"
                 )
                 continue
@@ -372,43 +328,31 @@ def select_sample(
             language_source,
             society_collection_id,
         )
-        if hasattr(assets, "connections"):
-            saved = assets.connections.decisions(language_source, collection)
-            qualifications = {
-                row["society_object_id"]: row.get("qualification") for row in saved["matches"]
+        saved = assets.connections.decisions(language_source, collection)
+        qualifications = {
+            row["society_object_id"]: row.get("qualification") for row in saved["matches"]
+        }
+        profile_id = saved["profile"]["profile_id"]
+        fixed_matches = {
+            row["society_object_id"]: {
+                "state": row["state"],
+                "selected_candidate_id": row.get("selected_candidate_id"),
+                "qualification": row.get("qualification"),
             }
-            profile_id = saved["profile"]["profile_id"]
-            fixed_matches = {
-                row["society_object_id"]: {
-                    "state": row["state"],
-                    "selected_candidate_id": row.get("selected_candidate_id"),
-                    "qualification": row.get("qualification"),
-                }
-                for row in saved["matches"]
-            }
-            population = SimpleNamespace(id=profile_id)
-            matching = SimpleNamespace(
-                id=profile_id,
-                societies=[
-                    SimpleNamespace(
-                        society_object_key=row["society_object_id"],
-                        language_object_key=row["language_object_id"],
-                        state=row["state"],
-                    )
-                    for row in saved["matches"]
-                ],
-            )
-        else:
-            population, matching = assets.matching_profile(language_source, collection)
-            for match in matching.societies:
-                selected = next(
-                    (candidate for candidate in match.candidates if candidate.selected), None
+            for row in saved["matches"]
+        }
+        population = SimpleNamespace(id=profile_id)
+        matching = SimpleNamespace(
+            id=profile_id,
+            societies=[
+                SimpleNamespace(
+                    society_object_key=row["society_object_id"],
+                    language_object_key=row["language_object_id"],
+                    state=row["state"],
                 )
-                fixed_matches[match.society_object_key] = {
-                    "state": match.state,
-                    "correspondence_id": selected.correspondence_id if selected else None,
-                    "qualification": selected.qualification if selected else None,
-                }
+                for row in saved["matches"]
+            ],
+        )
         binding = SampleMatchingBinding(
             language_source=language_source,
             society_collection_id=collection,
@@ -579,8 +523,10 @@ def select_sample(
             )
     counts = Counter(p["language_key"] for p in points)
     if basis == "language_equal_paired":
-        for point in points:
-            point["weight"] = 1 / counts[point["language_key"]]
+        for point, weight in zip(
+            points, contribution_weights(points, "equal_language"), strict=True
+        ):
+            point["weight"] = weight
         unknown_languages = {
             site["language_key"]
             for site in sample_sites

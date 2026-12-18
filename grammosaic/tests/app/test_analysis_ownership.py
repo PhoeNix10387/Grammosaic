@@ -11,48 +11,40 @@ from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create, op
 
 
-def test_multiple_methods_and_executions_keep_original_ownership(clients):
-    a, _, _ = clients
-    research = create(a)
-    root = "/api/researches/" + research["id"]
-    first = a.post(root + "/plans", json=op(title="A")).json()
-    directory = a.get(root).json()["analyses"]
-    analysis = directory[0]
-    second = a.post(
-        root + "/plans", json=op(title="A comparison", analysis_id=analysis["id"])
-    ).json()
-    other = a.post(root + "/plans", json=op(title="B")).json()
-    assert (
-        a.patch(
-            root + "/plans/" + first["id"], json=op(title="Edited A", expected_version=1)
-        ).status_code
-        == 200
-    )
-    directory = a.get(root).json()["analyses"]
-    own = next(item for item in directory if item["id"] == analysis["id"])
-    assert own["workspace_plan_ids"] == [first["id"], second["id"]]
-    assert other["id"] not in own["workspace_plan_ids"]
-    assert (
-        a.patch(
-            root + "/plans/" + first["id"],
-            json=op(title="Move forbidden", expected_version=2, analysis_id=directory[-1]["id"]),
-        ).status_code
-        == 409
-    )
-    # The same replacement path is used by compile and background preparation.
-    service = a.app.state.actions.research
-    with service.database.session() as session:
-        from grammosaic.app.storage import ResearchRecord
+def test_multiple_scripts_and_executions_keep_original_ownership(clients, monkeypatch):
+    client, _, _ = clients
+    root = "/api/researches/" + create(client)["id"]
 
-        record = session.get(ResearchRecord, research["id"])
-        plan = service.plan_from_record(record, first["id"])
-        service.replace_plan(record, {**plan, "analysis_plan_id": "execution-old"})
-        service.replace_plan(record, {**plan, "analysis_plan_id": None})
-        service.replace_plan(record, {**plan, "analysis_plan_id": "execution-new"})
-        assert analyses.get(record, analysis["id"])["relationship_plan_ids"] == [
-            "execution-old",
-            "execution-new",
-        ]
+    def unavailable(*_):
+        raise RuntimeError("Synthetic process unavailable")
+
+    monkeypatch.setattr(code, "_sandbox", unavailable)
+
+    def run(title, **options):
+        value = client.post(
+            root + "/code-runs",
+            json=op(
+                title=title,
+                language="python",
+                code=f"print({title!r})",
+                **options,
+            ),
+        )
+        assert value.status_code == 200, value.text
+        return value.json()
+
+    first = run("First")
+    own = root + "/analyses/" + first["analysis_id"]
+    second = run("Different method", analysis_id=first["analysis_id"])
+    other = run("Other")
+    updated = client.patch(own, json=op(title="Edited A", code_run_ids=[first["id"]]))
+    assert updated.status_code == 200
+    assert updated.json()["code_run_ids"] == [first["id"], second["id"]]
+    assert (
+        client.patch(own, json=op(title="Not saved", code_run_ids=[other["id"]])).status_code == 409
+    )
+    assert client.get(own).json() == updated.json()
+    assert client.get(root + "/code-runs/" + first["id"]).json()["title"] == "First"
 
 
 def test_cross_research_and_reading_are_checked(clients):
@@ -60,15 +52,13 @@ def test_cross_research_and_reading_are_checked(clients):
     first, second = create(a), create(a)
     root = "/api/researches/" + first["id"]
     other = "/api/researches/" + second["id"]
-    plan = a.post(root + "/plans", json=op(title="Actual method")).json()
-    analysis = a.get(root).json()["analyses"][0]
+    analysis = a.post(root + "/analyses", json=op(title="Actual method")).json()
     assert (
-        a.post(other + "/plans", json=op(title="Foreign", analysis_id=analysis["id"])).status_code
-        == 404
+        a.patch(other + "/analyses/" + analysis["id"], json=op(title="Foreign")).status_code == 404
     )
     assert (
         a.post(
-            other + "/analyses", json=op(title="Foreign IDs", workspace_plan_ids=[plan["id"]])
+            other + "/analyses", json=op(title="Foreign IDs", code_run_ids=["missing"])
         ).status_code
         == 404
     )
@@ -179,47 +169,3 @@ def test_http_code_projects_auto_ownership_without_changing_retry_input(clients,
 
     with a.app.state.actions.research.database.session() as session:
         assert session.get(CodeRunRow, run["id"]).payload["analysis_id"] is None
-
-
-def test_explicit_method_import_collects_real_past_executions_and_rejects_split(clients):
-    from grammosaic.app.storage import RelationshipPlanRow, ResearchRecord
-
-    a, _, _ = clients
-    research = create(a)
-    root = "/api/researches/" + research["id"]
-    plan = a.post(root + "/plans", json=op(title="Actual saved method")).json()
-    service = a.app.state.actions.research
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        record.payload = {**record.payload, "analyses": []}
-        for identity in ["actual-old", "actual-new"]:
-            session.add(
-                RelationshipPlanRow(
-                    id=identity,
-                    research_id=research["id"],
-                    revision=1,
-                    payload={"workspace_plan": plan},
-                )
-            )
-        session.commit()
-    response = a.post(
-        root + "/analyses", json=op(title="Actual existing work", workspace_plan_ids=[plan["id"]])
-    )
-    assert response.status_code == 200
-    assert set(response.json()["relationship_plan_ids"]) == {"actual-old", "actual-new"}
-    # A new comparison appends; it does not replace earlier saved relationship handles.
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        service.replace_plan(record, {**plan, "analysis_plan_id": "comparison"})
-        session.commit()
-    assert a.get(root + "/analyses/" + response.json()["id"]).json()["relationship_plan_ids"] == [
-        "actual-old",
-        "actual-new",
-        "comparison",
-    ]
-    assert (
-        a.post(
-            root + "/analyses", json=op(title="Wrong split", relationship_plan_ids=["actual-old"])
-        ).status_code
-        == 409
-    )

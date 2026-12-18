@@ -21,7 +21,6 @@ const record = (content: string): MemoryEntry => ({
   scope_basis: "unspecified",
   text: "摘要",
   status: "active",
-  applicability: "not_checked",
   content,
   qualification: "仅适用于原样本",
   limitations: ["未作因果判断"],
@@ -107,16 +106,19 @@ it("labels an active retired record as withdrawn", async () => {
   expect(screen.getByText(/已撤回/)).toBeTruthy();
 });
 
-it("separates original judgment validity from applicability to another discussion", async () => {
-  vi.spyOn(memoryApi, "record").mockResolvedValue({
-    ...record("原判断仍然保留"),
-    applicability: "other_scope",
-    applicability_note: "当前讨论使用另一批样本；此判断仍只适用于原样本。",
-  });
-  render(<ResearchRecordDetail research="research" id="record" revision={1} />);
-  await screen.findByText("原判断仍然保留");
-  expect(screen.getByText("原判断适用于其他范围。")).toBeTruthy();
-  expect(screen.queryByText(/待核实/)).toBeNull();
+it("keeps an original quantitative finding usable for one question when another requires review",async()=>{
+ const judgment={record_id:"record",scope_basis:"frozen" as const,decision_id:"choice",decision:"adopt",researcher_confirmed:true,origin:{actor:"user" as const},reason:"原始样本不变"};
+ vi.spyOn(memoryApi,"record").mockResolvedValue({
+   ...record("原判断仍然保留"),
+   question_uses:[
+   {...judgment,question_id:"one",question:"原始样本怎样分布？",scope_limit:"仅限原表有效语言",status:"current"},
+   {...judgment,question_id:"two",question:"新选区怎样分布？",status:"pending"}]
+ });
+ render(<ResearchRecordDetail research="research" id="record" revision={1}/>);
+ await screen.findByText("原判断仍然保留");
+ expect(screen.getByText("原始样本怎样分布？").parentElement?.textContent).toContain("仍可沿用");
+ expect(screen.getByText("新选区怎样分布？").parentElement?.textContent).toContain("需复核");
+ expect(screen.getByText(/仅限原表有效语言/)).toBeTruthy();
 });
 
 it("shows concrete review reasons without technical binding names", async () => {

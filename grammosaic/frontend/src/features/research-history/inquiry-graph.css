@@ -240,60 +240,18 @@
   grid-template-columns: 1fr;
   max-width: 750px;
 }
+.inquiry-map .graph-questions[data-single] {
+  max-width: min(94%, 870px);
+}
 .graph-questions[data-n="3"] {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2.5%;
   max-width: none;
 }
-.inquiry-map .graph-questions button {
-  position: relative;
-  justify-self: center;
-  max-width: 100%;
-  min-width: 0;
-  border: 1px solid var(--line);
-  padding: 10px clamp(13px, 1.5cqi, 21px);
-  color: var(--ink);
-  background: var(--card);
-  border-radius: 28px;
-  gap: 9px;
-  box-shadow: 0 2px 4px #3829120b;
-  font: 500 clamp(16px, 1.35cqi, 18px) / 1.48 var(--graph-font);
-}
-.graph-questions strong {
-  font-weight: inherit;
-  display: -webkit-box;
-  -webkit-line-clamp: 6;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-wrap: balance;
-}
-.graph-questions[data-n="3"] button:has(.unexplored) {
-  display: grid;
-  grid-template-columns: auto 1fr;
-}
-.graph-questions .unexplored { grid-column: 2; text-align: left; }
-.graph-questions button > span {
-  border: 1.4px solid currentColor;
-  border-radius: 50%;
-  color: var(--leaf);
-  font: 600 11px/13px sans-serif;
-  flex: none;
-  width: 15px;
-  height: 15px;
-  text-align: center;
-}
 .graph-questions small {
   flex: none;
   color: #8a4b17;
   font-size: 13px;
-}
-.inquiry-map .graph-questions button:hover {
-  border-color: #c09a63;
-}
-.inquiry-map .graph-questions button[aria-pressed="true"] {
-  border-color: var(--route);
-  background: #fff4dc;
-  box-shadow: 0 0 0 3px #ffb63f2f;
 }
 .graph-links {
   height: clamp(34px, 4.1cqi, 56px);
@@ -414,10 +372,11 @@
 .graph-card-head h4 {
   font-size: 15px;
   font-weight: 500;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
+.compact .graph-card-head h4 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .graph-card-head small {
   padding: 1px 6px;
   border-radius: 5px;
@@ -479,8 +438,27 @@
   margin-top: auto;
 }
 .inquiry-map .graph-rates {
-  grid-template-columns: 1fr;
+  /* The two meters must have a shared origin and a shared denominator
+     width even when the groups have different label and count lengths. */
+  grid-template-columns: minmax(0, max-content) minmax(25%, 1fr) max-content;
+  column-gap: 9px;
   justify-content: stretch;
+}
+.inquiry-map .graph-rates > .graph-rate {
+  grid-column: 1/-1;
+  grid-template-columns: subgrid;
+}
+.inquiry-map .graph-rates small { grid-column: 1/-1; text-align: start; }
+.inquiry-map .graph-rates[data-weighted] > .graph-rate {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 9px;
+}
+.graph-rates[data-weighted] .graph-rate > span:first-child {
+  max-width: none;
+}
+.graph-rates[data-weighted] .graph-meter {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 .inquiry-map .graph-rate {
   display: grid;
@@ -493,13 +471,16 @@
   padding: 0;
 }
 .graph-rate > span:first-child {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  max-width: 8em;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  max-width: 10em;
+  line-height: 1.45;
 }
 .graph-rate > span:last-child {
   white-space: nowrap;
+  text-align: end;
   font-variant-numeric: tabular-nums;
 }
 .graph-dots {
@@ -529,8 +510,28 @@
   border-radius: 4px;
   background: #2e8073;
 }
-.inquiry-map :is(.graph-rates, .graph-shift, .graph-signs) small,
-.graph-chart .graph-chart-link {
+.graph-original-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+.graph-original-links > span {
+  margin-right: auto;
+  font-size: 14px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.graph-chart .graph-original-links :is(.graph-chart-link, .graph-table) {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 3px 0;
+  margin: 0;
+  font-size: 14px;
+  color: var(--leaf);
+}
+.inquiry-map :is(.graph-rates, .graph-shift, .graph-signs) small {
   font-size: 13px;
   color: var(--muted);
   display: flex;
@@ -608,15 +609,18 @@
   flex-basis: 100%;
 }
 .graph-judgments .graph-conclusion {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-content: space-between;
+  min-width: 0;
   padding: clamp(14px, 1.55cqi, 22px) clamp(16px, 2.2cqi, 32px);
   border: 1px solid #c5dad2;
   border-radius: 16px;
   background: #eff5f1;
   box-shadow: 0 3px 7px #45311b06;
+}
+.graph-conclusion-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
 }
 .graph-conclusion.pending {
   background: #fff7e6;
@@ -624,16 +628,21 @@
 }
 .graph-conclusion .graph-kind {
   display: flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   color: var(--leaf);
   font-size: 14px;
 }
 .graph-kind span {
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  max-width: 13em;
+  line-height: 1.5;
 }
 .graph-kind button {
   padding: 0;
@@ -654,16 +663,18 @@
   color: var(--leaf);
   font-size: 15px;
 }
+.graph-conclusion p.graph-limit {
+  margin-top: .5em;
+  font-size: var(--text-body);
+  line-height: 1.65;
+  border-inline-start: 2px solid var(--color-border);
+  padding-inline-start: .7em;
+}
 .graph-judgments:not([data-n="1"]) .graph-conclusion {
-  display: block;
-  min-width: 0;
   padding: 16px 20px;
 }
 .graph-judgments:not([data-n="1"]) .graph-claim {
   font-size: 18px;
-}
-.graph-judgments:not([data-n="1"]) .graph-kind {
-  flex-wrap: wrap;
 }
 .graph-pages {
   display: flex;
@@ -675,25 +686,24 @@
   margin-top: 14px;
 }
 .inquiry-map .graph-clarified {
-  max-width: 810px;
-  margin: 28px auto 0;
-  border: 1px solid var(--line);
-  border-left: 3px solid #82a89d;
-  background: var(--card);
-  border-radius: 4px 12px 12px 4px;
-  padding: 17px 24px 19px;
+  max-width: min(860px, 88%);
+  margin: 10px auto 0;
   color: #3f514d;
   font-size: 16px;
   line-height: 1.72;
 }
-.graph-clarified strong {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 5px;
+.graph-clarified summary {
+  width: fit-content;
+  cursor: pointer;
+  padding: 3px 0;
   font-size: 14px;
   font-weight: 500;
   color: var(--leaf);
+}
+.graph-clarified p {
+  margin-top: 5px;
+  padding-left: 14px;
+  border-left: 2px solid #82a89d;
 }
 .graph-work[data-n="1"]:not(.wide):not(:has(.graph-chart, .graph-rates, .graph-shift, .graph-signs)) {
   max-width: 720px;
@@ -917,14 +927,6 @@
   .graph-questions {
     gap: 12px;
   }
-  .graph-questions[data-n="3"] button {
-    border-radius: 14px;
-    padding: 8px;
-    gap: 4px;
-  }
-  .graph-questions[data-n="3"] button > span {
-    display: none;
-  }
   .graph-judgments[data-n="3"] {
     gap: 10px;
   }
@@ -947,12 +949,6 @@
     max-width: 100%;
     width: 100%;
   }
-  .graph-conclusion {
-    flex-wrap: wrap;
-  }
-  .graph-questions button {
-    border-radius: 14px;
-  }
   .graph-measures button {
     grid-template-columns: minmax(0, 1fr) 16px;
   }
@@ -964,19 +960,9 @@
   }
 }
 
-.graph-questions button[aria-pressed="true"] strong {
-  display: block;
-}
 .graph-rates small i.graph-remainder {
   background: #bcb3d1;
   margin-left: 10px;
-}
-.graph-conclusion .graph-kind > span {
-  flex: 1;
-  min-width: 2em;
-}
-.graph-judgments:not([data-n="1"]) .graph-kind {
-  flex-wrap: nowrap;
 }
 .graph-conclusion .graph-kind button {
   flex: none;

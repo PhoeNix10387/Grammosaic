@@ -5,8 +5,6 @@ import pytest
 
 from grammosaic.assistant.workflows.runner import ResearchAgent
 from tests.fixtures.assistant.actions import action_lab, start
-from tests.fixtures.assistant.relationships import owned
-from tests.fixtures.modeling.additive_saved import saved
 from tests.fixtures.workspace import clients
 
 
@@ -34,9 +32,9 @@ def test_method_sources_travel_with_only_the_loaded_skill_part():
 @pytest.mark.parametrize(
     "kinds,expected",
     [
-        (["input"], {("materials", "data")}),
+        (["common_sample"], {("materials", "data")}),
         (["code", "research_path", "code"], {("workbench", "entry")}),
-        (["result", "result"], {("analysis", "binary-results")}),
+        (["code", "code"], {("analysis", "interpretation")}),
         (["activity"], {("workbench", "entry")}),
         ([], set()),
     ],
@@ -53,7 +51,7 @@ def test_object_kind_keeps_referent_and_makes_reader_guidance_available_on_deman
         # tests. This exercises routing after that boundary, independent of data
         # payload size and without preparing a new numerical input.
         ctx.references = [
-            {"kind": "result", "request": {"result_handle": "saved-result"}} if kind == "result" else {"kind": kind}
+            {"kind": kind}
             for kind in kinds
         ]
         return []

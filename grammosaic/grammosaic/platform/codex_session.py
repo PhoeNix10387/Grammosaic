@@ -196,6 +196,7 @@ class CodexSession:
         # Bound the transport wait, not the lifetime of a healthy running turn.
         idle = False
         message = usage = None
+        usage_complete = False
         retry_code = terminal_error = None
         receipt = getattr(self, "receipt", {})
         while True:
@@ -225,7 +226,7 @@ class CodexSession:
             if p.get("threadId") != self.thread:
                 continue
             if method == "turn/completed" and p["turn"]["id"] == turn:
-                if usage is not None:
+                if usage_complete:
                     receipt.pop("codex_usage_incomplete", None)
                 if p["turn"]["status"] != "completed":
                     raise _failure(p["turn"].get("error") or terminal_error)
@@ -264,7 +265,11 @@ class CodexSession:
                       and item.get("phase") in {None, "final_answer"}):
                     message = item["text"]
             if method == "thread/tokenUsage/updated":
-                total = p["tokenUsage"]["total"]
+                # Metering may lag behind the reply or be malformed. Keep the last
+                # valid reading for diagnostics without treating it as terminal.
+                usage_complete = False
+                counters = p.get("tokenUsage")
+                total = counters.get("total") if isinstance(counters, dict) else None
                 if not isinstance(total, dict):
                     continue
                 reading = {name: total[key] for key, name in _USAGE_FIELDS.items() if key in total}
@@ -273,6 +278,7 @@ class CodexSession:
                         and reading["cached_input_tokens"] <= reading["input_tokens"]
                         and all(reading.get(key, 0) >= value for key, value in (usage or {}).items())):
                     usage = reading
+                    usage_complete = True
                     receipt["codex_thread_usage"] = usage
         body = json.loads(message)
         if not isinstance(body, dict):

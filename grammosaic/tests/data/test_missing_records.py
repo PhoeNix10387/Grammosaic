@@ -1,7 +1,5 @@
 """Exact missingness selections retain the records behind each saved member."""
 
-from pathlib import Path
-
 import pytest
 
 from grammosaic.app.research.discussion_contracts import ExplorationSelection
@@ -10,7 +8,6 @@ from grammosaic.data.exploration.reader import explore_data
 from grammosaic.data.exploration.transforms import TransformCommand, execute_transform
 from grammosaic.errors import ConflictError
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources  # noqa: F401
 
 
 def test_transform_cause_reads_input_and_saved_raw_record_without_repeating_groups(exploration):
@@ -51,7 +48,7 @@ def test_transform_cause_reads_input_and_saved_raw_record_without_repeating_grou
     assert direct.observation.raw_record == native.observations[0].observation.raw_record
     assert direct.observation.raw_record is not None
     assert direct.location == native.observations[0].location
-    assert direct.location.table == "observations.csv"
+    assert direct.location.table == "observations"
     with pytest.raises(ConflictError):
         read_missing_records(result, missing_pattern=pattern, cause_group={output: "other"})
 
@@ -74,11 +71,11 @@ def test_transform_cause_reads_input_and_saved_raw_record_without_repeating_grou
     assert member.columns == page.members[0].columns
 
 
-def test_original_population_real_pair_missing_records_and_paging():
+def test_original_population_real_pair_missing_records_and_paging(public_data_root):
     from grammosaic.data.sources.foundation import FoundationData
 
     pytest.importorskip("research_data.access")
-    root = Path(__file__).resolve().parents[3] / "research-data"
+    root = public_data_root
     if not (root / "associations/language-society/prepared/data.sqlite").exists():
         pytest.skip("saved foundation associations unavailable")
     from collections import Counter
@@ -127,6 +124,7 @@ def test_original_population_real_pair_missing_records_and_paging():
         SimpleNamespace(
             variables=result.variables,
             observations=result.observations,
+            topology=result.topology,
             formation_source_rows={},
         ),
         sample,

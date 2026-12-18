@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { readLayout, type Placement } from "../shared/WorkspacePanel";
 import type { WorkPage } from "./WorkPageTabs";
 
-type Scope = WorkPage["group"] | "overview";
+// A report and its analysis share the same dock, including when following a citation.
+type Scope = Exclude<WorkPage["group"], "reports"> | "overview";
 type Panel = "materials" | "assistant";
 const preferenceKey = "grammosaic.workspace.placements";
 type Preferences = Partial<Record<Scope | "shelf", Placement>>;
@@ -33,7 +34,28 @@ function preferences(): Preferences {
   }
 }
 
-export function useWorkbenchLayout(scope: Scope, collapsed: boolean, detached = false) {
+// Observe the remaining reading area after both docks and the directory have
+// taken their space. Changing this value must not write a layout preference.
+function useReadingSpace(stage: RefObject<HTMLElement | null>) {
+  const [sideBySide, setSideBySide] = useState(true);
+  useLayoutEffect(() => {
+    const element = stage.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      if (element.clientWidth) setSideBySide(element.clientWidth >= 960);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [stage]);
+  return sideBySide;
+}
+
+export function useWorkbenchLayout(
+  scope: Scope, collapsed: boolean, detached: boolean, stage: RefObject<HTMLElement | null>,
+) {
+  const sideBySide = useReadingSpace(stage);
   const [saved, setSaved] = useState(preferences);
   const [focused, setFocused] = useState(false);
   const [hiddenWindows, setHiddenWindows] = useState(false);
@@ -79,7 +101,7 @@ export function useWorkbenchLayout(scope: Scope, collapsed: boolean, detached = 
     show(panel, true);
   };
   return {
-    focused, setFocused, narrow, front, show, place,
+    focused, setFocused, narrow, front, show, place, sideBySide,
     assistant, shelf, setMaterialsOpen,
     assistantOpen: !detached && !focused && (narrow ? front === "assistant" :
       !(oneSide && materials && front !== "assistant") &&

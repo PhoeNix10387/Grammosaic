@@ -12,6 +12,7 @@ import {
 } from "../../shared/api/workspace";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { materialSelectionScope } from "../../shared/researchVariables";
+import { restrictedScope, sourceNumber } from "../../shared/materials";
 import { MaterialScopeEditor } from "./MaterialScopeEditor";
 import { ReductionResult } from "./ReductionResult";
 import { SavedTransformComparison } from "./SavedTransformComparison";
@@ -20,7 +21,7 @@ import {
   type TransformEditorDraft,
   type TransformLayoutDraft,
 } from "./TransformEditor";
-import { useRelationshipRead } from "./useRelationships";
+import { useObjectRead } from "../../shared/useObjectRead";
 import "./MaterialProcessingWorkspace.css";
 
 type Scope = Material["scope"];
@@ -37,6 +38,18 @@ type Saved = {
   materials: Material[];
   product?: TransformSummary;
 };
+
+function savedTransform(study: Study, id?: string | null): Saved | undefined {
+  if (!id) return;
+  const material = study.server.materials.find((item) => item.id === id);
+  if (!material) return;
+  const product = study.server.products?.find(
+    (item) =>
+      item.measurement.id === material.measurement.id &&
+      item.measurement.sha256 === material.measurement.sha256,
+  );
+  if (product) return { label: "加工产物", materials: [material], product };
+}
 type ScopeAttempt = {
   side: Side;
   input: string;
@@ -143,15 +156,20 @@ export function MaterialProcessingWorkspace({
   const [calculationId, setCalculationId] = useState(
     reductionId ?? draft?.reductionId,
   );
+  // Keep the receipt available until the new material is in the catalogue.
+  const [receipt, setReceipt] = useState<Saved>();
   const seedKey = JSON.stringify([
     editorSeed(draft),
     scopeSeed(draft),
     reductionId ?? draft?.reductionId,
+    draft?.output_material_id,
   ]);
   const [seenSeed, setSeenSeed] = useState(seedKey);
   const [editorRevision, setEditorRevision] = useState(0);
   if (seenSeed !== seedKey) {
     setSeenSeed(seedKey);
+    if (draftRef.current.output_material_id !== draft?.output_material_id)
+      setReceipt(undefined);
     // A local edit returns through ViewState as an acknowledgement. Only an
     // external change to the actual editor seed should replace its controls.
     if (editorSeed(draftRef.current) !== editorSeed(draft))
@@ -165,8 +183,12 @@ export function MaterialProcessingWorkspace({
     }
     draftRef.current = draft ?? {};
   }
-  const [saved, setSaved] = useState<Saved>();
-  const [savedRequest, setSavedRequest] = useState<string>();
+  const outputId = mode === "transform" ? draft?.output_material_id : null;
+  const saved =
+    mode === "scope" || (mode !== "transform" && receipt?.product)
+      ? undefined
+      : (savedTransform(study, outputId) ?? receipt);
+  const readingResult = !!saved?.product;
   const [pending, setPending] = useState<keyof typeof pendingLabel>();
   const busy = pending !== undefined;
   const [error, setError] = useState("");
@@ -182,8 +204,10 @@ export function MaterialProcessingWorkspace({
   );
 
   // Definitions and descriptive previews belong to each exact input, including its own scope.
-  const inputsRead = useRelationshipRead<Record<string, ExplorationResult>>(
-    opened.current && mode !== "scope" && materialIds.length ? identity : null,
+  const inputsRead = useObjectRead<Record<string, ExplorationResult>>(
+    opened.current && mode !== "scope" && !readingResult && materialIds.length
+      ? identity
+      : null,
     (signal) =>
       Promise.all(
         materialIds.map(
@@ -205,7 +229,7 @@ export function MaterialProcessingWorkspace({
         ),
       ).then(Object.fromEntries),
   );
-  const scopeOptions = useRelationshipRead(
+  const scopeOptions = useObjectRead(
     opened.current &&
       (mode === "scope" ||
         materials.some(
@@ -226,7 +250,7 @@ export function MaterialProcessingWorkspace({
     society: materialSelectionScope(bySide.society) !== null,
   };
   const jointScope = compatible.language && compatible.society;
-  const scopeSample = useRelationshipRead(
+  const scopeSample = useObjectRead(
     opened.current && mode === "scope" && materialIds.length && jointScope
       ? identity
       : null,
@@ -246,7 +270,7 @@ export function MaterialProcessingWorkspace({
   const summary =
     study.server.reductions?.find((item) => item.id === calculationId) ??
     calculation?.summary;
-  const reductionRead = useRelationshipRead(
+  const reductionRead = useObjectRead(
     opened.current && calculationId
       ? JSON.stringify([research, calculationId])
       : null,
@@ -314,12 +338,12 @@ export function MaterialProcessingWorkspace({
           setCalculationId(result.reduction.id);
           patchDraft({ reductionId: result.reduction.id });
         } else {
-          setSavedRequest(JSON.stringify(request));
-          setSaved({
+          setReceipt({
             label: "加工产物",
             materials: [result.material],
             product: result.product,
           });
+          patchDraft({ output_material_id: result.material.id });
         }
         return true;
       },
@@ -338,7 +362,7 @@ export function MaterialProcessingWorkspace({
         },
       );
       previousOperation.current = undefined;
-      setSaved({ label: "降维成分", materials: result.materials });
+      setReceipt({ label: "降维成分", materials: result.materials });
       return true;
     });
 
@@ -439,26 +463,44 @@ export function MaterialProcessingWorkspace({
     return (
       <div className="material-processing-receipt">
         <p className="material-processing-receipt-status" role="status">
-          {result.label} · 已存入材料架 · {unique.length} 项
+          {result.product
+            ? "已存入材料架"
+            : `${result.label} · 已存入材料架 · ${unique.length} 项`}
         </p>
         <ul>
           {unique.map((material) => (
             <li key={material.id}>
               <div>
-                <strong>{material.name}</strong>
-                <small>{scopeLabel(material.scope)}</small>
+                {!result.product && <strong>{material.name}</strong>}
+                <small>{scopeLabel(material)}</small>
               </div>
             </li>
           ))}
         </ul>
-        <button
-          className="text-button"
-          type="button"
-          disabled={busy || !!refreshError}
-          onClick={() => onOpenMaterials(unique.map((material) => material.id))}
-        >
-          观察产物
-        </button>
+        <div className="material-processing-actions">
+          {result.product && (
+            <button
+              className="text-button"
+              type="button"
+              disabled={busy || !!refreshError}
+              onClick={() => {
+                setReceipt(undefined);
+                patchDraft({ output_material_id: null });
+              }}
+            >
+              调整加工
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy || !!refreshError}
+            onClick={() =>
+              onOpenMaterials(unique.map((material) => material.id))
+            }
+          >
+            观察产物
+          </button>
+        </div>
       </div>
     );
   };
@@ -489,11 +531,18 @@ export function MaterialProcessingWorkspace({
     const exclusions = excluded?.length ? `，排除 ${groupNames(excluded)}` : "";
     return `${original}${exclusions}`;
   };
-  const scopeLabel = (scope: Scope) =>
-    `${sideLabel[scope.kind]} · ${scopeDescription(scope)}`;
+  const scopeLabel = ({ scope, included_codes }: Material) => {
+    const label = scope.kind === "language" ? "语言" : "社会";
+    const range = restrictedScope(scope)
+      ? `${label}范围：${scopeDescription(scope)}`
+      : `全部来源${label}`;
+    return included_codes != null
+      ? `${range}，仅纳入 ${included_codes.length} 类`
+      : range;
+  };
   const scopeMaterialLabel = ({ name, scope, measurement }: Material) => {
     if (inputNames.indexOf(name) === inputNames.lastIndexOf(name)) return name;
-    return `${name}（${measurement.id} · ${scopeDescription(scope)}）`;
+    return `${name}（${[sourceNumber(measurement.id), scopeDescription(scope)].filter(Boolean).join("，")}）`;
   };
   return (
     <section
@@ -608,71 +657,77 @@ export function MaterialProcessingWorkspace({
           ))}
         </>
       ) : (
-        <>
-          <ReadFeedback label="加工输入" {...inputsRead} />
-          {inputsRead.value &&
-            materials.some(
-              (material) =>
-                !inputsRead.value?.[material.id]?.variables[0]?.measurement,
-            ) && (
-              <p role="alert">加工输入缺少测量定义，请检查材料架中的原材料。</p>
+        !readingResult && (
+          <>
+            <ReadFeedback label="加工输入" {...inputsRead} />
+            {inputsRead.value &&
+              materials.some(
+                (material) =>
+                  !inputsRead.value?.[material.id]?.variables[0]?.measurement,
+              ) && (
+                <p role="alert">
+                  加工输入缺少测量定义，请检查材料架中的原材料。
+                </p>
+              )}
+            {original &&
+              inputsRead.value &&
+              materials.every(
+                (material) =>
+                  inputsRead.value?.[material.id]?.variables[0]?.measurement,
+              ) && (
+                <TransformEditor
+                  key={editorRevision}
+                  busy={busy}
+                  generating={
+                    pending === "transform" || pending === "reduction"
+                  }
+                  execute={execute}
+                  numeric={sourceVariable?.distribution_kind === "continuous"}
+                  codes={codes}
+                  source={source}
+                  sources={inputsRead.value}
+                  sourceName={materials[0].name}
+                  unit={original.value_domain.unit}
+                  inputs={materials.map((material) => ({
+                    id: material.id,
+                    name: material.name,
+                    sourceNumber: sourceNumber(material.measurement.id),
+                    unit: inputsRead.value?.[material.id]?.variables[0]
+                      ?.measurement?.value_domain.unit,
+                    scopeLabel: scopeLabel(material),
+                    numeric:
+                      inputsRead.value?.[material.id]?.variables[0]
+                        ?.distribution_kind === "continuous",
+                  }))}
+                  scopeLabel="所选材料的保存范围"
+                  calculatedRequest={calculation?.request}
+                  initialDraft={draft?.transform ?? undefined}
+                  initialLayout={draft?.layout ?? undefined}
+                  onLayoutChange={updateLayout}
+                  editorState={draft?.editor ?? undefined}
+                  onEditorState={updateEditor}
+                  reductionOnly={mode === "reduction"}
+                />
+              )}
+            {calculationId && (
+              <ReadFeedback label="保存的降维计算" {...reductionRead} />
             )}
-          {original &&
-            inputsRead.value &&
-            materials.every(
-              (material) =>
-                inputsRead.value?.[material.id]?.variables[0]?.measurement,
-            ) && (
-              <TransformEditor
-                key={editorRevision}
+            {summary && (
+              <p className="material-processing-receipt-status" role="status">
+                降维计算已保存 · {summary.component_count} 个成分
+              </p>
+            )}
+            {summary && reductionRead.value && (
+              <ReductionResult
+                key={calculationId}
+                summary={summary}
+                fit={reductionRead.value}
                 busy={busy}
-                generating={pending === "transform" || pending === "reduction"}
-                execute={execute}
-                numeric={sourceVariable?.distribution_kind === "continuous"}
-                codes={codes}
-                source={source}
-                sources={inputsRead.value}
-                sourceName={materials[0].name}
-                unit={original.value_domain.unit}
-                inputs={materials.map((material) => ({
-                  id: material.id,
-                  name: material.name,
-                  unit: inputsRead.value?.[material.id]?.variables[0]
-                    ?.measurement?.value_domain.unit,
-                  scopeLabel: scopeLabel(material.scope),
-                  numeric:
-                    inputsRead.value?.[material.id]?.variables[0]
-                      ?.distribution_kind === "continuous",
-                }))}
-                scopeLabel="所选材料的保存范围"
-                savedRequest={savedRequest}
-                calculatedRequest={calculation?.request}
-                initialDraft={draft?.transform ?? undefined}
-                initialLayout={draft?.layout ?? undefined}
-                onLayoutChange={updateLayout}
-                editorState={draft?.editor ?? undefined}
-                onEditorState={updateEditor}
-                reductionOnly={mode === "reduction"}
+                take={take}
               />
             )}
-          {calculationId && (
-            <ReadFeedback label="保存的降维计算" {...reductionRead} />
-          )}
-          {summary && (
-            <p className="material-processing-receipt-status" role="status">
-              降维计算已保存 · {summary.component_count} 个成分
-            </p>
-          )}
-          {summary && reductionRead.value && (
-            <ReductionResult
-              key={calculationId}
-              summary={summary}
-              fit={reductionRead.value}
-              busy={busy}
-              take={take}
-            />
-          )}
-        </>
+          </>
+        )
       )}
       {pending && <p role="status">{pendingLabel[pending]}</p>}
       {error && (

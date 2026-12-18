@@ -7,10 +7,9 @@ from grammosaic.data.exploration.observation_evidence import (
     in_measurement_domain,
     site_exclusions,
 )
+from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
 
-LANGUAGE = "original_language_record"
-SOCIETY = "original_society_record"
 OUTSIDE_BASE = {
     "not_applicable",
     "outside_category_selection",
@@ -58,6 +57,65 @@ def _category(rows, dimension):
 
 def _site_identity(site):
     return site.language_key, site.society_key
+
+
+def pattern_comparison(exploration, scope, matched):
+    """Keep a browsed denominator separate from membership and the eligible base.
+
+    One entry is one original, even when several observations support it. A
+    pattern can be outside the user's new denominator and still be inspected.
+    A paired sample has two endpoint units, so a single-object base cannot
+    silently be applied to that sample.
+    """
+    summary = exploration.descriptive
+    ids = set(summary.sample_column_ids or summary.sample_variables)
+    if summary.basis == "language_equal_paired" or (
+        scope.base == "column" and scope.column_id not in ids
+    ):
+        raise InvalidInputError("无法在这份样本中定位所选的参照范围。")
+    group = scope.group
+    population = summary.sample_sites
+    if group:
+        if group.dimension in ("family", "area"):
+            record = next((
+                row for dimension in summary.grouped_coverage
+                if dimension.dimension == group.dimension
+                for row in dimension.rows if row.key == group.key
+            ), None)
+            if record is None:
+                raise InvalidInputError("原分组在当前样本中不存在。")
+            population = [population[index] for index in record.candidate_site_indices]
+        else:
+            published = defaultdict(set)
+            for row in exploration.observations:
+                if row.column_id in ids and group.dimension in row.source_groups:
+                    published[row.object_key].add(row.source_groups[group.dimension])
+            if not published:
+                raise InvalidInputError("此来源没有提供所选分组。")
+
+            def group_key(site):
+                values = set().union(*(published.get(k, ()) for k in site.object_keys))
+                return next(iter(values)) if len(values) == 1 else None
+
+            population = [site for site in population if group_key(site) == group.key]
+
+    def in_base(site):
+        if scope.base == "any":
+            return any(c not in site.reasons for c in ids)
+        return scope.base == "all" or scope.column_id not in site.reasons
+
+    members = {_site_identity(site) for site in population}
+    selected = [site for site in matched if _site_identity(site) in members]
+    base = [site for site in population if in_base(site)]
+    return selected, {
+        **scope.model_dump(),
+        "unit": summary.candidate_unit,
+        "denominator": len(base),
+        "joint_in_base": sum(site.common_usable is True for site in base),
+        "selected_in_base": sum(in_base(site) for site in selected),
+        "selected_in_group": len(selected),
+        "pattern_in_all_groups": len(matched),
+    }
 
 
 def diagnose_missing_pattern(exploration, reasons, *, sites=None):

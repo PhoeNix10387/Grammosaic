@@ -1,0 +1,32 @@
+/* Shared by inline report citations and the original evidence reader. */
+.evidence-sheet .source-chapter {
+  font-size:16px;line-height:1.7;overflow-wrap:anywhere;
+}
+.evidence-sheet .source-chapter .markdown-reading > * + * {margin-block-start:.85em;}
+.cited-rows {max-width:100%; overflow:auto;}
+.cited-rows table {width:100%; margin:0 0 6px; font-size: inherit; line-height:1.55; border-collapse:collapse; border:0;}
+.cited-rows :is(td,th) {
+  text-align:left; font-variant-numeric:tabular-nums; background:transparent;
+  border:0; border-bottom:1px solid #deded3; padding:7px .6em; vertical-align:baseline;
+}
+.cited-rows tr>:is(td,th):first-child {min-width:7em;max-width:13em;overflow-wrap:anywhere;}
+.cited-rows tr>:is(td,th):nth-child(2) {white-space:nowrap;text-align:right;padding-right:1.35rem;}
+.cited-rows th {font-size:.92em;font-weight:500;color:#53625d;background:#eeede5;}
+.cited-rows small {font-size:.9em; color:#596b65;}
+.cited-cell {display:inline-block; margin-inline-end:1.05em; white-space:pre-wrap; overflow-wrap:anywhere;max-width:100%;}
+.cited-cell small {margin-inline-end:.48em;}
+.cited-cell:last-child {margin-right:0;}
+figure.cited-message {
+  margin: .28rem 0; padding:1px 0 1px 14px; border:0;border-left:3px solid #8fc5ae;
+  border-radius:0;text-align:left;background:transparent;
+}
+.cited-message blockquote {white-space:pre-wrap; border:none; background:none; font:inherit; color:inherit; text-align:left; margin:0; padding:0;}
+.cited-message figcaption {
+  margin:.4rem 0 0; padding:0; display:flex; align-items:baseline; flex-wrap:wrap;
+  gap:.3rem .9rem; text-align:left; color:#596b65; font-size:.94em;
+}
+.cited-message figcaption button {margin-inline-start:auto;}
+.cited-rows .source-action, .cited-message .source-action {
+  cursor:pointer; color:#10685f; font-size:inherit; text-decoration:underline;
+  text-decoration-color:#9fcac2; text-underline-offset:3px; overflow-wrap:anywhere;
+}

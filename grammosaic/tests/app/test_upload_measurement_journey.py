@@ -6,12 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from tests.fixtures.code_measurement_journey import ok, prepare_model_input
+from tests.fixtures.code_measurement_journey import assert_frozen, freeze_input, ok
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
-from tests.fixtures.modeling.additive import reader_and_spec
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, op
 
 
@@ -149,7 +146,7 @@ def test_upload_derived_missing_value_keeps_same_evidence_across_sample_reads(jo
 
 @pytest.mark.parametrize("object_kind", ["society", "language"])
 @pytest.mark.parametrize("canonical_keys", [False, True])
-def test_uploaded_score_keeps_file_and_mapping_through_explore_prepare_and_input(
+def test_uploaded_score_keeps_file_and_mapping_through_explore_and_frozen_input(
     journey, object_kind, canonical_keys
 ):
     f = journey
@@ -197,13 +194,13 @@ def test_uploaded_score_keeps_file_and_mapping_through_explore_prepare_and_input
     assert "object_mapping" not in saved_summary["method"]["inputs"][0]
     from grammosaic.research.transforms import read_overview
 
-    overview = read_overview(f.service.research, f.owner, f.research["id"], vid)
+    overview = read_overview(f.service, f.owner, f.research["id"], vid)
     assert overview["command"]["method"]["inputs"][0]["object_mapping_count"] == len(mapping)
     assert "object_mapping" not in overview["command"]["method"]["inputs"][0]
     assert "object_mapping" not in overview["operation_chain"][0]["method"]["inputs"][0]
     from grammosaic.research.reading import research_overview
 
-    context = research_overview(f.service.research, f.owner, f.research["id"], state)
+    context = research_overview(f.service, f.owner, f.research["id"], state)
     context_product = next(p for p in context["products"] if p["measurement"]["id"] == vid)
     assert context_product["inputs"][0]["name"] == product["input_definitions"][0]["name"]
     assert "object_mapping" not in context_product["method"]["inputs"][0]
@@ -226,49 +223,11 @@ def test_uploaded_score_keeps_file_and_mapping_through_explore_prepare_and_input
     identities = [{"id": "grambank:Y1", "sha256": f.variables.cards["grambank:Y1"]["sha256"]}]
     state = ok(f.a.post(f.root + "/bag", json={"variables": identities}))
     response = next(m for m in state["materials"] if m["measurement"]["id"] == "grambank:Y1")
-    _, template = reader_and_spec(["continuous"])
-    if object_kind == "language":
-        template.parameters.spatial = None
-    plan = ok(
-        f.a.post(
-            f.root + "/plans",
-            json=op(
-                title="Uploaded measurement input",
-                variables=[response, material],
-                definition=dict(
-                    y_id="grambank:Y1",
-                    y_codes={"Y1-0": 0, "Y1-1": 1},
-                    intercept_prior=template.intercept_prior.model_dump(mode="json"),
-                    parameters=template.parameters.model_dump(mode="json"),
-                    terms=[
-                        dict(
-                            variable_id=vid,
-                            kind="continuous",
-                            representation_reason="Uploaded explicit score",
-                            unit="points",
-                            scale={"kind": "language_weighted_sd"},
-                            prior={"center": 0.0, "sd": 1.0},
-                        )
-                    ],
-                ),
-            ),
-        )
+    contributions = freeze_input(f, response, material)
+    assert f.sample["columns"][material["id"]]["measurement_id"] == vid
+    assert contributions and all(
+        r["values"][material["id"]] in [3, 5, 7, 9, 11] for r in contributions
     )
-    job = prepare_model_input(f, plan)
-    measurement = ok(
-        f.a.get(
-            f.root + "/relationships/inputs/" + job["id"] + "/measurement",
-            params={"input_id": job["input_id"], "variable_id": vid},
-        )
-    )
-    assert measurement["variable"] == product["definition"]
-    contributions = ok(
-        f.a.post(
-            f.root + "/relationships/inputs/" + job["id"] + "/contributions",
-            json={"input_id": job["input_id"]},
-        )
-    )["rows"]
-    assert contributions and all(r["values"][vid] in [3, 5, 7, 9, 11] for r in contributions)
 
     # Continue from the actual saved upload measurement through the ordinary path.
     script = """import json
@@ -349,7 +308,7 @@ Path('outputs/continued.measurement.json').write_text(json.dumps(declaration))
             f.root + "/exploration/read", json={"variables": [m["id"] for m in scoped["materials"]]}
         )
     )["variables"]
-    assert f.input_path.read_bytes() == f.input_bytes
+    assert_frozen(f)
 
 
 def test_canonical_output_table_reuses_frozen_axis_and_absolute_manifest_paths(journey):

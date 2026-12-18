@@ -99,7 +99,7 @@ it("preserves the host's public refusal code without interpreting scientific iss
     ),
   );
   await expect(
-    request("/researches/r/preparations/p/binding"),
+    request("/researches/r/samples/read"),
   ).rejects.toMatchObject({
     status: 409,
     message: "Frozen binding changed",

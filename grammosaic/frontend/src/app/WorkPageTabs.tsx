@@ -5,13 +5,13 @@ export interface WorkPage {
   id: string;
   title: string;
   tooltip?: string;
-  group: "materials" | "processing" | "analyses";
-  type?: string;
+  group: "materials" | "processing" | "analyses" | "reports";
 }
 const groups = [
   { id: "materials", title: "变量" },
   { id: "processing", title: "加工" },
   { id: "analyses", title: "分析" },
+  { id: "reports", title: "报告" },
 ];
 
 export function WorkPageTabs({
@@ -67,14 +67,17 @@ export function WorkPageTabs({
   };
   useEffect(() => {
     if (!menu) return;
-    const outside = (event: PointerEvent) => {
+    const outside = (event: Event) => {
       if (!root.current?.contains(event.target as Node)) setMenu(undefined);
     };
     document.addEventListener("pointerdown", outside);
-    root.current
-      ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
-      ?.focus();
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    const current = root.current?.querySelector<HTMLButtonElement>('[role="menuitem"][aria-current]');
+    (current ?? root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]'))?.focus();
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
   }, [menu]);
   if (!pages.length) return null;
   const hasActivePage = pages.some(page => page.id === active);
@@ -131,7 +134,7 @@ export function WorkPageTabs({
               aria-controls={`workspace-panel-${page.id}`}
               aria-selected={selected}
               tabIndex={selected || (!hasActivePage && page.group === pages[0].group) ? 0 : -1}
-              title={page.tooltip ? `${page.title} · ${page.tooltip}` : page.title}
+              title={page.tooltip ? `${page.title}\n${page.tooltip}` : page.title}
               aria-label={page.title}
               onClick={() => {
                 setMenu(undefined);
@@ -140,7 +143,9 @@ export function WorkPageTabs({
             >
               <Icon
                 name={
-                  group.id === "processing"
+                  group.id === "reports"
+                    ? "book"
+                    : group.id === "processing"
                       ? "flask"
                       : group.id === "materials"
                         ? "search"
@@ -148,10 +153,7 @@ export function WorkPageTabs({
                 }
                 size={16}
               />
-              {selected ? <>
-                {items.length > 1 && <small className="work-page-group">{group.title}</small>}
-                <span>{page.title.replace(/^(分析|资料|加工|结果) · /u, "")}</span>
-              </> : <span>{group.title}</span>}
+              <span>{selected ? page.title.replace(/^(分析|资料|加工|结果) · /u, "") : group.title}</span>
             </button>
             {items.length > 1 && (
               <button
@@ -171,7 +173,7 @@ export function WorkPageTabs({
                   }
                 }}
               >
-                <span aria-hidden="true">{items.length}</span>
+                <span aria-hidden="true">{items.length} 页</span>
                 <Icon name="chevron-down" size={12} />
               </button>
             )}
@@ -240,7 +242,6 @@ export function WorkPageTabs({
                       }}
                     >
                       <span>{item.title}</span>
-                      <small>{item.type}</small>
                     </button>
                     <button
                       role="menuitem"

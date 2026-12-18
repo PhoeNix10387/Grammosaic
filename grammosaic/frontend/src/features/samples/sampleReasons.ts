@@ -1,13 +1,11 @@
-import type { components } from "../../shared/api/generated";
-
 // The same source status is shown in sample formation, maps, derived measures and chart readings.
-type ValueStatus = components["schemas"]["ValueAvailability"]["status"];
 export const availabilityLabel = {
   missing: "缺失",
   outside_material_scope: "超出该材料选定的范围",
   outside_category_selection: "未纳入",
   source_missing: "来源缺失",
   no_observation: "无原观察",
+  no_corresponding_object: "没有对应对象",
   not_applicable: "不适用",
   transform_undefined: "加工后无法定义",
   null_value: "空值",
@@ -30,7 +28,6 @@ export const availabilityLabel = {
   usable: "有效",
   outside_candidate_population: "不在该样本候选中",
   different_fixed_pair: "采用了不同的固定配对",
-  not_in_frozen_model_sample: "未进入原模型样本",
   duplicate_observations: "重复观察",
   duplicate_observation: "重复观察",
   duplicate_status: "重复观察状态",
@@ -50,7 +47,7 @@ export const availabilityLabel = {
   changed: "取值改变",
   invalid: "非法值",
   "Input category was not included in this material use": "原输入类别未纳入本次采用范围",
-} satisfies Record<ValueStatus, string> & Record<string, string>;
+} satisfies Record<string, string>;
 
 export function sampleReason(reason: string, fallback = reason): string {
   if (reason.startsWith("estimation_excluded:"))

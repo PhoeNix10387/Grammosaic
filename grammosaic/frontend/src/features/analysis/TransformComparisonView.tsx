@@ -1,12 +1,12 @@
 import { sampleReason as reasonLabel } from "../samples/sampleReasons";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../shared/api/generated";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import { categoryFlowLayout } from "./categoryFlowLayout";
 import { availabilityColors } from "../../shared/scientificVisuals";
 import { Icon } from "../../shared/Icon";
-import { dragSelectedMark, requestResearchAttachment, ResearchElement } from "../../shared/ResearchElement";
+import { CiteSelection, dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
 import { operationLabel, TransformDistribution } from "./TransformEditor";
 import "./TransformComparisonView.css";
 
@@ -59,7 +59,9 @@ function groups(rows: Row[], variable: Variable, binary?: { event: string }) {
     }
     group.rows.push(row);
   }
-  return [...result.values()];
+  // A missing record can occur anywhere in the source file. Keep its band
+  // below the substantive categories on both sides, preserving their order.
+  return [...result.values()].sort((a, b) => Number(a.unavailable) - Number(b.unavailable));
 }
 
 export function TransformComparisonView({
@@ -88,11 +90,13 @@ export function TransformComparisonView({
   const [localSelection, setLocalSelection] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
-  const [reasonFilter, setReasonFilter] = useState("");
+  // The list keeps the group opened for inspection while an individual row is in focus.
+  const [listFilter, setListFilter] = useState<string | ReadonlySet<string>>("");
   const [hideMissing, setHideMissing] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState("");
   const [categoryPage, setCategoryPage] = useState(0);
   const objectTable = useRef<HTMLDetailsElement>(null);
+  const rowDetail = useRef<HTMLElement>(null);
   const selection = selectedObjects ?? localSelection;
   const selected = new Set(selection);
   const source =
@@ -116,15 +120,24 @@ export function TransformComparisonView({
   );
   const referenceCallback = useRef(onReferenceChange);
   referenceCallback.current = onReferenceChange;
-  useEffect(() => {
+  useLayoutEffect(() => {
     referenceCallback.current?.(referenceActive ? reference : null);
   }, [referenceActive, reference]);
-  useEffect(() => () => referenceCallback.current?.(null), []);
+  useLayoutEffect(() => () => referenceCallback.current?.(null), []);
   if (!source || !output) return <p>没有可比较的原输入与实际产物。</p>;
   const choose = (rows: Row[]) => {
     const keys = [...new Set(rows.map((row) => row.object_key))];
     setLocalSelection(keys);
     onSelection?.(keys);
+  };
+  const showRows = (filter: string | ReadonlySet<string>) => {
+    setListFilter(filter);
+    setQuery("");
+    setPage(0);
+  };
+  const chooseFromFigure = (rows: Row[]) => {
+    if (listFilter) showRows("");
+    choose(rows);
   };
   const sourceNumeric = source.distribution.kind === "continuous";
   const outputNumeric = output.distribution.kind === "continuous";
@@ -153,7 +166,11 @@ export function TransformComparisonView({
       }
     }
   }
-  const filtered = (unavailable.get(reasonFilter) ?? value.rows).filter((row) =>
+  const reviewing = typeof listFilter !== "string";
+  const listed = reviewing
+    ? value.rows.filter(row => listFilter.has(row.object_key))
+    : unavailable.get(listFilter) ?? value.rows;
+  const filtered = listed.filter((row) =>
     `${row.name ?? row.object_key} ${row.object_key}`
       .toLowerCase()
       .includes(query.toLowerCase()),
@@ -173,6 +190,9 @@ export function TransformComparisonView({
     ? source.distribution.categories?.find((item) => item.code === selectedCodes[0])?.label
     : undefined;
   const right = outputNumeric ? [] : groups(flowRows, output, selectedCodes.length ? { event: singleEvent || "所选类别" } : undefined);
+  const binaryLabels = new Map(selectedCodes.length ? right.map(group => [group.key, group.label]) : []);
+  const outputValue = (item: Value | undefined) =>
+    binaryLabels.get(categoryKey(item)) ?? categoryLabel(output, item);
   const categoryFilter = (items: ReturnType<typeof groups>) =>
     items.filter((group) =>
       [group.label, group.definition].some(text => text.toLowerCase().includes(categoryQuery.toLowerCase())),
@@ -339,7 +359,7 @@ export function TransformComparisonView({
             aria-description={partial}
             aria-label={`${side}类别 ${group.label}：${recordCount(group.rows.length)}`}
             title={partial ? `${group.definition} · ${partial}` : group.definition}
-            onClick={() => choose(group.rows)}
+            onClick={() => chooseFromFigure(group.rows)}
           >
             <span>{group.label}</span>
             <strong>{partial && `${count} / `}{group.rows.length}</strong>
@@ -356,7 +376,7 @@ export function TransformComparisonView({
           {label} · {variable.name}
         </dt>
         <dd>
-          <strong>{categoryLabel(variable, item)}</strong>
+          <strong>{variable === output ? outputValue(item) : categoryLabel(variable, item)}</strong>
           {item?.reason === "usable" && variable.measurement_unit && (
             <small>{variable.measurement_unit}</small>
           )}
@@ -465,8 +485,7 @@ export function TransformComparisonView({
                     setInputId(event.target.value);
                     onInputChange?.(event.target.value);
                     setCategoryPage(0);
-                    setReasonFilter("");
-                    setPage(0);
+                    showRows("");
                   }}
                 >
                   {inputs.map((input) => (
@@ -521,11 +540,11 @@ export function TransformComparisonView({
                           tabIndex={0}
                           aria-label={label}
                           aria-pressed={pressedState(selectedCount(rows), rows.length)}
-                          onClick={() => choose(rows)}
+                          onClick={() => chooseFromFigure(rows)}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
-                              choose(rows);
+                              chooseFromFigure(rows);
                             }
                           }}
                         >
@@ -597,11 +616,11 @@ export function TransformComparisonView({
                       tabIndex={0}
                       aria-pressed={selected.has(row.object_key)}
                       aria-label={`选择对象 ${row.name ?? row.object_key}（${row.object_key}）`}
-                      onClick={() => choose([row])}
+                      onClick={() => chooseFromFigure([row])}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          choose([row]);
+                          chooseFromFigure([row]);
                         }
                       }}
                     >
@@ -635,16 +654,27 @@ export function TransformComparisonView({
             <span>
               已选 {recordCount(selected.size)}
             </span>
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => {
+                showRows(selected);
+                if (objectTable.current) objectTable.current.open = true;
+                requestAnimationFrame(() => {
+                  objectTable.current?.querySelector("summary")?.focus({ preventScroll: true });
+                  objectTable.current?.scrollIntoView?.({ block: "start" });
+                });
+              }}
+            >
+              核对所选
+            </button>
             {researchId && reference && (
-              <button className="text-button" type="button"
-                onClick={() => requestResearchAttachment(researchId, reference)}>
-                讨论选区
-              </button>
+              <CiteSelection researchId={researchId} reference={reference} />
             )}
             <button
               className="text-button"
               type="button"
-              onClick={() => choose([])}
+              onClick={() => chooseFromFigure([])}
             >
               清除选择
             </button>
@@ -678,14 +708,12 @@ export function TransformComparisonView({
             {[...unavailable].map(([label, rows]) => (
               <button
                 type="button"
-                aria-pressed={reasonFilter === label}
+                aria-pressed={listFilter === label}
                 key={label}
                 onClick={() => {
-                  setReasonFilter(reasonFilter === label ? "" : label);
-                  setQuery("");
-                  setPage(0);
-                  choose(reasonFilter === label ? [] : rows);
-                  if (reasonFilter !== label && objectTable.current)
+                  showRows(listFilter === label ? "" : label);
+                  choose(listFilter === label ? [] : rows);
+                  if (listFilter !== label && objectTable.current)
                     objectTable.current.open = true;
                 }}
               >
@@ -702,6 +730,7 @@ export function TransformComparisonView({
       {focused && (
         <section
           className="comparison-object-detail"
+          ref={rowDetail}
           aria-label="原对象全部组成与结果"
         >
           <h4 title={focused.object_key}>{focused.name ?? "未命名对象"}</h4>
@@ -716,11 +745,17 @@ export function TransformComparisonView({
         <summary>
           <strong>逐个对象对照</strong>
           <span>
-            {recordCount(value.rows.length)}
+            {reviewing ? "选区内 " : listFilter ? "符合条件的 " : ""}
+            {recordCount(listed.length)}
           </span>
         </summary>
         <div className="comparison-object-table">
           <div className="comparison-toolbar">
+            {listFilter && (
+              <button type="button" className="text-button" onClick={() => showRows("")}>
+                查看全部 {recordCount(value.rows.length)}
+              </button>
+            )}
             <input
               aria-label="搜索比较对象"
               placeholder="搜索原对象名称或身份"
@@ -786,15 +821,18 @@ export function TransformComparisonView({
                     type="button"
                     className="comparison-object-columns"
                     aria-pressed={selected.has(row.object_key)}
-                    onClick={() => choose([row])}
+                    onClick={() => {
+                      choose([row]);
+                      requestAnimationFrame(() => rowDetail.current?.scrollIntoView?.({ block: "nearest" }));
+                    }}
                   >
                     <strong>{row.name ?? "未命名对象"}</strong>
                     <span>
                       {categoryLabel(source, row.values[source.variable_id])}
                     </span>
                     <span className="comparison-row-arrow">→</span>
-                    <span>
-                      {categoryLabel(output, row.values[output.variable_id])}
+                    <span title={selectedCodes.length ? categoryLabel(output, row.values[output.variable_id]) : undefined}>
+                      {outputValue(row.values[output.variable_id])}
                     </span>
                   </button>
                 ))}

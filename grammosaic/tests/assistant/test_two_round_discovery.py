@@ -17,8 +17,8 @@ from grammosaic.assistant.variables.batch import (
     screening_schema,
 )
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
-from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.assistant.workflows.runner import ResearchAgent
+from grammosaic.assistant.workflows.tool_feedback import compact
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -138,7 +138,6 @@ class Replay:
             input=args,
             status="ok",
             research_id="research",
-            evidence=None,
             resource_versions={"variables": "saved-version"},
             data={"items": deepcopy(items)},
             result_ref=f"result:read-{len(self.calls)}",
@@ -233,7 +232,6 @@ def test_explicitly_read_measurement_can_be_added_to_bag_without_another_source_
             input=arguments,
             status="ok",
             research_id=ctx.research_id,
-            evidence=None,
             data={
                 "items": [
                     measurement_item(search_hit)
@@ -408,7 +406,6 @@ def test_failed_semantic_reader_exposes_partial_lexical_path():
                 input=args,
                 status="error",
                 research_id="research",
-                evidence=None,
                 error={"code": "service_unavailable", "message": "Unavailable"},
             )
         return original(ctx, name, args)
@@ -717,3 +714,31 @@ def test_batch_preserves_definition_ranking_without_duplicate_candidates():
     saved = replay.ctx.results[reader["arguments"]["result_ref"]]
     assert saved["data"]["items"][0]["ranking"] == ranking_metadata
     assert saved["data"]["items"][0]["matches"][0]["channel"] == "definition"
+
+
+def test_keyword_only_delivery_reports_coverage_and_the_basis_of_an_indirect_answer():
+    from types import SimpleNamespace
+
+    r = Replay()
+    r.retrieval = SimpleNamespace(lexical_only=True)
+    observed = recall(r)
+    assert all(
+        p["retrieval_method"] == "variables.keyword" and not p["errors"]
+        for p in observed["retrieval_paths"]
+    )
+    read_selected(r, observed)
+    reply = publish_screening(
+        r,
+        r.ctx,
+        selection(
+            observed["batch"],
+            [{"candidate": 1, "correspondence": "adjacent", "applicability": "Only one context."}],
+        ),
+        r.emit,
+    )
+    first = reply["candidate_groups"][0]
+    assert not first["candidates"] and first["status"] == "available"
+    (adjacent,) = first["adjacent_candidates"]
+    assert adjacent["applicability"] == "Only one context."
+    assert adjacent["definition_status"] == "definition"
+    assert reply["delivery"]["items"][0]["evidence_refs"] == adjacent["evidence_refs"]

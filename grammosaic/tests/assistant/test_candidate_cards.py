@@ -219,7 +219,7 @@ def test_measurement_read_preserves_definition_codes_and_evidence_locations():
     assert compact(expanded, candidate_read=True) == expanded
 
 
-def test_initial_description_schema_has_no_advice(tools):
+def test_description_allows_scoped_applicability_but_not_unstructured_advice(tools):
     from pydantic import ValidationError
 
     from grammosaic.assistant.variables.review import CandidateDescription
@@ -227,6 +227,7 @@ def test_initial_description_schema_has_no_advice(tools):
     assert set(CandidateDescription.model_json_schema()["properties"]) == {
         "measurement_id",
         "source_summary",
+        "applicability",
         "correspondence",
     }
     with pytest.raises(ValidationError):

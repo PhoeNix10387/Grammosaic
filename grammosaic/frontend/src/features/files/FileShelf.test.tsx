@@ -7,8 +7,9 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FileShelf } from "./FileShelf";
+import { FileReader, FileShelf } from "./FileShelf";
 import type { Study } from "../../shared/study";
+import { RESEARCH_ATTACHMENT_EVENT } from "../../shared/ResearchElement";
 import {
   filesApi,
   type FilePreview,
@@ -17,7 +18,10 @@ import {
 vi.mock("../../shared/api/files", () => ({
   filesApi: {
     upload: vi.fn(),
+    uploadArchive: vi.fn(),
+    skipped: vi.fn(),
     preview: vi.fn(),
+    sameValues: vi.fn(),
     prepared: vi.fn(),
     download: () => "/download",
     original: (_research: string, _file: string, page?: number) =>
@@ -66,32 +70,63 @@ const setup = (files: ResearchFile[] = []) => {
   render(<FileShelf study={study} />);
   return study;
 };
+it("does not focus a reordered row even when the filename and first cell agree", async () => {
+  vi.mocked(filesApi.preview).mockResolvedValueOnce(content({
+    format:"csv", offset:0, columns:["code","value"], rows:[["a","2"],["a","0"]], total_rows:2,
+  }));
+  const expected={file_id:saved.id,sha256:saved.sha256,filename:saved.filename,
+    number:2,columns:["code","value"],cells:["a","0"]};
+  render(<FileReader reading={saved} research="r" row={2} expected={expected} close={vi.fn()} />);
+  expect(await screen.findByText(/原表的版本或行序/)).toBeTruthy();
+  expect(screen.queryByRole("button", {name: "引用整份文件"})).toBeNull();
+  expect(document.querySelector('tr[aria-current="location"]')).toBeNull();
+});
 it("searches a private PDF and reads a located passage with an original page link", async () => {
-  const file = { ...saved, filename: "参考文献.pdf", media_type: "application/pdf", purpose: "literature" } as const;
+  const file = {
+    ...saved,
+    filename: "参考文献.pdf",
+    media_type: "application/pdf",
+    purpose: "literature",
+  } as const;
   const passage = {
-    passage_id: "p3-b2", page: 3, page_label: "iv",
+    passage_id: "p3-b2",
+    page: 3,
+    page_label: "iv",
     text: `${"Previous context. ".repeat(25)}Observed definition.`,
   };
-  vi.mocked(filesApi.prepared).mockResolvedValueOnce({
-    status: "ready",
-    metadata: { status: "matched", fields: { title: "Verified title" } },
-  }).mockResolvedValueOnce({
-    status: "ready", total: 1, items: [passage],
-  }).mockResolvedValueOnce({
-    status: "ready", passage,
-  });
+  vi.mocked(filesApi.prepared)
+    .mockResolvedValueOnce({
+      status: "ready",
+      metadata: { status: "matched", fields: { title: "Verified title" } },
+    })
+    .mockResolvedValueOnce({
+      status: "ready",
+      total: 1,
+      items: [passage],
+    })
+    .mockResolvedValueOnce({
+      status: "ready",
+      passage,
+    });
   setup([file]);
   fireEvent.click(screen.getByRole("button", { name: file.filename }));
   expect(await screen.findByText("Verified title")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("搜索 PDF 文本"), { target: { value: "definition" } });
+  fireEvent.change(screen.getByLabelText("搜索 PDF 文本"), {
+    target: { value: "definition" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "搜索" }));
-  expect((await screen.findByText(/Observed definition/)).textContent?.length).toBeLessThan(160);
-  fireEvent.click(await screen.findByRole("button", { name: "读取第 iv 页段落" }));
-  expect(await screen.findByRole("link", { name: "打开原文件第 3 页" })).toHaveProperty(
-    "hash", "#page=3",
+  expect(
+    (await screen.findByText(/Observed definition/)).textContent?.length,
+  ).toBeLessThan(160);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "读取第 iv 页段落" }),
   );
+  expect(
+    await screen.findByRole("link", { name: "打开原文件第 3 页" }),
+  ).toHaveProperty("hash", "#page=3");
   expect(filesApi.prepared).toHaveBeenLastCalledWith("r", "f1", {
-    view: "passage", passage_id: "p3-b2",
+    view: "passage",
+    passage_id: "p3-b2",
   });
   expect(filesApi.preview).not.toHaveBeenCalled();
 });
@@ -129,7 +164,7 @@ it("rejects oversized files without uploading", () => {
   fireEvent.change(screen.getByLabelText("选择上传文件"), {
     target: { files: [file] },
   });
-  expect(screen.getByRole("alert").textContent).toContain("超过 50 MB");
+  expect(screen.getByRole("alert").textContent).toContain("超过 50 MiB");
   expect(filesApi.upload).not.toHaveBeenCalled();
 });
 it("previews actual rows and follows server-provided text offsets", async () => {
@@ -175,15 +210,62 @@ it("previews actual rows and follows server-provided text offsets", async () => 
     undefined,
   );
 });
+it("compares literal cells across the file and opens the original nonconsecutive row", async () => {
+  const common={format:"csv", columns:["key","coding"], total_rows:32};
+  vi.mocked(filesApi.preview)
+    .mockResolvedValueOnce(content({...common, offset:0, rows:[["k","yes"]]}))
+    .mockResolvedValueOnce(content({...common, offset:30, rows:[["j","yes"],["k","no"]]}));
+  vi.mocked(filesApi.sameValues).mockResolvedValueOnce(content({...common,offset:0,total_rows:2,
+    row_numbers:[2,33],differing_columns:[1],rows:[["k","yes"],["k","no"]]}));
+  const view=render(<FileReader reading={saved} research="r" row={2} close={() => {}} />);
+  fireEvent.click(await screen.findByRole("button",{name:"k"}));
+  expect(await screen.findByText(/coding存在差异/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"第 33 行"}));
+  await waitFor(()=>expect(view.container.querySelector('tr[aria-current="location"]')?.textContent).toContain("33kno"));
+  expect(screen.getByRole("spinbutton")).toHaveProperty("value","33");
+});
+
+it("reads only the cited page, supports a manual cross-page lookup and identifies an absent row", async () => {
+  const page = (offset: number) => content({
+    format: "csv", offset, columns: ["原值"], total_rows: 32,
+    rows: Array.from({length: Math.max(0, Math.min(30, 32 - offset))}, (_,i) => [String(offset + i + 2)]),
+  });
+  const preview = vi.mocked(filesApi.preview);
+  preview.mockResolvedValueOnce(page(30)).mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(90));
+  const view = render(<FileReader reading={saved} research="r" row={33} close={vi.fn()} />);
+  const current = () => view.container.querySelector('tr[aria-current="location"] td')?.textContent;
+  await waitFor(() => expect(current()).toBe("33"));
+  expect(preview).toHaveBeenLastCalledWith("r","f1",30,1,undefined);
+  expect(screen.getByLabelText("文件行分页").textContent).toContain("第 32–33 行");
+  fireEvent.change(screen.getByRole("spinbutton"), {target:{value:"16"}});
+  fireEvent.click(screen.getByText("定位"));
+  await waitFor(() => expect(current()).toBe("16"));
+  expect(preview).toHaveBeenLastCalledWith("r","f1",0,1,undefined);
+  view.rerender(<FileReader key="missing" reading={saved} research="r" row={99} close={vi.fn()} />);
+  await screen.findByText(/原表止于第 33 行/);
+  expect(current()).toBeUndefined();
+  expect(screen.getByRole("link", {name:"下载原文件"})).toBeTruthy();
+});
+
 it("keeps the displayed row range and page controls bound to the last successful read", async () => {
   setup([saved]);
-  const page = (offset: number) => content({
-    format: "csv", offset, columns: ["原编码"], rows: [["000123.4500"]], total_rows: 64,
-  });
+  const page = (offset: number) =>
+    content({
+      format: "csv",
+      offset,
+      columns: ["原编码"],
+      rows: [["000123.4500"]],
+      total_rows: 64,
+    });
   let rejectPage!: (cause: Error) => void;
   vi.mocked(filesApi.preview)
     .mockResolvedValueOnce(page(0))
-    .mockImplementationOnce(() => new Promise((_, reject) => { rejectPage = reject; }))
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectPage = reject;
+        }),
+    )
     .mockResolvedValueOnce(page(30));
   fireEvent.click(screen.getByRole("button", { name: saved.filename }));
   const cell = await screen.findByRole("cell", { name: "000123.4500" });
@@ -191,17 +273,28 @@ it("keeps the displayed row range and page controls bound to the last successful
   next.focus();
   fireEvent.click(next);
   expect(cell.isConnected).toBe(true);
-  expect(screen.getByLabelText("文件行分页").textContent).toContain("1–30");
+  expect(screen.getByLabelText("文件行分页").textContent).toContain("第 2–31 行");
   rejectPage(new Error("连接中断"));
-  expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("连接中断"));
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    expect.stringContaining("连接中断"),
+  );
   expect(screen.getByRole("alert").textContent).toContain("仍显示原页");
   expect(screen.getByRole("cell", { name: "000123.4500" })).toBe(cell);
   fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
-  expect(await screen.findByText(/31–60/)).toBeTruthy();
+  expect(await screen.findByText(/第 32–61 行/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "下一页" })).toBe(next);
-  expect(filesApi.preview).toHaveBeenLastCalledWith("r", "f1", 30, 1, undefined);
+  expect(filesApi.preview).toHaveBeenLastCalledWith(
+    "r",
+    "f1",
+    30,
+    1,
+    undefined,
+  );
 });
 it("switches XLSX sheets and resets the row offset", async () => {
+  const attach = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach, { once: true });
   setup([{ ...saved, filename: "语言.xlsx" }]);
   vi.mocked(filesApi.preview)
     .mockResolvedValueOnce(
@@ -231,6 +324,21 @@ it("switches XLSX sheets and resets the row offset", async () => {
   });
   expect(await screen.findByRole("cell", { name: "第二页" })).toBeTruthy();
   expect(filesApi.preview).toHaveBeenLastCalledWith("r", "f1", 0, 1, "来源表");
+  expect(attach).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "引用这张工作表" }));
+  expect(attach.mock.calls[0][0].detail).toEqual({
+    researchId: "r",
+    references: [{ kind: "upload", file_id: "f1", sha256: saved.sha256, sheet: "来源表" }],
+    intent: "ask",
+  });
+});
+it("keeps the file picker selection separate from direct attachments", async () => {
+  vi.mocked(filesApi.preview).mockResolvedValueOnce(content({
+    format: "csv", offset: 0, columns: ["名称"], rows: [["Taba"]], total_rows: 1,
+  }));
+  render(<FileReader reading={saved} research="r" onSelectSheet={vi.fn()} close={vi.fn()} />);
+  await screen.findByText("Taba");
+  expect(screen.queryByRole("button", { name: "引用整份文件" })).toBeNull();
 });
 it("disables file and purpose changes during an upload", async () => {
   setup();
@@ -256,4 +364,120 @@ it("disables file and purpose changes during an upload", async () => {
     "textContent",
     `已上传 ${saved.filename}`,
   );
+});
+
+it("imports a ZIP once, explains skipped files and distinguishes repeated names", async () => {
+  const archive = {
+    id: "batch",
+    filename: "资料.ZIP",
+    sha256: "package",
+    path: "初访/田野记录.csv",
+    skipped_count: 1,
+  };
+  const members = [
+    { ...saved, archive },
+    { ...saved, id: "f2", archive: { ...archive, path: "复访/田野记录.csv" } },
+  ];
+  const study = setup(members);
+  vi.mocked(filesApi.uploadArchive).mockResolvedValueOnce({
+    files: members,
+    skipped: [{ path: "图片.jpeg", reason: "不支持的格式" }],
+  });
+  const zip = new File(["zip"], "资料.ZIP");
+  fireEvent.change(screen.getByLabelText("选择上传文件"), {
+    target: { files: [zip] },
+  });
+  expect(screen.getByLabelText("文件用途")).toHaveProperty("value", "auto");
+  fireEvent.click(screen.getByRole("button", { name: "导入压缩包" }));
+  expect(await screen.findByText(/图片.jpeg（不支持的格式）/)).toBeTruthy();
+  expect(
+    screen
+      .getByRole("button", { name: /资料.ZIP 已导入 2 份/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  expect(screen.queryByText("田野记录.csv")).toBeNull();
+  expect(filesApi.skipped).not.toHaveBeenCalled();
+  expect(filesApi.uploadArchive).toHaveBeenCalledWith(
+    "r",
+    zip,
+    "auto",
+    expect.any(String),
+  );
+  expect(filesApi.upload).not.toHaveBeenCalled();
+  expect(study.refresh).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText("查找上传文件"), {
+    target: { value: "复访" },
+  });
+  expect(screen.queryByRole("button", { name: /初访/ })).toBeNull();
+  vi.mocked(filesApi.preview).mockResolvedValueOnce({
+    ...content({ format: "csv", offset: 0, rows: [["002"]] }),
+    file: members[1],
+  });
+  fireEvent.click(screen.getByRole("button", { name: /复访/ }));
+  await waitFor(() =>
+    expect(filesApi.preview).toHaveBeenCalledWith("r", "f2", 0, 1, undefined),
+  );
+});
+
+it("keeps separate imports, retrieves skipped paths only on demand, and puts unreadable originals first", async () => {
+  const archive = {
+    id: "receipt 1",
+    filename: "资料.zip",
+    path: "甲/表格.csv",
+    sha256: "abc",
+    skipped_count: 2,
+  };
+  setup([
+    { ...saved, archive },
+    {
+      ...saved,
+      id: "b",
+      readable: false,
+      read_error: "Bad data",
+      archive: { ...archive, path: "乙/表格.csv" },
+    },
+    {
+      ...saved,
+      id: "c",
+      archive: { ...archive, id: "receipt 2", skipped_count: 0 },
+    },
+  ]);
+  expect(screen.getByRole("button", { name: /第 2 次/ })).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: /第 1 次.*1 份无法预览/ }),
+  );
+  const first = screen.getAllByRole("button", { name: /表格.csv/ })[0];
+  expect(first.getAttribute("aria-label")).toContain("乙/表格.csv");
+  expect(screen.queryByText("Bad data")).toBeNull();
+  expect(filesApi.skipped).not.toHaveBeenCalled();
+  vi.mocked(filesApi.skipped).mockResolvedValueOnce([
+    { path: "未收录.png", reason: "不支持" },
+  ]);
+  fireEvent.click(screen.getByText("有 2 份文件未导入，查看原因"));
+  await screen.findByText("未收录.png（不支持）");
+  expect(filesApi.skipped).toHaveBeenCalledWith(
+    "r",
+    "receipt 1",
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(first);
+  expect(screen.getByRole("link", { name: "下载原文件" })).toBeTruthy();
+  expect(filesApi.preview).not.toHaveBeenCalled();
+  expect(screen.getByText("Bad data").closest("details")?.open).toBe(false);
+});
+
+it("explains the network permission before importing reference PDFs only", () => {
+  const study = {
+    server: { id: "r", files: [], web_search_enabled: true },
+  } as unknown as Study;
+  render(<FileShelf study={study} />);
+  fireEvent.change(screen.getByLabelText("选择上传文件"), {
+    target: { files: [new File(["zip"], "资料.zip")] },
+  });
+  expect(screen.getByText(/不发送正文/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("文件用途"), {
+    target: { value: "data" },
+  });
+  expect(screen.queryByText(/不发送正文/)).toBeNull();
+  expect(filesApi.uploadArchive).not.toHaveBeenCalled();
 });

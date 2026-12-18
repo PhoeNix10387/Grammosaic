@@ -13,7 +13,7 @@ def _hash(value):
     ).hexdigest()
 
 
-def web_artifacts(response, *, research_id, evidence=None, resources=None):
+def web_artifacts(response, *, research_id, resources=None):
     """Issue stable receipts for actual URLs, preserving observation and reading scope."""
     observations = []
     # The workbench receives CLI events, not the model's internal page contents.
@@ -90,7 +90,6 @@ def web_artifacts(response, *, research_id, evidence=None, resources=None):
                 "tool": "literature.web",
                 "status": "ok",
                 "research_id": research_id,
-                "evidence": evidence,
                 "resource_versions": resources or {},
                 "result_ref": "web-result:" + _hash(identity),
                 "input": {

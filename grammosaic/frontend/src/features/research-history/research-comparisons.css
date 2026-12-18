@@ -1,0 +1,110 @@
+.research-comparison {
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  font-size: 16px;
+}
+.research-comparison :is(.comparison-originals, .comparison-versions) {
+  display: flex;
+  gap: 8px 20px;
+  flex-wrap: wrap;
+}
+.research-comparison :is(button, .comparison-case button) {
+  padding: 5px 0;
+  text-align: left;
+  color: var(--leaf);
+  background: none;
+  border: none;
+  justify-content: start;
+  line-height: 1.5;
+}
+.research-comparison button:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.research-comparison .comparison-goal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-left: solid 3px var(--leaf);
+  padding: 10px 20px;
+  margin: 20px 0;
+  background: var(--leaf-soft);
+}
+.comparison-goal small,
+.comparison-case-title small {
+  color: var(--leaf);
+  font-size: 14px;
+  letter-spacing: 0.03em;
+}
+.research-comparison .comparison-case {
+  display: grid;
+  grid-template-columns: minmax(140px, 30%) minmax(0, 1fr);
+  gap: 8px 24px;
+}
+.research-comparison
+  .comparison-case[data-target="other"]
+  .comparison-case-title
+  small {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.research-comparison .comparison-case-title h4 {
+  margin: 4px 0 0;
+  line-height: 1.5;
+}
+.research-comparison .comparison-case :is(p, dl, dd, ul) {
+  margin: 0;
+  padding: 0;
+}
+.research-comparison .comparison-case dl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: inherit;
+}
+.comparison-case dl > div {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: 8px;
+}
+.comparison-case dt,
+.comparison-unlinked,
+.comparison-caution {
+  color: var(--muted);
+}
+.research-comparison .comparison-case p.comparison-caution {
+  margin-top: 8px;
+}
+.research-comparison .comparison-case ul {
+  margin-top: 8px;
+}
+.comparison-case li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.comparison-case li + li {
+  border-top: 1px dashed var(--line);
+}
+.comparison-case li small {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+}
+.comparison-attempt {
+  text-align: right;
+  white-space: nowrap;
+  font-size: 15px;
+  color: var(--muted);
+}
+.comparison-attempt:is([data-state="failed"], [data-state="timed_out"]) {
+  color: var(--danger, var(--ink));
+  font-weight: 600;
+}
+@container (max-width: 980px) {
+  .research-comparison .comparison-case {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

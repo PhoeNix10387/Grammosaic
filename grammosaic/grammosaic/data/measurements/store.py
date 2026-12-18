@@ -11,7 +11,6 @@ import sqlite3
 from grammosaic.data.measurements.models import (
     Adoption,
     ContentReference,
-    ExecutionInput,
     Interpretation,
     MeasurementDefinition,
 )
@@ -55,16 +54,10 @@ class MeasurementStore:
             """CREATE TABLE IF NOT EXISTS measurement_interpretations (
                 id TEXT NOT NULL, digest TEXT NOT NULL, research_id TEXT,
                 payload TEXT NOT NULL, PRIMARY KEY (id, digest))""",
-            """CREATE TABLE IF NOT EXISTS measurement_adoptions (
-                research_id TEXT NOT NULL, material_id TEXT NOT NULL,
-                payload TEXT NOT NULL, PRIMARY KEY (research_id, material_id))""",
             """CREATE TABLE IF NOT EXISTS measurement_adoption_contents (
                 research_id TEXT NOT NULL, material_id TEXT NOT NULL,
                 digest TEXT NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY (research_id, material_id, digest))""",
-            """CREATE TABLE IF NOT EXISTS measurement_execution_inputs (
-                research_id TEXT NOT NULL, execution_id TEXT NOT NULL,
-                payload TEXT NOT NULL, PRIMARY KEY (research_id, execution_id))""",
         ):
             self.db.execute(statement)
 
@@ -189,37 +182,8 @@ class MeasurementStore:
                 raise ValueError("Adopted interpretation refers to different measurement content")
             if interpretation.research_id not in (None, adoption.research_id):
                 raise ValueError("Interpretation belongs to another research")
-        # Preserve legacy current rows too, before replacing their only stored copy.
-        previous = self.db.execute(
-            "SELECT payload FROM measurement_adoptions WHERE research_id=? AND material_id=?",
-            (adoption.research_id, adoption.material_id),
-        ).fetchone()
-        if previous is not None:
-            self._save_adoption_content(Adoption.model_validate_json(previous[0]))
-        reference = self._save_adoption_content(adoption)
-        self._set_current(adoption)
-        return reference
-
-    def _set_current(self, adoption: Adoption) -> None:
-        self.db.execute(
-            """INSERT INTO measurement_adoptions VALUES (?, ?, ?)
-               ON CONFLICT(research_id, material_id) DO UPDATE SET payload=excluded.payload""",
-            (adoption.research_id, adoption.material_id, _encoded(adoption)),
-        )
-
-    def restore_current(
-        self, research_id: str, material_id: str, reference: ContentReference | None
-    ) -> None:
-        """Restore the current selection without modifying any frozen versions."""
-        if reference is None:
-            self.db.execute(
-                "DELETE FROM measurement_adoptions WHERE research_id=? AND material_id=?",
-                (research_id, material_id),
-            )
-        else:
-            if reference.id != material_id:
-                raise ValueError("Adoption belongs to another material")
-            self._set_current(self.adoption_content(research_id, reference))
+        # The material holds the active reference. Revisions never overwrite content.
+        return self._save_adoption_content(adoption)
 
     def _save_adoption_content(self, adoption: Adoption) -> ContentReference:
         reference = adoption_reference(adoption)
@@ -242,50 +206,3 @@ class MeasurementStore:
         if value.research_id != research_id or adoption_reference(value) != reference:
             raise ValueError("Saved adoption disagrees with its reference or research")
         return value
-
-    def adoption(self, research_id: str, material_id: str) -> Adoption:
-        row = self.db.execute(
-            "SELECT payload FROM measurement_adoptions WHERE research_id=? AND material_id=?",
-            (research_id, material_id),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Material is not adopted in this research: {material_id}")
-        return Adoption.model_validate_json(row[0])
-
-    def freeze_input(
-        self, research_id: str, execution_id: str, material_ids: list[str], *, parameters=None
-    ) -> ExecutionInput:
-        """Save actual selected inputs; a completed calculation must be recorded separately."""
-        if len(set(material_ids)) != len(material_ids):
-            raise ValueError("Execution materials must be unique")
-        value = ExecutionInput(
-            research_id=research_id,
-            execution_id=execution_id,
-            materials=[self.adoption(research_id, identity) for identity in material_ids],
-            parameters={} if parameters is None else parameters,
-        )
-        payload = _encoded(value)
-        row = self.db.execute(
-            """SELECT payload FROM measurement_execution_inputs
-               WHERE research_id=? AND execution_id=?""",
-            (research_id, execution_id),
-        ).fetchone()
-        if row is not None:
-            if row[0] != payload:
-                raise ValueError("Execution input is fixed; use a new execution identity")
-            return value
-        self.db.execute(
-            "INSERT INTO measurement_execution_inputs VALUES (?, ?, ?)",
-            (research_id, execution_id, payload),
-        )
-        return value
-
-    def execution_input(self, research_id: str, execution_id: str) -> ExecutionInput:
-        row = self.db.execute(
-            """SELECT payload FROM measurement_execution_inputs
-               WHERE research_id=? AND execution_id=?""",
-            (research_id, execution_id),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Execution input not found in this research: {execution_id}")
-        return ExecutionInput.model_validate_json(row[0])

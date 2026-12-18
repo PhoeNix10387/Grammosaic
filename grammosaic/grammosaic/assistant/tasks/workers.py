@@ -9,6 +9,7 @@ from grammosaic import assistant
 from grammosaic.app.storage import ReceiptRecord, TaskRow
 from grammosaic.assistant.tasks.store import ACTIVE, task_output
 from grammosaic.errors import ConflictError, StaleVersionError
+from grammosaic.research.operation_receipts import read_receipt, scoped_result
 from grammosaic.research.workspace import now
 
 
@@ -22,10 +23,7 @@ def _parent(runtime, session, ctx):
 
 
 def _receipt(session, owner, operation_id, digest):
-    saved = session.get(ReceiptRecord, (owner, operation_id))
-    if saved and saved.request_hash != digest:
-        raise ConflictError("Operation ID reused")
-    return saved.result if saved else None
+    return read_receipt(session, owner, operation_id, digest)
 
 
 def _digest(ctx, action, args):
@@ -58,7 +56,6 @@ def projection(task):
         "review": scope.get("review", {}).get("nodes"),
         "review_resolution": task.get("review_resolution"),
         "reviewer_initial": task.get("reviewer_initial"),
-        "partial_delivery": task.get("partial_delivery"),
         "error": task.get("error"),
         "read": {"tool": "research.worker.read", "arguments": {"worker_id": task["id"]}},
     }
@@ -98,7 +95,6 @@ def start(runtime, ctx, args, *, review=None):
             )
             if existing is not None:
                 return projection(task_output(existing))
-        runtime.store.usage.admit(research.id, session)
         active = list(
             session.scalars(
                 select(TaskRow).where(
@@ -157,7 +153,7 @@ def start(runtime, ctx, args, *, review=None):
                 owner_id=ctx.owner,
                 operation_id=args.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(ctx.research_id, result),
             )
         )
         session.commit()
@@ -320,7 +316,7 @@ def stop(runtime, ctx, args):
                 owner_id=ctx.owner,
                 operation_id=args.operation_id,
                 request_hash=digest,
-                result=result,
+                result=scoped_result(ctx.research_id, result),
             )
         )
         session.commit()

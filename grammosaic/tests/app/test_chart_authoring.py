@@ -30,7 +30,7 @@ def test_independent_chart_immutable_revision_identity_and_http(saved_csv):
     assert view.selections[0].sources[0].run_id == run.id
     assert "甲" in render_view_svg(view)
     assert 'data-role="legend"' not in render_view_svg(view)
-    assert "甲 · 第二组: 3" in render_view_svg(view)  # Source labels remain in mark tooltips.
+    assert "甲，第二组: 3" in render_view_svg(view)  # Source labels remain in mark tooltips.
     second = command(operation_id="edit", replaces=dict(run_id=run.id, artifact_name=authored.name))
     response = client.post(
         f"/api/researches/{research}/code-runs/{run.id}/views", json=second.model_dump(mode="json")
@@ -41,7 +41,9 @@ def test_independent_chart_immutable_revision_identity_and_http(saved_csv):
     current = read_run(service, owner, research, run.id)
     assert current.code == run.code and current.created_at == run.created_at
     assert current.artifacts[0] == run.artifacts[0]
-    assert (_root(service, run.id) / "work" / "outputs" / "data.csv").read_bytes() == raw
+    assert (
+        _root(service, run.research_id, run.id) / "work" / "outputs" / "data.csv"
+    ).read_bytes() == raw
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.research.objects import CodeReference
 
@@ -60,7 +62,7 @@ def test_chart_revision_can_repair_an_invalid_declaration_without_touching_sourc
     _, service, owner, research, run, raw = saved_csv
     name = "original.view.json"
     original = b'{"title":"Original","chart":{"kind":"bar"}}'
-    folder = _root(service, run.id) / "work" / "outputs"
+    folder = _root(service, run.research_id, run.id) / "work" / "outputs"
     (folder / name).write_bytes(original)
     artifact = CodeArtifact(
         name=name, media_type="application/json", size=len(original),
@@ -163,8 +165,8 @@ def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv, 
     }
     count_comparison = {
         "kind": "proportion",
-        "scope": "Saved sample",
-        "outcome": "Category B count",
+        "scope": "每种语言只计一次。",
+        "outcome": "属于 B 类的记录。",
         "focal": {
             "label": "All saved counts",
             "numerator": [cell(0)],
@@ -187,9 +189,12 @@ def test_chart_reuses_finding_comparison_with_original_count_sources(saved_csv, 
     assert baseline.focal.numerator_count == 0
     assert baseline.reference.denominator_count == 2
     assert proportion.focal.rate == 0.4
+    assert proportion.caption.startswith("每种语言只计一次。属于 B 类的记录。All saved counts")
     assert proportion.focal.denominator[1].row_index == 1
     root = f"/api/researches/{research}/code-runs/{run.id}"
     projected = client.get(root + "/findings").json()
+    assert projected[0]["title"] == "Observed conditional shift"
+    assert projected[0]["claim"]["text"] == "The baseline comes from both groups."
     assert projected[0]["key_comparisons"][0] == baseline.model_dump(mode="json")
 
     chart = save_chart(
@@ -290,7 +295,6 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
     )
     report = generate_report(
         service,
-        client.app.state.relationships,
         owner,
         research,
         narrative=ReportDraft(title="Weighted evidence", answer={**claim, "comparison_refs": refs}),
@@ -327,7 +331,6 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
     } in cells
     chart_only = generate_report(
         service,
-        client.app.state.relationships,
         owner,
         research,
         narrative=ReportDraft(
@@ -392,6 +395,44 @@ def test_weight_sum_validation(tmp_path, numerator, denominator, expected):
         assert resolved.focal.rate == expected
 
 
+@pytest.mark.parametrize(
+    ("values", "weighted", "difference", "reading"),
+    [
+        ("1,3\n2,7", False, 1 / 21, "+4.8"),  # 33.3 - 28.6 would give 4.7
+        ("8,11\n4,13", False, 60 / 143, "+42.0"),
+        ("9,12\n4,13", False, 23 / 52, "+44.2"),
+        ("0,5\n0,8", False, 0, "+0.0"),
+        ("1,100000\n0,4", False, 1e-5, "+0.001"),
+        ("0.5,1\n0.500000000000000001,1", True, -1e-18, "-1e-16"),
+        ("0.17379807692307692,1.0\n0.0,1.0", True, 0.17379807692307692, "+17.4"),
+    ],
+)
+def test_comparison_difference_precedes_display_rounding(
+    tmp_path, values, weighted, difference, reading,
+):
+    from grammosaic.research.code import read_table_selection
+    from grammosaic.research.key_comparisons import KeyComparison, resolve_key_comparisons
+
+    path = tmp_path / "summary.csv"
+    path.write_text(f"n,total\n{values}\n")
+
+    def group(label, index):
+        source = dict(run_id="run", artifact_name=path.name, row_index=index)
+        return dict(label=label, numerator=[dict(**source, column="n")],
+                    denominator=[dict(**source, column="total")])
+
+    comparison = KeyComparison(
+        kind="group_contrast", scope="Sample", outcome="Observed",
+        weighting="Equal weight per region" if weighted else None,
+        focal=group("A", 0), reference=group("B", 1),
+    )
+    (result,) = resolve_key_comparisons(
+        [comparison], lambda _run, _name, indices: read_table_selection(path, indices)
+    )
+    assert result.difference == difference
+    assert f"{reading} 个百分点" in result.caption
+
+
 def test_assistant_chart_save_preserves_original_category_identity(saved_csv):
     from types import SimpleNamespace
 
@@ -418,7 +459,6 @@ def test_assistant_chart_save_preserves_original_category_identity(saved_csv):
     view = read_view(service, owner, research, run.id, artifact["name"])
     assert view.chart.color_namespace == "catalog:variable"
     assert view.chart.group_keys == {"g2": "原编码"}
-
 
 
 def test_native_chart_null_defaults_use_saved_csv_without_a_color_namespace(saved_csv):
@@ -478,7 +518,7 @@ def test_rejected_task_cannot_publish_chart(saved_csv, monkeypatch):
             task_context={"task_id": "stopped", "generation": 1},
         )
     assert len(read_run(service, owner, research, run.id).artifacts) == 1
-    assert not (_root(service, run.id) / "views").exists()
+    assert not (_root(service, run.research_id, run.id) / "views").exists()
 
 
 def test_chart_cannot_attach_to_queued_execution(saved_csv):
@@ -489,7 +529,7 @@ def test_chart_cannot_attach_to_queued_execution(saved_csv):
         session.commit()
     with pytest.raises(ConflictError):
         save_chart(service, owner, research, run.id, command())
-    assert not (code_root := _root(service, run.id) / "views").exists(), code_root
+    assert not (code_root := _root(service, run.research_id, run.id) / "views").exists(), code_root
 
 
 def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved_csv, monkeypatch):
@@ -551,12 +591,10 @@ def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved
         SimpleNamespace(
             narrative=draft,
             evidence=[],
-            analyses=[],
+            science=None,
             code_artifacts=saved,
         ),
-        {},
         "today",
-        "",
     )
     assert "人数（人）" in html
     assert "横轴：人数（人）" in html
@@ -573,7 +611,9 @@ def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved
         ["0", "B", "2", "g1"],
         ["1", "A", "3", "g2"],
     ]
-    assert (_root(service, run.id) / "work" / "outputs" / "data.csv").read_bytes() == raw
+    assert (
+        _root(service, run.research_id, run.id) / "work" / "outputs" / "data.csv"
+    ).read_bytes() == raw
 
 
 @pytest.mark.parametrize(
@@ -883,13 +923,13 @@ def test_static_chart_colors_follow_raw_identity_across_order_and_filter(kind, m
 
 @pytest.mark.parametrize("column", ["glottocode", "language_glottocode"])
 def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, tmp_path):
-    from grammosaic.research.code_views import read_visual_selection
     from grammosaic.assistant.workflows.tool_feedback import compact
+    from grammosaic.research.code_views import read_visual_selection
 
     _, service, owner, research, run, _ = saved_csv
     raw = column.encode() + b",trait\naaaa1234,x\nbbbb1234,y\naaaa1234,x\n"
     name = "subjects.csv"
-    (_root(service, run.id) / "work" / "outputs" / name).write_bytes(raw)
+    (_root(service, run.research_id, run.id) / "work" / "outputs" / name).write_bytes(raw)
     artifact = CodeArtifact(name=name, media_type="text/csv", size=len(raw),
                             sha256=hashlib.sha256(raw).hexdigest(), url="/members")
     with service.database.session() as session:
@@ -917,6 +957,7 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, 
     assert raw["items"][0]["sources"][1]["selection"]["row_indices"] == [0, 2]
     assert raw["items"][0]["sources"][1]["selection"]["rows"] == [["aaaa1234", "x"], ["aaaa1234", "x"]]
     import json
+
     from grammosaic.research.code_inputs import ChartMembersInput, resolve_files
     mount = ChartMembersInput(**compact(receipt)["data"]["value"]["visual_selection"]["member_input"])
     folder = tmp_path / "files"
@@ -938,9 +979,9 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, 
         })], tmp_path / "mixed")
 
 
-
 def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv, tmp_path):
     import json
+
     from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
     from grammosaic.research.code_inputs import ChartMembersInput, resolve_files
     from grammosaic.research.code_views import ViewObject, ViewSource, read_visual_selection
@@ -954,7 +995,7 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
         row = session.get(CodeRunRow, run.id)
         artifacts = list(row.payload["artifacts"])
         for name, raw in tables.items():
-            (_root(service, run.id) / "work" / "outputs" / name).write_bytes(raw)
+            (_root(service, run.research_id, run.id) / "work" / "outputs" / name).write_bytes(raw)
             artifacts.append(CodeArtifact(name=name, media_type="text/csv", size=len(raw),
                 sha256=hashlib.sha256(raw).hexdigest(), url="/members").model_dump(mode="json"))
         row.payload = {**row.payload, "artifacts": artifacts}
@@ -1007,6 +1048,7 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
 
 def test_member_records_without_language_key_can_be_opened_and_mounted(saved_csv, tmp_path):
     import json
+
     from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
     from grammosaic.research.code_inputs import ChartMembersInput, resolve_files
     from grammosaic.research.code_views import read_visual_selection
@@ -1077,16 +1119,15 @@ def test_chart_values_cover_only_encoding_and_never_sample_a_large_chart():
     assert plotted_values(view) is None
 
 def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved_csv):
-    from grammosaic.app.report_narrative import report_evidence
     from grammosaic.app.report_judgments import ReportCitation, judgment_updates
-    from grammosaic.research.records import read_records
+    from grammosaic.app.report_narrative import report_evidence
     from grammosaic.app.research.discussions import freeze_reference
     from grammosaic.app.storage import ArtifactRow, TaskRow
     from grammosaic.research.activities import read_source
     from grammosaic.research.cited_objects import cited_objects
     from grammosaic.research.code_views import read_findings
     from grammosaic.research.objects import CodeReference
-    from grammosaic.research.records import SaveResearchRecord, read, save
+    from grammosaic.research.records import SaveResearchRecord, read, read_records, save
 
     _, service, owner, study, run, _ = saved_csv
     chart = save_chart(service, owner, study, run.id, command())
@@ -1210,12 +1251,18 @@ def test_one_mark_in_reply_history_and_published_report_stays_local_on_revision(
     link, = next(f for f in work.findings if f.id == one.id).evidence
     assert (link.target.id, link.target.artifact_name, link.target.selection_ids) == (a.id, a.artifact_name, a.selection_ids)
     report = generate_report(
-        service, client.app.state.relationships, owner, study,
+        service,
+        owner,
+        study,
         narrative=ReportDraft(title="Observed groups", answer=claim),
         evidence=[report_evidence(ref, artifacts[ref], artifacts[ref]["data"])],
     )
-    key, = re.findall('data-workbench-object="([^"]+)"', report.html)
-    assert RecordTarget.model_validate(json.loads(html.unescape(key))) == a
+    links = [
+        RecordTarget.model_validate(json.loads(html.unescape(key)))
+        for key in re.findall('data-workbench-object="([^"]+)"', report.html)
+    ]
+    assert [target for target in links if target.artifact_name] == [a]
+    assert [target.id for target in links if not target.artifact_name] == [a.id]
 
     def uses(target):
         return {x.target.id for x in read_trace(*ctx, target).uses if x.role == "cited"}

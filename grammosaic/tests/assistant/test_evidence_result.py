@@ -6,7 +6,7 @@ import pytest
 
 from grammosaic.app.storage import ArtifactRow
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
-from grammosaic.assistant.tools.types import ToolFailure, digest
+from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.research.claims import Claim
 from tests.fixtures.assistant.tools import begin, create, edit
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -122,9 +122,9 @@ def test_saved_source_policy_is_bounded_without_worker_review_payload(stage):
     from grammosaic.assistant.tools.worker_scope import review_saved_source_allowed
 
     scope = {"review_stage": stage}
-    for tool in ("code.read", "research.history", "workspace.report.read", "analysis.start"):
+    for tool in ("code.read", "research.history", "workspace.report.read", "code.stop"):
         assert not review_saved_source_allowed(scope, tool)
-    for tool in ("analysis.result", "exploration.read", "variables.keyword"):
+    for tool in ("measurement.read", "exploration.read", "variables.keyword"):
         assert review_saved_source_allowed(scope, tool)
     for tool in (
         "materials.categories",
@@ -260,25 +260,30 @@ def test_later_record_and_answer_cite_original_frozen_result_without_tool_reread
     source = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, source)
-    binding = {
-        "analysis_contract": "relationship-additive-v1",
-        "analysis_plan": "original-plan",
-        "analysis_revision": 1,
-        "analysis_input_job": "original-job",
-        "analysis_input_id": "original-input",
-        "analysis_result": "original-result",
-        "analysis_content_result_id": "original-content",
-    }
-    root = "result:" + digest(binding)
-    pointer = root + "#/data/value/estimate"
-    original = artifact(
-        store,
-        source,
-        root,
-        "analysis.result",
-        None,
-        data={"binding": binding, "value": {"estimate": 0.25}},
+    from grammosaic.research.code import CodeCommand, execute
+
+    run = execute(
+        tools.service,
+        source.owner,
+        source.research_id,
+        CodeCommand(
+            operation_id=str(uuid4()),
+            title="Observed value",
+            language="python",
+            code='from pathlib import Path\nPath("outputs/values.json").write_text(\'{"estimate":0.25}\')',
+        ),
     )
+    assert run.status == "succeeded", run.stderr
+    saved = tools.call(
+        source, "code.artifact", {"run_id": run.id, "name": "values.json", "pointer": "/estimate"}
+    )
+    assert saved.status == "ok", saved.error
+    original = saved.model_dump(mode="json")
+    root = saved.result_ref
+    assert store.write(
+        source.task_id, source.task_generation, "tool_completed", {}, artifact=original
+    )
+    pointer = root + "#/data/value/part"
     assert store.write(source.task_id, source.task_generation, "result", {}, status="succeeded")
 
     later = tools.begin(source.owner, source.research_id)
@@ -299,7 +304,6 @@ def test_later_record_and_answer_cite_original_frozen_result_without_tool_reread
     )
     assert result.status == "ok", result
     assert result.data["value"]["evidence_refs"] == [pointer]
-    assert result.data["value"]["bindings"] == [binding]
     assert later.results[root] == original
     assert [item["result"]["tool"] for item in later.trace] == ["research.record.save"]
 
@@ -308,8 +312,7 @@ def test_later_record_and_answer_cite_original_frozen_result_without_tool_reread
         text="The original estimate was 0.25.",
         basis="program_fact",
         qualification="Original fit",
-        evidence_refs=[],
-        analysis_fact_refs=[pointer],
+        evidence_refs=[pointer],
     )
     tools.validate_claim(answer, claim)
     assert claim.citation_status == "resolved" and not answer.trace
@@ -324,16 +327,20 @@ def test_later_record_and_answer_cite_original_frozen_result_without_tool_reread
         assert session.get(ArtifactRow, (later.task_id, root)) is None
         research = tools.service.owned(session, later.owner, later.research_id)
         records = read_records(session, research)
+        from grammosaic.research.records import project_evidence_objects
+
+        project_evidence_objects(session, later.research_id, records)
     entry = next(item for item in records if item.id == f"task:{later.task_id}:claim:0")
-    assert [item.model_dump() for item in entry.bindings] == [binding]
-    assert [(item.kind, item.id) for item in entry.targets] == [("result", "original-result")]
+    assert [(t.id, t.artifact_name, t.pointer) for t in entry.evidence_objects] == [
+        (run.id, "values.json", "/estimate")
+    ]
 
 
 def test_later_citations_reject_missing_foreign_empty_and_inexact_locations(tools):
     source = begin(tools)
     store = TaskStore(tools.service, tools.config)
     start(store, source)
-    artifact(store, source, "result:original", "analysis.input", {"estimate": 0.25})
+    artifact(store, source, "result:original", "code.artifact", {"estimate": 0.25})
     artifact(store, source, "result:empty", "variables.keyword", None, status="no_matches")
     later = tools.begin(source.owner, source.research_id)
     other = begin(tools)
@@ -581,20 +588,20 @@ def test_frozen_read_identity_is_stable_across_workspace_edit_but_bound_to_origi
     from dataclasses import replace
 
     original = begin(tools)
-    tool = tools.tools["analysis.input"]
+    tool = tools.tools["code.read"]
     tools.tools[tool.name] = replace(
-        tool, handler=lambda ctx, args: {"value": {"input_id": args.input_job_id}}
+        tool, handler=lambda ctx, args: {"value": {"input_file": args.input_file}}
     )
-    arguments = {"input_job_id": "original-input"}
+    arguments = {"run_id": "frozen-run", "input_file": "original.csv"}
     first = tools.call(original, tool.name, arguments)
     edit(tools, original)
     later = tools.begin(original.owner, original.research_id)
     assert original.research["version"] != later.research["version"]
     second = tools.call(later, tool.name, arguments)
-    changed = tools.call(later, tool.name, {"input_job_id": "different-input"})
+    changed = tools.call(later, tool.name, {**arguments, "input_file": "different.csv"})
     assert first.status == second.status == changed.status == "ok"
     assert first.result_ref == second.result_ref != changed.result_ref
-    assert later.results[first.result_ref]["data"]["value"]["input_id"] == "original-input"
+    assert later.results[first.result_ref]["data"]["value"]["input_file"] == "original.csv"
 
 
 def test_reading_a_reader_reuses_its_original_fragment_and_identity(tools):
@@ -614,18 +621,28 @@ def test_reading_a_reader_reuses_its_original_fragment_and_identity(tools):
     assert reread.result_ref == first.result_ref
 
 
-def test_nested_prediction_read_preserves_exact_original_location():
-    from grammosaic.app.evidence.references import storable_selection
-
-    binding = dict(edition="a" * 64, kind="posterior", input_id="i", input_job_id="j",
-                   result_handle="h", content_result_id="r")
-    source = {"tool": "analysis.predictive", "data": {"value": binding}}
-    group = {"tool": "evidence.result", "result_ref": "group",
-             "input": {"result_ref": "check#/original/groups"}, "data": {"value": []}}
-    output = {"tool": "evidence.result", "status": "ok",
-              "input": {"result_ref": "group#/data/value/2"}, "data": {"value": {}}}
-    stored = storable_selection(output, {"group": group, "check": source})
-    assert stored["data"] == {"predictive_selection": {**binding, "pointer": "/original/groups/2"}}
+def test_nested_prediction_read_preserves_exact_original_location(tools):
+    ctx = begin(tools)
+    groups = [{"score": n, "languages": [str(n)]} for n in range(5)]
+    ctx.results["result:check"] = {
+        "tool": "code.artifact",
+        "status": "ok",
+        "result_ref": "result:check",
+        "data": {
+            "value": {
+                "run_id": "run",
+                "name": "validation.json",
+                "pointer": "/groups",
+                "part": groups,
+            }
+        },
+    }
+    view = tools.call(ctx, "evidence.result", {"result_ref": "result:check#/data/value/part"})
+    assert view.status == "ok"
+    scope = tools.call(ctx, "evidence.result", {"result_ref": view.result_ref + "#/data/value/2"})
+    assert scope.status == "ok"
+    assert scope.data["value"] == groups[2]
+    assert scope.object_ref == "result:check#/data/value/part/2"
 
 
 @pytest.mark.parametrize(

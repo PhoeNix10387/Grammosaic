@@ -1,25 +1,27 @@
 from sqlalchemy import (
     JSON,
-    LargeBinary,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
+    event,
     literal_column,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from grammosaic.app.accounts.records import UserRecord
 from grammosaic.platform.database import Base
 
 
 class ResearchRecord(Base):
     __tablename__ = "workspace_researches"
     id: Mapped[str] = mapped_column(String, primary_key=True)
-    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey(UserRecord.id), index=True)
     version: Mapped[int] = mapped_column(Integer)
     view_version: Mapped[int] = mapped_column(Integer)
     payload: Mapped[dict] = mapped_column(JSON)
@@ -67,15 +69,39 @@ class JudgmentChangeRow(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
+class PrivacyDomain(Base):
+    """Bind recovery material to one installation, independently of accounts."""
+    __tablename__ = "privacy_domain"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    journal_started: Mapped[bool] = mapped_column(default=False)
+
+
+@event.listens_for(PrivacyDomain.__table__, "after_create")
+def _initialize_privacy_domain(table, connection, **kwargs):
+    from uuid import uuid4
+
+    connection.execute(table.insert().values(id=str(uuid4())))
+
+
+class ResearchDeletion(Base):
+    """Survives deletion of the study and administrative resets of research rows."""
+    __tablename__ = "privacy_deletions"
+    research_id: Mapped[str] = mapped_column(String, primary_key=True)
+    deleted_at: Mapped[str] = mapped_column(String)
+    pending: Mapped[bool] = mapped_column(default=True)
+
+
 class ReceiptRecord(Base):
     __tablename__ = "workspace_receipts"
-    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey(UserRecord.id), primary_key=True)
     operation_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     request_hash: Mapped[str] = mapped_column(String(64))
     result: Mapped[dict] = mapped_column(JSON)
 
 
 TABLES = [
+    PrivacyDomain.__table__,
+    ResearchDeletion.__table__,
     ResearchRecord.__table__,
     ProposalRecord.__table__,
     RevisionRecord.__table__,
@@ -91,6 +117,24 @@ class CommonSampleRow(Base):
     ref: Mapped[str] = mapped_column(String, primary_key=True)
     basis: Mapped[dict] = mapped_column(JSON)
     members: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class SampleDesignRow(Base):
+    """The comparison references immutable member sets. It owns no additional observations."""
+
+    __tablename__ = "workspace_sample_designs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["research_id", "joint_ref"],
+            ["workspace_common_samples.research_id", "workspace_common_samples.ref"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_sample_joint_designs", "research_id", "joint_ref"),
+    )
+    research_id: Mapped[str] = mapped_column(String, primary_key=True)
+    joint_ref: Mapped[str] = mapped_column(String)
+    ref: Mapped[str] = mapped_column(String, primary_key=True)
+    description: Mapped[dict] = mapped_column(JSON)
 
 
 class SampleFormationPage(Base):
@@ -141,12 +185,15 @@ class PairingScenarioPage(Base):
     rows: Mapped[bytes] = mapped_column(LargeBinary)
 
 
-TABLES.extend([
-    CommonSampleRow.__table__,
-    SampleFormationPage.__table__,
-    PairingScenarioRow.__table__,
-    PairingScenarioPage.__table__,
-])
+TABLES.extend(
+    [
+        CommonSampleRow.__table__,
+        SampleFormationPage.__table__,
+        SampleDesignRow.__table__,
+        PairingScenarioRow.__table__,
+        PairingScenarioPage.__table__,
+    ]
+)
 
 
 class MeasurementDefinitionRow(Base):
@@ -169,15 +216,6 @@ class MeasurementInterpretationRow(Base):
     payload: Mapped[str] = mapped_column(Text)
 
 
-class MeasurementAdoptionRow(Base):
-    __tablename__ = "measurement_adoptions"
-    research_id: Mapped[str] = mapped_column(
-        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
-    )
-    material_id: Mapped[str] = mapped_column(String, primary_key=True)
-    payload: Mapped[str] = mapped_column(Text)
-
-
 class MeasurementAdoptionContentRow(Base):
     __tablename__ = "measurement_adoption_contents"
     research_id: Mapped[str] = mapped_column(
@@ -188,21 +226,10 @@ class MeasurementAdoptionContentRow(Base):
     payload: Mapped[str] = mapped_column(Text)
 
 
-class MeasurementExecutionInputRow(Base):
-    __tablename__ = "measurement_execution_inputs"
-    research_id: Mapped[str] = mapped_column(
-        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
-    )
-    execution_id: Mapped[str] = mapped_column(String, primary_key=True)
-    payload: Mapped[str] = mapped_column(Text)
-
-
 TABLES += [
     MeasurementDefinitionRow.__table__,
     MeasurementInterpretationRow.__table__,
-    MeasurementAdoptionRow.__table__,
     MeasurementAdoptionContentRow.__table__,
-    MeasurementExecutionInputRow.__table__,
 ]
 
 
@@ -215,6 +242,23 @@ class TaskRow(Base):
     version: Mapped[int] = mapped_column(Integer)
     generation: Mapped[int] = mapped_column(Integer)
     payload: Mapped[dict] = mapped_column(JSON)
+
+
+class TaskThreadRow(Base):
+    """Private execution cursor for the claimed attempt, outside the research transcript."""
+
+    __tablename__ = "workspace_task_threads"
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    generation: Mapped[int] = mapped_column(Integer)
+    token: Mapped[str] = mapped_column(String)
+    thread_id: Mapped[str | None] = mapped_column(String)
+    prompt_state: Mapped[dict] = mapped_column(JSON)
+    tool_catalog: Mapped[dict | None] = mapped_column(JSON)
+    borrowed_from: Mapped[dict | None] = mapped_column(JSON)
+    consumed: Mapped[bool] = mapped_column(default=False)
+    lending: Mapped[bool] = mapped_column(default=False)
 
 
 class EventRow(Base):
@@ -264,24 +308,10 @@ PATH_ARTIFACT_FIELDS = {
     "research_id": "research_id",
     "result_ref": "result_ref",
     "evidence_ref": "input.result_ref",
-    "result_id": "input.result_id",
-    "binding_result": "data.binding.analysis_result",
-    "binding_input": "data.binding.analysis_input_id",
-    "binding_content": "data.binding.analysis_content_result_id",
-    "input_job_id": "input.input_job_id",
-    "plan_id": "input.plan_id",
     "run_id": "input.run_id",
     "visualization_id": "input.visualization_id",
-    "owned_result": "data.value.result_handle",
-    "owned_input_id": "data.value.input_id",
-    "owned_content": "data.value.content_result_id",
-    "owned_input": "data.value.input_job_id",
     "code_id": "data.value.id",
     "code_run_id": "data.value.run_id",
-    "left": "input.left",
-    "right": "input.right",
-    "comparison_left": "data.value.left",
-    "comparison_right": "data.value.right",
 }
 PATH_ARTIFACT_PROJECTION_SQL = (
     "json_extract(payload, "
@@ -292,8 +322,7 @@ PATH_ARTIFACT_PROJECTION_SQL = (
     + ")"
 )
 PATH_ARTIFACT_FILTER_SQL = """json_extract(payload, '$."tool"') IN (
-    'analysis.result', 'analysis.predictive', 'analysis.input',
-    'analysis.model_comparison', 'code.read', 'code.artifact', 'code.execute',
+    'code.read', 'code.artifact', 'code.execute',
     'workspace.visualization.read', 'evidence.result'
 ) AND json_extract(payload, '$."status"') = 'ok'"""
 PATH_ARTIFACT_INDEX = Index(
@@ -319,7 +348,7 @@ PROPOSAL_START_INDEX = Index(
 
 TASK_TABLES = [
     TaskRow.__table__, EventRow.__table__, ModelRequestRow.__table__, ModelResponseRow.__table__,
-    AttemptRow.__table__, ArtifactRow.__table__,
+    AttemptRow.__table__, ArtifactRow.__table__, TaskThreadRow.__table__,
 ]
 
 
@@ -346,64 +375,6 @@ class ReportRow(Base):
 
 
 TABLES += [ReportRow.__table__]
-
-
-class PreparationRow(Base):
-    __tablename__ = "workspace_preparations"
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    research_id: Mapped[str] = mapped_column(ForeignKey("workspace_researches.id"), index=True)
-    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
-    status: Mapped[str] = mapped_column(String)
-    generation: Mapped[int] = mapped_column(Integer)
-    payload: Mapped[dict] = mapped_column(JSON)
-    binding: Mapped[dict] = mapped_column(JSON)
-
-
-TABLES += [PreparationRow.__table__]
-
-
-class RelationshipPlanRow(Base):
-    __tablename__ = "workspace_relationship_plans"
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    research_id: Mapped[str] = mapped_column(ForeignKey("workspace_researches.id"), index=True)
-    revision: Mapped[int] = mapped_column(Integer)
-    payload: Mapped[dict] = mapped_column(JSON)
-
-
-class RelationshipRevisionRow(Base):
-    __tablename__ = "workspace_relationship_revisions"
-    plan_id: Mapped[str] = mapped_column(
-        ForeignKey("workspace_relationship_plans.id"), primary_key=True
-    )
-    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
-    payload: Mapped[dict] = mapped_column(JSON)
-
-
-class RelationshipJobRow(Base):
-    __tablename__ = "workspace_relationship_jobs"
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    research_id: Mapped[str] = mapped_column(ForeignKey("workspace_researches.id"), index=True)
-    plan_id: Mapped[str] = mapped_column(ForeignKey("workspace_relationship_plans.id"), index=True)
-    kind: Mapped[str] = mapped_column(String)
-    status: Mapped[str] = mapped_column(String)
-    generation: Mapped[int] = mapped_column(Integer)
-    payload: Mapped[dict] = mapped_column(JSON)
-    binding: Mapped[dict] = mapped_column(JSON)
-
-
-class RelationshipResultRow(Base):
-    __tablename__ = "workspace_relationship_results"
-    id: Mapped[str] = mapped_column(String, primary_key=True)
-    run_id: Mapped[str] = mapped_column(ForeignKey("workspace_relationship_jobs.id"), index=True)
-    payload: Mapped[dict] = mapped_column(JSON)
-
-
-TABLES += [
-    RelationshipPlanRow.__table__,
-    RelationshipRevisionRow.__table__,
-    RelationshipJobRow.__table__,
-    RelationshipResultRow.__table__,
-]
 
 
 class ResearchActionRow(Base):
@@ -461,7 +432,17 @@ class CodeRunRow(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
-TABLES += [CodeRunRow.__table__]
+class CodeExitRow(Base):
+    """Transient proof of exit until the run and its products commit together."""
+
+    __tablename__ = "workspace_code_exits"
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_code_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+TABLES += [CodeRunRow.__table__, CodeExitRow.__table__]
 
 
 class CodeFileRevisionRow(Base):
@@ -484,7 +465,23 @@ class CodeFileRevisionRow(Base):
     withdrawn: Mapped[bool] = mapped_column(default=False)
 
 
-TABLES += [CodeFileRevisionRow.__table__]
+class CodeWorkingRunRow(Base):
+    """Submitted, fully mounted inputs and helpers available to one entry revision."""
+
+    __tablename__ = "workspace_code_working_runs"
+    __table_args__ = (Index("ix_code_working_entry", "revision", "analysis_id", "id"),)
+    ready: Mapped[bool] = mapped_column(default=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    revision: Mapped[str] = mapped_column(
+        ForeignKey("workspace_code_file_revisions.id", ondelete="CASCADE")
+    )
+    analysis_id: Mapped[str] = mapped_column(String)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_code_runs.id", ondelete="CASCADE"), index=True
+    )
+
+
+TABLES += [CodeFileRevisionRow.__table__, CodeWorkingRunRow.__table__]
 
 
 class ResearchActivityRow(Base):
@@ -530,3 +527,60 @@ class TurnChangeRow(Base):
 
 
 TABLES += [TurnChangeRow.__table__]
+
+
+class WorkbenchRevisionRow(Base):
+    """One change counter per research, maintained by the same commit as the change."""
+
+    __tablename__ = "workspace_workbench_revisions"
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(Integer)
+
+
+TABLES.append(WorkbenchRevisionRow.__table__)
+
+# Sources read by TaskStore.summaries, research_deliveries and the associated
+# question controls. ResearchRecord.version is already read in the ownership
+# check. A progress event or a CLI checkpoint alone cannot change this view.
+_WORKBENCH_SOURCES = {
+    TaskRow: None,
+    ResearchActionRow: None,
+    ActivitySourceRow: "{row}.kind IN ('task', 'operation')",
+    CodeRunRow: None,
+    VisualizationRow: None,
+    MemoryRow: None,
+    ReportRow: "json_extract({row}.payload, '$.publication') = 'published'",
+    EventRow: "json_extract({row}.payload, '$.kind') = 'message'",
+}
+for _source in _WORKBENCH_SOURCES:
+    WorkbenchRevisionRow.__table__.add_is_dependent_on(_source.__table__)
+
+
+@event.listens_for(WorkbenchRevisionRow.__table__, "after_create")
+def _install_workbench_revisions(table, connection, **kwargs):
+    """Cover ORM, bulk and direct SQLite writes, including deletions and rollback."""
+    for source, predicate in _WORKBENCH_SOURCES.items():
+        for operation, rows in (
+            ("insert", ("NEW",)), ("update", ("NEW", "OLD")), ("delete", ("OLD",))
+        ):
+            # Object ids and study membership are immutable. Both sides of an
+            # update matter when a visible object is withdrawn or unpublished.
+            row = rows[0]
+            when = ""
+            if predicate:
+                when = "WHEN " + " OR ".join(predicate.format(row=item) for item in rows)
+            study = (
+                f"(SELECT research_id FROM workspace_tasks WHERE id={row}.task_id)"
+                if source is EventRow else f"{row}.research_id"
+            )
+            connection.exec_driver_sql(f"""
+                CREATE TRIGGER {source.__tablename__}_feed_{operation}
+                AFTER {operation} ON {source.__tablename__} {when}
+                BEGIN
+                    INSERT INTO {table.name} (research_id, revision)
+                    SELECT id, 1 FROM workspace_researches WHERE id = {study}
+                    ON CONFLICT(research_id) DO UPDATE SET revision = revision + 1;
+                END
+            """)

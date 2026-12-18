@@ -5,8 +5,6 @@ import json
 
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
 from tests.fixtures.material_exports import export  # noqa: F401
 from tests.fixtures.parallel_materials import (
     adopt,
@@ -15,7 +13,7 @@ from tests.fixtures.parallel_materials import (
     scope,
     unknown_present,
 )
-from tests.fixtures.research_journey import native_journey as journey
+from tests.fixtures.research_journey import journey
 from tests.fixtures.workspace import clients, create, op
 
 
@@ -50,7 +48,7 @@ def test_exports_keep_readings_and_deduplicate_original_context(journey, tmp_pat
     assert manifests[0].provenance["variables"] == materials["variables"]
     source_dir = tmp_path / "source"
     resolve_files(
-        f.service.research,
+        f.service,
         f.owner,
         f.research["id"],
         [ObservationsInput(name="source", kind="observations", measurement_ids=["grambank:Y1"])],

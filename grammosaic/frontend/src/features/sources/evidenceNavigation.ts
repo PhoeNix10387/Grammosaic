@@ -17,13 +17,6 @@ export function analysisForReading(
     return analyses.find((a) =>
       a.visualization_ids?.includes(target.visualization_id),
     );
-  if (
-    target.kind === "relationship" ||
-    (target.kind === "diagnostic" && target.focus)
-  )
-    return analyses.find((a) =>
-      a.relationship_plan_ids?.includes(target.focus!.analysis_plan),
-    );
   return undefined;
 }
 function comparable(value: unknown): unknown {
@@ -54,26 +47,10 @@ export function validateNavigation(
     throw new Error("原引用缺少可用目标，无法打开。");
   if (
     (value.target.kind === "source" ||
-      value.target.kind === "reference" ||
-      value.target.kind === "interpretation") &&
+      value.target.kind === "reference") &&
     value.target.task_id !== body.task_id
   )
     throw new Error("导航目标不属于原任务。");
-  if (value.target.kind === "relationship") {
-    const focus = value.target.focus;
-    if (
-      !focus ||
-      focus.analysis_contract !== "wide-additive-binary-relationship-v3" ||
-      typeof focus.analysis_plan !== "string" ||
-      !focus.analysis_plan ||
-      !Number.isInteger(focus.analysis_revision) ||
-      focus.analysis_revision < 1 ||
-      !!focus.analysis_input_job !== !!focus.analysis_input_id ||
-      !!focus.analysis_result !== !!focus.analysis_content_result_id ||
-      (!!focus.analysis_result && !focus.analysis_input_job)
-    )
-      throw new Error("原关系目标身份不完整，无法打开。");
-  }
   if (
     body.return_to &&
     JSON.stringify(comparable(value.return_to)) !==
@@ -96,52 +73,24 @@ export function applyReadingPosition(study: Study, target: ReadingPosition) {
       }
     : {};
   if (target.kind === "visualization") {
-    study.updateContext({ center: "analysis", ...analysis });
+    study.updateContext({ center: "analysis", ...analysis, code_reading: null });
     return;
   }
   if (target.kind === "code") {
     study.updateContext({
       center: "analysis",
       ...analysis,
-      results_view: "code",
       code_reading: {
         run_id: target.run_id,
         artifact_name: target.artifact_name ?? null,
         row_indices: target.row_indices ?? null,
         selection_ids: target.selection_ids ?? null,
+        ...(target.member_focus && {member_focus:target.member_focus}),
       },
     });
     return;
   }
-  if (target.kind === "data") return;
-  if (target.kind === "diagnostic") {
-    if (target.request.kind === "predictive" && target.focus)
-      applyReadingPosition(study, {
-        kind: "relationship",
-        focus: target.focus,
-        mode: target.focus.analysis_result ? "result" : "input",
-        offset: 0,
-        limit: 20,
-        scroll: target.scroll,
-      });
-    return;
-  }
-  if (target.kind === "relationship")
-    study.updateContext({
-      center: "analysis",
-      ...analysis,
-      results_view: "model",
-      analysis_scroll: target.scroll,
-      analysis_contract: target.focus.analysis_contract,
-      analysis_plan: target.focus.analysis_plan,
-      analysis_revision: target.focus.analysis_revision,
-      analysis_input_job: target.focus.analysis_input_job ?? null,
-      analysis_input_id: target.focus.analysis_input_id ?? null,
-      analysis_result: target.focus.analysis_result ?? null,
-      analysis_content_result_id:
-        target.focus.analysis_content_result_id ?? null,
-    });
-  if (target.kind === "reference" || target.kind === "interpretation") {
+  if (target.kind === "reference") {
     study.updateContext({
       center:
         study.context.center === "source"

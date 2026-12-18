@@ -29,12 +29,12 @@ def test_entry_and_guide_share_verified_bytes_but_new_task_checks_current_packag
 
     monkeypatch.setattr(Path, "read_text", read)
     entry = registry.load("analysis", "entry")
-    guide = registry.load("analysis", "binary-results")
+    guide = registry.load("analysis", "interpretation")
     files = next(skill["files"] for skill in manifest["skills"] if skill["id"] == "analysis")
     assert all(reads[root / "analysis" / name] == 1 for name in files)
     assert entry["sha256"] == guide["sha256"]
-    assert entry["part"] == "entry" and guide["part"] == "binary-results"
-    assert guide["content"] == original(root / "analysis" / "binary-results.md")
+    assert entry["part"] == "entry" and guide["part"] == "interpretation"
+    assert guide["content"] == original(root / "analysis" / "interpretation.md")
     assert entry["content"] == original(root / "analysis" / "SKILL.md")
     assert guide["content"] != entry["content"]
     driver = ResearchAgent(
@@ -42,8 +42,8 @@ def test_entry_and_guide_share_verified_bytes_but_new_task_checks_current_packag
     )
     assert driver.skills is registry
 
-    (root / "analysis" / "binary-results.md").write_text("Altered guide")
-    assert registry.load("analysis", "binary-results")["content"] == guide["content"]
+    (root / "analysis" / "interpretation.md").write_text("Altered guide")
+    assert registry.load("analysis", "interpretation")["content"] == guide["content"]
     with pytest.raises(ValueError, match="content changed"):
         SkillRegistry(root=root).load("analysis", "entry")
 
@@ -52,13 +52,13 @@ def test_unverified_package_is_not_retained(tmp_path):
     root = tmp_path / "skills"
     shutil.copytree(ROOT, root)
     registry = SkillRegistry(root=root)
-    path = root / "analysis" / "binary-results.md"
+    path = root / "analysis" / "interpretation.md"
     original = path.read_text()
     path.write_text("Altered guide")
     with pytest.raises(ValueError, match="content changed"):
         registry.load("analysis", "entry")
     path.write_text(original)
-    assert registry.load("analysis", "binary-results")["content"] == original
+    assert registry.load("analysis", "interpretation")["content"] == original
 
 
 def test_new_execution_uses_updated_verified_skill_without_changing_old_execution(tmp_path):

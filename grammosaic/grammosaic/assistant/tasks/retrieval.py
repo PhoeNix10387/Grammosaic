@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+from concurrent.futures import CancelledError
 from pathlib import Path
 
 from research_literature.errors import SemanticRetrievalUnavailable
@@ -37,6 +38,7 @@ class Retrieval:
         self._status_lock = threading.Lock()
         self._manifest_lock = threading.Lock()
         self._load_lock = threading.RLock()
+        self._closing = threading.Event()
         self._state = "idle"
         self._stage = "尚未加载检索资源"
         self._started = self._finished = None
@@ -60,9 +62,14 @@ class Retrieval:
                 "semantic_state": self._semantic_state,
             }
 
+    @property
+    def lexical_only(self):
+        """An explicitly CPU-only deployment does not promise semantic retrieval."""
+        return os.environ.get("CUDA_VISIBLE_DEVICES") in ("", "-1")
+
     def known_unavailable(self):
         """Report established operational facts without initializing an index or encoder."""
-        if os.environ.get("CUDA_VISIBLE_DEVICES") in ("", "-1"):
+        if self.lexical_only:
             return {
                 name: f"No CUDA device exposed. Use {fallback}."
                 for name, fallback in (("variables.semantic", "variables.keyword"),
@@ -76,7 +83,21 @@ class Retrieval:
                 unavailable["literature.hybrid"] = "Literature embedding service unavailable."
             return unavailable
 
+    def stop_warmup(self):
+        """Leave the current library call to finish, then skip all further loads."""
+        self._closing.set()
+
+    def release(self):
+        """Drop model and index references after all consumers have joined."""
+        with self._load_lock:
+            self._encoder = self._reranker = self._literature_encoder = self._index = None
+
+    def _check_open(self):
+        if self._closing.is_set():
+            raise CancelledError
+
     def _report(self, stage):
+        self._check_open()
         with self._status_lock:
             self._stage = stage
         logger.info("Retrieval warmup: %s", stage)
@@ -94,7 +115,16 @@ class Retrieval:
                 self._error = None
             logger.info("Retrieval warmup: 核查现有变量索引")
             try:
+                self._check_open()
                 self._foundation_lexical()
+                self._check_open()
+                if self.lexical_only:
+                    with self._status_lock:
+                        self._state = "ready"
+                        self._semantic_state = "unavailable"
+                        self._stage = "关键词检索已就绪"
+                        self._finished = time.monotonic()
+                    return
                 try:
                     self.check()
                 except (OSError, ValueError, KeyError, sqlite3.Error):
@@ -104,11 +134,16 @@ class Retrieval:
                         self._stage = "关键词检索已就绪；兼容的语义索引尚未安装"
                         self._finished = time.monotonic()
                     return
+                self._check_open()
                 self.encoder()
+                self._check_open()
                 self.encoder(True)
                 self._report("读取并核验现有变量索引")
                 if self._index is None:
                     self._index = VariableIndex(self.manifest_path.parent)
+            except CancelledError:
+                logger.info("Retrieval warmup cancelled during service shutdown")
+                return
             except SemanticRetrievalUnavailable:
                 with self._status_lock:
                     self._state = "ready"

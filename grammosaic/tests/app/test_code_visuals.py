@@ -14,7 +14,7 @@ from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError, NotFoundError
-from tests.fixtures.assistant.frozen_reviews import finish
+from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.workspace import clients, create, op
 
 
@@ -22,7 +22,7 @@ from tests.fixtures.workspace import clients, create, op
 def visual(clients):
     client, _, config = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     tools = ResearchTools(service, config)
     ctx = tools.begin(owner, research["id"])
@@ -231,7 +231,13 @@ def test_visual_selection_foreign_research_and_changed_source_are_refused(visual
     other = create(client)
     with pytest.raises(NotFoundError):
         freeze_reference(service, owner, other["id"], CodeReference(**ref))
-    path = config.runtime_root / "code-runs" / run["id"] / "work/outputs/records.csv"
+    path = (
+        config.runtime_root
+        / "code-runs"
+        / run["research_id"]
+        / run["id"]
+        / "work/outputs/records.csv"
+    )
     path.write_text("id,name,note,value\nc,Other,ordinary\nb,Same,changed\na,Same,changed\n")
     with pytest.raises(ConflictError):
         freeze_reference(service, owner, research["id"], CodeReference(**ref))
@@ -264,8 +270,20 @@ def test_invalid_manifest_has_artifact_error_without_claiming_valid_view(visual,
     assert client.get(artifacts["records.view.json"]["url"]).json() == invalid
 
 
-def test_view_continuity_preserves_manifest(visual):
+@pytest.mark.parametrize("focused", [False, True])
+def test_view_continuity_preserves_manifest(visual, focused):
     client, config, research, _, _, tools, ctx, run, ref, _, _ = visual
+    if focused:
+        ref = {
+            **ref,
+            "member_focus": dict(
+                run_id=run["id"],
+                artifact_name="records.csv",
+                row_indices=[1],
+                role="records",
+                reference_rows=[1, 0],
+            ),
+        }
     reading = {key: value for key, value in ref.items() if key != "kind"}
     viewed = client.put(
         f"/api/researches/{research['id']}/view",
@@ -276,6 +294,8 @@ def test_view_continuity_preserves_manifest(visual):
     )
     assert viewed.status_code == 200, viewed.text
     assert viewed.json()["view"]["code_reading"] == reading
+    refreshed = client.get(f"/api/researches/{research['id']}").json()
+    assert refreshed["view"]["code_reading"] == reading
     continued = client.put(
         f"/api/researches/{research['id']}/continuity",
         json=op(
@@ -285,7 +305,15 @@ def test_view_continuity_preserves_manifest(visual):
     )
     assert continued.status_code == 200, continued.text
     assert continued.json()["value"]["reading"]["selection_ids"] == ["b", "a"]
-    path = config.runtime_root / "code-runs" / run["id"] / "work/outputs/records.view.json"
+    if focused:
+        assert continued.json()["value"]["reading"]["member_focus"] == ref["member_focus"]
+    path = (
+        config.runtime_root
+        / "code-runs"
+        / run["research_id"]
+        / run["id"]
+        / "work/outputs/records.view.json"
+    )
     original = path.read_bytes()
     assert path.read_bytes() == original
 
@@ -619,7 +647,6 @@ def test_graph_correction_continues_original_research_and_can_deliver_report(vis
                     text="The saved records remain available after the terminology correction.",
                     basis="program_fact",
                     evidence_refs=[observed.result_ref],
-                    analysis_fact_refs=[],
                     qualification="Synthetic interaction check; no scientific conclusion.",
                 ),
             ),

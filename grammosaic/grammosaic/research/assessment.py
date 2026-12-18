@@ -1,0 +1,205 @@
+"""Score a frozen procedure. Only anonymous fold-specific files reach its sandboxes."""
+
+import csv
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from research_methods.blind_prediction import fold_audit, release, score_cases, summarize
+from research_methods.holdouts import split_records
+
+from grammosaic.errors import NotFoundError
+
+from . import code
+from .assessment_views import write_assessment
+from .sample_views import _json
+
+
+def _frame(root, run):
+    (source,) = run.resolved_files
+    p = code._safe_file(root / "files", source.name)
+    if hashlib.sha256(p.read_bytes()).hexdigest() != source.sha256:
+        raise ValueError("The validation frame has changed")
+    if source.kind == "prediction_frame":
+        fixed = source.provenance
+        scheme = run.assessment
+        if (
+            scheme.unit != "unit_id"
+            or scheme.target != "target"
+            or set(scheme.available[0]) - set(fixed["predictor_columns"])
+        ):
+            raise ValueError(
+                "Use unit_id, target and the bound auxiliary columns in a prediction_frame."
+            )
+    if source.format in ("csv", "tsv"):
+        with p.open(encoding="utf-8-sig", newline="") as f:
+            data = csv.DictReader(f, delimiter="," if source.format == "csv" else "\t")
+            if not data.fieldnames or len(set(data.fieldnames)) != len(data.fieldnames):
+                raise ValueError("Supply one distinct name for each validation field")
+            records = list(data)
+            if any(None in r or None in r.values() for r in records):
+                raise ValueError("Each validation record must have the same columns")
+    elif source.format == "json":
+        value = json.loads(p.read_bytes())
+        records = value.get("rows") if isinstance(value, dict) else value
+    else:
+        raise ValueError("Use a CSV, JSON records, or a prediction_frame input for assessment")
+    if (
+        not isinstance(records, list)
+        or not records
+        or not all(isinstance(r, dict) for r in records)
+    ):
+        raise ValueError("Provide a nonempty list of original records")
+    try:
+        return run.assessment.prepare(records)
+    except KeyError as error:
+        raise ValueError(
+            f"No original field {error}. Check the selected validation input."
+        ) from error
+
+
+def _anonymized(root, run, request, invoke, *, model=None):
+    """Hold out the original root, previews, source keys, shared work files and other folds."""
+    phase = request["phase"]
+    with TemporaryDirectory(prefix="assessment-", dir=root) as d:
+        folder = Path(d)
+        work = folder / "work"
+        out = work / "outputs"
+        out.mkdir(parents=True)
+        files = folder / "files"
+        files.mkdir()
+        if model is not None:
+            (files / "model").write_bytes(model)
+        _json(folder / "input.json", request)
+        _json(
+            folder / "files.json",
+            [] if model is None else [{"name": "model", "path": "/work/files/model"}],
+        )
+        (folder / "script").write_bytes((root / "script").read_bytes())
+        if run.workspace_snapshot:
+            scripts = folder / "scripts"
+            scripts.mkdir()
+            for helper in (root / "scripts").iterdir():
+                (scripts / helper.name).write_bytes(helper.read_bytes())
+            (work / "scripts").mkdir()
+        for name in ["input.json", "files.json", "script"]:
+            (work / name).touch()
+        (work / "files").mkdir()
+        argv, _ = code._sandbox(
+            folder,
+            run.language,
+            run.timeout_seconds,
+            run.workspace_snapshot.entry if run.workspace_snapshot else None,
+        )
+        rc = invoke(argv)
+        if rc != 0:
+            raise ValueError(f"{phase} worker exited with status {rc}. Inspect stderr.")
+
+        def read(name):
+            try:
+                if out.is_symlink():
+                    raise ValueError("Write a regular result file in outputs.")
+                return code._safe_file(out, name).read_bytes()
+            except NotFoundError as error:
+                raise ValueError(f"The {phase} script must write outputs/{name}") from error
+
+        raw = read("training.json" if phase == "fit" else "predictions.json")
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("The worker must return a JSON object")
+        json.dumps(record, allow_nan=False)
+        return record, read("model") if phase == "fit" else None
+
+
+def _fold(root, run, records, partition, seed, invoke):
+    study = run.assessment
+    training, inputs = release(study, records, partition, seed=seed)
+    metadata = dict(
+        seed=seed,
+        train=training,
+        purged=partition.purged,
+        shared=partition.shared,
+        train_similarity=fold_audit(study, records, partition),
+    )
+    responses = {}
+    order = partition.test
+    failure = None
+    if not training:
+        failure = "no training labels"
+    else:
+        try:
+            record, state = _anonymized(root, run, inputs, invoke)
+            keys = record.get("selected")
+            if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
+                raise ValueError("training.json must identify selected fields as a list")
+            metadata.update(
+                selected=keys,
+                decisions=record.get("decisions"),
+                state_sha256=hashlib.sha256(state).hexdigest(),
+            )
+            order, forecast = release(study, records, partition, seed=seed, selected=keys)
+            metadata["test_input_sha256"] = hashlib.sha256(
+                json.dumps(forecast, sort_keys=True).encode()
+            ).hexdigest()
+            responses, _ = _anonymized(root, run, forecast, invoke, model=state)
+        except (ValueError, TypeError, OverflowError) as error:
+            failure = str(error)
+    metadata["test"] = order
+    try:
+        cases = score_cases(study, records, partition, order, responses, failure=failure)
+    except (ValueError, TypeError, OverflowError) as error:
+        failure = str(error)
+        cases = score_cases(study, records, partition, order, {}, failure=failure)
+    return dict(**metadata, failure=failure, summary=summarize(study, cases)), cases
+
+
+def evaluate(root, run, invoke):
+    """One original program and model inventory. Never feed any held-out score into another fit."""
+    scheme = run.assessment
+    records = _frame(root, run)
+    plans = []
+    for design in scheme.designs:
+        split = split_records(
+            records,
+            unit=scheme.unit,
+            target=scheme.target,
+            design=design,
+            audit=scheme.audit,
+            seed=scheme.seed,
+        )
+        folds = []
+        cases = []
+        for i, part in enumerate(split.partitions):
+            report, predicted = _fold(root, run, records, part, scheme.seed + i, invoke)
+            folds.append(report)
+            for row in predicted:
+                row["fold"] = i
+                row["shared"] = [k for k, v in part.shared.items() if row["position"] in v]
+            cases.extend(predicted)
+        summary = summarize(scheme, cases)
+        shared = Counter(k for c in cases for k in c["shared"])
+        summary.update(
+            units=len(records),
+            folds=len(folds),
+            failed_folds=sum(bool(f["failure"]) for f in folds),
+            not_tested=len(split.ineligible),
+            audit={k: shared[k] for k in scheme.audit},
+        )
+        plans.append(
+            dict(
+                name=design.name,
+                design=design.model_dump(),
+                folds=folds,
+                cases=cases,
+                not_tested=split.ineligible,
+                summary=summary,
+            )
+        )
+    write_assessment(root / "work" / "outputs", run, records, plans)
+    attempted = [f for plan in plans for f in plan["folds"] if f["train"]]
+    if attempted and all(f["failure"] for f in attempted):
+        raise ValueError(
+            f"All attempted assessment folds failed. First failure: {attempted[0]['failure']}"
+        )

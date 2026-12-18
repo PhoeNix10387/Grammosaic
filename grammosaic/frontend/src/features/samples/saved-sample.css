@@ -22,13 +22,13 @@
 }
 .saved-sample-heading > span {
   color: var(--color-text-secondary);
-  font-size: var(--text-small);
+  font-size: var(--text-control);
   overflow-wrap: anywhere;
 }
 .saved-sample-count {
-  margin: 6px 0;
+  margin: 8px 0;
   color: var(--color-text-secondary);
-  font-size: var(--text-small);
+  font-size: var(--text-body);
 }
 .saved-sample .spatial-workbench {
   height: clamp(22rem, 60vh, 46rem);
@@ -244,6 +244,7 @@ button.sample-pair[aria-pressed="mixed"] {
 }
 button.sample-pair:focus-visible { outline-offset: -3px; }
 .sample-records table { width: 100%; border-spacing: 0; white-space: nowrap; }
+.sample-records input[type=checkbox] { scroll-margin-block: 48px 12px; }
 .sample-records :is(td,th) { text-align: left; padding: 7px 10px; }
 .sample-records tbody tr { background: var(--color-plot-surface); }
 .sample-records tbody tr > :first-child { background: inherit; }
@@ -303,3 +304,6 @@ button.sample-pair:focus-visible { outline-offset: -3px; }
 @container sample (max-width: 520px) {
   .sample-preview { display: none; }
 }
+
+.sample-location-check { line-height: 1.75; max-width: 36em; }
+.sample-location-check select { margin-inline-start: .75em; }

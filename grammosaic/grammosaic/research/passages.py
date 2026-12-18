@@ -63,6 +63,21 @@ def source_units(artifact):
             search_unit(item["context"]["hit"], f"/data/items/{i}/context/hit")
             for i, item in enumerate(artifact["data"]["items"])
         ]
+    if name == "variables.source":
+        units = []
+        for i, item in enumerate(artifact["data"].get("items", ())):
+            details = item.get("source_details") or {}
+            for kind in ("section", "document"):
+                body = details.get(kind) or {}
+                if not isinstance(body.get("text"), str) or not body["text"].strip():
+                    continue
+                where = {k: body[k] for k in ("document_id", "section_id") if body.get(k)}
+                if body.get("heading_path"):
+                    where["section_path"] = body["heading_path"]
+                units.append(
+                    Unit(f"/data/items/{i}/source_details/{kind}/text", body["text"], where)
+                )
+        return units or None
     if name == "web.fetch" and isinstance(v.get("passages"), list):
         if v.get("reading_scope") == "title_only":
             return None
@@ -199,11 +214,13 @@ def locate(artifact, args, within=""):
     units = source_units(artifact)
     if units is None:
         raise ValueError(
-            "Use a saved web.fetch page, literature.contents units, uploaded PDF "
+            "Use saved variables.source text, a web.fetch page, literature.contents units, PDF "
             "passages or a saved original reading. evidence.result opens other receipts."
         )
     root = artifact["result_ref"]
     base, span = split_span(within)
+    if span and not any(unit.path == base for unit in units):
+        raise ValueError("A text range must be within one saved text field.")
     if base:
         units = [u for u in units if u.path == base or u.path.startswith(base + "/")]
         if not units:
@@ -222,7 +239,7 @@ def locate(artifact, args, within=""):
             "next_offset": stop if stop < len(entries) else None,
         }
     rows, matches, section = [], [], ""
-    isolated = artifact["tool"] in SEARCHES or (
+    isolated = artifact["tool"] in SEARCHES | {"variables.source"} or (
         artifact["tool"] == "research.files" and artifact["data"]["value"].get("view") == "search"
     )
     bounds = {}

@@ -1,23 +1,42 @@
 """Exact discovery reads keep directory delivery free of document bodies."""
 
-from pathlib import Path
-
 import pytest
 
 from grammosaic.data.sources.foundation import FoundationData
 from grammosaic.errors import NotFoundError
 
 
-def foundation_root():
-    root = Path(__file__).resolve().parents[3] / "research-data"
+@pytest.fixture
+def data(public_data_root):
+    root = public_data_root
     if not (root / "databases/grambank/prepared/discovery.sqlite").exists():
         pytest.skip("Prepared discovery fixture unavailable")
     pytest.importorskip("research_data.discovery")
-    return root
+    return FoundationData(root)
 
 
-def test_real_directory_and_exact_sections(monkeypatch):
-    data = FoundationData(foundation_root())
+def test_definition_counts_original_objects_and_preserves_society_collections(data):
+    assert data.source_details("dplace:SCCS234")["coding_reference"] == {
+        "variable_id": "EA030", "source_note": "[Note, identical to EA030]"
+    }
+    assert "coding_reference" not in data.source_details("dplace:EA030")
+    assert data.source_details("wals:81A")["source_coverage"] == [
+        dict(total=2662, with_value=1376, only_missing=0, unrecorded=1286)
+    ]
+    assert data.source_details("grambank:GB020")["source_coverage"] == [
+        dict(total=2467, with_value=2198, only_missing=205, unrecorded=64)
+    ]
+    assert data.source_details("dplace:EA012")["source_coverage"] == [
+        dict(collection="dplace-dataset-ea", total=1291, with_value=1267,
+             only_missing=24, unrecorded=0)
+    ]
+    rows = data.source_details("dplace:EcoRegion")["source_coverage"]
+    assert len({row["collection"] for row in rows}) == len(rows) > 1
+    assert all(row["with_value"] + row["only_missing"] + row["unrecorded"] == row["total"]
+               for row in rows)
+
+
+def test_real_directory_and_exact_sections(data, monkeypatch):
     from research_data.discovery import DiscoveryReader
 
     original = DiscoveryReader.document
@@ -50,15 +69,13 @@ def test_real_directory_and_exact_sections(monkeypatch):
         data.source_details("grambank:GB059", section_id="a", document_id="b")
 
 
-def test_full_codebook_is_explicit():
-    data = FoundationData(foundation_root())
+def test_full_codebook_is_explicit(data):
     details = data.source_details("dplace:EcoRegion", include_codes=True)
     assert len(details["codes"]) == 828
     assert all("text" not in row for row in details["documents"])
 
 
-def test_shared_chapter_keeps_target_section_scope_and_full_document_read():
-    data = FoundationData(foundation_root())
+def test_shared_chapter_keeps_target_section_scope_and_full_document_read(data):
     first = data.source_details("wals:58A")
     second = data.source_details("wals:58B")
     first_ids = {section["section_id"] for section in first["sections"]}

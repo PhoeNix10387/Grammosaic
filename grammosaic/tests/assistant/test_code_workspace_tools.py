@@ -309,7 +309,7 @@ def test_read_only_delivery_searches_pinned_script_from_attached_run(tools):
         )
         assert "code.edit" not in agent.open_tools(["code.workspace"])["available_tools"]
         schema = agent.tool_schema("code.workspace")
-        assert schema["properties"]["action"]["enum"] == ["list", "read", "search"]
+        assert schema["properties"]["action"]["enum"] == ["list", "read", "search", "diff"]
         past = compact(delivery.call(ctx, "code.read", {"run_id": run_id}).model_dump())
         address = past["data"]["value"]["workspace_source_reads"][0]["arguments"]
         assert address == {"action": "read", "name": "calc.py", "revision": revision}

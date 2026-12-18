@@ -1,6 +1,8 @@
 import { Icon } from "../../shared/Icon";
-import { useLayoutEffect, useRef, useState } from "react";
-import type { SamplePair, SampleTable } from "./sampleRecords";
+import { navigateRecordRows, rowNavigationHint } from "../../shared/ReadingTable";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { OriginalRow, readingColumns, summaryHeading } from "../code/RecordColumns";
+import type { SamplePair, SampleSource, SampleTable } from "./sampleRecords";
 
 type Selection = {
   selected: Set<number>;
@@ -105,20 +107,32 @@ export function PairReading({
 }
 
 const pageSize = 100;
+export type RecordFilter = "selected" | "missing" | "incomplete" | "all";
 export function RecordReading({
   data,
   indices,
-  file,
+  source,
   selected,
   selectRows,
   missing,
+  incomplete,
+  classification,
+  coordinate,
   initialFilter,
-}: Selection & {
+}: Omit<Selection, "file"> & {
+  source: SampleSource;
   data: SampleTable;
   indices: number[];
   missing: Set<number>;
-  initialFilter: "selected" | "missing" | "all";
+  incomplete: Set<number>;
+  classification: (index: number) => string;
+  coordinate?: (index: number) => string;
+  initialFilter: RecordFilter;
 }) {
+  const file = source.name;
+  const [expanded, setExpanded] = useState(false);
+  const preferred = useMemo(() => readingColumns(data.columns, data.rows, indices), [data, indices]);
+  const columns = !expanded && preferred ? preferred : data.columns.map((_, i) => i);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(initialFilter);
   const [page, setPage] = useState(0);
@@ -128,9 +142,10 @@ export function RecordReading({
   useLayoutEffect(() => {
     if (!selected.size && filter === "selected") setFilter("all");
   }, [selected.size, filter]);
+  const range = current === "all" ? null : { selected, missing, incomplete }[current];
   const matches = indices.filter(
     (i) =>
-      (current === "all" || (current === "selected" ? selected.has(i) : missing.has(i))) &&
+      (!range || range.has(i)) &&
       (!search || data.rows[i].some((cell) => cell.toLocaleLowerCase().includes(search))),
   );
   const count = Math.ceil(matches.length / pageSize);
@@ -162,6 +177,11 @@ export function RecordReading({
               未定位 {missing.size}
             </button>
           )}
+          {!!incomplete.size && (
+            <button aria-pressed={current === "incomplete"} onClick={() => choose("incomplete")}>
+              分类不全 {incomplete.size}
+            </button>
+          )}
         </div>
         <input
           type="search"
@@ -174,6 +194,14 @@ export function RecordReading({
           }}
         />
         {search && <span role="status">匹配 {matches.length} 条</span>}
+        {(search || current === "missing" || current === "incomplete") && !!matches.length && (
+          <button className="text-button" onClick={() => selectRows(matches, "replace")}>
+            选取筛选结果（{matches.length} 条）
+          </button>
+        )}
+        {preferred && <button type="button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "重点列" : "全部列"}
+        </button>}
         <span title={file}>{file}</span>
         {count > 1 && (
           <div>
@@ -196,18 +224,24 @@ export function RecordReading({
           <thead>
             <tr>
               <th>原行</th>
-              {data.columns.map((name, i) => (
-                <th key={i}>{name}</th>
+              {coordinate && <th>地图位置</th>}
+              {!!incomplete.size && <th>谱系分类</th>}
+              {columns.map(i => (
+                <th title={data.columns[i]} key={i}>
+                  {preferred && !expanded ? summaryHeading(data.columns[i]) : data.columns[i]}
+                </th>
               ))}
+              <th aria-label="完整原行" />
             </tr>
           </thead>
-          <tbody>
+          <tbody onKeyDown={navigateRecordRows}>
             {slice.map((i) => (
               <tr key={i} aria-selected={selected.has(i)} data-row-index={i}>
                 <td>
                   <label>
                     <input
                       type="checkbox"
+                      title={rowNavigationHint}
                       aria-label={`选择第 ${i + 1} 条记录`}
                       checked={selected.has(i)}
                       onChange={() => selectRows([i], "toggle")}
@@ -215,9 +249,12 @@ export function RecordReading({
                     {i + 1}
                   </label>
                 </td>
-                {data.columns.map((_, j) => (
+                {coordinate && <td>{coordinate(i)}</td>}
+                {!!incomplete.size && <td>{classification(i)}</td>}
+                {columns.map(j => (
                   <td key={j}>{data.rows[i][j]}</td>
                 ))}
+                <td><OriginalRow source={source} index={i} row={data.rows[i]} columns={data.columns}/></td>
               </tr>
             ))}
           </tbody>

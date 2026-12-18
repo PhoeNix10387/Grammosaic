@@ -14,10 +14,10 @@ evaluation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluation)
 
 
-def test_possessive_noun_anchor_is_grounded_in_the_matching_section():
+def test_possessive_noun_anchor_is_grounded_in_the_matching_section(public_data_root):
     from grammosaic.data.sources.foundation import FoundationData
 
-    root = Path(__file__).resolve().parents[3] / "research-data"
+    root = public_data_root
     if not (root / "databases/wals/prepared/discovery.sqlite").is_file():
         pytest.skip("WALS discovery snapshot unavailable")
     catalog = FoundationData(root)

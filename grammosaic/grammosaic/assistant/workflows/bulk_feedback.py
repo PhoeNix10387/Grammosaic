@@ -1,15 +1,11 @@
 """Model-facing directories for saved data collections."""
 
-_OWNED_PAGES = {
-    "data.wide_page": "rows",
-    "inclusion.members": "members",
-}
 BULK_READS = {
     "exploration.pairing",
+    "exploration.diagnose",
     "data.connections",
-    "analysis.contributions",
     "exploration.sample",
-} | _OWNED_PAGES.keys()
+}
 _INLINE_ROWS = 5
 _PREVIEW_ROWS = 3
 _TREE_COLLECTIONS = ("nodes", "edges", "leaves", "group_references", "independent_references")
@@ -37,14 +33,6 @@ _IDENTITIES = {
         "reference_id",
         "synthetic",
     ),
-    "data.wide_page": ("language_id", "society_id", "__common_usable", "__contribution_eligible"),
-    "analysis.contributions": (
-        "language_object_key",
-        "society_object_key",
-        "language_name",
-        "society_name",
-        "weight",
-    ),
     "exploration.pairing": (
         "society_key",
         "society_name",
@@ -61,10 +49,19 @@ _IDENTITIES = {
         "changed",
         "status",
         "run_id",
-        "input_job_id",
+    ),
+    "exploration.diagnose": (
+        "id",
+        "label",
+        "connection",
+        "unavailable",
+        "condition",
+        "group",
+        "units",
+        "arms",
+        "support",
     ),
     "exploration.sample": ("language_key", "society_key", "object_key", "qualification"),
-    "inclusion.members": ("language_key", "language_name", "included", "spatial_group"),
 }
 
 
@@ -155,12 +152,6 @@ def _impact_view(value, reference, field="", offset=0):
 
 
 def _value_view(name, value, reference):
-    if name in _OWNED_PAGES:
-        page = value.get("value") or {}
-        field = _OWNED_PAGES[name]
-        if field in page:
-            return {**value, "value": _page(page, reference + "/value", field, name)}
-        return value
     if name == "exploration.pairing":
         for field in ("inputs", "runs"):
             if field in value:
@@ -177,12 +168,20 @@ def _value_view(name, value, reference):
     if name == "exploration.sample":
         if isinstance(value.get("formation_rows"), list):
             return _page(value, reference, "formation_rows", name)
-        return (
-            _page(value, reference, "members", name)
-            if isinstance(value.get("members"), list)
-            else value
-        )
-    if name == "analysis.contributions":
+        if not isinstance(value.get("members"), list):
+            return value
+        view = _page(value, reference, "members", name)
+        if value.get("member_indices") and isinstance(view["members"], dict):
+            for key, label in (("member_indices", "member_index"), ("in_cell", "in_cell")):
+                if entries := view.pop(key, None):
+                    view[key + "_ref"] = reference + "/" + key
+                    for row in view["members"]["preview"]:
+                        row[label] = entries[row["index"]]
+            view["members"]["reading_note"] += (
+                " member_index addresses the full sample. The offset is within this selection."
+            )
+        return view
+    if name == "exploration.diagnose":
         return _page(value, reference, "rows", name) if "rows" in value else value
     if "items" in value:
         return _page(value, reference, "items", value["kind"])
@@ -196,8 +195,13 @@ def _value_view(name, value, reference):
 def bulk_feedback(result):
     reference = result["result_ref"] + "#/data/value"
     data = result["data"]
+    from .object_facts import cell_actions
+
     return {
         **result,
+        **(
+            cell_actions(data["value"], reference) if result["tool"] == "exploration.sample" else {}
+        ),
         "data": {**data, "value": _value_view(result["tool"], data["value"], reference)},
     }
 
@@ -208,13 +212,7 @@ def bulk_parent(name, original, pointer, selected, reference):
         data = bulk_feedback(original)["data"]
         return data if pointer == "/data" else data["value"]
     value = original["data"]["value"]
-    if name in _OWNED_PAGES:
-        field = _OWNED_PAGES[name]
-        if pointer == "/data/value/value" and isinstance(selected, dict) and field in selected:
-            return _page(selected, reference, field, name)
-        if pointer == "/data/value/value/" + field and isinstance(selected, list):
-            return _rows_view(selected, reference, name, offset=value["value"]["offset"])
-    elif name == "exploration.pairing":
+    if name == "exploration.pairing":
         if pointer.startswith(("/data/value/inputs", "/data/value/runs")):
             field = pointer.rsplit("/", 1)[-1]
             offset = value.get("offset", 0) if field in {"inputs", "runs"} else 0
@@ -230,7 +228,7 @@ def bulk_parent(name, original, pointer, selected, reference):
             selected, list
         ):
             return _rows_view(selected, reference, name, offset=value["offset"])
-    elif name == "analysis.contributions":
+    elif name == "exploration.diagnose":
         if pointer == "/data/value/rows" and isinstance(selected, list):
             return _rows_view(selected, reference, name, offset=value["offset"])
     elif pointer == "/data/value/items" and isinstance(selected, list):

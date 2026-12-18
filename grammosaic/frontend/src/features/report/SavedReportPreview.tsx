@@ -1,14 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProgressReport } from "../../shared/api/report";
+import { isStudyUploadLink } from "../../shared/api/files";
 import { linkReportOriginals, reportOriginal } from "./reportOriginals";
+import { reportMargins } from "./reportMargins";
+import { PassageNavigator } from "./PassageNavigator";
+import { InlineNotes } from "./InlineNotes";
+import noteStyle from "./source-notes.css?raw";
+import marginStyle from "./report-margins.css?raw";
+import sourceStyle from "../evidence/source-readings.css?raw";
+import { arrangeReportNotes } from "./reportNotes";
 import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import { formatNumberText } from "../../shared/formatNumberText";
 import readingStyle from "./report-reading.css?raw";
+import titleFonts from "@fontsource/noto-serif-sc/600.css?url";
 import "./report.css";
 
 const verbatimContent =
-  "a, h1, blockquote, q, cite, code, pre, kbd, samp, time, script, style, textarea, iframe, .report-meta, .reading-change";
-const uploadLink = /^\/api\/researches\/[^/?#]+\/files\/[^/?#]+\/(?:download|original(?:#page=[1-9][0-9]*)?)$/;
+  "a, h1, blockquote, q, cite, code, pre, kbd, samp, time, script, style, textarea, iframe, .report-meta, .reading-change, .result-reading, .comparison-reading, .chart-data-table, #calculation-sources";
 
 /** Delivery qualifications travel with the exported file; the reviewed source stays unchanged. */
 export function reportDeliveryHtml(report: ProgressReport): string {
@@ -25,7 +33,9 @@ export function reportDeliveryHtml(report: ProgressReport): string {
     paragraph.textContent = limitation;
     section.append(paragraph);
   }
-  const introduction = document.querySelector("#research-introduction") ?? document.querySelector("h1");
+  const introduction =
+    document.querySelector("#research-introduction") ??
+    document.querySelector("h1");
   if (introduction) introduction.after(section);
   else document.body.prepend(section);
   return (
@@ -35,51 +45,67 @@ export function reportDeliveryHtml(report: ProgressReport): string {
   );
 }
 
-function reportPreviewHtml(html: string, report: ProgressReport, canOpen: boolean) {
+/** Portable editions keep references and findings, never owner-only navigation tokens. */
+export function standaloneReportHtml(report: ProgressReport): string {
+  const html = reportDeliveryHtml(report);
   const document = new DOMParser().parseFromString(html, "text/html");
-  linkReportOriginals(document, report);
-  const markers = Array.from(document.querySelectorAll<HTMLElement>("[data-cited-judgment]"));
-  const changes: string[] = [];
-  for (const marker of markers) {
-    const key = marker.dataset.citationKey;
-    const update = key && report.judgment_updates?.[key];
-    if (!update || update.record_id !== marker.dataset.citedJudgment) continue;
-    marker.className = "qualification reading-change";
-    const heading = document.createElement("strong");
-    heading.textContent = update.retired ? "这项判断已撤回" : update.needs_review
-      ? "这项判断待复核" : update.historical ? "现在的判断" : "这项判断已有修订";
-    marker.append(heading);
-    if (update.question) {
-      const question = document.createElement("span");
-      question.className = "change-question";
-      question.textContent = update.question;
-      marker.append(question);
+  const markers = document.querySelectorAll(
+    "[data-workbench-object], [data-cited-judgment], [data-citation-key]",
+  );
+  let changed = markers.length > 0;
+  markers.forEach((node) => {
+    // Only the private destination is local to the workbench. Keep the
+    // published numeric reading even when the file is opened offline.
+    if (node.hasAttribute("data-reading-label")) node.replaceWith(node.textContent ?? "");
+    else node.remove();
+  });
+  for (const anchor of document.querySelectorAll("a[href]")) {
+    const raw = anchor.getAttribute("href") ?? "";
+    if (raw.startsWith("#")) continue;
+    let path: string;
+    try {
+      path = new URL(raw, window.location.origin).pathname;
+    } catch {
+      continue;
     }
-    if (!update.retired && !update.needs_review && update.summary) {
-      const current = document.createElement("span");
-      current.className = "change-current";
-      current.textContent = update.summary;
-      marker.append(current);
-    }
-    let passage = marker.previousElementSibling;
-    while (passage?.matches("[data-cited-judgment]")) passage = passage.previousElementSibling;
-    const authored = passage?.matches(".report-claim") ? passage.textContent : "";
-    if (update.reason && !authored?.includes(update.reason) &&
-        (update.retired || update.needs_review || update.reason !== update.summary)) {
-      const reason = document.createElement("span");
-      reason.className = "change-reason";
-      reason.textContent = update.reason;
-      marker.append(reason);
-    }
-    if (canOpen) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.judgmentKey = key;
-      button.textContent = update.retired ? "查看撤回记录" : update.needs_review ? "查看复核依据" : "查看修订依据";
-      marker.append(button);
-    }
-    changes.push(update.retired ? "已撤回" : update.needs_review ? "待复核" : "已有修订");
+    if (!path.startsWith("/api/researches/")) continue;
+    changed = true;
+    const text = document.createElement("span");
+    text.textContent = (anchor.textContent ?? "") + "（原件须在获授权的研究中查看）";
+    if (anchor.id) text.id = anchor.id;
+    anchor.replaceWith(text);
   }
+  changed = arrangeReportNotes(document) || changed;
+  const stamp = document.querySelector("body > header > .report-meta");
+  if (stamp && stamp.textContent?.trim() === report.created_at) {
+    const time = document.createElement("time");
+    time.dateTime = report.created_at;
+    time.textContent = report.created_at.slice(0, 10);
+    stamp.replaceChildren(time);
+  }
+  if (document.querySelector("body > header > h1")) {
+    const style = document.createElement("style");
+    style.textContent = readingStyle;
+    document.head.append(style);
+    changed = true;
+  }
+  return changed
+    ? (document.doctype ? "<!doctype html>" : "") +
+        document.documentElement.outerHTML
+    : html;
+}
+
+function reportPreviewHtml(
+  html: string,
+  report: ProgressReport,
+  canOpen: boolean,
+) {
+  const document = new DOMParser().parseFromString(html, "text/html");
+  const addresses = linkReportOriginals(document, report);
+  const markers = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-cited-judgment]"),
+  );
+  const {changes,links,unplaced} = reportMargins(markers,report,canOpen);
   const originalBlocks = new Set<Element>();
   // Progress reports place original questions, notes and requirements after
   // these headings. Their saved text can include exact numbers.
@@ -107,15 +133,13 @@ function reportPreviewHtml(html: string, report: ProgressReport, canOpen: boolea
   const headerDate = document.querySelector("body > header > .report-meta");
   const duplicateDate = headerDate?.textContent?.trim() === report.created_at;
   if (duplicateDate) headerDate?.remove();
-  let changed = duplicateDate || !!changes.length;
+  let changed = duplicateDate || !!changes.length || !!document.querySelector(evidenceSelector);
   let hasOriginalLinks = false;
   for (const link of document.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = link.getAttribute("href");
     if (!href) continue;
-    if (uploadLink.test(href)) {
-      const url = new URL(href, window.location.origin);
-      if (url.origin !== window.location.origin || !uploadLink.test(url.pathname + url.hash)) continue;
-      link.href = url.href;
+    if (isStudyUploadLink(href, report.research_id)) {
+      link.href = new URL(href, window.location.origin).href;
     } else if (!/^https?:\/\//i.test(href)) {
       continue;
     }
@@ -145,41 +169,56 @@ function reportPreviewHtml(html: string, report: ProgressReport, canOpen: boolea
     changed = true;
   }
 
+  changed = arrangeReportNotes(document) || changed;
   const preview = changed
     ? (document.doctype
         ? new XMLSerializer().serializeToString(document.doctype)
         : "") + document.documentElement.outerHTML
     : html;
-  const screenHead = `<base href="about:srcdoc"><style media="screen">${readingStyle}</style></head>`;
+  const font = document.createElement("link");
+  font.rel = "stylesheet";
+  font.href = new URL(titleFonts, window.location.href).href;
+  const screenHead = `<base href="about:srcdoc">${font.outerHTML}<style media="screen">${readingStyle}\n${noteStyle}\n${sourceStyle}\n${marginStyle}</style></head>`;
   return {
     html: preview.replace(/<\/head>/i, () => screenHead),
     hasOriginalLinks,
-    markers, changes,
-    hasEvidence: !!markers.length || !!document.querySelector(evidenceSelector),
+    addresses,
+    markers,
+    links,
+    unplaced,
+    changes,
+    hasEvidence: unplaced || !!markers.length || !!document.querySelector(evidenceSelector),
   };
 }
 
-const evidenceSelector = "a.workbench-evidence-link[data-basis], button[data-judgment-key]";
+const evidenceSelector =
+  "a.workbench-evidence-link[data-basis], button[data-judgment-key]";
 const contentsSelector = 'body > nav[aria-label="报告目录"]';
 
 function readingInset(content: Document) {
   const nav = content.querySelector(contentsSelector);
   return nav && content.defaultView?.getComputedStyle(nav).position === "sticky"
-    ? nav.getBoundingClientRect().height + 8 : 8;
+    ? nav.getBoundingClientRect().height + 8
+    : 8;
 }
 
 function followContents(content: Document) {
   const view = content.defaultView;
   const nav = content.querySelector(contentsSelector);
   if (!nav || !view) return;
-  const entries = Array.from(nav.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')).flatMap(link => {
+  const entries = Array.from(
+    nav.querySelectorAll<HTMLAnchorElement>('a[href^="#"]'),
+  ).flatMap((link) => {
     const section = content.getElementById(link.hash.slice(1));
     return section ? [{ link, section }] : [];
   });
   if (!entries.length) return;
   let current: HTMLAnchorElement | undefined;
   const update = () => {
-    const atEnd = view.scrollY > 0 && view.scrollY + view.innerHeight >= content.documentElement.scrollHeight - 2;
+    const atEnd =
+      view.scrollY > 0 &&
+      view.scrollY + view.innerHeight >=
+        content.documentElement.scrollHeight - 2;
     const edge = readingInset(content) + 24;
     let next = entries[0].link;
     for (const { section, link } of entries) {
@@ -200,13 +239,106 @@ function followContents(content: Document) {
   };
 }
 
+// The two readers share an edition, not their scroll position. A new window
+// inherits the place once. Keep indices into saved HTML, never detached DOMs.
+export type EditionPosition = {
+  anchor: number;
+  top: number;
+  scroll: number;
+  expanded: boolean[];
+  review?: string;
+};
+export type ReportPositions = Map<string, EditionPosition>;
+export const reportKey = (research: string, id: string) => JSON.stringify([research, id]);
+
+function useReportPosition(content: Document | undefined, key: string, active: boolean, positions: ReportPositions,
+  onRead?: (position: EditionPosition) => void) {
+  const notify = useRef(onRead);
+  notify.current = onRead;
+  useLayoutEffect(() => {
+    const view = content?.defaultView;
+    if (!content || !view || !active) return;
+    const anchors = Array.from(content.querySelectorAll(
+      "h1,h2,h3,p,figcaption,summary,tr,.workbench-evidence-link",
+    ));
+    const sections = Array.from(content.querySelectorAll("details"));
+    let width = view.innerWidth;
+    let engaged = false;
+    let frame = 0;
+    const engage = () => { engaged = true; };
+    const remember = () => {
+      frame = 0;
+      if (!width || width !== view.innerWidth || !view.innerHeight) return;
+      const edge = readingInset(content);
+      const visible = (el: Element) => {
+        const box = el.getBoundingClientRect();
+        return box.bottom > edge && box.top < view.innerHeight;
+      };
+      const focused = content.activeElement;
+      const anchor = focused?.matches(evidenceSelector) && visible(focused)
+        ? anchors.indexOf(focused)
+        : view.scrollY ? anchors.findIndex(visible) : -1;
+      const position = {
+        review: positions.get(key)?.review,
+        anchor, top: anchors[anchor]?.getBoundingClientRect().top ?? 0,
+        scroll: Math.max(0, view.scrollY), expanded: sections.map(el => el.open),
+      };
+      positions.set(key, position);
+      if (engaged) notify.current?.(position);
+    };
+    const schedule = () => {
+      if (!frame) frame = view.requestAnimationFrame(remember);
+    };
+    const restore = () => {
+      engaged = false;
+      width = view.innerWidth;
+      const place = positions.get(key);
+      if (!width || !view.innerHeight || !place) return;
+      const anchor = anchors[place.anchor];
+      const target = Math.min(place.top, view.innerHeight - 48);
+      const top = anchor
+        ? view.scrollY + anchor.getBoundingClientRect().top - (anchor.matches(evidenceSelector) ? Math.max(target, readingInset(content)) : target)
+        : place.scroll;
+      if (Math.abs(view.scrollY - top) > .5) view.scrollTo({ top, behavior: "instant" });
+    };
+    positions.get(key)?.expanded.forEach((open, i) => {
+      if (sections[i]) sections[i].open = open;
+    });
+    restore();
+    // Activating an old tab, changing the viewport or reloading annotations
+    // can all cause scroll events without anyone reading in this window.
+    const actions = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    for (const action of actions) view.addEventListener(action, engage, { capture: true, passive: true });
+    view.addEventListener("scroll", schedule, { passive: true });
+    view.addEventListener("resize", restore);
+    content.addEventListener("focusin", schedule);
+    content.addEventListener("toggle", schedule, true);
+    return () => {
+      if (frame) view.cancelAnimationFrame(frame);
+      for (const action of actions) view.removeEventListener(action, engage, true);
+      view.removeEventListener("scroll", schedule);
+      view.removeEventListener("resize", restore);
+      content.removeEventListener("focusin", schedule);
+      content.removeEventListener("toggle", schedule, true);
+    };
+  }, [content, key, active, positions]);
+}
+
 export function SavedReportPreview({
   report,
   active = true,
   onOriginal,
+  checking = false,
+  positions,
+  onRead,
+  onEscape,
 }: {
   report: ProgressReport;
   active?: boolean;
+  checking?: boolean;
+  positions?: ReportPositions;
+  onRead?: (position: EditionPosition) => void;
+  onEscape?: () => void;
   onOriginal?: (target: FindingOriginal, report: ProgressReport) => void;
 }) {
   const canOpen = !!onOriginal;
@@ -223,14 +355,20 @@ export function SavedReportPreview({
     srcdoc: string;
   }>();
   const edition =
-    interactive && loaded?.reportId === report.id && loaded.source === report.html ? loaded : null;
+    interactive &&
+    loaded?.reportId === report.id &&
+    loaded.source === report.html
+      ? loaded
+      : null;
   const content = edition?.document;
   // The edition stays immutable. Refresh only its question-specific marginal notes,
   // preserving the paragraph under the reader's eyes, even after insertions above it.
   useLayoutEffect(() => {
     const view = content?.defaultView;
     if (!content || !view || !preview.markers.length) return;
-    const markers = content.querySelectorAll<HTMLElement>("[data-cited-judgment]");
+    const markers = content.querySelectorAll<HTMLElement>(
+      "[data-cited-judgment]",
+    );
     const edge = readingInset(content);
     const paragraph =
       view.scrollY > 0
@@ -255,46 +393,35 @@ export function SavedReportPreview({
     }
   }, [preview, content]);
 
-  const located = useRef<HTMLElement | null>(null);
-  const locateChange = () => {
-    const view = content?.defaultView;
-    if (!content || !view) return;
-    const notes = Array.from(
-      content.querySelectorAll<HTMLElement>("[data-cited-judgment].reading-change"),
-    );
-    const edge = readingInset(content);
-    const index = located.current ? notes.indexOf(located.current) : -1;
-    // Several notes near the end can share the same maximum scroll offset.
-    // Advance by marker even when the document cannot scroll any farther.
-    const note = index >= 0 ? notes[(index + 1) % notes.length]
-      : notes.find((node) => node.getBoundingClientRect().top > edge + 2) ?? notes[0];
-    if (!note) return;
-    located.current = note;
-    view.scrollBy({ top: note.getBoundingClientRect().top - edge, behavior: "instant" });
-    note.querySelector("button")?.focus({ preventScroll: true });
-  };
   const [error, setError] = useState("");
-  const bookmark = useRef<{ index: number; judgmentKey?: string; top: number } | null>(null);
-  const offsets = useRef(new Map<string, number>());
-  useEffect(() => {
-    const view = content?.defaultView;
-    if (!view) return;
-    const key = JSON.stringify([report.research_id, report.id]);
-    const offset = offsets.current.get(key);
-    if (offset) view.scrollTo({ top: offset, behavior: "instant" });
-    const remember = () => offsets.current.set(key, view.scrollY);
-    view.addEventListener("scroll", remember, { passive: true });
-    return () => view.removeEventListener("scroll", remember);
-  }, [content, report.research_id, report.id]);
+  const bookmark = useRef<{
+    index: number;
+    judgmentKey?: string;
+    inline?: boolean;
+    top: number;
+  } | null>(null);
+  const [places] = useState<ReportPositions>(() => positions ?? new Map());
+  const editionKey = reportKey(report.research_id, report.id);
+  useReportPosition(content, editionKey, active, places, onRead);
   useEffect(() => {
     if (!active || !content) return;
     return followContents(content);
   }, [active, content]);
   useEffect(() => {
+    if (!content || !active || !onEscape) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) onEscape();
+    };
+    content.addEventListener("keydown", escape);
+    return () => content.removeEventListener("keydown", escape);
+  }, [content, active, onEscape]);
+  useEffect(() => {
     setError("");
     bookmark.current = null;
   }, [report.id]);
-  useEffect(() => {
+  // Install the matching destinations in the same commit as the visible markers.
+  // A newly inserted button must never use the preceding judgment map.
+  useLayoutEffect(() => {
     if (!content || !active || !onOriginal) return;
     const open = (event: MouseEvent) => {
       if (
@@ -306,36 +433,54 @@ export function SavedReportPreview({
         event.shiftKey
       )
         return;
-      const link = (event.target as Element | null)?.closest?.<HTMLElement>(evidenceSelector);
+      const link = (event.target as Element | null)?.closest?.<HTMLElement>(
+        evidenceSelector,
+      );
       if (!link) return;
       event.preventDefault();
       const index = Number(link.dataset.basis);
       const judgmentKey = link.dataset.judgmentKey;
       let target: FindingOriginal;
       try {
-        const judgment = judgmentKey && report.judgment_updates?.[judgmentKey];
+        const judgment = judgmentKey && preview.links.get(judgmentKey);
+        if (judgmentKey && !judgment) throw new Error("Unmatched citation");
         target = judgment
-          ? { kind: "evidence", target: { kind: "record", id: judgment.current_id } }
+          ? {
+              kind: "evidence",
+              target: { kind: "record", id: judgment.unresolved ? judgment.record_id : judgment.current_id },
+            }
           : reportOriginal(report, index);
       } catch {
         setError("这份报告中的原件位置已无法打开。可继续阅读已保存的报告。");
         return;
       }
       setError("");
-      bookmark.current = { index, judgmentKey, top: link.getBoundingClientRect().top };
+      content.querySelector("[data-checking]")?.removeAttribute("data-checking");
+      link.setAttribute("data-checking", "");
+      bookmark.current = {
+        index,
+        judgmentKey,
+        inline:!!link.closest(".inline-note"),
+        top: link.getBoundingClientRect().top,
+      };
       onOriginal(target, report);
     };
     content.addEventListener("click", open);
     return () => content.removeEventListener("click", open);
-  }, [active, content, report, onOriginal]);
+  }, [active, content, report, preview, onOriginal]);
 
   useEffect(() => {
     const place = bookmark.current;
     if (!active || !content || !place) return;
     const frame = requestAnimationFrame(() => {
       const link = place.judgmentKey
-        ? Array.from(content.querySelectorAll<HTMLButtonElement>("button[data-judgment-key]")).find(
-            (button) => button.dataset.judgmentKey === place.judgmentKey,
+        ? Array.from(
+            content.querySelectorAll<HTMLButtonElement>(
+              "button[data-judgment-key]",
+            ),
+          ).find((button) => button.dataset.judgmentKey === place.judgmentKey)
+        : place.inline ? content.querySelector<HTMLElement>(
+            '.inline-note [data-return-index="' + place.index + '"], .inline-note [data-basis="' + place.index + '"]',
           )
         : content.querySelector<HTMLAnchorElement>(
             'a.workbench-evidence-link[data-basis="' + place.index + '"]',
@@ -343,17 +488,24 @@ export function SavedReportPreview({
       if (!link) return;
       // The assistant may have moved or resized while checking the original.
       const view = content.defaultView;
-      if (!view) return;
+      if (!view || !view.innerHeight) return;
       const top = Math.min(place.top, view.innerHeight - 48);
       view.scrollBy({
-        top: link.getBoundingClientRect().top - Math.max(readingInset(content), top),
+        top:
+          link.getBoundingClientRect().top -
+          Math.max(readingInset(content), top),
         behavior: "instant",
       });
-      link.focus({ preventScroll: true });
-      bookmark.current = null;
+      // Keep the citation in sight as the report reflows beside its original.
+      // Only restore keyboard focus when the reader has finished checking it.
+      if (!checking) {
+        content.querySelector("[data-checking]")?.removeAttribute("data-checking");
+        link.focus({ preventScroll: true });
+        bookmark.current = null;
+      }
     });
     return () => cancelAnimationFrame(frame);
-  }, [active, content]);
+  }, [active, content, checking]);
 
   const sandbox = preview.hasOriginalLinks
     ? "allow-downloads allow-popups allow-popups-to-escape-sandbox"
@@ -366,31 +518,40 @@ export function SavedReportPreview({
         </p>
       )}
       <iframe
+        key={interactive ? "document"+editionKey : "text"}
         title="研究报告预览"
         sandbox={interactive ? sandbox + " allow-same-origin" : sandbox}
         onLoad={(event) => {
           const document = event.currentTarget.contentDocument;
           setLoaded(
             interactive && document
-              ? { reportId: report.id, source: report.html, document, srcdoc: event.currentTarget.srcdoc }
+              ? {
+                  reportId: report.id,
+                  source: report.html,
+                  document,
+                  srcdoc: event.currentTarget.srcdoc,
+                }
               : undefined,
           );
         }}
         srcDoc={edition?.srcdoc ?? preview.html}
         className="report-document"
       />
-      {interactive && preview.changes.length > 0 && (
-        <div className="report-change-notice">
-          <span role="status">
-            {preview.changes.length === 1
-              ? "报告引用的判断" + preview.changes[0]
-              : "报告中有 " + preview.changes.length + " 处判断有变化"}
-          </span>
-          <button type="button" className="text-button" onClick={locateChange} disabled={!content}>
-            {preview.changes.length === 1 ? "定位到该段" : "逐处查看"}
-          </button>
-        </div>
-      )}
+      {content && onOriginal && <InlineNotes key={"notes"+editionKey}
+        content={content} active={active} research={report.research_id}
+        addresses={preview.addresses} remember={(index,top)=>{bookmark.current={index,top,inline:true}}}/>}
+      {interactive && <PassageNavigator
+        key={"review"+editionKey}
+        resume={places.get(editionKey)?.review}
+        remember={review=>{
+          const place = places.get(editionKey) ?? {anchor:-1,top:0,scroll:0,expanded:[]};
+          const next = { ...place, review };
+          places.set(editionKey, next);
+          if (active && review && review !== place.review) onRead?.(next);
+        }}
+        content={content} active={active} changes={preview.changes}
+        unplaced={preview.unplaced} inset={readingInset}
+      />}
     </>
   );
 }

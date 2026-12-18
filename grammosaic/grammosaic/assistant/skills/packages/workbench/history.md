@@ -44,7 +44,7 @@ Before delivering an overview, briefly check whether someone who missed the conv
 
 ## Use the existing operations
 
-Read an activity or its paginated sources with `workspace.activity.read`; read an exact original with `workspace.activity.source`. Use returned source identities, including the distinction between a working plan and its frozen numerical definition. Save missing consequential scientific reasoning through the existing record tools only when warranted, then use its returned identity.
+Read an activity or its paginated sources with `workspace.activity.read`; read an exact original with `workspace.activity.source`. Use returned source identities, including the distinction between an editable script and the revision actually executed. Save missing consequential scientific reasoning through the existing record tools only when warranted, then use its returned identity.
 
 Use `workspace.activity.update` for one actual activity, or attach the same update to `finish.activity_update`. New activities return their IDs before other updates can refer to them. Independent known updates can share a native response; a relation requiring a new identity must await its actual receipt. Supplying `relations` replaces that activity's relations, so preserve valid links; omit it if unchanged. Background updates retain their originating activity, using `current_turn="related"` or `"none"` when appropriate. An organization failure does not authorize repeating successful scientific work. Rearranging activities changes no scientific result, computation permission or stopping scope.
 

@@ -10,7 +10,7 @@ afterEach(() => {
 });
 const graph = (title: string) => ({
   activities: [],
-  analyses: [],
+  runs: [],
   items: [],
   finding_titles: { activity: title },
 });
@@ -78,7 +78,7 @@ it("never shows a late graph from another research", async () => {
 it("keeps a graph baseline while reading a chart and skips intermediate polls until publication", async () => {
   const catalog = vi
     .mocked(workspaceApi.activityWork)
-    .mockResolvedValue({ activities: [], items: [], analyses: [] });
+    .mockResolvedValue({ activities: [], items: [], runs: [] });
   const hook = renderHook(
     ({ version, visible, checkpoint }) => useHistoryCatalog("r", version, visible, checkpoint),
     { initialProps: { version: "1", visible: false, checkpoint: "a" } },

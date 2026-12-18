@@ -3,14 +3,62 @@
 import pytest
 
 from grammosaic.app import reports
-from grammosaic.app.relationships.contracts import JobOut
 from grammosaic.app.report_contracts import ReportRequirement
-from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow, ReportRow
-from tests.fixtures.assistant.frozen_reviews import frozen as frozen  # noqa: F401
-from tests.fixtures.assistant.frozen_reviews import save_plan, specification
+from grammosaic.app.storage import ReportRow
 from tests.fixtures.assistant.report_author import draft, writing_task
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
+
+
+def test_data_upload_can_be_reclassified_in_place_without_dropping_evidence(clients):
+    client, _, config = clients
+    study = create(client)
+    upload = client.post(
+        f"/api/researches/{study['id']}/files",
+        params={"filename": "rows.csv", "purpose": "data", "operation_id": "attach-data"},
+        content=b"id,value\n001,first\n002,second\n",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert upload.status_code == 200, upload.text
+    study = client.get(f"/api/researches/{study['id']}").json()
+    tools, ctx, _ = writing_task(client, config, study)
+    read = tools.call(ctx, "research.files", {"file_id": upload.json()["id"]})
+    assert read.status == "ok", read.error
+    rows = read.result_ref + "#/data/value/rows"
+    report = draft(rows)
+    report["process"] = [{
+        "text": "The uploaded table has two rows.",
+        "basis": "source", "source_use": "passage", "source_refs": [read.result_ref],
+        "qualification": "", "evidence_refs": [rows],
+    }]
+    first = tools.call(ctx, "workspace.report.generate", {"report": report})
+    assert first.status == "ok", first.error
+    value = first.data["value"]
+    issue, = value["source_citation_issues"]
+    assert issue["claim_path"] == "process[0]" and "evidence_refs" in issue["reason"]
+    second = tools.call(ctx, "workspace.report.generate", {
+        "report_id": value["report_id"],
+        "citation_edits": [{
+            "claim_path": issue["claim_path"], "basis": "program_fact",
+            "source_refs": [], "source_use": None, "evidence_refs": [rows, read.result_ref],
+        }],
+    })
+    assert second.status == "ok", second.error
+    assert not second.data["value"].get("source_citation_issues")
+
+    def saved(receipt):
+        return reports.read_report(
+            tools.service, ctx.owner, ctx.research_id, receipt["report_id"]
+        ).materials.narrative
+
+    before, after = saved(value), saved(second.data["value"])
+    assert before["answer"] == after["answer"]
+    assert before["process"][0]["basis"] == "source"
+    corrected = after["process"][0]
+    assert corrected["text"] == report["process"][0]["text"]
+    assert corrected["basis"] == "program_fact" and not corrected.get("source_use")
+    assert corrected["evidence_refs"] == [rows, read.result_ref]
+    assert not corrected["source_refs"]
 
 
 def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
@@ -24,10 +72,16 @@ def test_method_citation_is_frozen_at_its_claim_and_survives_revision(clients):
     report = draft(artifact)
     source, = method_references("sampling-diversity")
     url = source["url"]
-    report["process"] = [{
-        "text": "We varied the sample by language family.", "basis": "source",
-        "method_references": [url], "qualification": "", "evidence_refs": [],
-    }]
+    report["process"] = [
+        {
+            "text": "Sampling by family follows the cited method.",
+            "basis": "source",
+            "source_use": "method",
+            "method_references": [url],
+            "qualification": "",
+            "evidence_refs": [],
+        }
+    ]
     report["answer"]["method_references"] = [url]
     result = tools.call(ctx, "workspace.report.generate", {"report": report})
     assert result.status == "ok", result.error
@@ -338,103 +392,6 @@ def test_stop_during_render_cannot_save_bounded_report(clients, monkeypatch):
     assert reports.list_reports(tools.service, ctx.owner, ctx.research_id) == []
 
 
-def test_bounded_report_preserves_exact_cited_result_without_unrelated_runs(frozen, monkeypatch):
-    f = frozen
-    tools, ctx, _ = writing_task(f.a, f.config, f.research)
-    plan = save_plan(f, specification())
-    with tools.service.database.session() as session:
-        for identity in ("cited", "unrelated"):
-            original = dict(input_job_id="input-job", input_id="input", content_result_id=identity)
-            job = JobOut(
-                id=identity + "-run",
-                research_id=ctx.research_id,
-                plan_id=plan["id"],
-                revision=plan["revision"],
-                kind="run",
-                status="succeeded",
-                generation=1,
-                created_at="synthetic",
-                updated_at="synthetic",
-                result_handle=identity,
-                **original,
-            )
-            session.add(
-                RelationshipJobRow(
-                    id=job.id,
-                    research_id=job.research_id,
-                    plan_id=job.plan_id,
-                    kind=job.kind,
-                    status=job.status,
-                    generation=job.generation,
-                    payload=job.model_dump(mode="json"),
-                    binding={"plan": plan},
-                )
-            )
-            session.flush()
-            session.add(
-                RelationshipResultRow(
-                    id=identity, run_id=job.id, payload={**original, "generation": job.generation}
-                )
-            )
-        session.commit()
-
-    # Check the persisted original identities without requiring a numerical artifact.
-    def render(materials, relationships, owner, *, plan_id, report_id):
-        assert [job.result_handle for analysis in materials.analyses for job in analysis.jobs] == [
-            "cited"
-        ]
-        return reports.ProgressReport(
-            id=report_id,
-            research_id=ctx.research_id,
-            plan_id=plan_id,
-            title="Evidence brief",
-            html="synthetic",
-            created_at="synthetic",
-            materials=materials,
-        )
-
-    monkeypatch.setattr(reports, "render_report", render)
-    binding = dict(
-        analysis_contract=plan["specification"]["version"],
-        analysis_plan=plan["id"],
-        analysis_revision=plan["revision"],
-        analysis_input_job="input-job",
-        analysis_input_id="input",
-        analysis_result="cited",
-        analysis_content_result_id="cited",
-    )
-    ctx.results["saved-result"] = {
-        "status": "ok",
-        "tool": "analysis.result",
-        "data": {"binding": binding},
-    }
-    report = draft("saved-result#/data/binding")
-    missing_input = tools.call(ctx, "workspace.report.generate", {"report": report})
-    assert missing_input.error.code == "conflict"
-    with tools.service.database.session() as session:
-        frozen_input = JobOut(
-            id="input-job", research_id=ctx.research_id, plan_id=plan["id"],
-            revision=plan["revision"], kind="input", status="ready", generation=1,
-            created_at="synthetic", updated_at="synthetic", input_id="input",
-        )
-        session.add(RelationshipJobRow(
-            id=frozen_input.id, research_id=ctx.research_id, plan_id=plan["id"],
-            kind=frozen_input.kind, status=frozen_input.status, generation=frozen_input.generation,
-            payload=frozen_input.model_dump(mode="json"), binding={"plan": plan},
-        ))
-        session.commit()
-    receipt = tools.call(ctx, "workspace.report.generate", {"report": report})
-    assert receipt.status == "ok", receipt.error
-    assert receipt.data["value"]["fulfilled_result_ids"] == ["cited"]
-    saved = reports.read_report(
-        tools.service, ctx.owner, ctx.research_id, receipt.data["value"]["report_id"]
-    )
-    assert saved.materials.evidence[0].binding == binding
-    binding["analysis_content_result_id"] = "unrelated"
-    rejected = tools.call(ctx, "workspace.report.generate", {"report": report})
-    assert rejected.error.code == "conflict"
-
-
 def test_inline_final_is_saved_privately_and_offers_exact_review_read(clients):
     from grammosaic.assistant.workflows.delivery import TaskRequirements
     from grammosaic.assistant.workflows.runner import Decision, ResearchAgent
@@ -477,7 +434,7 @@ def test_report_action_requires_its_own_published_document_and_chat_does_not(cli
     client, _, config = clients
     tools, ctx, store = writing_task(client, config, create(client), requested_output="report")
     assert store.get(ctx.owner, ctx.research_id, ctx.task_id)["requested_output"] == "report"
-    assert store.summaries(ctx.owner, ctx.research_id, workbench=True)[0].requested_output == "report"
+    assert store.summaries(ctx.owner, ctx.research_id)[0].requested_output == "report"
     chat = ResearchAgent(tools, ctx, TaskRequirements())
     reply = Report(text="The two cases have different readings.")
     assert chat.finish_turn(reply, "answer")["delivery"] == {"status": "complete", "items": []}

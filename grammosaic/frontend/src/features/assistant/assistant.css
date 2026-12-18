@@ -19,13 +19,13 @@
 
 .assistant-panel {
   display: flex;
-  --assistant-gutter: clamp(12px, 3.5%, 24px);
+  --assistant-gutter: clamp(14px, 5%, 24px);
   flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--color-surface);
+  background: var(--color-surface-soft);
 }
 .assistant-panel > :not(.assistant-output) {
   flex-shrink: 0;
@@ -79,16 +79,16 @@
   font-size: max(14px, .9375em);
 }
 .assistant-output .research-markdown tr > :first-child {
-  min-inline-size: 6.5em;
+  min-inline-size: 4.8em;
   text-align: start;
 }
 .assistant-output .research-markdown tr > :not(:first-child) {
-  min-inline-size: 5.5em;
+  min-inline-size: 3.5em;
 }
 .assistant-output .research-markdown :is(th, td) {
   border: 0;
   border-bottom: 1px solid var(--color-border);
-  padding: 6px;
+  padding: 7px 5px;
   line-height: 1.5;
   vertical-align: baseline;
   font-variant-numeric: tabular-nums;
@@ -99,6 +99,24 @@
   text-align: start;
   white-space: normal;
   line-height: 1.4;
+}
+/* Keep a short side-by-side comparison readable in the default dock.
+   Longer tables retain the scrollable reader and its pinned first column. */
+.assistant-output .research-table-scroll:has(tr > :nth-child(4)) {
+  container: assistant-comparison / inline-size;
+  max-width: none;
+  margin-inline: -10px;
+}
+@container assistant-comparison (max-width: 360px) {
+  .assistant-output .research-table-scroll table {
+    font-size: 14px;
+  }
+  .assistant-output .research-markdown .research-table-scroll tr > :is(th, td) {
+    min-inline-size: calc(4em + 8px);
+    padding-inline: 3px;
+    letter-spacing: normal;
+    text-wrap: balance;
+  }
 }
 .assistant-output .research-markdown li::marker {
   color: var(--color-text-secondary);
@@ -153,11 +171,12 @@
 }
 .assistant-panel .user-question {
   width: fit-content;
-  max-width: min(94%, 37em);
+  max-width: min(100%, 37em);
   margin: 0 0 20px auto;
   padding: 10px 13px;
-  border-radius: 12px 12px 3px 12px;
-  background: var(--color-surface-soft);
+  border-left: 2px solid #c8c1ac;
+  border-radius: 2px;
+  background: var(--color-rail);
   white-space: pre-wrap;
   text-wrap: pretty;
   font-size: inherit;
@@ -400,6 +419,7 @@
 
 .assistant-compose {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   min-width: 0;
   margin: 0 var(--assistant-gutter) var(--space-related);
@@ -453,17 +473,28 @@
 }
 .assistant-compose .workspace-reference-list {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  max-height: max(104px, 20vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
   align-items: center;
   gap: 5px;
   min-width: 0;
   margin: 0;
+}
+.assistant-compose .workspace-reference-list > span > button.replace-selection {
+  padding-inline: 5px;
+  color: var(--color-primary);
+  background: var(--color-surface);
+  font-size: var(--text-small);
 }
 .assistant-compose .workspace-reference-list:empty {
   display: none;
 }
 .assistant-compose .workspace-reference-list > span {
   display: inline-flex;
+  flex: 1 1 100%;
   align-items: center;
   min-width: 0;
   max-width: 100%;
@@ -480,15 +511,18 @@
   display: block;
   min-height: 28px;
   padding: 3px 6px;
-  white-space: nowrap;
-  font-size: 12px;
+  white-space: normal;
+  font-size: var(--text-control);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .assistant-compose .workspace-reference-list > span > button {
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  min-width: 22px;
-  min-height: 22px;
+  min-width: 26px;
+  min-height: 26px;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -508,7 +542,7 @@
   gap: 5px;
   margin: 0;
 }
-.assistant-compose .compose-actions button {
+.assistant-compose .compose-actions > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -517,7 +551,17 @@
   min-height: 32px;
   border-radius: 999px;
 }
+.assistant-compose .compose-actions > .attach-message {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+}
+.assistant-compose .compose-actions > .attach-message:hover {
+  background: var(--color-selected-surface);
+}
 .compose-shortcut {
+  white-space: nowrap;
   padding-left: 4px;
   color: var(--color-text-secondary);
   font-size: 11px;
@@ -595,6 +639,22 @@
   box-sizing: border-box;
   margin: 0 auto 12px 0;
 }
+.assistant-answer-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin-block-start: 8px;
+}
+.assistant-answer-evidence:empty { display: none; }
+.assistant-answer-evidence :is(.evidence-button, .reading-index-open) {
+  color: var(--color-primary);
+  font-size: var(--text-small);
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+}
+.assistant-answer-evidence button:hover { text-decoration: underline; }
 .assistant-web-progress {
   margin-block: 12px;
   color: var(--color-text-secondary);
@@ -773,6 +833,22 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.research-markdown .assistant-file-link[data-file-row] {
+  min-inline-size: 2.1em;
+  line-height: 1.6;
+  padding-inline: .3em;
+  border-radius: 4px;
+  background: var(--color-selected-surface);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  text-align: center;
+}
+.research-markdown .assistant-file-link:is(:hover, :focus-visible) {
+  color: var(--color-primary-hover);
+  text-decoration: underline;
+  background: var(--color-selected-surface);
+}
 .assistant-page-links details > summary {
   padding: 5px 2px;
   cursor: pointer;
@@ -873,13 +949,97 @@
 .assistant-quoted-origin button {
   padding: 2px 5px;
 }
-.assistant-viewing {
+.assistant-unconfirmed {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  align-items: baseline;
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.assistant-unconfirmed > span, .assistant-unconfirmed details[open] { grid-column: 1 / -1; }
+.assistant-unconfirmed { max-height: max(132px, 23vh); overflow: auto; }
+.assistant-unconfirmed .assistant-detail-trigger { white-space: normal; overflow-wrap: anywhere; }
+.assistant-unconfirmed p {
+  margin: .4rem 0;
+  max-height: 8em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-draft-reading {
+  background: var(--color-surface-soft);
+  border-inline-start: 3px solid var(--color-emphasis);
+  border-radius: 4px;
+  padding: 5px 9px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: var(--text-control);
+}
+.assistant-draft-reading > div {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.assistant-draft-reading > div > span {
+  text-wrap: balance;
+  min-width: 0;
+  max-height: 7.75em;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.assistant-draft-reading > div:has(.text-button) > span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  flex: 1;
+}
+.assistant-draft-reading strong, .assistant-draft-reading button { flex: none; }
+.assistant-draft-reading .draft-reading-actions { justify-content: flex-end; margin-top: 5px; }
+.assistant-draft-reading .assistant-detail {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+}
+.assistant-draft-reading .assistant-detail-trigger {
+  display: block;
+  text-align: start;
+  padding: 0;
+  max-height: 6em;
+  overflow-y: auto;
+  white-space: normal;
+  color: var(--color-primary);
+  line-height: 1.5;
+  font-size: inherit;
+}
+.assistant-draft-reading .assistant-detail-trigger:hover { text-decoration: underline; }
+.assistant-draft-reading > div + div { margin-top: 6px; }
+.draft-reference-feedback {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.draft-reference-feedback button:last-child { margin-inline-start: auto; }
+.assistant-viewing .text-button, .draft-reference-feedback .text-button {
+  padding: 2px;
+  font-size: inherit;
+}
+.assistant-viewing .text-button { flex: none; margin-inline-start: auto; }
+.assistant-viewing {
+  display: flex;
   align-items: center;
   gap: 0.4rem;
   color: var(--color-text-secondary);
   font-size: var(--text-small);
+}
+.assistant-viewing strong { flex: none; }
+.assistant-viewing span {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
 }
 @media (hover: none) {
   .assistant-message-actions {
@@ -915,6 +1075,27 @@
   text-align: start;
 }
 .discussion-original button:hover { text-decoration: underline; }
+.discussion-original { font-size: var(--text-small); text-align: end; }
+.assistant-paired-result, .assistant-paired-results button {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  justify-items: start;
+  width: 100%;
+  background: var(--color-surface-soft);
+  padding: 10px 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-size: var(--text-small);
+  color: var(--color-primary);
+}
+.assistant-paired-result span { font-weight: 600; }
+.assistant-paired-result small { font: inherit; color: var(--color-text); }
+.assistant-paired-result:hover, .assistant-paired-results button:hover { border-color: var(--color-primary); }
+.assistant-paired-results summary { color: var(--color-primary); cursor:pointer; }
+.assistant-paired-results button { margin-top: 6px; }
 
 .assistant-quoted-origin {
   display: grid;

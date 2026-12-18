@@ -2,7 +2,7 @@ import { useState } from "react";
 import { workspaceApi, type ResearchObjectReference } from "../../shared/api/workspace";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { TransformComparisonView } from "./TransformComparisonView";
-import { useRelationshipRead } from "./useRelationships";
+import { useObjectRead } from "../../shared/useObjectRead";
 
 export function SavedTransformComparison({
   research, variableId, initialInput, initialSelection, onReferenceChange, active = true,
@@ -16,7 +16,7 @@ export function SavedTransformComparison({
 }) {
   const [selection, setSelection] = useState(initialSelection ?? []);
   const [input, setInput] = useState(initialInput ?? undefined);
-  const read = useRelationshipRead(
+  const read = useObjectRead(
     JSON.stringify([research, variableId]),
     signal => workspaceApi.transformComparison(research, variableId, signal),
     undefined,

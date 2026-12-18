@@ -8,7 +8,7 @@ from grammosaic.app.storage import ResearchActivityRow, TaskRow
 from grammosaic.assistant.tasks.replacement import replace_message
 from grammosaic.assistant.tasks.store import ReplaceUserMessage
 from grammosaic.errors import ConflictError
-from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start  # noqa: F401
+from tests.fixtures.assistant.actions import action_lab, clients, start  # noqa: F401
 from tests.fixtures.workspace import op
 
 
@@ -204,46 +204,6 @@ def test_replacement_cancels_host_continuation_and_hides_its_reply(action_lab):
     assert not store.write(child, 1, "result", {"text": "late reply"}, status="succeeded")
 
 
-def test_withdrawal_retires_pending_preparation_before_late_worker_write(action_lab):
-    from grammosaic.app.storage import PreparationRow
-
-    lab = action_lab
-    store = lab.runtime.store
-    research_id = lab.research["id"]
-    source = start(lab, "prepare these materials")
-    with store.database.session() as session:
-        row = session.get(TaskRow, source["id"])
-        row.status = "running"
-        session.commit()
-    with store.database.session() as session:
-        store.service.check_task(
-            session,
-            research_id,
-            {"task_id": source["id"], "generation": 1},
-        )
-        session.add(
-            PreparationRow(
-                id="message-preparation",
-                research_id=research_id,
-                owner_id=lab.owner,
-                status="queued",
-                generation=1,
-                payload={"status": "queued"},
-                binding={},
-            )
-        )
-        session.commit()
-    latest = next(
-        item.editable_message
-        for item in store.summaries(lab.owner, research_id)
-        if item.id == source["id"]
-    )
-    replace_message(store, lab.owner, research_id, edit(lab, latest.event_id))
-    preparations = lab.service.preparations
-    assert not preparations._phase("message-preparation", 1, "Late", status="ready")
-    with store.database.session() as session:
-        assert session.get(PreparationRow, "message-preparation") is None
-        assert session.get(PreparationRow, "preparation-job").status == "ready"
 
 
 def test_manual_revision_of_turn_figure_is_withdrawn_with_original(action_lab):
@@ -316,7 +276,14 @@ def test_manual_retitle_of_chart_on_older_code_run_is_withdrawn(action_lab):
     source = start(lab, "add a chart")
     body = b"{}"
     name = "turn-chart.json"
-    directory = store.service.config.runtime_root / "code-runs" / "older-run" / "work" / "outputs"
+    directory = (
+        store.service.config.runtime_root
+        / "code-runs"
+        / research_id
+        / "older-run"
+        / "work"
+        / "outputs"
+    )
     directory.mkdir(parents=True)
     (directory / name).write_bytes(body)
 
@@ -570,3 +537,44 @@ def test_edit_withdraws_its_question_revision_without_rewriting_another_question
     with store.database.session() as session:
         items = current_items(session, research_id)
         assert [i.model_dump(mode="json") for i in items] == [original, independent]
+
+
+def test_replaced_question_with_same_script_discards_its_working_inputs(action_lab):
+    from grammosaic.research import code, code_workspace
+    from tests.fixtures.workspace import ManualExecutor
+
+    lab = action_lab
+    store = lab.runtime.store
+    rid = lab.research["id"]
+    scope = store.service, lab.owner, rid
+    queued = ManualExecutor()
+    store.service.numerical_executor = queued
+    initial = code_workspace.save_file(*scope, "reuse.py", text="print(5)")
+    request = dict(
+        title="study",
+        language="python",
+        workspace_snapshot={
+            "entry": "reuse.py",
+            "files": {"reuse.py": initial["revision"]},
+        },
+    )
+    before = code.execute(*scope, code.CodeCommand(**op(**request, inputs={"n": 5})))
+    task = start(lab, "rerun with a different value")
+    with store.database.session() as session:
+        session.get(TaskRow, task["id"]).status = "running"
+        session.commit()
+    retry = code.execute(
+        *scope,
+        code.CodeCommand(
+            **op(**request, analysis_id=before.analysis_id, inputs={"n": 7}, background=True)
+        ),
+        task_context={"task_id": task["id"], "generation": task["generation"]},
+    )
+    assert code.working_copy_source(*scope, "reuse.py")[1] == retry.id
+    latest = next(
+        item.editable_message for item in store.summaries(lab.owner, rid) if item.id == task["id"]
+    )
+    replace_message(store, lab.owner, rid, edit(lab, latest.event_id))
+    queued.run()
+    assert code.working_copy_source(*scope, "reuse.py")[1] == before.id
+    assert code.read_run(*scope, before.id).inputs == {"n": 5}

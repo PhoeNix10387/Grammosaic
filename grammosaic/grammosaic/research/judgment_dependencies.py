@@ -12,12 +12,8 @@ from sqlalchemy import select
 from grammosaic.app.storage import (
     CodeRunRow,
     CommonSampleRow,
-    PreparationRow,
-    RelationshipJobRow,
-    RelationshipResultRow,
 )
-from grammosaic.data.measurements.models import ContentReference, ExecutionInput
-from grammosaic.data.measurements.store import adoption_reference
+from grammosaic.data.measurements.models import ContentReference
 from grammosaic.research.measurement_interpretations import store_for
 from grammosaic.research.memory_contracts import MATERIAL_ASPECTS
 
@@ -51,13 +47,7 @@ class _FrozenReads:
     def __init__(self, session, research):
         self.session = session
         self.research_id = research["id"] if isinstance(research, dict) else research.id
-        self.owner_id = (
-            research.get("owner_id") if isinstance(research, dict) else research.owner_id
-        )
         self.adoptions = set()
-        self.preparations = {}
-        self.jobs = {}
-        self.results = {}
         self.code_files = {}
         self.samples = {}
 
@@ -81,66 +71,6 @@ class _FrozenReads:
         if key not in self.adoptions:
             self.store.adoption_content(self.research_id, reference)
             self.adoptions.add(key)
-
-    def preparation(self, identity):
-        if identity in self.preparations:
-            return self.preparations[identity]
-        row = self.session.execute(
-            select(
-                PreparationRow.research_id,
-                PreparationRow.owner_id,
-                PreparationRow.payload["input"]["execution_input"],
-            ).where(PreparationRow.id == identity)
-        ).first()
-        if row is None or row[0] != self.research_id or (
-            self.owner_id is not None and row[1] != self.owner_id
-        ):
-            return ()
-        if not isinstance(row[2], dict):
-            return ()
-        execution = ExecutionInput.model_validate(row[2])
-        if execution.research_id != self.research_id or execution.execution_id != identity:
-            return ()
-        # The frozen execution must itself exist in the saved execution store.
-        try:
-            saved = self.store.execution_input(self.research_id, identity)
-        except KeyError:
-            return ()
-        if saved != execution:
-            raise ValueError("Preparation disagrees with its frozen execution input")
-        references = tuple(adoption_reference(adoption) for adoption in execution.materials)
-        self.preparations[identity] = references
-        return references
-
-    def job(self, identity):
-        if identity in self.jobs:
-            return self.jobs[identity]
-        row = self.session.execute(
-            select(
-                RelationshipJobRow.research_id,
-                RelationshipJobRow.kind,
-                RelationshipJobRow.binding["plan"]["preparation"]["source_preparation_id"],
-                RelationshipJobRow.payload["input_id"],
-                RelationshipJobRow.payload["content_result_id"],
-                RelationshipJobRow.status,
-            ).where(RelationshipJobRow.id == identity)
-        ).first()
-        if row is None or row[0] != self.research_id or row[1] not in {"input", "run"}:
-            return
-        # Processing may still assign the final input and result identities.
-        if row[5] in {"ready", "succeeded"} and row[2] and row[3] and row[4]:
-            self.jobs[identity] = row
-        return row
-
-    def result(self, identity):
-        if identity not in self.results:
-            # Project identity only. Saved numerical payloads remain unopened.
-            run_id = self.session.scalar(
-                select(RelationshipResultRow.run_id).where(RelationshipResultRow.id == identity)
-            )
-            if run_id is not None:
-                self.results[identity] = run_id
-        return self.results.get(identity)
 
     @staticmethod
     def _run_query():
@@ -223,26 +153,7 @@ def _resolve_material_dependencies(reads, entry):
         }
         result.append(inferred[key])
 
-    def preparation(identity):
-        for reference in reads.preparation(identity):
-            add(reference, f"Frozen adopted input used by preparation {identity}")
-
-    def job(identity, binding=None):
-        row = reads.job(identity)
-        if row is None:
-            return
-        if binding and any(
-            binding.get(key) and binding[key] != row[index]
-            for key, index in (
-                ("analysis_input_id", 3),
-                ("analysis_content_result_id", 4),
-            )
-        ):
-            raise ValueError("Finding binding disagrees with saved analysis identity")
-        if row[2]:
-            preparation(row[2])
-
-    def target(kind, identity, binding=None, output=None):
+    def target(kind, identity, output=None):
         key = (kind, identity, output)
         if not identity or key in visited:
             return
@@ -252,14 +163,6 @@ def _resolve_material_dependencies(reads, entry):
                 add(reference, "判断依赖当前采用的共同样本条件。"
                     if entry.get("scope_basis") == "current"
                     else "样本采用条件已变。原读数仍可核对，尚需确认判断是否适用于当前范围。")
-        elif kind == "preparation":
-            preparation(identity)
-        elif kind == "result":
-            run_id = reads.result(identity)
-            if run_id:
-                job(run_id, binding)
-        elif kind == "job":
-            job(identity, binding)
         elif kind == "code":
             for item in reads.code(identity, output):
                 metadata = item.get("provenance", {})
@@ -267,12 +170,6 @@ def _resolve_material_dependencies(reads, entry):
                     target("code", metadata.get("run_id"), output=metadata.get("artifact", {}).get("name"))
                 elif item.get("kind") == "common_sample":
                     target("common_sample", item.get("sample_ref"))
-                elif item.get("kind") == "preparation":
-                    target("preparation", metadata.get("source_preparation_id"))
-                elif item.get("kind") == "model_input":
-                    target("job", metadata.get("input_job_id"))
-                elif item.get("kind") == "posterior":
-                    target("result", metadata.get("result_id"))
                 elif item.get("kind") in {"materials", "context", "sample", "observations"}:
                     for material in metadata.get("materials", []):
                         if material.get("adoption"):
@@ -288,16 +185,6 @@ def _resolve_material_dependencies(reads, entry):
                             )
                 # Other code exports do not establish an adopted material input.
 
-    for value in entry.get("bindings", []):
-        binding = _dict(value)
-        if binding.get("analysis_result"):
-            target("result", binding["analysis_result"], binding)
-        elif binding.get("analysis_input_job"):
-            target("job", binding["analysis_input_job"], binding)
-    for value in entry.get("targets", []):
-        value = _dict(value)
-        if value["kind"] not in {"code", "common_sample"}:
-            target(value["kind"], value["id"])
     for source in entry.get("evidence_objects") or entry.get("cited_locations") or ():
         source = _dict(source)
         if source["kind"] == "common_sample":

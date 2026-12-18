@@ -80,7 +80,6 @@ def routine_operation(entry):
         and entry["id"].startswith("operation:")
         and entry.get("reading_role") == "context"
         and entry.get("status") == "active"
-        and entry.get("applicability") in (None, "not_checked")
         and (entry.get("origin") or {}).get("actor") == "assistant"
         and not any(entry.get(k) for k in (
             "superseded_by", "supersedes", "pending_impacts", "judgment_review", "concern",
@@ -96,7 +95,7 @@ def study_wide_guidance(entry):
 
     return field("record_type") == "expert_guidance" and not any(
         field(key) for key in (
-            "targets", "bindings", "material_dependencies", "related_record_ids", "challenges_record_ids"
+            "targets", "material_dependencies", "related_record_ids", "challenges_record_ids"
         )
     )
 
@@ -190,16 +189,6 @@ class JudgmentImpact(Model):
     reason: str
 
 
-class MemoryBinding(Model):
-    analysis_contract: str | None = None
-    analysis_plan: str | None = None
-    analysis_revision: int | None = None
-    analysis_input_job: str | None = None
-    analysis_input_id: str | None = None
-    analysis_result: str | None = None
-    analysis_content_result_id: str | None = None
-
-
 class ObservedSourceReading(Model):
     reference: str
     scope: str
@@ -211,8 +200,6 @@ class MemoryEntry(Model):
     kind: Literal["decision", "evidence", "open_question", "suggestion", "researcher_note"]
     text: str
     status: Literal["active", "superseded", "needs_review"] = "active"
-    applicability: Literal["not_checked", "matches", "other_scope", "unknown"] = "not_checked"
-    applicability_note: str | None = None
     review_reasons: list[str] = Field(default_factory=list)
     source_task: str | None = None
     source_revision: int | None = None
@@ -223,7 +210,6 @@ class MemoryEntry(Model):
     )
     supersedes: str | None = None
     superseded_by: str | None = None
-    bindings: list[MemoryBinding] = Field(default_factory=list)
     action: Literal["note", "correct", "retire"] | None = None
     content: str | None = None
     evidence_scope: NonBlankText | None = None

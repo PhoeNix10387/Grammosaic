@@ -7,8 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from grammosaic.app.preparations.review import FrozenAccessError
-from grammosaic.app.relationships.service import RelationshipService
 from grammosaic.assistant.tools.contracts import Model
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.types import Invocation, Tool
@@ -17,11 +15,9 @@ from grammosaic.errors import (
     AssetChangedError,
     ConflictError,
     InvalidAuthorizationError,
-    NotFoundError,
     StaleVersionError,
 )
 from tests.fixtures.assistant.native import response as native_response
-from tests.fixtures.relationships import clients, owned, saved  # noqa: F401
 
 
 class Value(Model):
@@ -80,7 +76,7 @@ def test_research_exploration_preserves_asset_and_host_error_identity(monkeypatc
     service = object.__new__(ResearchService)
     service.database = NS(session=lambda: nullcontext(object()))
     service.owned = Mock(return_value=NS(payload={}))
-    service.preparations = NS(assets=NS(ready=lambda: object()))
+    service.evidence = NS(foundation=Mock())
     service.evidence = object()
     service.exploration_assets = lambda: object()
     monkeypatch.setattr(
@@ -130,16 +126,6 @@ def test_state_conflicts_are_classified_by_binding_and_keep_detail(error, code):
     result = dispatch(fail, {"number": 1})
     assert result.error.code == code
     assert result.error.message == diagnostic
-
-
-def test_pending_frozen_preparation_gives_status_feedback():
-    def fail(*args):
-        raise FrozenAccessError("preparation_not_ready")
-
-    result = dispatch(fail, {"number": 1})
-    assert result.error.code == "conflict"
-    assert "Read its current status" in result.error.message
-    assert result.data["public_error"] == "preparation_not_ready"
 
 
 def test_native_loop_repairs_a_mixed_scope_conflict():
@@ -215,7 +201,7 @@ def test_unknown_exploration_material_is_correctable_without_losing_owned_or_ver
     service.get = lambda *_: research
     service.database = NS(session=lambda: nullcontext(object()))
     service.owned = Mock(return_value=NS(payload={"materials": [material], "trial": None}))
-    service.preparations = NS(assets=NS(ready=lambda: object()))
+    service.evidence = NS(foundation=Mock())
     service.evidence = object()
     service.exploration_assets = lambda: object()
     monkeypatch.setattr("grammosaic.research.transforms.saved_products", lambda *_: {})
@@ -263,56 +249,6 @@ def test_unknown_exploration_material_is_correctable_without_losing_owned_or_ver
     service.owned.side_effect = InvalidAuthorizationError("Foreign research")
     denied = tools.call(ctx, "exploration.read", {"query": {"variables": [material["id"]]}})
     assert denied.error.code == "invalid_authorization"
-
-
-@pytest.mark.parametrize(
-    "status,explicit,delegated,allowed",
-    [
-        ("failed", False, True, True),
-        ("stopped", False, True, False),
-        ("failed", False, False, False),
-        ("stopped", True, False, True),
-    ],
-)
-def test_retry_authorization_respects_stop_uncertainty(
-    monkeypatch, status, explicit, delegated, allowed
-):
-    monkeypatch.setattr(
-        "grammosaic.research.autoresearch.active_for_task", lambda *a: {} if delegated else None
-    )
-    monkeypatch.setattr(
-        "grammosaic.app.research.user_messages.read_user_message",
-        lambda *a: NS(text="retry prior check"),
-    )
-    service = object.__new__(RelationshipService)
-    service.research = NS(
-        owned=Mock(return_value=object()),
-        check_task=Mock(return_value=NS(payload={"user_message_event_id": "event"})),
-    )
-    args = (object(), "owner", "research", {}, status, "retry prior check" if explicit else None)
-    if allowed:
-        service._authorize_predictive_retry(*args)
-    else:
-        with pytest.raises(InvalidAuthorizationError):
-            service._authorize_predictive_retry(*args)
-
-
-def test_application_handles_resolve_frozen_ids_and_preserve_owned_checks(owned, monkeypatch):  # noqa: F811
-    service, owner, research = owned.service, owned.owner, owned.research["id"]
-    result = Mock(return_value={"unchanged": "result"})
-    frozen_input = Mock(return_value={"unchanged": "input"})
-    monkeypatch.setattr(service, "result", result)
-    monkeypatch.setattr(service, "input", frozen_input)
-    assert service.resolve_result(owner, research, "saved-result") == {"unchanged": "result"}
-    result.assert_called_once_with(owner, research, "saved-result", owned.input_id, owned.result_id)
-    assert service.resolve_input(owner, research, "input-job") == {"unchanged": "input"}
-    frozen_input.assert_called_once_with(owner, research, "input-job", owned.input_id)
-    other_owner = owned.b.get("/api/auth/me").json()["id"]
-    with pytest.raises(NotFoundError):
-        service.resolve_result(other_owner, research, "saved-result")
-    with pytest.raises(NotFoundError):
-        service.resolve_input(other_owner, research, "input-job")
-    assert result.call_count == frozen_input.call_count == 1
 
 
 def test_missing_optional_semantic_resource_allows_another_evidence_route():

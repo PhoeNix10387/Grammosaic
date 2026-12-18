@@ -121,7 +121,6 @@ def initialize_turn(
     """Freeze inputs and record exactly one host-typed turn message and attempt."""
     from grammosaic.app.research.contracts import ResearchOut
     from grammosaic.app.research.discussions import (
-        freeze_plan_bindings,
         register_discussion_references,
     )
     from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, record_user_message
@@ -150,7 +149,6 @@ def initialize_turn(
         row.payload = {
             **row.payload,
             "input": snapshot,
-            "plan_bindings": freeze_plan_bindings(session, research.id, snapshot["plans"]),
         }
     row.payload = {**row.payload, "user_message_event_id": None}
     if source in USER_INPUT_SOURCES:
@@ -179,6 +177,15 @@ def initialize_turn(
         references=references,
         continuation_from=continuation_from,
     )
+    if (source == "user_request" and not references
+            and not (row.payload.get("request") or {}).get("viewing")
+            and not (row.payload.get("request") or {}).get("reading_cleared")
+            and row.payload.get("parent_id")):
+        from grammosaic.assistant.tasks.discussion_scope import previous_subject
+
+        parent = session.get(TaskRow, row.payload["parent_id"])
+        if subject := previous_subject(row, parent):
+            context["previous_subject"] = subject
     bind_message(session, research, row, context["through_event"] + 1)
     if selected_recommendation is None:
         selected_recommendation = (row.payload.get("session_context") or {}).get(
@@ -516,10 +523,11 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
             raise NotFoundError("Research turn not found")
         boundary, predecessor, delegated_task = task
         before = boundary + 1
-        branch = true()
-        if branch_only and predecessor:
-            lineage = parent_links(session, research_id, predecessor, task_id)
-            branch = TaskRow.id.in_({task_id, *lineage})
+        parents = (
+            parent_links(session, research_id, predecessor, task_id)
+            if predecessor and predecessor != task_id else {}
+        )
+        branch = TaskRow.id.in_({task_id, *parents}) if branch_only else true()
         starts = list(
             session.scalars(
                 select(EventRow.id)
@@ -541,7 +549,6 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
         adjacent_start = min(starts) if starts else before
         ancestors = set()
         if predecessor and predecessor != task_id:
-            parents = parent_links(session, research_id, predecessor, task_id)
             if predecessor not in parents or any(
                 parent and parent != task_id and parent not in parents
                 for parent in parents.values()
@@ -827,15 +834,11 @@ _CONTEXT_OBJECT_DIRECTORIES = {
         "literature": ("work_id",),
         "files": ("id",),
         "materials": ("id",),
-        "plans": ("id",),
         "reductions": ("id",),
         "requirements": ("id",),
     },
     "current_work": {"background_status": ("kind", "id"), "pending_questions": ("id",)},
     "operations": {
-        "preparations": ("id",),
-        "submitted_operations": ("id",),
-        "plans_saved_this_generation": ("id",),
         "linked_user_choices": ("id",),
     },
     "delegation": {},
@@ -843,7 +846,6 @@ _CONTEXT_OBJECT_DIRECTORIES = {
 
 _CONTEXT_ENTRY_DIRECTORIES = {
     "research_activities": {"activities": {"key_records": ("id",)}},
-    "research_state": {"plans": {}},
 }
 
 _CONTEXT_UPDATE_PROTOCOL = (
@@ -1148,8 +1150,11 @@ class ResearchPrompt:
 
     def __init__(self, frame, history, registry):
         self.frame, self.history, self.registry = frame, history, registry
+        self.scope = None
 
     def messages(self, guidance, skill_materials, evidence_index):
+        from grammosaic.assistant.tasks.discussion_scope import link_findings, visible_direction
+
         catalogue = self.registry.catalogue()
         part_order = {
             (skill["id"], part): (index, part_index)
@@ -1304,18 +1309,30 @@ class ResearchPrompt:
         parent_id = frame.pop("_followup_parent", None)
         if ordinary_turn(frame):
             if focused:
-                frame = followup_frame(frame, frame["recent_conversation"], parent_id)
+                frame = followup_frame(
+                    frame, frame["recent_conversation"], parent_id, scope=self.scope
+                )
             elif counts := study_counts(frame.get("research_state") or {}):
                 frame["research_state"] = {**frame["research_state"], "study_counts": counts}
             if (frame.get("research_memory") or {}).get("study_record_count") == 0:
                 frame.pop("memory_reader", None)
                 frame.pop("memory_refresh_note", None)
         _link_selected_recommendation(frame, text)
+        if prior := frame.get("previous_subject"):
+            from grammosaic.assistant.tasks.discussion_scope import original_reader
+
+            frame["previous_subject"] = {
+                **{k: v for k, v in prior.items() if k != "targets"},
+                "readers": [original_reader(target) for target in prior["targets"]],
+            }
         if frame.get("delegated_request") or frame.get("delegation"):
             from grammosaic.assistant.tasks.continuation import continuation_frame
 
             frame = continuation_frame(frame)
+        if (frame.get("inquiry") or {}).get("findings"):
+            frame["inquiry"] = link_findings(frame["inquiry"], frame.get("research_memory") or {})
         self._locate_evidence(frame)
+        self.direction_seen = visible_direction(frame)
         return self.render(frame, guidance, text, continuation)
 
 
@@ -1413,6 +1430,9 @@ class SessionPrompt(ResearchPrompt):
         # Compare serialized projections, not aliases of mutable research objects.
         # Native exchanges remain in host order; ReadSegment builds the outgoing representation.
         current = json.loads(json.dumps(frame, ensure_ascii=False, sort_keys=True))
+        if (not continuation and text
+                and (current.get("inquiry") or {}).get("original_interest") == text):
+            current["inquiry"].pop("original_interest")
         if self._opening is not None:
             update = _field_updates(
                 self._last_frame,

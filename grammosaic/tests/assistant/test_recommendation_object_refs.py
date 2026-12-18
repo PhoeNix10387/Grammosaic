@@ -32,22 +32,11 @@ def test_definition_handle_attaches_exact_measurement_and_rejects_other_read_ite
     result["tool"] = "unrelated.reader"
     assert owner.next_step_recommendation(draft)["references"] == []
     results["result:fit"] = {
-        "tool": "analysis.result",
+        "tool": "code.artifact",
         "status": "ok",
-        "data": {
-            "binding": {
-                "analysis_result": "saved",
-                "analysis_input_id": "input",
-                "analysis_content_result_id": "content",
-            }
-        },
+        "data": {"value": {"run_id": "saved", "name": "first.science.json"}},
     }
     saved = owner.next_step_recommendation(draft.model_copy(update={"references": ["result:fit"]}))
     (reference,) = saved["references"]
-    assert (
-        reference["kind"],
-        reference["result_handle"],
-        reference["input_id"],
-        reference["content_result_id"],
-        reference["contrast_index"],
-    ) == ("result", "saved", "input", "content", None)
+    assert reference["kind"] == "code"
+    assert reference["run_id"] == "saved" and reference["artifact_name"] == "first.science.json"

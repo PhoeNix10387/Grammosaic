@@ -21,6 +21,36 @@ def upload(client, rid, body, filename="数据.csv", purpose="data", operation=N
     )
 
 
+def test_uploaded_row_citation_counts_records_not_physical_lines(clients):
+    client, _, _ = clients
+    rid = create(client)["id"]
+    data = b'id\tvalue\n001\t"two\nlines"\n002\tend\n'
+    item = upload(client, rid, data, filename="rows.tsv").json()
+    path = f"/api/researches/{rid}/files/{item['id']}"
+    preview = client.get(path + "/content", params={"offset": 1}).json()
+    assert preview["rows"] == [["002", "end"]]
+    assert preview["source"]["row_citation"]["url"] == path + "/download#row=3"
+    assert client.get(path + "/download").content == data
+
+
+def test_exact_source_occurrences_keep_nonconsecutive_addresses_and_page_wide_differences(clients):
+    a, b, _ = clients
+    rid = create(a)["id"]
+    body = b'id,note\n001,"two\nlines"\n002,x\n1,x\n001,"two\nlines"\n001,other\n002,x\n'
+    item = upload(a, rid, body).json()
+    path = f"/api/researches/{rid}/files/{item['id']}/content"
+    query = {"match_row": 2, "match_column": 0, "limit": 2}
+    first = a.get(path, params=query).json()
+    assert first["row_numbers"] == first["source"]["row_citation"]["rows"] == [2, 5]
+    assert first["differing_columns"] == [1]
+    assert first["total_rows"] == 3
+    assert a.get(path, params={**query, "offset": 2}).json()["row_numbers"] == [6]
+    same = a.get(path, params={**query, "match_row": 3}).json()
+    assert same["differing_columns"] == [] and same["row_numbers"] == [3, 7]
+    assert a.get(path, params={**query, "match_row": 8}).status_code == 400
+    assert b.get(path, params=query).status_code == 404
+
+
 def test_uploaded_sample_guide_reopens_original_beyond_preview(clients):
     import json
 
@@ -229,7 +259,7 @@ def test_upload_limits_and_unsafe_names_leave_no_staged_bytes(clients, monkeypat
     monkeypatch.setattr(files, "MAX_FILE_SIZE", 16)
     assert upload(a, rid, b"x" * 17).status_code == 400
     assert a.get(f"/api/researches/{rid}/files").json() == []
-    assert not list((config.runtime_root / "uploads" / ".incoming").iterdir())
+    assert not list((config.runtime_root / "uploads").iterdir())
 
 
 def test_code_consumes_full_frozen_upload_and_agent_reads_preview(clients):
@@ -239,7 +269,7 @@ def test_code_consumes_full_frozen_upload_and_agent_reads_preview(clients):
     a, _, config = clients
     rid = create(a)["id"]
     owner = a.get("/api/auth/me").json()["id"]
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     original = "id,value\n" + "".join(f"{i},{i * 2}\n" for i in range(40))
     item = upload(a, rid, original.encode(), "full.csv").json()
     tools = ResearchTools(service, config)
@@ -261,7 +291,7 @@ def test_code_consumes_full_frozen_upload_and_agent_reads_preview(clients):
     assert run.stdout.strip() == "78"
     assert run.resolved_files[0].sha256 == item["sha256"]
     assert (
-        config.runtime_root / "code-runs" / run.id / "files" / "full.csv"
+        config.runtime_root / "code-runs" / run.research_id / run.id / "files" / "full.csv"
     ).read_text() == original
     other = create(a)["id"]
     rejected = code.execute(

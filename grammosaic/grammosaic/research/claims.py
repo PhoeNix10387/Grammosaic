@@ -14,7 +14,6 @@ class Claim(Model):
         default="not_applicable", json_schema_extra={"readOnly": True},
     )
     citation_issues: list[str] = Field(default_factory=list, json_schema_extra={"readOnly": True})
-    analysis_fact_refs: list[str] = Field(default_factory=list)
     scope_basis: Literal["current", "frozen", "unspecified"] = Field(
         default="unspecified", exclude_if=lambda value: value == "unspecified",
         description="Whether this claim follows current adoption or describes only "

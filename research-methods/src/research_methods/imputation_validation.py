@@ -172,7 +172,16 @@ def _model_row(unit, predictor_kinds, *, masked=False):
 
 
 def _score_fold(
-    train, test, *, target_kind, predictor_kinds, donor_group, event, selection, selection_seed
+    train,
+    test,
+    *,
+    target_kind,
+    predictor_kinds,
+    donor_group,
+    event,
+    selection,
+    selection_seed,
+    required_predictors,
 ):
     model = fit_donor_model(
         [_model_row(unit, predictor_kinds) for unit in train],
@@ -181,6 +190,7 @@ def _score_fold(
         donor_group=donor_group,
         selection=selection,
         selection_seed=selection_seed,
+        required_predictors=required_predictors,
     )
     kind = model.target_kind
     baseline = (
@@ -251,6 +261,7 @@ def validate_imputation(
     donor_group: str = "none",
     seed: int = 0,
     selection: str = "prespecified",
+    required_predictors=(),
 ) -> dict:
     """Score held-out known targets using training-fold donor distributions."""
     if type(seed) is not int or seed < 0:
@@ -278,6 +289,7 @@ def validate_imputation(
         "donor_group": donor_group,
         "event": event,
         "selection": selection,
+        "required_predictors": list(required_predictors),
     }
     return {
         "method": "masked_donor_imputation_validation_v1",
@@ -285,6 +297,7 @@ def validate_imputation(
         "predictor_kinds": options["predictor_kinds"],
         "donor_group": donor_group,
         "selection": selection,
+        "required_predictors": list(required_predictors),
         "event": event,
         "seed": seed,
         "nominal_predictive_coverage": _PREDICTIVE_COVERAGE,

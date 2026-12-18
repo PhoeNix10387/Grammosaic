@@ -105,7 +105,7 @@ def _estimate(rows, contrast, multiplicities=None, *, proportion=False):
 
 
 def _difference(before, after):
-    return None if before is None or after is None else after - before
+    return None if before is None or after is None else _finite_sum([after, -before])
 
 
 def _decompose(before, after, baseline_estimate, alternative_estimate, contrast, *, proportion):
@@ -136,27 +136,50 @@ def _decompose(before, after, baseline_estimate, alternative_estimate, contrast,
         contrast,
         proportion=proportion,
     )
+    reweighted = _estimate(
+        [replace(before[key], weight=after[key].weight) for key in shared],
+        contrast,
+        proportion=proportion,
+    )
     alt_shared = _estimate([after[key] for key in shared], contrast, proportion=proportion)
     removed = _difference(baseline_estimate, base_shared["estimate"])
     added = _difference(alt_shared["estimate"], alternative_estimate)
-    membership = None if removed is None or added is None else fsum((removed, added))
-    estimable = all(
-        stage["estimate"] is not None for stage in (base_shared, reassigned, alt_shared)
-    )
+    membership = None if removed is None or added is None else _finite_sum((removed, added))
+
+    def ordered(first, middle, last):
+        one, two = _difference(first, middle), _difference(middle, last)
+        return {
+            "status": "estimated"
+            if one is not None and two is not None
+            else ("no_shared_units" if not shared else "insufficient_support"),
+            "first_delta": one,
+            "second_delta": two,
+        }
+
+    start, end = base_shared["estimate"], alt_shared["estimate"]
+    values_first = ordered(start, reassigned["estimate"], end)
+    weights_first = ordered(start, reweighted["estimate"], end)
+    # The interaction is the change in the effect of replacing values/grouping
+    # when evaluated with the new instead of the original weights.
+    interaction = _difference(values_first["first_delta"], weights_first["second_delta"])
     if not shared:
         status = "no_shared_units"
-    elif not estimable or membership is None:
+    elif membership is None:
         status = "insufficient_support"
+    elif values_first["status"] != weights_first["status"]:
+        status = "one_order_only"
     else:
-        status = "estimated"
+        status = values_first["status"]
     return support, dict(
         status=status,
         baseline_shared=base_shared,
         alternative_values_and_groups_with_baseline_weights=reassigned,
         alternative_shared=alt_shared,
         remove_baseline_only_delta=removed,
-        reassignment_delta=_difference(base_shared["estimate"], reassigned["estimate"]),
-        reweighting_delta=_difference(reassigned["estimate"], alt_shared["estimate"]),
+        baseline_values_and_groups_with_alternative_weights=reweighted,
+        values_and_groups_then_weights=values_first,
+        weights_then_values_and_groups=weights_first,
+        interaction_delta=interaction,
         add_alternative_only_delta=added,
         membership_delta=membership,
     )

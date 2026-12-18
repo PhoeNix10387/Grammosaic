@@ -2,13 +2,13 @@
 
 import csv
 import json
-import os
 from pathlib import Path
 
 import pytest
 from research_data.access import DuplicateObservationError, open_database
 from research_data.preprocessing.wals import prepare
 from research_data.tools import call_tool
+from snapshot_paths import original_source
 from test_wals import make_source
 
 
@@ -153,7 +153,7 @@ def test_chapter_readable_and_not_in_variable_response(tmp_path):
 
 
 def test_real_readable_chapters_and_wide(tmp_path):
-    source = os.environ.get("RESEARCH_DATA_WALS_SOURCE")
+    source = original_source("wals")
     if not source:
         pytest.skip("Set RESEARCH_DATA_WALS_SOURCE for real snapshot")
     out = tmp_path / "prepared"

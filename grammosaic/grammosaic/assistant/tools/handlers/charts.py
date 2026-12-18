@@ -4,6 +4,7 @@ from pydantic import Field, field_validator
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code_views import SaveChart, ViewChart, ViewObject, save_chart
+from grammosaic.research.contributions import LanguageContributions
 from grammosaic.research.key_comparisons import ComparisonRef, KeyComparison
 
 
@@ -17,11 +18,26 @@ class ChartGroupKey(Model):
     key: str = Field(description="Stable category code, such as the original material value.")
 
 
+class ContributionSettings(LanguageContributions):
+    groups: list[ChartLabel] = Field(min_length=1, max_length=2)
+    category_labels: list[ChartLabel] = Field(default_factory=list)
+
+    @field_validator("groups", "category_labels")
+    @classmethod
+    def distinct(cls, values):
+        if len({x.value for x in values}) != len(values):
+            raise ValueError("Each original group or category needs a single label.")
+        return values
+
+
 class ChartSettings(ViewChart):
     # Native strict tools use explicit pairs; the saved chart keeps maps.
     category_labels: list[ChartLabel] = Field(default_factory=list)
     group_labels: list[ChartLabel] = Field(default_factory=list)
     group_keys: list[ChartGroupKey] = Field(default_factory=list)
+    contributions: ContributionSettings | None = Field(
+        default=None, description="Bind language weights to a plotted proportion or group contrast."
+    )
 
     @field_validator("color_namespace", mode="before", json_schema_input_type=str | None)
     @classmethod
@@ -95,6 +111,11 @@ class ChartTools:
         for key in ("category_labels", "group_labels"):
             command["chart"][key] = {item.value: item.label for item in getattr(args.chart, key)}
         command["chart"]["group_keys"] = {item.value: item.key for item in args.chart.group_keys}
+        if source := args.chart.contributions:
+            for key in ("groups", "category_labels"):
+                command["chart"]["contributions"][key] = {
+                    item.value: item.label for item in getattr(source, key)
+                }
         artifact = save_chart(
             self.service,
             ctx.owner,

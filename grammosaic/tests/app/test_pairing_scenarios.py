@@ -4,7 +4,6 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.research.common_samples import materialize
 from grammosaic.research.pairing_scenarios import evaluate_scenario, read_scenario
@@ -179,26 +178,76 @@ def test_recorded_alternative_changes_complete_pair_and_values(foundation_app):
             weights[member["language_key"]] += member["weight"]
     assert all(weight == pytest.approx(1) for weight in weights.values())
 
-    choice = "这次对照采用井里汶爪哇语来对应爪哇社会案例。"
-    expert = {**query, "kind": "expert_correction", "decision_ref": choice}
-    with pytest.raises(InvalidInputError):
-        evaluate_scenario(service, owner, study, expert)
-    task = client.app.state.assistant.store.command(
-        owner,
-        study,
-        "start",
-        StartTask(
-            operation_id=str(uuid4()),
-            expected_version=client.get(root).json()["version"],
-            question=choice,
-        ),
+    from tests.fixtures.inquiry import ok, save
+
+    q = save(client, root, dict(kind="question", text="哪种配对能代表这个社会？"))
+    other = save(client, root, dict(kind="question", text="固定底本如何？"))
+    endpoint = root + "/samples/pairing"
+    # Quoting part of a sentence, even if it occurs verbatim, cannot adopt a proposal.
+    assert client.post(
+        endpoint + "/compare",
+        json={
+            **query,
+            "kind": "expert_correction",
+            "decision_ref": "采用井里汶爪哇语",
+        },
+    ).status_code in {400, 422}
+    options = dict(view="alternatives", sample_ref=sample_ref)
+
+    def read_options():
+        return ok(client.post(endpoint + "/read", json=options))
+
+    assert read_options()["items"][0]["decisions"] == []
+    args = dict(
+        kind="pairing",
+        question_id=q["id"],
+        sample_ref=sample_ref,
+        scenario_ref=result["scenario_ref"],
+        previous_id=None,
+        expected_question_version=q["version"],
     )
-    corrected = evaluate_scenario(service, owner, study, expert)
-    assert corrected["scenario_ref"] != result["scenario_ref"]
-    assert corrected["scenario"] == result["scenario"]
-    assert corrected["researcher_decision"]["quote"] == choice
-    assert corrected["researcher_decision"]["task_id"] == task["id"]
-    assert corrected["researcher_decision"]["event_id"] > 0
+
+    def decide(disposition, words, **updates):
+        payload = dict(
+            operation_id=str(uuid4()),
+            reason=words,
+            decision={**args, "disposition": disposition, **updates},
+        )
+        saved = ok(client.post(endpoint + "/decision", json=payload))
+        assert ok(client.post(endpoint + "/decision", json=payload)) == saved
+        return saved
+
+    for act, words in [
+        ("compare", "我不建议采用井里汶爪哇语。只作比较。"),
+        ("reject", "不接受这条修订。"),
+        ("defer", "等核对时间。"),
+        ("adopt", "此问题采用井里汶爪哇语来对应这个社会。"),
+    ]:
+        changed = decide(act, words)
+        args["previous_id"] = changed["id"]
+        last = read_options()["items"][0]["decisions"][-1]
+        assert (last["reason"], last["active"]) == (words, act == "adopt")
+        assert last["version"] == q["version"]
+    assert (
+        client.post(
+            endpoint + "/decision",
+            json={
+                "operation_id": str(uuid4()),
+                "reason": "过期",
+                "decision": {**args, "previous_id": None, "disposition": "adopt"},
+            },
+        ).status_code
+        == 409
+    )
+    decide("reject", "第二题仍用原来的。", question_id=other["id"], previous_id=None)
+    overview = ok(
+        client.post(
+            endpoint + "/read", json={"view": "overview", "scenario_ref": result["scenario_ref"]}
+        )
+    )
+    assert [e["question_id"] for e in overview["decisions"] if e["active"]] == [q["id"]]
+    assert evaluate_scenario(service, owner, study, query) == result
+    assert result["kind"] == "alternative" and "researcher_decision" not in result
 
 
 def test_withholding_one_society_reweights_only_its_language(foundation_app):
@@ -246,7 +295,85 @@ def test_withholding_one_society_reweights_only_its_language(foundation_app):
     assert changed["society_key"] == other
     assert changed["baseline"]["member"]["weight"] == 0.5
     assert changed["scenario"]["member"]["weight"] == 1
-    for view in ("impacts", "code_impacts"):
+    (weight,) = _page(service, owner, study, result, "reweighted")
+    assert weight["society_key"] == other and weight["before"] == 0.5 and weight["after"] == 1
+    from tests.fixtures.inquiry import answers, decide, ok, save, seed
+
+    original = baseline["members"]
+    q = save(client, root, dict(kind="question", text="采用修订后样本中的对应"))["id"]
+    for key, member, weighting in [
+        ("changed", edited, "members"),
+        ("weight", other, "equal_language"),
+        ("no-weight", other, "members"),
+        (
+            "unrelated",
+            next(m["society_key"] for m in original if m["language_key"] != language),
+            "equal_language",
+        ),
+    ]:
+        index = next(i for i, row in enumerate(original) if row["society_key"] == member)
+        seed(
+            service,
+            study,
+            key,
+            [
+                dict(
+                    kind="common_sample",
+                    id=sample,
+                    sample_reading=dict(weighting=weighting, member_index=index),
+                )
+            ],
+            scope_basis="current",
+        )
+        decide(client, root, "apply", question_id=q, record_id=key)
+    post = dict(
+        kind="pairing",
+        question_id=q,
+        expected_question_version=1,
+        scenario_ref=result["scenario_ref"],
+        sample_ref=sample,
+    )
+
+    def disposition(action, previous=None):
+        return ok(
+            client.post(
+                root + "/samples/pairing/decision",
+                json=dict(
+                    operation_id=str(uuid4()),
+                    reason="核对对应",
+                    decision=dict(**post, disposition=action, previous_id=previous),
+                ),
+            )
+        )["id"]
+
+    before = disposition("compare")
+    assert {a["status"] for a in answers(client, root, q).values()} == {"current"}
+    preview = ok(client.post(
+        root + "/samples/pairing/preview",
+        json=dict(**post, disposition="adopt", previous_id=before),
+    ))
+    assert {entry["id"] for entry in preview["affected"]} == {"changed", "weight"}
+    assert {a["status"] for a in answers(client, root, q).values()} == {"current"}
+    active = disposition("adopt", before)
+    assert {k for k, a in answers(client, root, q).items() if a["status"] == "pending"} == {
+        "changed",
+        "weight",
+    }
+    disposition("defer", active)
+    assert {a["status"] for a in answers(client, root, q).values()} == {"current"}
+    updated = evaluate_scenario(
+        service,
+        owner,
+        study,
+        dict(
+            sample_ref=sample,
+            based_on=result["scenario_ref"],
+            changes=[dict(society_key=other, language_key=None, basis="Second sensitivity trial")],
+        ),
+    )
+    assert updated["pages"]["changes"] == 2 and updated["scenario"]["count"] == 609
+    assert read_scenario(service, owner, study, dict(scenario_ref=result["scenario_ref"])) == result
+    for view in ("changes", "impacts"):
         reply = client.post(
             root + "/samples/pairing/read",
             json={"view": view, "scenario_ref": result["scenario_ref"]},

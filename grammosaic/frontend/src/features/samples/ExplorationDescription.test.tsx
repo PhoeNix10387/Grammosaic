@@ -110,9 +110,7 @@ it("opens formation for a single selected sample column and preserves the larger
 });
 it("distinguishes paired weights and original distributions and renders grouped summaries", () => {
   render(<ExplorationDescription value={summary} name={(id) => id} />);
-  expect(screen.getByText(/共同有效/).textContent).toContain(
-    "1 种语言 · 2 条贡献",
-  );
+  expect(screen.getByRole("group", {name:"本次配对"}).textContent).toContain("1 种语言，2 个社会");
   expect(screen.queryByText(/总权重/)).toBeNull();
   expect(screen.queryByRole("button", { name: "放大描述性分析" })).toBeNull();
   expect(screen.queryByRole("button", { name: "缺失组合" })).toBeNull();
@@ -435,9 +433,9 @@ it("separates complete paired units, variable reasons and missing fixed pairs wi
   expect(within(table).getByLabelText("dplace:X：来源标为未知")).toBeTruthy();
   expect(within(rows[2]).getByLabelText("固定配对：无固定配对")).toBeTruthy();
   expect(within(rows[2]).getByText("3")).toBeTruthy();
-  expect(screen.getByText("固定连接与未配对原记录")).toBeTruthy();
+  expect(screen.getByText(/固定连接与未配对原记录/)).toBeTruthy();
   expect(screen.getByRole("region", { name: "共同样本概览" }).textContent).toContain(
-    "2 / 8 候选",
+    "2 对",
   );
   expect(table.querySelector('[data-status="no_fixed_pair"]')).toBeTruthy();
   fireEvent.change(screen.getByLabelText("完整性读法"), {
@@ -491,7 +489,7 @@ it("shows the entire material group and preserves exact reasons in the local rea
   expect(screen.getByLabelText("固定配对：无固定配对")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "全部有效" }));
   expect(onCommonSelection).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: /^未配对且有缺口，/ }));
   expect(onPatternSelection).toHaveBeenLastCalledWith(reasons);
   const details = screen.getByLabelText("所选组合详情");
   expect(details.textContent).toContain("extra:4：语言身份不唯一");
@@ -519,17 +517,13 @@ it("shows the entire material group and preserves exact reasons in the local rea
   ).toHaveLength(3);
   expect(screen.queryByLabelText("固定配对：无固定配对")).toBeNull();
   expect(screen.getByText("其余列原因 4")).toBeTruthy();
-  const firstPattern = screen.getByRole("button", { name: "组合 1" });
+  const firstPattern = screen.getByRole("button", { name: /^未配对且有缺口，/ });
   fireEvent.click(firstPattern);
   expect(onPatternSelection).toHaveBeenLastCalledWith(reasons);
+  // Unmatched originals cannot be a percentage of actual pairs.
+  expect(firstPattern.closest("tr")?.querySelector(".missing-frequency-track")).toBeNull();
   expect(
-    firstPattern
-      .closest("tr")
-      ?.querySelector<HTMLElement>(".missing-frequency-track > span")?.style
-      .width,
-  ).toBe("50%");
-  expect(
-    screen.getByRole("button", { name: "组合 1" }).getAttribute("aria-pressed"),
+    screen.getByRole("button", { name: /^未配对且有缺口，/ }).getAttribute("aria-pressed"),
   ).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "缺失组合分页下一页" }));
   expect(screen.getByLabelText("所选组合详情").textContent).toContain(
@@ -545,6 +539,7 @@ it("keeps the main graph while switching composition and retains original-record
     <ExplorationDescription
       value={{
         ...summary,
+        pair_coverage: { pairs: 3, paired_languages: 2, unpaired_languages: 1, unpaired_societies: 0 },
         family_composition: [
           { root: "a", name: "First", units: 1, weight: 1 },
           { root: "b", name: "Second", units: 3, weight: 3 },
@@ -555,7 +550,7 @@ it("keeps the main graph while switching composition and retains original-record
   );
   expect(screen.getByRole("img", { name: "分组箱线图" })).toBeTruthy();
   expect(
-    screen.getByRole("img", { name: "有效 2 / 4；未可用 2" }),
+    screen.getByRole("img", { name: "可用 2 / 3 对实际配对" }),
   ).toBeTruthy();
   expect(
     screen.getByRole("list", { name: "共同样本语系权重" }).textContent,
@@ -605,6 +600,7 @@ it("shows zero common units without hiding valid original distributions or inven
     common_units: 0,
     language_count: 0,
     contribution_count: 0,
+    pair_coverage: { pairs: 3, paired_languages: 2, unpaired_languages: 1, unpaired_societies: 0 },
     total_weight: 0,
     pair: null,
     family_composition: [],
@@ -612,11 +608,35 @@ it("shows zero common units without hiding valid original distributions or inven
   };
   render(<ExplorationDescription value={value} name={(id) => id} />);
   expect(
-    screen.getByRole("img", { name: "有效 0 / 4；未可用 4" }),
+    screen.getByRole("img", { name: "可用 0 / 3 对实际配对" }),
   ).toBeTruthy();
   expect(screen.getByRole("list", { name: "类别有效值比例" })).toBeTruthy();
   expect(screen.getByRole("img", { name: "连续变量直方图" })).toBeTruthy();
   expect(screen.getByText("未提供样本构成汇总")).toBeTruthy();
+});
+
+it("keeps unmatched populations out of the pair meter and opens the relevant check", () => {
+  const open = vi.fn(), gaps = vi.fn();
+  const value = { ...summary, sample_ref: "frozen", candidate_units: 230, pair_coverage: {
+    pairs: 3, paired_languages: 2, unpaired_languages: 200, unpaired_societies: 27,
+  } };
+  const { rerender } = render(
+    <ExplorationDescription value={value} name={String} onOpenSample={open} onOpenMissing={gaps} />,
+  );
+  const group = screen.getByRole("group", { name: "本次配对" });
+  expect(group.textContent).not.toContain("230");
+  fireEvent.click(within(group).getByRole("button", { name: /查看共同样本/ }));
+  fireEvent.click(within(group).getByRole("button", { name: "1 对未纳入，查看缺失" }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(gaps).toHaveBeenCalledOnce();
+  rerender(<ExplorationDescription name={String} value={{ ...value, pair_coverage: null }} />);
+  expect(within(group).queryByRole("img")).toBeNull();
+  expect(group.textContent).not.toContain("230");
+  rerender(<ExplorationDescription name={String} value={{ ...value, common_units: 0, pair_coverage: {
+    pairs: 0, unpaired_languages: 200, unpaired_societies: 30, paired_languages: 0,
+  } }} />);
+  expect(group.textContent).toContain("范围内没有实际配对");
+  expect(within(group).queryByRole("img")).toBeNull();
 });
 
 it("aggregates categorical marginal weights from the saved joint cells", () => {

@@ -24,6 +24,17 @@ class ManualExecutor:
         self.jobs.append((future, fn, args))
         return future
 
+    def submit_run(self, run, fn, *args):
+        if run.background:
+            return self.submit(fn, *args)
+        future = Future()
+        future.set_result(fn(*args))
+        return future
+
+    def cancel_pending(self, identity):
+        # Exercise the worker-side stop check as if the job had already left the queue.
+        pass
+
     def run(self):
         future, fn, args = self.jobs.pop(0)
         result = fn(*args)
@@ -37,8 +48,13 @@ def op(**kwargs):
 
 @pytest.fixture
 def clients(tmp_path):
+    yield from study_clients(tmp_path)
+
+
+def study_clients(tmp_path, **options):
     config = ResourceConfig(
         runtime_root=tmp_path,
+        **options,
         database_url_override=None,
         registration_invite_code="isolated-test-invitation",
     )

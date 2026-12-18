@@ -45,7 +45,7 @@ class _ReportText(HTMLParser):
             "br",
         }:
             self.parts.append("\n")
-        if tag in {"td", "th"}:
+        if tag in {"td", "th", "dd", "small"}:
             self.parts.append("\t")
         if tag == "img" and dict(attrs).get("alt"):
             self.parts.extend(["\n", dict(attrs)["alt"], "\n"])

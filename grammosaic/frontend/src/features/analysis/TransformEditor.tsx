@@ -18,7 +18,7 @@ import {
   type DragEvent,
 } from "react";
 import { workspaceApi } from "../../shared/api/workspace";
-import { useRelationshipRead } from "./useRelationships";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import type {
   TransformRequest,
@@ -37,6 +37,10 @@ export type TransformEditorDraft = Omit<
   "input_variable_ids" | "scope"
 >;
 type TransformFamily = "category" | "numeric" | "combine" | "reduction" | "";
+
+function measurementType(kind?: "nominal" | "ordinal" | "continuous") {
+  return kind && { nominal: "分类", ordinal: "有序分类", continuous: "数值" }[kind];
+}
 type EditorState = {
   method?: TransformEditorDraft["method"];
   name: string;
@@ -51,6 +55,27 @@ function finiteParameters(value: unknown): boolean {
       : true;
 }
 type Distribution = ExplorationResult["descriptive"]["variables"][number];
+
+// Use the single material's full distribution, never the preview page or the weights of pairs.
+function originalCategoryCounts(summary?: ExplorationResult["descriptive"]) {
+  if (!summary || summary.variables.length !== 1) return;
+  const { basis } = summary;
+  if (basis !== "language_equal" && basis !== "society_equal") return;
+  const { categories, valid_units, excluded_units } = summary.variables[0];
+  if (
+    !categories ||
+    categories.some(({ weight }) => !Number.isInteger(weight)) ||
+    categories.reduce((n, item) => n + item.weight, 0) !== valid_units
+  )
+    return;
+  return {
+    byCode: new Map(categories.map(({ code, weight }) => [code, weight])),
+    unit: basis === "language_equal" ? "种语言" : "个社会",
+    valid: valid_units,
+    excluded: excluded_units,
+  };
+}
+
 export const operationLabel: Record<string, string> = {
   category_merge: "类别合并／重编码",
   binary: "二值事件",
@@ -172,7 +197,7 @@ export function TransformEditor({
   execute,
   source,
   sources,
-  sourceName = "原变量 X",
+  sourceName = "原材料",
   generating = false,
   unit,
   initialDraft,
@@ -185,7 +210,6 @@ export function TransformEditor({
   editorState,
   onEditorState,
   reductionOnly = false,
-  savedRequest,
   calculatedRequest,
 }: {
   numeric: boolean;
@@ -205,6 +229,7 @@ export function TransformEditor({
   inputs?: {
     id: string;
     name: string;
+    sourceNumber?: string;
     numeric: boolean;
     unit?: string | null;
     scopeLabel?: string;
@@ -216,7 +241,6 @@ export function TransformEditor({
     validDraft: TransformEditorDraft | null,
   ) => void;
   reductionOnly?: boolean;
-  savedRequest?: string;
   calculatedRequest?: string;
 }) {
   const [restored] = useState<EditorState | undefined>(() => {
@@ -382,7 +406,6 @@ export function TransformEditor({
       }
     : undefined;
   const serialized = JSON.stringify(semanticDraft);
-  const alreadySaved = !!savedRequest && serialized === savedRequest;
 
   const tools = useRef<HTMLDivElement>(null);
   const commonScope = inputs.every(
@@ -430,7 +453,7 @@ export function TransformEditor({
   const [distributionInput, setDistributionInput] = useState(
     inputs[0]?.id ?? "",
   );
-  const distribution = source?.descriptive?.variables[0];
+  const counts = originalCategoryCounts(source?.descriptive);
   function draftIssue() {
     if (!actualMethod) return;
     if (reductionOnly && actualMethod.kind !== "reduction")
@@ -526,20 +549,29 @@ export function TransformEditor({
       {!!inputs.length && (
         <section className="transform-inputs" aria-label="加工输入">
           <div className="transform-input-heading">
-            <strong>加工输入 · {inputs.length} 项</strong>
+            <strong>加工材料（{inputs.length} 项）</strong>
             {commonScope && <span>{commonScope}</span>}
           </div>
           <div className="transform-input-list">
             {inputs.map((input, i) => (
               <div key={input.id}>
-                <span className="transform-input-key">x{i + 1}</span>
+                {operation === "formula" && (
+                  <span className="transform-input-key">x{i + 1}</span>
+                )}
                 <div className="transform-input-caption">
                   <strong>{input.name}</strong>
-                  {((!commonScope && input.scopeLabel) || input.unit) && (
+                  {(input.sourceNumber ||
+                    (!commonScope && input.scopeLabel) ||
+                    input.unit || sources?.[input.id]?.variables[0]) && (
                     <small>
-                      {[!commonScope && input.scopeLabel, input.unit]
+                      {[
+                        input.sourceNumber,
+                        measurementType(sources?.[input.id]?.variables[0]?.distribution_kind),
+                        !commonScope && input.scopeLabel,
+                        input.unit,
+                      ]
                         .filter(Boolean)
-                        .join(" · ")}
+                        .join("　")}
                     </small>
                   )}
                 </div>
@@ -638,20 +670,19 @@ export function TransformEditor({
                 <Icon name="chevron-right" size={16} />
               </button>
             ))}
-            <small>新变量将单独存入材料架，原始输入保持不变。</small>
+            <small>
+              {inputs.length > 1 && inputs.some(item => !item.numeric) &&
+                "类别编号不表示数量。要用类别计算数值指标，请先明确各类别的赋分。"}
+              新变量将单独存入材料架，原始输入保持不变。
+            </small>
           </section>
         )}
       </div>
       {operation && (
         <>
           <div className="transform-estimation-context">
-            {inputs.some((input) => input.scopeLabel) && (
-              <span>
-                计算依据 ·{" "}
-                {semanticDraft?.estimation_basis === "common_sample"
-                  ? "所选材料的共同有效样本"
-                  : "所选材料的保存范围"}
-              </span>
+            {semanticDraft?.estimation_basis === "common_sample" && (
+              <span>只使用各项材料都有有效值的对象</span>
             )}
             <button
               className="text-button"
@@ -710,7 +741,7 @@ export function TransformEditor({
                       source?.descriptive?.variables.find(
                         (value) => value.variable_id === distributionInput,
                       ))
-                    : distribution
+                    : source?.descriptive?.variables[0]
                 }
                 label={
                   inputs.length > 1
@@ -749,9 +780,8 @@ export function TransformEditor({
                   )}
                 </div>
                 <small>
-                  {source?.descriptive
-                    ? `${source.descriptive.basis === "society_equal" ? "社会" : "语言"} · 有效 ${distribution?.valid_units ?? "—"}`
-                    : "计数待载入"}
+                  {counts &&
+                    `${counts.valid.toLocaleString("zh-CN")} ${counts.unit}有值`}
                 </small>
                 <div className="category-merge-options">
                   {codes.map((code) => {
@@ -785,9 +815,11 @@ export function TransformEditor({
                           className="category-source-count"
                           title="当前范围原对象计数"
                         >
-                          {distribution?.categories?.find(
-                            (category) => category.code === code.ID,
-                          )?.weight ?? "—"}
+                          {counts
+                            ? (counts.byCode.get(code.ID) ?? 0).toLocaleString(
+                                "zh-CN",
+                              )
+                            : "—"}
                         </span>
                         {group && (
                           <small className="category-destination">
@@ -961,6 +993,7 @@ export function TransformEditor({
               method={method}
               setMethod={setMethod}
               codes={codes}
+              counts={counts}
               inputs={inputs}
             />
           )}
@@ -974,33 +1007,35 @@ export function TransformEditor({
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
-            {!alreadySaved && (
-              <button
-                className={
-                  serialized === calculatedRequest ? undefined : "primary"
-                }
-                title={
-                  operation === "reduction"
-                    ? "保存降维计算，再选择要保存为材料的成分"
-                    : "生成独立变量，参数固定，保留原变量，不自动采用"
-                }
-                type="button"
-                disabled={!methodValid}
-                onClick={() => semanticDraft && execute(semanticDraft)}
-              >
-                {operation === "reduction"
-                  ? generating
-                    ? "正在计算降维…"
-                    : serialized === calculatedRequest
-                      ? "重新计算降维"
-                      : "计算降维"
-                  : generating
-                    ? "正在生成…"
-                    : "生成并存入材料架"}
-              </button>
-            )}
+            <button
+              className={
+                serialized === calculatedRequest ? undefined : "primary"
+              }
+              title={
+                operation === "reduction"
+                  ? "保存降维计算，再选择要保存为材料的成分"
+                  : "保留原材料，另存为新材料"
+              }
+              type="button"
+              disabled={!methodValid}
+              onClick={() => semanticDraft && execute(semanticDraft)}
+            >
+              {operation === "reduction"
+                ? generating
+                  ? "正在计算降维…"
+                  : serialized === calculatedRequest
+                    ? "重新计算降维"
+                    : "计算降维"
+                : generating
+                  ? "正在生成…"
+                  : "生成并存入材料架"}
+            </button>
             <small className="transform-draft-status" aria-live="polite">
-              {issue}
+              {issue ||
+                (!generating &&
+                  (operation === "reduction"
+                    ? "计算后可选择要存入材料架的成分。"
+                    : "另存为新材料，原材料和已有分析不变。"))}
             </small>
           </div>
         </>
@@ -1135,14 +1170,14 @@ export function TransformProvenance({
   showDefinition?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const saved = useRelationshipRead(
+  const saved = useObjectRead(
     expanded ? JSON.stringify([research, product.measurement]) : null,
     (signal) =>
       workspaceApi.transformProduct(research, product.measurement.id, signal),
   );
   const [codeOpen, setCodeOpen] = useState(false);
   const codeMethod = product.method.kind === "code" ? product.method : null;
-  const code = useRelationshipRead(
+  const code = useObjectRead(
     codeOpen && codeMethod
       ? JSON.stringify([research, codeMethod.run_id])
       : null,
@@ -1182,14 +1217,23 @@ export function TransformProvenance({
     );
   const parameters = product.fixed_parameters ?? {};
   const scope = product.estimation_scope;
+  const inputLabel = (id: string) => {
+    const index = product.input_variable_ids.indexOf(id);
+    return (
+      product.input_materials?.find((item) => item.measurement.id === id)
+        ?.name ??
+      inputNames?.[index] ??
+      id
+    );
+  };
   return (
     <section className="transform-provenance" aria-label="固定参数与来源">
       {showDefinition && product.definition && <p>{product.definition}</p>}
       <div className="transform-source-chain">
         <div>
-          <small>原变量</small>
-          {product.input_variable_ids.map((id, i) => (
-            <strong key={id}>{inputNames?.[i] ?? id}</strong>
+          <small>原材料</small>
+          {product.input_variable_ids.map((id) => (
+            <strong key={id}>{inputLabel(id)}</strong>
           ))}
         </div>
         <span aria-hidden="true">→</span>
@@ -1212,14 +1256,14 @@ export function TransformProvenance({
         </div>
         <span aria-hidden="true">→</span>
         <div>
-          <small>当前产物 X′</small>
+          <small>新材料</small>
           <strong>{product.name}</strong>
         </div>
       </div>
       <p>
         原估计范围：{transformScopeLabel(scope)}。
         {scope?.sample_variables?.length
-          ? `共同样本条件：${scope.sample_variables.join("、")}。`
+          ? `要求这些材料都有值：${scope.sample_variables.map(inputLabel).join("、")}。`
           : ""}
       </p>
       <p>
@@ -1228,7 +1272,7 @@ export function TransformProvenance({
           .map(([key, count]) => `${sampleReason(key)} ${count}`)
           .join("；")}
       </p>
-      <p>范围变化只重新观察当前产物；参数固定。重新估计需显式生成新产物。</p>
+      <p>改变查看范围会保留原有参数。如需重新估计，请另存一份加工结果。</p>
       <button
         className="text-button"
         type="button"

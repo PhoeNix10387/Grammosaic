@@ -27,7 +27,7 @@ export function JointCoverageFigure({
         <span>测量组合</span>
         <span>共同可用的语言</span>
         <span>社会</span>
-        <span>配对贡献</span>
+        <span>{figure.rows.some(r => r.actual_pairs != null) ? "可用 / 实际配对" : "可用配对"}</span>
       </div>
       {Array.from(groups, ([collection, rows]) => (
         <section key={collection}>
@@ -48,7 +48,9 @@ export function JointCoverageFigure({
                   <b>{row.languages}</b>
                 </span>
                 <span>{row.societies}</span>
-                <span>{row.contributions}</span>
+                <span>{row.contributions}{row.actual_pairs != null && (
+                  <span className="coverage-pair-base"> / {row.actual_pairs}</span>
+                )}</span>
               </>
             );
             return row.query ? (

@@ -14,7 +14,7 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
     clients, monkeypatch
 ):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     source = definition("arbitrary:measure", kind="society")
     install_definitions(service, monkeypatch, {source.id: source})
     monkeypatch.setattr("grammosaic.research.material_scope._areas", lambda _: {"A"})
@@ -129,7 +129,7 @@ def test_adoption_uses_definition_not_identifier_and_scope_keeps_local_reading(
 
 def test_wrong_side_is_checked_at_adoption_and_rolls_back(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     source = definition("unprefixed", kind="language")
     install_definitions(service, monkeypatch, {source.id: source})
     study = create(client)

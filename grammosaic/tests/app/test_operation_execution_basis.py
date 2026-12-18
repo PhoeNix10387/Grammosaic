@@ -16,28 +16,28 @@ def test_code_basis_frozen_before_execution_and_only_success_linked(
     clients, monkeypatch, status, with_basis, actor
 ):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     research_id = create(client)["id"]
     with service.database.session() as session:
         owner = session.get(ResearchRecord, research_id).owner_id
     context = None
     if actor == "assistant":
         with service.database.session() as session:
-            session.add(
-                TaskRow(
+            task = TaskRow(
                     id="execution-task",
                     research_id=research_id,
                     kind="assistant",
                     status="running",
                     version=1,
                     generation=1,
-                    payload={"user_message_event_id": 37},
+                    payload={},
                 )
-            )
+            from grammosaic.app.research.user_messages import record_user_message
+            session.add(task)
+            message = record_user_message(session, session.get(ResearchRecord,research_id),task,operation_id="question",text="Inspect the actual synthetic sample.")
             session.commit()
         context = {"task_id": "execution-task", "generation": 1}
     captured = []
-    monkeypatch.setattr(code, "_sandbox", lambda *args: ([], "synthetic"))
     monkeypatch.setattr("grammosaic.research.code_views.attach_views", lambda *args: None)
 
     def work(service, owner, research_id, run, args, context):
@@ -68,7 +68,7 @@ def test_code_basis_frozen_before_execution_and_only_success_linked(
             assert facts[0].payload["origin"] == {
                 "actor": actor,
                 "task_id": "execution-task" if actor == "assistant" else None,
-                "message_event_id": 37 if actor == "assistant" else None,
+                "message_event_id": message.event_id if actor == "assistant" else None,
             }
             operation = facts[0].payload["operation"]
             assert operation["inputs"][0]["run_id"] == run.id
@@ -95,7 +95,7 @@ def test_native_transform_records_exact_adoption_once(clients, monkeypatch):
     from tests.fixtures.workspace import op
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
     monkeypatch.setattr(service, "exploration_assets", lambda: SimpleNamespace())
     research_id = create(client)["id"]

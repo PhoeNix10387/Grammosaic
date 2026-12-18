@@ -12,7 +12,9 @@ from grammosaic.research.evidence_trace import read_trace
 from grammosaic.research.judgment_state import (
     ChangedBasis,
     DecideJudgment,
+    DecidePairing,
     FactCorrection,
+    PairingChoice,
     QuestionAdoption,
     QuestionApplication,
     QuestionAssessment,
@@ -52,6 +54,11 @@ def _check_question(session, research, event, *, clarified_here=None):
         raise NotFoundError("当前研究中没有这个问题。")
     event.question_version = current.version
     events = judgment_evolution.changes(session, research.id)
+    if isinstance(decision, PairingChoice):
+        from grammosaic.research.pairing_authority import check_choice
+
+        check_choice(session, research.id, event, events)
+        return
     adopted = next(
         (
             e
@@ -148,6 +155,33 @@ def _check_question(session, research, event, *, clarified_here=None):
     event.concept_versions = {key: items[key].version for key in concepts}
 
 
+def pairing_preview(service, owner, study, choice):
+    """Project the same question-specific uses that a subsequent explicit decision would change."""
+    from grammosaic.research.objects import ChoiceOrigin
+    from grammosaic.research.records import read_records
+    from grammosaic.research.workspace import now
+
+    with service.database.session() as session:
+        research = service.owned(session, owner, study)
+        candidate = QuestionChange(
+            id="preview:" + uuid4().hex, decision=choice, reason="配对试算",
+            created_at=now(), origin=ChoiceOrigin(actor="user"),
+        )
+        _check_question(session, research, candidate)
+        events = judgment_evolution.changes(session, study)
+        entries = read_records(session, research, decisions=[*events, candidate])
+        affected = [
+            {"id": entry.id, "text": entry.content or entry.text}
+            for entry in entries
+            if any(
+                use.question_id == choice.question_id
+                and any(cause.id == candidate.id for cause in use.causes)
+                for use in entry.question_uses
+            )
+        ]
+        return {"question_id": choice.question_id, "affected": affected}
+
+
 def append_decision(session, research, change, reason, origin, *, affected=(), clarified_here=None):
     """Apply the same local scope and authority checks in tool, user and reply writes."""
     from grammosaic.research.workspace import now
@@ -171,7 +205,9 @@ def append_decision(session, research, change, reason, origin, *, affected=(), c
     return event
 
 
-def save(service, owner, research_id, command: DecideJudgment, *, task_context=None):
+def save(
+    service, owner, research_id, command: DecideJudgment | DecidePairing, *, task_context=None
+):
     from grammosaic.research.records import touch
 
     ctx = service, owner, research_id

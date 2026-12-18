@@ -1,5 +1,10 @@
+import { createContext, useContext } from "react";
 import type { ResearchObjectReference } from "./api/workspace";
 import "./ResearchElement.css";
+
+/** Presentation stays local. The reference alone is valid on the wire. */
+export type ReadingCaption = { label: string; fixed?: boolean };
+export type ShowReference = (reference: ResearchObjectReference | null, caption?: ReadingCaption) => void;
 
 /** Wire snapshots include null optional fields that UI-created references may omit. */
 export function researchReferenceKey(reference: ResearchObjectReference) {
@@ -21,6 +26,47 @@ export type ResearchAttachment = {
   selectionLabel?: string;
 };
 export const RESEARCH_ATTACHMENT_EVENT = "grammosaic:attach-research-object";
+export type ComposerTarget = "ordinary" | "edit" | "answer";
+export const AttachmentTarget = createContext<ComposerTarget>("ordinary");
+
+/** A single, immutable selection is used by the keyboard, mouse and drag.
+ * Keep editor choice and local reading labels out of research references. */
+export function CiteSelection({
+  researchId, reference, contextReferences = [], selectionLabel, summary, label = "引用所选",
+}: {
+  researchId: string;
+  reference: ResearchObjectReference;
+  contextReferences?: ResearchObjectReference[];
+  selectionLabel?: string;
+  summary?: string;
+  label?: string;
+}) {
+  const target = useContext(AttachmentTarget);
+  const references = [reference, ...contextReferences];
+  const attach = (ordinary: boolean) => {
+    window.dispatchEvent(new CustomEvent<ResearchAttachment>(
+      RESEARCH_ATTACHMENT_EVENT, { detail: {
+        researchId, references: structuredClone(references),
+        ...(ordinary && { intent: "ask" as const }),
+        ...(selectionLabel && { selectionLabel }),
+      } },
+    ));
+  };
+  const action = target === "edit" ? "加入修改稿" : target === "answer" ? "加入回答" : label;
+  return (
+    <span className="cite-selection">
+      {summary && <span className="cite-selection-summary" title={summary}>{summary}</span>}
+      <button type="button" className="cite-selection-action" draggable
+        title={action + "，也可拖入输入区。引用后不会自动发送"}
+        onDragStart={e => writeResearchElementsDrag(e.dataTransfer, researchId, references, selectionLabel)}
+        onClick={() => attach(target === "ordinary")}>
+        <span aria-hidden="true">⠿</span>{action}
+      </button>
+      {target !== "ordinary" && <button type="button" className="text-button"
+        onClick={() => attach(true)}>留给新问题</button>}
+    </span>
+  );
+}
 
 export function askAboutSelection(
   researchId: string,
@@ -122,6 +168,9 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
             ) &&
             new Set(value.row_indices).size === value.row_indices.length))
       );
+    case "upload":
+      return text(value.file_id) && text(value.sha256) && /^[a-f0-9]{64}$/.test(String(value.sha256))
+        && (value.sheet == null || text(value.sheet));
     case "report":
       return text(value.report_id);
     case "transform":
@@ -136,14 +185,6 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
         (value.component_index == null ||
           (Number.isInteger(value.component_index) &&
             Number(value.component_index) > 0))
-      );
-    case "comparison":
-      return [value.left, value.right].every(
-        (item) =>
-          record(item) &&
-          text(item.result_id) &&
-          text(item.input_id) &&
-          text(item.content_result_id),
       );
     case "trial":
       return (
@@ -166,8 +207,6 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
         (value.draft.transform_draft == null ||
           record(value.draft.transform_draft))
       );
-    case "plan":
-      return text(value.plan_id);
     case "common_sample":
       return text(value.sample_ref);
     case "exploration":
@@ -186,68 +225,6 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
         [value.query.family_roots, value.query.glottocodes].every(
           (v) => v == null || strings(v),
         )
-      );
-    case "input":
-      return text(value.input_job_id) && text(value.input_id);
-    case "result":
-      return (
-        text(value.result_handle) &&
-        text(value.input_id) &&
-        text(value.content_result_id) &&
-        (value.category_difference_selection == null ||
-          (value.contrast_index == null &&
-            value.family_comparison == null &&
-            record(value.category_difference_selection) &&
-            text(value.category_difference_selection.variable_id) &&
-            Array.isArray(value.category_difference_selection.cells) &&
-            selectedMembers(value.category_difference_selection.cells.map((cell) =>
-              record(cell) && text(cell.from_code_id) && text(cell.to_code_id) &&
-              cell.from_code_id !== cell.to_code_id
-                ? JSON.stringify([cell.from_code_id, cell.to_code_id])
-                : null,
-            )))) &&
-        (value.contrast_index == null ||
-          (Number.isInteger(value.contrast_index) &&
-            Number(value.contrast_index) >= 0)) &&
-        (value.family_comparison == null ||
-          (value.contrast_index == null &&
-            record(value.family_comparison) &&
-            text(value.family_comparison.family_root) &&
-            text(value.family_comparison.contrast_id) &&
-            (value.family_comparison.comparison_family_root == null ||
-              text(value.family_comparison.comparison_family_root))))
-      );
-    case "predictive":
-      return (
-        text(value.input_job_id) &&
-        text(value.input_id) &&
-        ["prior", "posterior"].includes(String(value.prediction_kind)) &&
-        (value.prediction_kind !== "posterior" ||
-          (text(value.result_handle) && text(value.content_result_id))) &&
-        (value.group == null ||
-          (record(value.group) &&
-            ["overall", "family", "society_area", "nominal_x"].includes(
-              String(value.group.dimension),
-            )))
-      );
-    case "wide":
-      return (
-        selectedMembers(value.row_ids) &&
-        text(value.preparation_job_id) &&
-        record(value.read) &&
-        text(value.read.source_preparation_id) &&
-        Number.isInteger(value.read.expected_generation) &&
-        page(value.read)
-      );
-    case "inclusion":
-      return (
-        text(value.job_id) &&
-        record(value.read) &&
-        text(value.read.inclusion_input_id) &&
-        text(value.read.content_result_id) &&
-        page(value.read) &&
-        (value.prediction_kind == null ||
-          ["prior", "posterior"].includes(String(value.prediction_kind)))
       );
     default:
       return false;
@@ -270,6 +247,8 @@ export function dragSelectedMark(
   event: React.MouseEvent,
   researchId: string | undefined,
   reference: ResearchObjectReference | null,
+  selectionLabel?: string,
+  contextReferences: ResearchObjectReference[] = [],
 ) {
   if (!researchId || !reference || event.button !== 0 || !(event.target instanceof Element)) return;
   const mark = event.target.closest(
@@ -289,7 +268,7 @@ export function dragSelectedMark(
   };
   dragHost.draggable = true;
   dragHost.addEventListener("dragstart", e => {
-    if (e.dataTransfer) writeResearchElementDrag(e.dataTransfer, researchId, reference);
+    if (e.dataTransfer) writeResearchElementsDrag(e.dataTransfer, researchId, [reference, ...contextReferences], selectionLabel);
   }, {signal: gesture.signal});
   for (const name of ["mouseup", "dragend"])
     window.addEventListener(name, end, {capture: true, signal: gesture.signal});
@@ -300,10 +279,11 @@ export function writeResearchElementsDrag(
   data: DataTransfer,
   researchId: string,
   references: ResearchObjectReference[],
+  selectionLabel?: string,
 ) {
   data.setData(
     RESEARCH_ELEMENT_MIME,
-    JSON.stringify({ researchId, references }),
+    JSON.stringify({ researchId, references, selectionLabel }),
   );
   data.effectAllowed = "copy";
 }
@@ -316,7 +296,8 @@ export function readResearchElementsDrop(data: Transfer): ResearchAttachment | n
       Array.isArray(value.references) &&
       value.references.length > 0 &&
       value.references.every(isResearchReference)
-      ? { researchId: value.researchId, references: value.references }
+      ? { researchId: value.researchId, references: value.references,
+        ...(text(value.selectionLabel) && { selectionLabel: value.selectionLabel }) }
       : null;
   } catch {
     return null;
@@ -364,7 +345,7 @@ export function ResearchElement({
     className: "research-element",
     draggable: !!reference,
     "aria-current": selected ? (true as const) : undefined,
-    title: detail ? `${label} · ${detail}` : label,
+    title: detail ? `${label}，${detail}` : label,
     onDragStart: (event: React.DragEvent<HTMLElement>) => {
       if (reference)
         writeResearchElementsDrag(event.dataTransfer, researchId, [reference, ...(contextReferences ?? [])]);

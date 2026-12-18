@@ -2,7 +2,9 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { Event, Task } from "./taskState";
 
 export function taskMessageReferences(task: Task): ResearchObjectReference[] {
-  return task.references?.map(({ request }) => request) ?? [];
+  return task.references?.length
+    ? task.references.map(({ request }) => request)
+    : task.viewing ? [task.viewing] : [];
 }
 
 export function userDiscussionMessage(task: Task, events: Event[], fallback: string) {
@@ -13,8 +15,9 @@ export function userDiscussionMessage(task: Task, events: Event[], fallback: str
   );
   return message ? {
     text: message.data.text as string,
-    references: (message.data.references as Task["references"])
-      .map(({ request }) => request),
+    references: (message.data.references as Task["references"]).length
+      ? (message.data.references as Task["references"]).map(({ request }) => request)
+      : task.viewing ? [task.viewing] : [],
   } : { text: fallback, references: taskMessageReferences(task) };
 }
 

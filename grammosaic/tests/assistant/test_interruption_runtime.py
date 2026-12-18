@@ -6,7 +6,7 @@ import json
 import pytest
 
 from grammosaic.platform.codex_cli import ContinuousCodexClient
-from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start, task
+from tests.fixtures.assistant.actions import action_lab, clients, start, task
 from tests.fixtures.assistant.native import response
 
 
@@ -52,12 +52,15 @@ def test_question_during_final_call_precedes_delivery(action_lab, disposition, h
             else:
                 assert len(prompts) == 4
                 assert original["question"] in prompt and "resume_original_work" in prompt
-                assert "Explanation 1" in prompt and "Explanation 2" in prompt
                 if hosted:
+                    assert "Explanation 1" not in prompt and "Explanation 2" not in prompt
+                    assert prompt.count("reply_read") == prompt.count("question_read") == 2
                     assert "original_task_operation_receipts" in prompt
                     assert not any(
                         item.get("type") == "function_call_output" for item in kwargs["input"]
                     )
+                else:
+                    assert "Explanation 1" in prompt and "Explanation 2" in prompt
                 args["text"] = "Resumed final answer"
             return response({"step": args}), {}
 

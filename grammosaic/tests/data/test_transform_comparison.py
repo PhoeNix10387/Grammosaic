@@ -8,7 +8,6 @@ from grammosaic.data.exploration.transforms import TransformCommand, execute_tra
 from grammosaic.data.exploration.types import ExplorationObservation, TransformProduct
 from grammosaic.errors import InvalidInputError
 from tests.fixtures.data.exploration import exploration  # noqa: F401
-from tests.fixtures.data.preparation import sources  # noqa: F401
 
 
 def saved(exploration, ids, method):

@@ -1,4 +1,4 @@
-import { bagMaterials, databaseName } from "../../shared/materials";
+import { bagMaterials, databaseName, materialLimits, sourceNumber } from "../../shared/materials";
 import { operationId } from "../../shared/api/client";
 import {
   useEffect,
@@ -14,7 +14,7 @@ import type { Study } from "../../shared/study";
 import { workspaceApi, type Material } from "../../shared/api/workspace";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
-import { writeResearchElementsDrag } from "../../shared/ResearchElement";
+import { CiteSelection, writeResearchElementsDrag } from "../../shared/ResearchElement";
 import { FileShelf } from "../files/FileShelf";
 import { LiteratureShelf } from "../sources/LiteratureShelf";
 import { TransformProvenance } from "../analysis/TransformEditor";
@@ -30,7 +30,7 @@ const scopeLabel = (scope: Material["scope"]) => {
   return `${scope.kind === "language" ? "谱系" : "Area"}：${include == null ? "全部" : include.length ? include.join("、") : "空范围"}${exclude?.length ? `；排除 ${exclude.join("、")}` : ""}`;
 };
 
-const groups = ["全部", "语言", "社会", "加工"] as const;
+const groups = ["全部", "语言", "社会", "加工产物"] as const;
 type Group = (typeof groups)[number];
 const materialTabs = ["variables", "literature", "files"] as const;
 type MaterialTab = (typeof materialTabs)[number];
@@ -99,6 +99,11 @@ export function VariableBag({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [removal, setRemoval] = useState<{
+    items: Material[];
+    unread?: boolean;
+    failure?: string;
+  }>();
   const [managedMaterial, setManagedMaterial] = useState<Material | null>(null);
   const managementId = useId();
   const manageTrigger = useRef<HTMLButtonElement>(null);
@@ -153,7 +158,7 @@ export function VariableBag({
       : product.input_variable_ids;
   const kindFor = (material: Material): Group =>
     productFor(material)
-      ? "加工"
+      ? "加工产物"
       : material.scope.kind === "society"
         ? "社会"
         : "语言";
@@ -179,6 +184,9 @@ export function VariableBag({
       .join(" ")
       .toLocaleLowerCase()
       .includes(searchText);
+  });
+  const materialReference = (item: Material) => ({
+    kind: "material" as const, material_id: item.id, concept: study.draft.question,
   });
   const selectedItems = bag.filter((measurement) =>
     selected.includes(identity(measurement)),
@@ -213,6 +221,7 @@ export function VariableBag({
     previousStudyId.current = studyId;
     if (previous !== studyId) {
       setSelected([]);
+      setRemoval(undefined);
       setFocusedId(null);
       setManagedMaterial(null);
       setProvenanceOpen(false);
@@ -267,25 +276,34 @@ export function VariableBag({
     }
     anchor.current = key;
   };
-  const remove = async (measurements: Material[]) => {
+  const remaining = removal?.items.filter(item => study.server.bag.includes(item.id)) ?? [];
+  const outside = removal?.items.filter(item => !study.server.bag.includes(item.id)) ?? [];
+  const restorable = outside.filter(item => savedOutside.some(current =>
+    current.id === item.id && !isExcluded(current)));
+  const remove = async (measurements: Material[], original = measurements) => {
+    if (busy) return;
     setBusy(true);
     setError("");
+    setRemoval(undefined);
+    let failure: string | undefined;
     try {
       await study.flush();
-      try {
-        for (const measurement of measurements) {
-          await workspaceApi.remove(study.server.id, measurement.id);
-          setSelected((old) =>
-            old.filter((value) => value !== identity(measurement)),
-          );
-        }
-      } finally {
-        // A partially completed batch must also be reflected in the shared study.
-        await study.refresh();
+      for (const measurement of measurements) {
+        await workspaceApi.remove(study.server.id, measurement.id);
+        setSelected((old) => old.filter((value) => value !== identity(measurement)));
       }
-      if (managedMaterial) closeManagement();
     } catch (cause) {
-      setError((cause as Error).message);
+      failure = (cause as Error).message;
+    }
+    try {
+      // A lost DELETE response can also mean the operation succeeded. Read
+      // the shelf first, including before offering to retry or restore.
+      await study.refresh();
+      if (managedMaterial && !failure) closeManagement();
+      if (managedMaterial && failure && study.snapshot().bag.includes(managedMaterial.id)) setError(failure);
+      else setRemoval({items: original, failure});
+    } catch {
+      setRemoval({items: original, unread: true});
     } finally {
       setBusy(false);
     }
@@ -355,6 +373,8 @@ export function VariableBag({
     const sourceName = card?.name || name;
     const title = name === sourceName ? name : `${name} · ${sourceName}`;
     const kind = kindFor(measurement);
+    const published = !product && sourceNumber(measurement.measurement.id);
+    const limits = materialLimits(measurement);
     const checked = selected.includes(identity(measurement));
     return (
       <li
@@ -369,11 +389,7 @@ export function VariableBag({
           writeResearchElementsDrag(
             event.dataTransfer,
             study.server.id,
-            moving.map((item) => ({
-              kind: "material",
-              material_id: item.id,
-              concept: study.draft.question,
-            })),
+            moving.map(materialReference),
           );
         }}
       >
@@ -397,17 +413,9 @@ export function VariableBag({
         >
           <span className="bag-item-name">{name}</span>
           <span className="bag-item-meta">
-            <span className="bag-item-kind">
-              {kind === "加工" ? "加工产物" : kind}
-            </span>
-            {kind !== "加工" && (
-              <>
-                <span className="bag-item-source">
-                  {databaseName(databaseFor(measurement))}
-                </span>
-                <code>{measurement.measurement.id.split(":").pop()}</code>
-              </>
-            )}
+            <span className="bag-item-kind">{kind}</span>
+            {published && <span className="bag-item-source">{published}</span>}
+            {limits && <span>{limits}</span>}
           </span>
         </button>
         <div className="bag-row-actions">
@@ -702,12 +710,12 @@ export function VariableBag({
                       <button
                         type="button"
                         className="text-button bag-remove"
-                        aria-label={`移除所选（${selectedItems.length}）`}
+                        aria-label={`移出材料架（${selectedItems.length}）`}
                         title="从材料架移除所选材料"
-                        disabled={busy}
+                        disabled={busy || !!removal?.unread}
                         onClick={() => void remove(selectedItems)}
                       >
-                        移除所选
+                        移出材料架
                       </button>
                     </div>
                     {hiddenSelected.length > 0 && (
@@ -721,6 +729,8 @@ export function VariableBag({
                       </details>
                     )}
                     <div className="bag-next">
+                      <CiteSelection researchId={study.server.id} reference={materialReference(selectedItems[0])}
+                        contextReferences={selectedItems.slice(1).map(materialReference)} />
                       {onExplore && (
                         <button
                           type="button"
@@ -800,6 +810,34 @@ export function VariableBag({
                   查找材料
                 </button>
               </div>
+            )}
+            {removal && !manager && !managedMaterial && (
+              <section className="bag-removal" aria-label="移出结果">
+                <div role={removal.unread || remaining.length ? "alert" : "status"}>
+                  {removal.unread ? "尚未核对材料架，已暂停移出。" : (
+                    <>
+                      {!!outside.length && <p>已移出 {outside.length} 项
+                        {remaining.length > 0 && "，" + outside.map(item => item.name).join("、")}</p>}
+                      {!!remaining.length && <p>还在架上　{remaining.map(item => item.name).join("、")}
+                        {removal.failure && <small>{removal.failure.includes("尚未确认")
+                          ? "连接中断后已重新核对材料架。" : removal.failure}</small>}</p>}
+                    </>
+                  )}
+                </div>
+                {removal.unread ? (
+                  <button type="button" disabled={busy} onClick={() => void remove([], removal.items)}>核对材料架</button>
+                ) : <>
+                  {!!remaining.length && <button type="button" disabled={busy}
+                    onClick={() => void remove(remaining, removal.items)}>重试其余 {remaining.length} 项</button>}
+                  {!!restorable.length && <button type="button" disabled={busy}
+                    onClick={() => void materialAction(async () => {
+                      await workspaceApi.collectMaterials(study.server.id, restorable.map(item => item.id));
+                      setRemoval(undefined);
+                    })}>放回已移出的 {restorable.length} 项</button>}
+                  <button type="button" className="icon-button" aria-label="关闭移出结果"
+                    onClick={() => setRemoval(undefined)}><Icon name="close" size={14} /></button>
+                </>}
+              </section>
             )}
             {canManage && (
               <button

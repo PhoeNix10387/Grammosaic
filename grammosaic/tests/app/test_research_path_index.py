@@ -25,14 +25,14 @@ def test_existing_artifacts_and_writes_keep_the_path_index_current():
             )
         )
 
-        def write(ref, *, task="task", tool="analysis.result", status="ok", binding="original"):
+        def write(ref, *, task="task", tool="code.artifact", status="ok", run_id="original"):
             payload = {
                 "tool": tool,
                 "status": status,
                 "result_ref": ref,
+                "input": {"run_id": run_id, "name": "data.csv"},
                 "research_id": "research",
                 "data": {
-                    "binding": {"analysis_result": binding},
                     "value": {"large_unused_scientific_data": "x" * 200_000},
                 },
             }
@@ -56,30 +56,30 @@ def test_existing_artifacts_and_writes_keep_the_path_index_current():
         connection.execute(CreateIndex(PATH_ARTIFACT_INDEX, if_not_exists=True))
         connection.execute(CreateIndex(PATH_ARTIFACT_INDEX, if_not_exists=True))
 
-        def projected_bindings():
+        def projected_runs():
             return {
-                ref: dict(zip(PATH_ARTIFACT_FIELDS, projection, strict=True))["binding_result"]
+                ref: dict(zip(PATH_ARTIFACT_FIELDS, projection, strict=True))["run_id"]
                 for _, ref, projection in connection.execute(
                     PATH_ARTIFACT_QUERY, {"research_id": "research"}
                 )
             }
 
-        assert projected_bindings() == {"saved": "original"}
-        write("saved", binding="changed")
-        write("report", binding="eligible")
-        write("failed", status="ok", binding="now-succeeded")
-        assert projected_bindings() == {
+        assert projected_runs() == {"saved": "original"}
+        write("saved", run_id="changed")
+        write("report", run_id="eligible")
+        write("failed", status="ok", run_id="now-succeeded")
+        assert projected_runs() == {
             "saved": "changed",
             "report": "eligible",
             "failed": "now-succeeded",
         }
         write("report", tool="workspace.report.read")
         write("failed", status="error")
-        assert projected_bindings() == {"saved": "changed"}
+        assert projected_runs() == {"saved": "changed"}
         connection.exec_driver_sql(
             "DELETE FROM workspace_task_artifacts WHERE task_id = 'task' AND ref = 'saved'"
         )
-        assert projected_bindings() == {}
+        assert projected_runs() == {}
 
 
 def test_path_artifact_query_reads_projection_from_the_index():

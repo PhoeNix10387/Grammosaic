@@ -1,10 +1,14 @@
 """Bind individual report passages to the research judgments they actually cite."""
 
+from collections import defaultdict
+from functools import cached_property
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from grammosaic.errors import InvalidInputError
+from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.memory_contracts import record_reading
 
 
@@ -43,6 +47,50 @@ class ReportCitation(BaseModel):
         return f"{self.claim_path}:{self.record_id}"
 
 
+class DeliveredCitations:
+    """Read the edition together with decisions made when its own reply finished.
+
+    A finding can be cited before the reply applies it to a question. Only the
+    originating task's explicit, unambiguous application can complete that link.
+    Keep the archived citation intact, even after reassessment or use elsewhere.
+    """
+
+    def __init__(self, session, research_id):
+        self.session = session
+        self.research_id = research_id
+
+    @cached_property
+    def applications(self):
+        from grammosaic.app.storage import JudgmentChangeRow as Change
+
+        origin, decision = Change.payload["origin"], Change.payload["decision"]
+        rows = self.session.execute(
+            select(
+                origin["task_id"].as_string(), decision["record_id"].as_string(),
+                decision["question_id"].as_string(), Change.id,
+            ).where(
+                Change.research_id == self.research_id,
+                origin["actor"].as_string() == "assistant",
+                decision["kind"].as_string() == "apply",
+            )
+        )
+        by_finding = defaultdict(list)
+        for task, record, question, event in rows:
+            by_finding[task, record].append((question, event))
+        return by_finding
+
+    def read(self, raw, task_id):
+        citations = [ReportCitation.model_validate(item) for item in raw or ()]
+        for i, c in enumerate(citations):
+            if not task_id or c.question_id or c.use == "historical":
+                continue
+            uses = self.applications.get((task_id, c.record_id), ())
+            if len(uses) == 1:
+                question, event = uses[0]
+                citations[i] = c.model_copy(update={"question_id": question, "decision_id": event})
+        return citations
+
+
 class ReportJudgmentUpdate(BaseModel):
     claim_path: str
     record_id: str
@@ -52,8 +100,38 @@ class ReportJudgmentUpdate(BaseModel):
     needs_review: bool = False
     retired: bool = False
     historical: bool = False
+    unresolved: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
+    title: str | None = Field(default=None, exclude_if=lambda value: not value)
+    causes: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda value: not value)
     summary: str
     reason: str | None = None
+
+
+class ReportPassage(BaseModel):
+    """A single reading stop, including every affected citation of this edition."""
+
+    status: Literal["review", "unresolved", "revised", "retired"]
+    citations: dict[str, ReportJudgmentUpdate]
+
+
+def affected_passages(changes: dict[str, ReportJudgmentUpdate]) -> dict[str, ReportPassage]:
+    by_path = defaultdict(dict)
+    for key, change in changes.items():
+        by_path[change.claim_path][key] = change
+    passages = {}
+    for path, links in by_path.items():
+        # One paragraph can mention a revision and a separate open question.
+        # Pick a single navigation category. The two readings remain distinct.
+        if any(c.needs_review for c in links.values()):
+            status = "review"
+        elif any(c.unresolved for c in links.values()):
+            status = "unresolved"
+        elif all(c.retired for c in links.values()):
+            status = "retired"
+        else:
+            status = "revised"
+        passages[path] = ReportPassage(status=status, citations=links)
+    return passages
 
 
 def _position(entry, question_id):
@@ -67,7 +145,7 @@ def bind_citations(draft, materials):
     citations = []
     for path, part in draft.located_parts():
         ids = {ref.record_id: set() for ref in part.comparison_refs}
-        for group in ("evidence_refs", "analysis_fact_refs", "source_refs"):
+        for group in ("evidence_refs", "result_refs", "source_refs"):
             for reference in getattr(part, group, ()):
                 if reading := receipts.get(reference):
                     scopes = ids.setdefault(reading.judgment_id, set())
@@ -124,20 +202,24 @@ def _change(citation, records):
     seen = set()
     reason = None
     question = None
-    pending = retired = False
+    pending = retired = unresolved = False
+    causes = []
     while True:
         entry = records.get(identity)
         if entry is None or identity in seen:
-            pending = True
+            unresolved = True
             reason = "暂时无法核对这项判断的后续记录。"
             break
         seen.add(identity)
         use = _position(entry, qid)
         if use:
             question = use.question
-        elif qid or entry.question_uses:
-            pending = True
-            reason = "这项判断的适用问题已改变，需要重新确认本段适用的范围。"
+        elif (qid or entry.question_uses) and not entry.superseded_by and entry.action != "retire":
+            unresolved = True
+            reason = (
+                "暂时无法核实这项判断在原问题下的使用记录。"
+                if qid else "暂时无法确定这项判断在交付时用于哪个研究问题。"
+            )
             break
         role = record_reading(entry, question_id=qid)
         successor = entry.superseded_by or (use and use.successor)
@@ -149,7 +231,8 @@ def _change(citation, records):
         retired = role == "history"
         pending = role == "pending"
         if pending:
-            reasons = [c.reason for c in (use.causes if use else entry.fact_checks)]
+            causes = use.causes if use else entry.fact_checks
+            reasons = [c.reason for c in causes]
             reason = " ".join(dict.fromkeys(reasons or entry.review_reasons)) or reason
         elif retired:
             reason = use.reason if use else entry.revision_reason or reason
@@ -158,9 +241,9 @@ def _change(citation, records):
             reason = use.scope_limit or "原先的适用范围已调整，请核对本段的解释。"
         break
     # A new doubt about an interpretation does not change that it was held at the time.
-    if citation.use == "historical" and pending and identity == citation.record_id:
+    if citation.use == "historical" and (pending or unresolved) and identity == citation.record_id:
         return None
-    if not (pending or retired or identity != citation.record_id):
+    if not (pending or retired or unresolved or identity != citation.record_id):
         return None
     return ReportJudgmentUpdate(
         claim_path=citation.claim_path,
@@ -170,6 +253,9 @@ def _change(citation, records):
         historical=citation.use == "historical",
         current_id=identity,
         retired=retired,
+        unresolved=unresolved,
+        title=records[citation.record_id].title if citation.record_id in records else None,
+        causes=causes,
         needs_review=pending and citation.use == "current",
         summary=(entry.summary or entry.content or entry.text) if entry else "",
         reason=reason,
@@ -190,6 +276,7 @@ def check_current(citations, entries, *, report_id=None):
     problems = []
     for item in changes.values():
         state = (
+            "unresolved" if item.unresolved else
             "withdrawn" if item.retired else "pending review" if item.needs_review else "revised"
         )
         scope = f" in {item.question_id}" if item.question_id else ""

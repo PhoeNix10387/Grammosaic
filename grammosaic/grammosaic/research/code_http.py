@@ -8,7 +8,7 @@ from pydantic import NonNegativeInt
 
 from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.errors import NotFoundError
-from grammosaic.research import code, code_measurements
+from grammosaic.research import code, code_environment, code_measurements, code_results
 from grammosaic.research.code_views import (
     ResolvedCodeView,
     SaveChart,
@@ -41,7 +41,32 @@ def install_routes(app, research, user):
     def run(research_id: str, run_id: str, current: CurrentUser):
         return code.read_run(research, current.id, research_id, run_id)
 
-    @app.get(base + "/{run_id}/scripts/{name}", response_model=str)
+    @app.get(base + "/{run_id}/execution", response_model=code_environment.ExecutionRecord)
+    def execution(research_id: str, run_id: str, current: CurrentUser):
+        return code_environment.execution_record(research, current.id, research_id, run_id)
+
+    @app.get(base + "/{run_id}/part/{name:path}")
+    def json_part(research_id: str, run_id: str, name: str, pointer: str, current: CurrentUser):
+        import json
+
+        path, _ = code.read_artifact(research, current.id, research_id, run_id, name)
+        data, _ = code_results.select_bytes(path.read_bytes(), name, pointer=pointer)
+        return {"value": json.loads(data)}
+
+    @app.get(base + "/{run_id}/results/{name:path}", response_model=code_results.ScientificReading)
+    def results(
+        research_id: str, run_id: str, name: str, current: CurrentUser, item: str | None = None
+    ):
+        return code_results.read_results(
+            research,
+            current.id,
+            research_id,
+            run_id,
+            name,
+            [item] if item is not None else None,
+        )
+
+    @app.get(base + "/{run_id}/scripts/{name:path}", response_model=str)
     def run_script(research_id: str, run_id: str, name: str, current: CurrentUser):
         snapshot = code.read_run_fields(
             research, current.id, research_id, run_id, "workspace_snapshot"
@@ -92,8 +117,25 @@ def install_routes(app, research, user):
         return code_measurements.save(research, current.id, research_id, run_id, body.name)
 
     @app.get(base + "/{run_id}/distribution/{name:path}", response_model=SampleDistribution)
-    def distribution(research_id: str, run_id: str, name: str, current: CurrentUser, glottocode_column: str = "glottocode"):
-        return table_distribution(research, current.id, research_id, run_id, name, glottocode_column=glottocode_column)
+    def distribution(
+        research_id: str,
+        run_id: str,
+        name: str,
+        current: CurrentUser,
+        glottocode_column: str = "glottocode",
+        glottolog_only: bool = False,
+        language_key_column: str | None = None,
+    ):
+        return table_distribution(
+            research,
+            current.id,
+            research_id,
+            run_id,
+            name,
+            glottocode_column=glottocode_column,
+            glottolog_only=glottolog_only,
+            language_key_column=language_key_column,
+        )
 
     @app.post(base + "/{run_id}/distribution/{name:path}", response_model=SampleDistribution)
     def selected_distribution(
@@ -103,8 +145,20 @@ def install_routes(app, research, user):
         row_indices: list[NonNegativeInt],
         current: CurrentUser,
         glottocode_column: str = "glottocode",
+        glottolog_only: bool = False,
+        language_key_column: str | None = None,
     ):
-        return table_distribution(research, current.id, research_id, run_id, name, row_indices, glottocode_column=glottocode_column)
+        return table_distribution(
+            research,
+            current.id,
+            research_id,
+            run_id,
+            name,
+            row_indices,
+            glottocode_column=glottocode_column,
+            glottolog_only=glottolog_only,
+            language_key_column=language_key_column,
+        )
 
     @app.get(base + "/{run_id}/files/{name:path}")
     def artifact(research_id: str, run_id: str, name: str, current: CurrentUser):

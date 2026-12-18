@@ -2,39 +2,14 @@
 
 import hashlib
 import json
-from copy import deepcopy
 
-from pydantic import create_model
-
-from grammosaic.app.preparations.contracts import PreparationOut
-from grammosaic.app.preparations.review import FrozenAccessError
-from grammosaic.app.relationships.contracts import JobOut
-from grammosaic.app.relationships.defaults import ResearchDesignDefaults
 from grammosaic.app.research import action_contracts as host
 from grammosaic.app.storage import ReceiptRecord
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import AssetUnavailableError, ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.code_inputs import PreparationInput, preparation_mount
-from grammosaic.research.objects import WorkspacePlan
 
-
-def command_input(name, command):
-    """Project the authoritative fields, excluding the trusted Invocation context."""
-    return create_model(
-        name,
-        __base__=Model,
-        **{
-            key: (value.annotation, deepcopy(value))
-            for key, value in command.model_fields.items()
-            if key != "context"
-        },
-    )
-
-
-AskInput = command_input("AskInput", host.PublishQuestion)
-StopInput = command_input("StopInput", host.StopResearchJob)
-StartInput = command_input("StartInput", host.StartRequestedAnalysis)
+AskInput = host.AskInput
 
 
 class ActionsInput(Model):
@@ -42,13 +17,7 @@ class ActionsInput(Model):
     operation_id: str | None = None
 
 
-class JobInput(Model):
-    job_id: str
-
-
-OperationValue = (
-    host.QuestionOut | host.ChoiceOut | host.ActionReceipt | JobOut | PreparationOut | WorkspacePlan
-)
+OperationValue = host.QuestionOut | host.ChoiceOut
 
 
 class ActionsOutput(Model):
@@ -59,59 +28,14 @@ class QuestionOutput(Model):
     value: host.QuestionOut
 
 
-class ReceiptOutput(Model):
-    value: host.ActionReceipt
-
-
-class PreparationJobOutput(PreparationOut):
-    preparation_job_id: str
-    content_digest: str | None
-    code_input: PreparationInput | None
-
-
-class JobOutput(Model):
-    value: JobOut | PreparationJobOutput
-
-
-class DesignDefaultsOutput(Model):
-    value: ResearchDesignDefaults
-
-
-ACTION_WRITES = {
-    "analysis.start",
-    "research.ask",
-    "analysis.stop_job",
-}
-ACTION_TOOLS = ACTION_WRITES | {"research.actions", "analysis.job", "analysis.binary_defaults"}
+ACTION_WRITES = {"research.ask"}
+ACTION_TOOLS = ACTION_WRITES | {"research.actions"}
 
 # Same commands and operation namespace as the owned host, used only to verify
 # the original saved receipt. These do not replay a command or confer authority.
 ACTION_COMMANDS = {
-    "analysis.start": (host.StartRequestedAnalysis, "start"),
     "research.ask": (host.PublishQuestion, "publish"),
-    "analysis.stop_job": (host.StopResearchJob, "stop"),
 }
-
-
-def handed_off(receipt):
-    return bool(
-        receipt.get("continuation_task_id")
-        or (receipt.get("preparation") or {}).get("analysis_requested")
-        or (receipt.get("action") == "start" and receipt.get("job"))
-    )
-
-
-class ActionHandoff(Exception):
-    """A committed receipt ended this generation and queued the next work."""
-
-    def __init__(self, receipt):
-        self.receipt = receipt
-        target = (
-            receipt.get("continuation_task_id")
-            or (receipt.get("preparation") or {}).get("id")
-            or (receipt.get("job") or {}).get("id")
-        )
-        super().__init__("Committed research action continued in " + str(target))
 
 
 class ActionOutcomeUnknown(Exception):
@@ -127,14 +51,7 @@ def operation_receipt(service, owner, research_id, operation_id, *, command=None
         row = session.get(ReceiptRecord, (owner, operation_id))
         if row is None:
             raise NotFoundError
-        # Workspace plans carry ownership in the enclosing research record.
-        if row.result.get("research_id") != research_id and (
-            "definition" not in row.result
-            or not any(
-                plan["id"] == row.result.get("id")
-                for plan in service.research.owned(session, owner, research_id).payload["plans"]
-            )
-        ):
+        if row.result.get("research_id") != research_id:
             raise NotFoundError
         if command is not None:
             expected = hashlib.sha256(
@@ -199,7 +116,7 @@ class ActionTools:
         )
         try:
             value = getattr(service, method)(ctx.owner, ctx.research_id, command, **kwargs)
-        except (ConflictError, NotFoundError, FrozenAccessError):
+        except (ConflictError, NotFoundError):
             raise  # Explicit owned rejection; no unknown outcome or automatic retry.
         except Exception as exc:
             try:
@@ -226,37 +143,3 @@ class ActionTools:
 
     def ask(self, ctx, args):
         return self._action(ctx, args, host.PublishQuestion, "publish")
-
-    def design_defaults(self, ctx, _):
-        return {"value": self.action_service(ctx).design_defaults(ctx.owner, ctx.research_id)}
-
-    def start_analysis(self, ctx, args):
-        if not isinstance(ctx.start_context, host.HostStartContext):
-            raise ToolFailure("invalid_input", "No recognized actual user start request")
-        if (ctx.start_context.task_id, ctx.start_context.generation) != (
-            ctx.task_id,
-            ctx.task_generation,
-        ):
-            raise ToolFailure("stale_version", "Start context belongs to another task generation")
-        return self._action(
-            ctx,
-            args,
-            host.StartRequestedAnalysis,
-            "start_requested",
-            context=ctx.start_context,
-            receipt_action="start",
-        )
-
-    def job(self, ctx, args):
-        service = self.action_service(ctx)
-        value = service.job(ctx.owner, ctx.research_id, args.job_id)
-        if "ordinary_version" in value or "analysis_requested" in value:
-            value = {**value, **preparation_mount(value)}
-        return {"value": value}
-
-    def stop_job(self, ctx, args):
-        if ctx.user_run_request is not None and ctx.user_run_request != "stop":
-            raise ToolFailure(
-                "invalid_input", "The current user request asks for reading, not stopping"
-            )
-        return self._action(ctx, args, host.StopResearchJob, "stop")

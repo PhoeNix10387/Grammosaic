@@ -2,16 +2,15 @@
 
 import csv
 import json
-import os
 import sqlite3
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-
 from research_data import access
 from research_data.preprocessing.grambank import prepare
+from snapshot_paths import original_source
 
 FILES = {
     "languages": "languages.csv",
@@ -335,7 +334,7 @@ def test_invalid_reference_does_not_publish(tmp_path):
 
 
 def test_real_snapshot_roundtrip(tmp_path):
-    location = os.environ.get("RESEARCH_DATA_GRAMBANK_SOURCE")
+    location = original_source("grambank")
     if not location:
         pytest.skip(
             "Set RESEARCH_DATA_GRAMBANK_SOURCE to verify the full source snapshot"

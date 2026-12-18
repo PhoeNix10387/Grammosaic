@@ -14,9 +14,10 @@ def test_lightweight_search_hit_binds_reference_and_section_read():
     identity = "wals:144A"
     reference = {"id": identity, "sha256": "a" * 64}
     tool.evidence = SimpleNamespace(cards={identity: reference})
+    card = {"id": identity, "measurement_id": "wals:variable:144A", "name": "Order", "read": {}}
     hit = tool.search_hit(
         {
-            "card": {"id": identity, "name": "Order", "read": {}},
+            "card": card,
             "matches": [
                 {
                     "channel": "definition",
@@ -39,6 +40,8 @@ def test_lightweight_search_hit_binds_reference_and_section_read():
         }
     )
     assert hit["measurement"] == reference
+    assert hit["card"]["measurement_id"] == hit["measurement"]["id"]
+    assert card["measurement_id"] == "wals:variable:144A"
     assert hit["card"]["read"] == {"tool": "variables.read", "arguments": {"ids": [identity]}}
     assert hit["matches"][0]["read"] == {
         "tool": "variables.source",
@@ -244,10 +247,12 @@ def test_public_measurement_reads_do_not_require_search(searched):
 
 def test_direct_definition_read_validates_current_catalogue(tmp_path):
     from grammosaic.assistant.workflows.contracts import VariableRead
-    from grammosaic.data.variables.catalog import VariableCatalog
+    from grammosaic.data.variables.catalog import FoundationCatalog
 
     tool = VariablesTools()
-    tool.evidence = VariableCatalog(tmp_path)
+    tool.evidence = FoundationCatalog.__new__(FoundationCatalog)
+    tool.evidence.cards = {}
+    tool.evidence.check = lambda: None
     reference = {"id": "wals:144A", "sha256": "a" * 64}
     tool.evidence.cards[reference["id"]] = reference
     calls = []
@@ -266,14 +271,16 @@ def test_direct_definition_read_validates_current_catalogue(tmp_path):
 def test_public_read_rejects_unknown_ids_in_catalogue_handler(name, tmp_path):
     from grammosaic.assistant.tools.native_bindings import NativeBindings
     from grammosaic.assistant.tools.types import ToolFailure
-    from grammosaic.data.variables.catalog import VariableCatalog
+    from grammosaic.data.variables.catalog import FoundationCatalog
 
     binding = NativeBindings()
     binding.ctx = SimpleNamespace(results={})
     binding.tools = SimpleNamespace(tools={name: SimpleNamespace(effect="read")})
     arguments = binding.trusted_arguments(name, {"ids": ["wals:missing"]})
     tool = VariablesTools()
-    tool.evidence = VariableCatalog(tmp_path)
+    tool.evidence = FoundationCatalog.__new__(FoundationCatalog)
+    tool.evidence.cards = {}
+    tool.evidence.check = lambda: None
     reader = tool.read_variables if name == "variables.read" else tool.read_variable_sources
     with pytest.raises(ToolFailure) as error:
         reader(None, VariableSourceRead(**arguments))

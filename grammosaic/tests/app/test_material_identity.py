@@ -1,6 +1,5 @@
 """Material presentation and shelf membership are not scientific exclusions."""
 
-from grammosaic.research.choices import choice_value
 from tests.fixtures.measurements import definition, install_definitions
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -8,7 +7,7 @@ from tests.fixtures.workspace import create, op
 
 def test_rename_remove_exclude_and_restore_share_canonical_material(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     install_definitions(
         service,
         monkeypatch,
@@ -25,9 +24,7 @@ def test_rename_remove_exclude_and_restore_share_canonical_material(clients, mon
     assert response.status_code == 200, response.text
     renamed = response.json()["materials"][0]
     assert renamed["id"] == identity and renamed["name"] == "New name"
-    assert choice_value({"variables": [material]}, "variables") == choice_value(
-        {"variables": [renamed]}, "variables"
-    )
+    assert renamed["adoption"] == material["adoption"]
     removed = client.delete(root + "/bag/" + identity).json()
     assert removed["bag"] == [] and removed["exclusions"] == []
     restored = client.post(root + "/bag", json={"material_ids": [identity]}).json()

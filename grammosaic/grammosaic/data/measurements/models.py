@@ -194,16 +194,3 @@ class AdoptedReadingReference(Model):
     adoption: ContentReference | None = None
     measurement: ContentReference
     interpretations: list[ContentReference]
-
-
-class ExecutionInput(Model):
-    research_id: Name
-    execution_id: Name
-    materials: Annotated[list[Adoption], Field(min_length=1)]
-    parameters: dict[str, JsonValue] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def same_research(self):
-        if any(item.research_id != self.research_id for item in self.materials):
-            raise ValueError("Execution materials must belong to the execution research")
-        return self

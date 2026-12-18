@@ -74,7 +74,7 @@ def test_issued_observation_is_hashed_lazily_and_only_once(tools, monkeypatch):
 
 def test_same_reference_is_rechecked_on_reload_and_synthetic_edits():
     old = {
-        "tool": "analysis.result",
+        "tool": "code.artifact",
         "status": "ok",
         "input": {"result_id": "stable"},
         "data": {"probabilities": [0.1]},

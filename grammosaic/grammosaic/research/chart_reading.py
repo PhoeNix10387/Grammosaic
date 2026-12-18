@@ -1,0 +1,337 @@
+"""Scientific display units and partitions supported by the original rows of one figure."""
+
+import re
+from collections import defaultdict
+from decimal import Decimal
+from math import isclose
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from grammosaic.platform.contracts import Model
+from grammosaic.research.key_comparisons import ResolvedComparisonGroup
+
+
+class PosteriorSeries(Model):
+    """All rows of one saved CSV column make up the draws for one plotted interval."""
+
+    row_index: int = Field(ge=0, description="Zero-based row of the plotted aggregate CSV.")
+    run_id: str | None = Field(None, description="Defaults to the run that owns this figure.")
+    artifact_name: str = Field(min_length=1)
+    value_column: str = Field(min_length=1, description="Stored draw in the plotted unit.")
+    draw_column: str | None = None
+    focal_column: str | None = None
+    reference_column: str | None = None
+
+    @model_validator(mode="after")
+    def check_pair(self):
+        if bool(self.focal_column) != bool(self.reference_column):
+            raise ValueError("Supply both within-draw predictions or neither.")
+        return self
+
+
+class ChartMeasure(Model):
+    """Meaning of the stored numbers, independent of column names and edited titles."""
+
+    unit: Literal[
+        "fraction", "percent", "percentage_points", "count", "difference", "ratio", "value"
+    ]
+    decimals: int | None = Field(default=None, ge=0, le=12, description="Display precision only.")
+    focal: str | None = None
+    reference: str | None = Field(
+        default=None, description="The side subtracted from focal, or its divisor for a ratio."
+    )
+    interval: (
+        Literal["credible", "confidence", "prediction", "resampling", "standard_error", "range"]
+        | None
+    ) = None
+    level: float | None = Field(default=None, gt=0, le=1, description="Probability as a fraction.")
+    scope: str | None = Field(
+        default=None, description="Population over which this quantity was summarized."
+    )
+    estimate: str | None = Field(
+        default=None,
+        description="Point statistic, e.g. posterior median of within-draw differences.",
+    )
+    fit_count_column: str | None = Field(
+        default=None, description="Source column with the number of units in the fitted model."
+    )
+    average_count_column: str | None = Field(
+        default=None,
+        description="Source column with the number of units over which predictions were averaged.",
+    )
+    count_unit: str | None = Field(
+        default=None, description="Unit of the fitted and averaging counts."
+    )
+    posterior_draws: list[PosteriorSeries] | None = Field(default=None, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def comparison(self):
+        if bool(self.focal) != bool(self.reference):
+            raise ValueError("Describe both sides of the comparison or omit both.")
+        if self.level is not None and self.interval in (None, "range", "standard_error"):
+            raise ValueError("Specify the type of interval for a level.")
+        return self
+
+
+def value_axis(chart):
+    label = chart.y_label or chart.y
+    sides = ()
+    divisor = False
+    suffix = None
+    if (allocation := chart.contributions) is not None:
+        if len(allocation.groups) == 2 and allocation.focal:
+            other = next(g for g in allocation.groups if g != allocation.focal)
+            sides = allocation.groups[allocation.focal], allocation.groups[other]
+        if allocation.scale == "percent":
+            suffix = "百分点" if sides else "%"
+    elif (measure := chart.measure) is not None:
+        suffix = {"percentage_points": "百分点", "percent": "%"}.get(measure.unit)
+        divisor = measure.unit == "ratio"
+        if measure.focal and measure.reference:
+            sides = measure.focal, measure.reference
+    if suffix:
+        name = label.replace("％", "%").strip()
+        if name != suffix and not re.search(
+            rf"[（(](?:[^()（）]*[,，、])?\s*{suffix}\s*[)）]$", name
+        ):
+            label += f"（{suffix}）"
+    if sides and not all(side in label for side in sides):
+        label = (" ÷ " if divisor else " − ").join(sides) + "　" + label
+    return label
+
+
+class IntervalRow(Model):
+    estimate: str
+    endpoints: str
+    population: str
+
+
+class IntervalGuide(Model):
+    statistic: str
+    interval: str
+    equality: Literal[0, 1] | None
+    rows: list[IntervalRow]
+
+
+def interval_guide(chart, columns, rows):
+    """Project declared scales, never infer a comparison or interval from its title."""
+    measure = chart.measure
+    if chart.kind != "point_interval" or not measure:
+        return None
+
+    def present(cell):
+        if measure.decimals is None:
+            return cell
+        original = Decimal(cell)
+        rounded = f"{original:.{measure.decimals}f}"
+        # Do not turn a small but non-zero contrast into an apparent exact tie.
+        if original != Decimal(rounded) and Decimal(rounded) in limits:
+            return cell
+        return rounded
+
+    equality = None
+    if measure.unit == "ratio":
+        equality = 1
+    elif measure.unit in ("difference", "percentage_points"):
+        equality = 0
+    limits = (
+        {0, 1}
+        if measure.unit in {"ratio", "fraction"}
+        else {0, 100}
+        if measure.unit == "percent"
+        else {0}
+    )
+    label = {
+        "confidence": "置信区间",
+        "credible": "可信区间",
+        "prediction": "预测区间",
+        "resampling": "重抽样区间",
+        "range": "方案范围",
+        "standard_error": "正负一个标准误",
+        None: "原表区间",
+    }[measure.interval]
+    if measure.level is not None:
+        label = f"{measure.level * 100:g}% " + label
+    fields = dict(zip(columns, range(len(columns)), strict=True))
+    readings = []
+    for row in rows:
+        population = []
+        for verb, column in (
+            ("拟合", measure.fit_count_column),
+            ("取平均", measure.average_count_column),
+        ):
+            if column:
+                n = row[fields[column]].strip()
+                number = n + (" " + measure.count_unit if measure.count_unit else "")
+                if not n:
+                    population.append(verb + "范围未提供")
+                elif verb == "拟合":
+                    population.append("用 " + number + "拟合")
+                else:
+                    population.append("在 " + number + "上取平均")
+        low, high = (present(row[fields[k]]) for k in (chart.lower, chart.upper))
+        readings.append(
+            IntervalRow(
+                estimate=present(row[fields[chart.y]]),
+                endpoints=f"{low} 至 {high}",
+                population="，".join(population),
+            )
+        )
+    return IntervalGuide(
+        statistic=measure.estimate or "估计值",
+        interval=label,
+        equality=equality,
+        rows=readings,
+    )
+
+
+class GroupCount(Model):
+    count: int
+    total: int
+
+
+class GroupRates(Model):
+    unit: str | None
+    scale: Literal[1, 100]
+    cells: list[GroupCount]
+    partition: bool
+
+
+def _comparison_counts(chart, comparisons):
+    """Read only unweighted counts bound to the plotted table and denominator column."""
+    source = (chart.source.run_id, chart.source.artifact_name)
+    denominator = chart.denominator_columns[0]
+    counts = {}
+    for comparison in comparisons:
+        if comparison.weighting:
+            continue
+        for group in (comparison.reference, comparison.focal):
+            if not isinstance(group, ResolvedComparisonGroup):
+                continue
+            if not all(
+                isinstance(term, list) and len(term) == 1
+                for term in (group.numerator, group.denominator)
+            ):
+                continue
+            num, den = group.numerator[0], group.denominator[0]
+            index = den.row_index
+            if den.identity() != (*source, index, denominator) or num.identity()[:3] != (
+                *source,
+                index,
+            ):
+                continue
+            pair = GroupCount(count=group.numerator_count, total=group.denominator_count)
+            if index in counts and counts[index] != pair:
+                return {}
+            counts[index] = pair
+    return counts
+
+
+def _checked_rates(chart, columns, rows, counts, *, unit=None, partition=False):
+    """Keep a single scale and the plotted row order, regardless of the count source."""
+    if not rows or set(counts) != set(range(len(rows))):
+        return None
+    scales = {1, 100}
+    if chart.measure:
+        scales &= {"percent": {100}, "fraction": {1}}.get(chart.measure.unit, set())
+    if spec := chart.contributions:
+        scales &= {100 if spec.scale == "percent" else 1}
+    cells = [counts[i] for i in range(len(rows))]
+    y = columns.index(chart.y)
+    n = columns.index(chart.denominator_columns[0]) if chart.denominator_columns else None
+    for values, cell in zip(rows, cells, strict=True):
+        try:
+            if n is not None and float(values[n]) != cell.total:
+                return None
+            value = float(values[y])
+        except ValueError:
+            return None
+        rate = cell.count / cell.total
+        scales = {
+            scale for scale in scales if isclose(value, scale * rate, rel_tol=1e-10, abs_tol=1e-10)
+        }
+        if not scales:
+            return None
+    if len(scales) != 1:
+        return None
+    return GroupRates(unit=unit, scale=scales.pop(), cells=cells, partition=partition)
+
+
+def group_rates(chart, columns, rows, selections, *, comparisons=(), contributions=()):
+    """Show verified fractions even when bars have different denominators.
+
+    A stack additionally requires the same original denominator within each
+    category, with every member assigned to exactly one bar.
+    """
+    if chart.kind != "bar" or len(chart.denominator_columns) > 1:
+        return None
+    if spec := chart.contributions:
+        if spec.weight or len(spec.groups) != 1:
+            return None
+        counts = {
+            item.plot_row: GroupCount(count=group.positive, total=len(group.row_indices))
+            for item in contributions
+            for group in item.groups
+        }
+        return _checked_rates(chart, columns, rows, counts, unit="语言")
+    if not any(src.member_role for m in selections for src in m.sources):
+        if not (chart.measure and chart.denominator_columns and comparisons):
+            return None
+        return _checked_rates(chart, columns, rows, _comparison_counts(chart, comparisons))
+    x = columns.index(chart.x)
+    group = columns.index(chart.group) if chart.group else None
+    groups = {r[group] for r in rows} if group is not None else set()
+    if any(not g.strip() for g in groups) or any(not row[x].strip() for row in rows):
+        return None
+    by_row = {}
+    identity = None
+    for mark in selections:
+        plot, positive, denominator = [], set(), set()
+        for src in mark.sources:
+            if (src.run_id, src.artifact_name) == (chart.source.run_id, chart.source.artifact_name):
+                plot.extend(src.row_indices)
+            if not src.member_role:
+                continue
+            source = (
+                src.run_id,
+                src.artifact_name,
+                src.member_unit,
+                src.glottocode_column,
+                src.language_key_column,
+            )
+            if identity is not None and identity != source:
+                return None
+            identity = source
+            (denominator if src.member_role == "denominator" else positive).update(src.row_indices)
+        if len(plot) != 1 or plot[0] in by_row or not denominator or not positive <= denominator:
+            return None
+        by_row[plot[0]] = (positive, denominator)
+    if identity is None or set(by_row) != set(range(len(rows))):
+        return None
+    strata = defaultdict(list)
+    for index, row in enumerate(rows):
+        strata[row[x]].append(index)
+    partition = len(groups) >= 2 and chart.show_legend
+    for indices in strata.values():
+        if partition and (
+            len(indices) != len(groups) or {rows[i][group] for i in indices} != groups
+        ):
+            partition = False
+        population = by_row[indices[0]][1]
+        seen = set()
+        for i in indices:
+            positive, denominator = by_row[i]
+            if seen.intersection(positive) or denominator != population:
+                partition = False
+            seen.update(positive)
+        if seen != population:
+            partition = False
+    # The remaining classes account for a zero only in a complete partition.
+    if not partition and any(not positive for positive, _ in by_row.values()):
+        return None
+    counts = {
+        index: GroupCount(count=len(positive), total=len(denominator))
+        for index, (positive, denominator) in by_row.items()
+    }
+    return _checked_rates(chart, columns, rows, counts, unit=identity[2], partition=partition)

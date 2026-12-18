@@ -37,20 +37,14 @@ def context():
     ctx = Invocation(
         "owner",
         "research",
-        {
-            "view": {
-                "analysis_plan": "plan",
-                "analysis_revision": 3,
-                "analysis_result": "result-original",
-            },
-        },
+        {"view": {"active_analysis_id": "analysis-one"}},
         task_id="task",
         task_generation=1,
     )
     ctx.results["result:original"] = {
         "status": "ok",
         "result_ref": "result:original",
-        "tool": "analysis.result",
+        "tool": "code.artifact",
         "data": {"value": {"input": {"sample": {"languages": 12}}}},
     }
     return ctx
@@ -64,7 +58,7 @@ def driver():
         t,
         context(),
         TaskRequirements(
-            allowed_tools=["research.context", "analysis.result"],
+            allowed_tools=["research.context", "code.artifact"],
             discoverable_tools=[name for name, tool in t.tools.items() if tool.effect == "read"],
         ),
     )

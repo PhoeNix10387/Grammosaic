@@ -7,9 +7,9 @@ it("labels repeated questions by saved work and keeps distinct short titles", ()
   const title = "两组语言的介词位置有差异吗？";
   const analyses = ["a", "b", "c", "d", "e"].map((id) => ({
     id, title: id === "c" ? "原始比例" : title, question: "",
-    code_run_ids: [id], workspace_plan_ids: [], relationship_plan_ids: [], visualization_ids: [],
+    code_run_ids: [id], common_sample_refs: [], visualization_ids: [],
   }));
-  const study = { title, analyses, plans: [] } as unknown as Research;
+  const study = { title, analyses } as unknown as Research;
   const runs = [
     {id: "a", title:"抽样轮次"},
     {id: "b", title:"语系权重"},

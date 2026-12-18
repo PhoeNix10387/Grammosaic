@@ -1,6 +1,17 @@
+from functools import partial
+
 import pytest
 
-from research_methods.models.binary.comparison import paired_elpd_difference, same_observations
+from research_methods.comparison import paired_elpd_difference as compare
+from research_methods.comparison import same_observations
+
+paired_elpd_difference = partial(
+    compare,
+    old_task="event",
+    new_task="event",
+    key="language_object_key",
+    observation_unit="language",
+)
 
 
 def test_paired_scores_align_identity_and_keep_bad_diagnostics():
@@ -14,8 +25,12 @@ def test_paired_scores_align_identity_and_keep_bad_diagnostics():
     ]
     result = paired_elpd_difference(old, new)
     assert result["score_semantics"] == {
-        "unit": "log_predictive_density", "aggregation": "sum", "observation_unit": "language",
-        "observations": 2, "direction": "new_minus_old", "uncertainty": "paired_standard_error_of_sum",
+        "unit": "log_predictive_density",
+        "aggregation": "sum",
+        "observation_unit": "language",
+        "observations": 2,
+        "direction": "new_minus_old",
+        "uncertainty": "paired_standard_error_of_sum",
     }
     assert result["elpd_new_minus_old"] == 2
     assert result["paired_se"] == pytest.approx(4)

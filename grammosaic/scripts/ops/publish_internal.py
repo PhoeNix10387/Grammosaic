@@ -7,15 +7,12 @@ Credentials remain in the external secrets file loaded by the process launcher.
 import argparse
 import hashlib
 import json
-import os
 import shlex
 import shutil
 import sqlite3
 import subprocess
 import tempfile
-import time
-import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,10 +23,18 @@ import research_methods
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
 from grammosaic.platform.database import sqlite_file
+from grammosaic.platform.handover import pause_writes, publishing
 from scripts.ops.initialize_workspace import backup_sqlite, initialize_schema
+from scripts.ops.service_processes import (
+    APPS,
+    FRONTEND,
+    NAME,
+    STOP_SECONDS,
+    Services,
+    check_endpoints,
+    process_environment,
+)
 
-NAME = "grammosaic-internal"
-FRONTEND = "grammosaic-frontend"
 FRONTEND_PORT = 9019
 BACKEND_PORT = 9020
 API_WORKERS = 1
@@ -41,16 +46,11 @@ def require_idle(path, uploads):
         row = db.execute(
             """SELECT
                EXISTS(SELECT 1 FROM workspace_tasks WHERE status IN ('queued','running','stopping')),
-               EXISTS(SELECT 1 FROM workspace_preparations WHERE status IN ('queued','running')),
-               EXISTS(SELECT 1 FROM workspace_relationship_jobs WHERE status IN ('queued','running')
-                      OR json_extract(payload,'$.ess_status')='running'
-                      OR json_extract(payload,'$.predictive.prior')='running'
-                      OR json_extract(payload,'$.predictive.posterior')='running'),
                EXISTS(SELECT 1 FROM workspace_code_runs
                       WHERE json_extract(payload,'$.status') IN ('queued','running'))"""
         ).fetchone()
     busy = [label for label, active in zip(
-        ("assistant", "preparation", "model or diagnostic", "code"), row, strict=True
+        ("assistant", "code"), row, strict=True
     ) if active]
     if any(not all((marker.parent / f"{kind}.json").is_file() for kind in ("text", "metadata"))
            for marker in uploads.glob("*/*/prepare")):
@@ -77,8 +77,11 @@ def retain_frontend_assets(release, directory):
         except FileExistsError:
             if not target.samefile(original):
                 with original.open("rb") as a, target.open("rb") as b:
-                    if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
-                        raise RuntimeError(f"Conflicting content for immutable browser asset {target.name}")
+                    digest = hashlib.file_digest(a, "sha256").digest()
+                    if digest != hashlib.file_digest(b, "sha256").digest():
+                        raise RuntimeError(
+                            f"Conflicting content for immutable browser asset {target.name}"
+                        ) from None
 
 
 def frontend_environment(runtime_root, frontend_port=FRONTEND_PORT, backend_port=BACKEND_PORT):
@@ -128,29 +131,45 @@ def main():
     releases = config.runtime_root / "releases"
     releases.mkdir(parents=True, exist_ok=True)
     name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
-    with tempfile.TemporaryDirectory(dir=releases, prefix=".build-") as scratch:
+    guard = nullcontext() if args.build_only else publishing(config.runtime_root)
+    with guard, tempfile.TemporaryDirectory(dir=releases, prefix=".build-") as scratch:
         publish(config, args, Path(scratch), releases / name)
+
+
+def installed_settings(config, previous):
+    """An unset shell value must not silently widen access or reset resource limits."""
+    if not (previous / "deployment.json").is_file():
+        return config
+    old = json.loads((previous / "deployment.json").read_bytes())
+    fields = (
+        "environment", "extra_browser_origins", "session_lifetime_hours", "web_provider",
+        "calculation_slots", "database_url_override",
+    )
+    settings = type(config)(**{
+        **config.model_dump(), "registration_invite_code": config.registration_invite_code,
+        **{key: old[key] for key in fields if key in old and key not in config.model_fields_set},
+    })
+    if "runtime_root" in old:
+        old_db = old.get("database_url_override")
+        old_path = (
+            sqlite_file(old_db).path if old_db
+            else Path(old["runtime_root"]).resolve() / "state/accounts.sqlite3"
+        )
+        if sqlite_file(settings.database_url).path != old_path.resolve():
+            raise RuntimeError("Publication cannot switch the active research database")
+    return settings
 
 
 def publish(config, args, scratch, destination):
     from grammosaic.assistant.tasks.runtime import RESEARCH_TASK_WORKERS
     from scripts.ops.codex_surrogate import cli_runtime_info
 
+    if not args.verification_root:
+        config = installed_settings(config, config.runtime_root / "current-release")
     target_db = sqlite_file(config.database_url, writable=True)
     path = target_db.path
     if not path.is_file():
         raise RuntimeError("Expected existing SQLite account store; no initialization is performed")
-    definition = config.runtime_root / "internal-service.json"
-    previous_definition = (
-        definition.read_bytes() if not args.verification_root and definition.exists() else None
-    )
-    try:
-        previous_apps = json.loads(previous_definition).get("apps", []) if previous_definition else []
-    except json.JSONDecodeError:
-        if not args.build_only:
-            raise
-        previous_apps = []
-    previous_backend = next((app.get("env", {}) for app in previous_apps if app.get("name") == NAME), {})
     config = config.model_copy(update={"cli_scope": "test" if args.verification_root else "production"})
     assistant_runtime = {
         **cli_runtime_info(codex_home=config.codex_home),
@@ -241,9 +260,13 @@ def publish(config, args, scratch, destination):
         '  export GRAMMOSAIC_SECRETS_FILE="$grammosaic_launch_secrets_file"\n'
         "fi\n"
         "source scripts/dev/env.sh\n"
+        'export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"\n'
+        'export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"\n'
+        'export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"\n'
         'export GRAMMOSAIC_DEPLOYMENT_FILE="$PWD/deployment.json"\n'
         "export GRAMMOSAIC_CODEX_MODE=continuous\n"
         f'export CODEX_HOME={shlex.quote(assistant_runtime["codex_home"])}\n'
+        'if [[ "${1:-}" == "--check" ]]; then exec python -m scripts.ops.serve_workspace; fi\n'
         "exec python -m uvicorn scripts.ops.serve_workspace:create_published_app "
         f"--factory --host 127.0.0.1 --port {args.backend_port} --workers {API_WORKERS}\n"
     )
@@ -280,33 +303,25 @@ def publish(config, args, scratch, destination):
         save_release(release, destination, path, hashes, assistant_runtime)
         print(f"Prepared release {destination} with verified SQLite recovery backup")
         return
-    # Do not store the current shell's credentials in PM2's process definition.
-    clean = {
-        k: os.environ[k]
-        for k in (
-            "HOME",
-            "PATH",
-            "LANG",
-            "PM2_HOME",
-            "GRAMMOSAIC_SECRETS_FILE",
-            "CUDA_VISIBLE_DEVICES",
-            "GRAMMOSAIC_INSTALL_ENV",
-        )
-        if k in os.environ
-    }
-    pm2 = shutil.which("pm2")
-    if not pm2:
-        raise RuntimeError("PM2 is required for the internal service")
+    activate(release, destination, config, args, hashes, assistant_runtime)
 
-    def manage(*args, check=True):
-        return subprocess.run([pm2, *args], env=clean, capture_output=True, text=True, check=check)
 
+def activate(release, destination, config, args, hashes, assistant_runtime):
+    scratch = release.parent
+    target_db = sqlite_file(config.database_url, writable=True)
+    path = target_db.path
+    definition = config.runtime_root / "internal-service.json"
+    previous_definition = definition.read_bytes() if definition.exists() else None
+    previous_apps = json.loads(previous_definition)["apps"] if previous_definition else []
+    previous_backend = next(
+        (app.get("env", {}) for app in previous_apps if app.get("name") == NAME), {}
+    )
+    frontend_env = frontend_environment(config.runtime_root, args.frontend_port, args.backend_port)
+    clean = process_environment()
     current = config.runtime_root / "current-release"
     previous = current.resolve() if current.is_symlink() else None
-    staged = config.runtime_root / "next-release"
-    gpu = clean.get("CUDA_VISIBLE_DEVICES")
-    if gpu is None:
-        gpu = previous_backend.get("CUDA_VISIBLE_DEVICES")
+    gpu = clean.get("CUDA_VISIBLE_DEVICES", previous_backend.get("CUDA_VISIBLE_DEVICES", "-1"))
+    clean["CUDA_VISIBLE_DEVICES"] = gpu
     caddy = shutil.which("caddy")
     if not caddy:
         for app in previous_apps:
@@ -328,10 +343,10 @@ def publish(config, args, scratch, destination):
                     "cwd": str(current),
                     "env": {
                         "CODEX_HOME": assistant_runtime["codex_home"],
-                        **({"CUDA_VISIBLE_DEVICES": gpu} if gpu is not None else {}),
+                        "CUDA_VISIBLE_DEVICES": gpu,
                     },
                     "autorestart": True,
-                    "kill_timeout": 15000,
+                    "kill_timeout": STOP_SECONDS * 1000,
                     "restart_delay": 2000,
                     "time": True,
                 },
@@ -349,70 +364,117 @@ def publish(config, args, scratch, destination):
             ]
         }
     )
-    existing = [app for app in (NAME, FRONTEND) if manage("describe", app, check=False).returncode == 0]
-    if args.if_idle:
-        require_idle(path, config.runtime_root / "uploads")
+    # Inspect the candidate launcher with the same clean environment PM2 receives.
+    try:
+        check = subprocess.run(
+            ["/bin/bash", str(release / "launch.sh"), "--check"],
+            cwd=release, env=clean, capture_output=True, text=True, timeout=75, check=True,
+        )
+        checks = json.loads(check.stdout)
+    except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        # A failed installation script can include sensitive settings in its output.
+        reason = "超时" if isinstance(exc, subprocess.TimeoutExpired) else "失败"
+        raise RuntimeError(
+            f"候选版本启动检查{reason}，服务尚未切换。请核对服务账户的 CLI 登录、"
+            "运行环境和资料目录。可在隔离构建的版本目录内运行 bash launch.sh --check。"
+        ) from None
+    assistant_runtime.update(checks.pop("cli"))
+    if checks["cuda_visible_devices"] != gpu:
+        raise RuntimeError("Launcher changed the selected retrieval device")
+    if previous and (previous / "manifest.json").exists():
+        last = json.loads((previous / "manifest.json").read_bytes()).get("service") or {}
+        if last.get("cli_proxy_configured") and not checks["cli_proxy_configured"]:
+            raise RuntimeError("The service's configured CLI proxy is missing")
     if previous:
         retain_frontend_assets(previous, retained)
     retain_frontend_assets(release, retained)
-    # SQLite online backup captures one consistent snapshot while the current
-    # process continues serving tabs. The live database is shared through handover.
+    services = Services(config.runtime_root, clean)
+    existing = services.states()
+    if existing and (not previous or not set(existing) <= {app["name"] for app in previous_apps}):
+        raise RuntimeError("Missing original PM2 release or configuration")
+
+    uploads = config.runtime_root / "uploads"
+    # Avoid closing the write path while an existing research job needs its user.
+    if args.if_idle or existing.get(NAME) == "online":
+        require_idle(path, uploads)
     prepared = scratch / destination.name
-    save_release(release, prepared, path, hashes, assistant_runtime)
-    if args.if_idle:
-        require_idle(path, config.runtime_root / "uploads")
-    prepared.rename(destination)
-    switched = False
-    definition_changed = False
+    temporary = scratch / definition.name
+    temporary.write_text(next_definition)
+    with (
+        pause_writes(config.runtime_root, timeout=0 if args.if_idle else 15),
+        closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as watcher,
+    ):
+        # A late background commit or external writer invalidates this recovery point.
+        original = watcher.execute("PRAGMA data_version").fetchone()
+
+        def unchanged():
+            if watcher.execute("PRAGMA data_version").fetchone() != original:
+                raise SystemExit("Release deferred: database changed during handover")
+
+        if args.if_idle or existing.get(NAME) == "online":
+            require_idle(path, uploads)
+        save_release(release, prepared, path, hashes, assistant_runtime, service=checks)
+        unchanged()
+        if services.states() != existing:
+            raise SystemExit("Release deferred: service state changed during backup")
+        with replacing(services, existing, previous, previous_definition, scratch, args):
+            unchanged()
+            prepared.rename(destination)
+            point_to(current, destination)
+            temporary.replace(definition)
+            initialize_schema(str(target_db.url))
+            for name in existing:
+                services.run("delete", name)
+            for name in APPS:
+                services.start(name)
+            check_endpoints(destination, args.frontend_port, args.backend_port)
+            if services.states() != {name: "online" for name in APPS}:
+                raise RuntimeError("Published processes did not remain online")
+            services.run("save")
+    print(
+        f"Published frontend {args.frontend_port} and local API {args.backend_port}, "
+        f"release {destination.name}, SQLite recovery verified"
+    )
+
+
+def point_to(current, target):
+    staged = current.with_name("next-release")
+    staged.unlink(missing_ok=True)
     try:
-        for app in existing:
-            manage("stop", app)
-        staged.unlink(missing_ok=True)
-        staged.symlink_to(destination.resolve(), target_is_directory=True)
+        staged.symlink_to(target.resolve(), target_is_directory=True)
         staged.replace(current)
-        switched = True
-        definition_changed = True
-        definition.write_text(next_definition)
-        initialize_schema(str(target_db.url))
-        for app in existing:
-            manage("delete", app)
-        for app in (NAME, FRONTEND):
-            manage("start", str(definition), "--only", app)
-        for url in ("http://127.0.0.1:9020/openapi.json", "http://127.0.0.1:9019/",
-                    "http://127.0.0.1:9019/openapi.json"):
-            for _ in range(60):
-                try:
-                    with urllib.request.urlopen(url, timeout=3) as response:
-                        if response.status == 200:
-                            break
-                except OSError:
-                    pass
-                time.sleep(1)
-            else:
-                raise RuntimeError(f"Published endpoint did not become healthy: {url}")
-        manage("save")
-    except Exception:
-        for app in (FRONTEND, NAME):
-            manage("delete", app, check=False)
-        if switched:
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+@contextmanager
+def replacing(services, existing, previous, previous_definition, scratch, args):
+    current = services.root / "current-release"
+    definition = services.definition
+    try:
+        services.stop(existing)
+        yield
+    except BaseException:
+        services.remove()
+        if current.is_symlink() and current.resolve() != previous:
             if previous:
-                staged.unlink(missing_ok=True)
-                staged.symlink_to(previous, target_is_directory=True)
-                staged.replace(current)
+                point_to(current, previous)
             else:
                 current.unlink()
-        if definition_changed:
             if previous_definition is not None:
-                definition.write_bytes(previous_definition)
+                temporary = scratch / definition.name
+                temporary.write_bytes(previous_definition)
+                temporary.replace(definition)
             else:
                 definition.unlink(missing_ok=True)
-        for app in existing:
-            manage("start", str(definition), "--only", app)
+        services.restore(existing, scratch)
+        active = {name for name, state in existing.items() if state == "online"}
+        if active:
+            check_endpoints(previous, args.frontend_port, args.backend_port, active=active)
         raise
-    print(f"Published frontend 9019 and local API 9020 · release {destination.name} · SQLite recovery verified")
 
 
-def save_release(release, destination, path, hashes, assistant_runtime):
+def save_release(release, destination, path, hashes, assistant_runtime, *, service=None):
     backup = release / "accounts-before.sqlite3"
     backup_sqlite(path.resolve(), backup)
     with backup.open("rb") as stream:
@@ -421,6 +483,7 @@ def save_release(release, destination, path, hashes, assistant_runtime):
         json.dumps({
             "release": destination.name,
             "assistant_runtime": assistant_runtime,
+            "service": service,
             "files": hashes,
         }, indent=2)
     )

@@ -245,7 +245,6 @@ def test_resumed_catalog_uses_wire_size_and_forwards_stale_names_for_feedback(tm
     logged = LoggedClient(client, lambda kind, data: True, asyncio.Event())
     asyncio.run(logged.respond(owner_id="a", name="first", input=[], tools=[read]))
 
-    monkeypatch.setattr("grammosaic.platform.model_requests.MODEL_INPUT_CHARACTER_LIMIT", 200)
     _, metrics = asyncio.run(logged.respond(owner_id="a", name="second", input=[], tools=[read]))
     assert metrics["tools_characters"] == len("null")
     response, _ = asyncio.run(logged.respond(owner_id="a", name="third", input=[], tools=[]))
@@ -386,6 +385,24 @@ def test_workbenches_check_service_login_before_opening_the_store(monkeypatch, t
     monkeypatch.setattr(entry, "cli_runtime_info", unavailable)
     with pytest.raises(RuntimeError, match="logged out"):
         entry.create_published_app()
+
+
+def test_codex_proxy_works_without_login_shell_or_pm2_proxy(tmp_path, monkeypatch):
+    from grammosaic.platform.codex_cli import cli_environment
+
+    keys = ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY")
+    for name in (*keys, "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    proxy = "http://127.0.0.1:17890"
+    monkeypatch.setenv("GRAMMOSAIC_CODEX_PROXY_URL", proxy)
+    for attempt in range(2):
+        env = cli_environment(tmp_path / "production")
+        assert all(env[key] == proxy for key in keys)
+        assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1,::1"
+        assert "GRAMMOSAIC_CODEX_PROXY_URL" not in env
+        monkeypatch.setenv("https_proxy", "http://unrelated.invalid")
+    monkeypatch.delenv("GRAMMOSAIC_CODEX_PROXY_URL")
+    assert cli_environment(tmp_path / "test")["https_proxy"] == "http://unrelated.invalid"
 
 
 def test_cli_rejects_a_state_directory_linked_into_personal_history(tmp_path, monkeypatch):
@@ -556,3 +573,49 @@ def test_quiet_accepted_turn_checks_liveness_without_resubmission(monkeypatch, p
         with pytest.raises(error.get(probe_state, ModelResponseError)):
             asyncio.run(run)
         assert len(probes) == 1
+
+
+@pytest.mark.parametrize("update", [None, {}, {"total": None}, {"total": {"inputTokens": -1}}])
+def test_bad_metering_does_not_reject_completed_cli_answer(tmp_path, monkeypatch, update):
+    from grammosaic.platform.codex_session import CodexSession
+
+    session = CodexSession()
+    session.process = object()
+    session.thread = str(uuid4())
+    valid = {"inputTokens": 20, "cachedInputTokens": 4, "outputTokens": 2}
+
+    async def start(method, params, *, early):
+        assert method == "turn/start"
+        early.append({"method": "thread/tokenUsage/updated", "params": {
+            "threadId": session.thread, "turnId": "previous", "tokenUsage": {"total": valid},
+        }})
+        if update is not None:
+            for snapshot in ({"total": valid}, update):
+                early.append({"method": "thread/tokenUsage/updated", "params": {
+                    "threadId": session.thread, "turnId": "current", "tokenUsage": snapshot,
+                }})
+        early.extend([
+            {"method": "item/completed", "params": {
+                "threadId": session.thread, "turnId": "current",
+                "item": {"type": "agentMessage", "text": '{"ok":true}'},
+            }},
+            {"method": "turn/completed", "params": {
+                "threadId": session.thread, "turn": {"id": "current", "status": "completed"},
+            }},
+        ])
+        return {"turn": {"id": "current"}}
+
+    monkeypatch.setattr(session, "_rpc", start)
+    result, metrics = asyncio.run(session.step("unused", tmp_path, {}, session.thread, "test", {}))
+    assert result == {"ok": True}
+    assert metrics["codex_usage_incomplete"] is True
+    assert bool(metrics["codex_thread_usage"]) == (update is not None)
+
+
+def test_one_shot_requires_terminal_success_but_not_a_usage_snapshot():
+    thread = str(uuid4())
+    events = [json.loads(line) for line in wire(thread, '{"ok":true}').splitlines()]
+    events[-1].pop("usage")
+    assert _read_turn(events, b"", 0, thread) == ({"ok": True}, thread, {})
+    with pytest.raises(ModelResponseError):
+        _read_turn(events[:-1], b"", 0, thread)

@@ -295,7 +295,7 @@ export function FloatingWorkHud({
           aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
           title={
             collapsed
-              ? `${compactLabel} · 点击展开，拖动或用方向键移动`
+              ? `${compactLabel}。点击展开，拖动或用方向键移动`
               : "点击收起，拖动或用方向键移动"
           }
           onKeyDown={moveByKey}

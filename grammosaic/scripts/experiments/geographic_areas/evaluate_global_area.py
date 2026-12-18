@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New session runtime directory")
     parser.add_argument("--seed", type=int, default=0, help="Seed for the single paper realization")
     parser.add_argument(
-        "--data-root", type=Path, required=True, help="Root of the historical source snapshot"
+        "--data-root", type=Path, required=True, help="Root of the installed research-data release"
     )
     args = parser.parse_args()
     config = ResourceConfig()

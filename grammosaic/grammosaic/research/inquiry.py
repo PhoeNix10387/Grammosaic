@@ -11,6 +11,12 @@ from grammosaic.app import storage as s
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.comparison_links import (
+    ComparisonRun,
+    ResearchComparison,
+    bind_comparison,
+    comparison_runs,
+)
 from grammosaic.research.inquiry_graph import GraphFinding, graph_findings
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
@@ -26,9 +32,13 @@ class AnalysisFile(Model):
 class AnalysisUse(Model):
     analysis_id: str
     purpose: Statement
-    role: Literal["support", "check", "limit", "reference", "challenge"] | None = Field(
-        default=None, exclude_if=lambda value: value is None,
-        description="Optional role of this work in this question only. Omit if undetermined.",
+    role: Literal["support", "check", "limit", "reference", "challenge", "subject"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Role in this question only. Use subject for a result to explain, "
+            "reference for a comparison starting point. Omit if undetermined."
+        ),
     )
     table: AnalysisFile | None = None
 
@@ -70,7 +80,7 @@ class ResearchConcept(Model):
         return self
 
 
-InquiryContent = Annotated[ResearchQuestion | ResearchConcept, Field(discriminator="kind")]
+InquiryContent = Annotated[ResearchQuestion | ResearchConcept | ResearchComparison, Field(discriminator="kind")]
 
 
 class SaveInquiry(Operation):
@@ -84,6 +94,7 @@ class SaveInquiry(Operation):
 
 
 class InquiryItem(Model):
+    compared_question_version: int | None = Field(default=None, exclude_if=lambda v: v is None)
     clarification: str | None = Field(default=None, exclude_if=lambda value: value is None)
     id: str
     version: int
@@ -125,12 +136,14 @@ class InquiryReport(Model):
     task_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     judgments: list[PublishedUse] = Field(default_factory=list, exclude_if=lambda v: not v)
     passages_to_review: int = 0
+    unresolved_passages: int = Field(default_factory=int, exclude_if=lambda n: not n)
+    revised_passages: int = Field(default_factory=int, exclude_if=lambda n: not n)
 
 
-def published_reports(session, research_id, entries):
+def delivered_links(session, research_id):
     """Each edition has one address. Only sealed links establish a use of a finding."""
-    from grammosaic.app.report_judgments import ReportCitation, judgment_updates
-    from grammosaic.app.reports import visible_report
+    from grammosaic.app.report_judgments import DeliveredCitations
+    from grammosaic.app.reports import report_origin, visible_report
 
     row, task = s.ReportRow, s.TaskRow
     query = (
@@ -138,23 +151,28 @@ def published_reports(session, research_id, entries):
             row.id, row.payload["title"].as_string(), task.id,
             row.payload["materials"]["judgment_citations"],
         )
-        .outerjoin(
-            task,
-            (task.id == row.payload["source_task_id"].as_string())
-            & (task.generation == row.payload["source_task_generation"].as_integer())
-            & (task.research_id == research_id)
-            & (func.coalesce(task.payload["withdrawn"].as_boolean(), False).is_(False)),
-        )
+        .select_from(row)
+        .outerjoin(task, report_origin())
         .where(row.research_id == research_id, visible_report())
         .order_by(row.payload["created_at"].as_string().desc(), row.id.desc())
     )
+    reader = DeliveredCitations(session, research_id)
     for identity, title, task_id, raw in session.execute(query):
-        citations = [ReportCitation.model_validate(item) for item in raw or ()]
+        yield identity, title, task_id, reader.read(raw, task_id)
+
+
+def published_reports(session, research_id, entries):
+    from grammosaic.app.report_judgments import affected_passages, judgment_updates
+
+    for identity, title, task_id, citations in delivered_links(session, research_id):
         uses = dict.fromkeys((c.record_id, c.question_id, c.use) for c in citations)
-        changes = judgment_updates(citations, entries) if citations else {}
+        passages = affected_passages(judgment_updates(citations, entries)) if citations else {}
+        states = [p.status for p in passages.values()]
         yield InquiryReport(
             id=identity, title=title, task_id=task_id,
-            passages_to_review=len({u.claim_path for u in changes.values() if u.needs_review}),
+            passages_to_review=states.count("review"),
+            unresolved_passages=states.count("unresolved"),
+            revised_passages=states.count("revised") + states.count("retired"),
             judgments=[
                 PublishedUse(record_id=rid, question_id=qid, use=use)
                 for rid, qid, use in uses
@@ -166,6 +184,7 @@ class InquiryOverview(Model):
     title: str | None = Field(default=None, exclude_if=lambda value: value is None)
     interest: InitialInterest | None
     items: list[InquiryItem]
+    comparison_runs: list[ComparisonRun] = Field(default_factory=list, exclude_if=lambda v: not v)
     analyses: list[InquiryAnalysis]
     reports: list[InquiryReport] = Field(default_factory=list, exclude_if=lambda v: not v)
     findings: list[GraphFinding] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -285,7 +304,7 @@ def versions(service, owner, research_id, subject_id):
             )
         ]
         if not result:
-            raise NotFoundError("当前研究中找不到该问题或概念。")
+            raise NotFoundError("当前研究中找不到该问题、概念或比较。")
         return result
 
 
@@ -319,7 +338,7 @@ def measurement_options(session, record):
     ]
 
 
-def overview(session, record, files=None, *, entries=None, methods=()):
+def overview(session, record, files=None, *, entries=None):
     if files is None:
         from grammosaic.research.delivery import _code_directory, _code_product_label
 
@@ -359,7 +378,7 @@ def overview(session, record, files=None, *, entries=None, methods=()):
         title=record.payload.get("title"),
         findings=list(graph_findings(
             record.payload.get("analyses", []), entries,
-            grouped=any(i.content.kind == "question" for i in items), methods=methods,
+            grouped=any(i.content.kind == "question" for i in items),
         )),
         judgment_questions=linked,
         pending_questions=sorted(
@@ -372,6 +391,7 @@ def overview(session, record, files=None, *, entries=None, methods=()):
         ),
         interest=initial_interest(session, record.id),
         items=items,
+        comparison_runs=comparison_runs(session, record, items),
         reports=list(published_reports(session, record.id, entries)),
         analyses=[
             InquiryAnalysis(
@@ -468,16 +488,21 @@ def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin)
             select(row).where(*subject, visible_revision()).order_by(row.version.desc()).limit(1)
         )
         if last is None:
-            raise NotFoundError("当前研究中找不到该问题或概念。")
+            raise NotFoundError("当前研究中找不到该问题、概念或比较。")
         prior = _item(last)
         if prior.content.kind != content.kind:
-            raise InvalidInputError("问题和概念不能相互替换。")
+            raise InvalidInputError("不能更改已保存内容的类型。")
     else:
         key = f"{content.kind}:{uuid4().hex}"
     if command.expected_version != (prior.version if prior else 0):
         raise ConflictError("这项内容已有新版本，请查看最新内容后再修改。")
-    _check_links(session, record, key, content, prior.content if prior else None)
+    compared_version = None
+    if isinstance(content, ResearchComparison):
+        compared_version = bind_comparison(session, record, content, prior)
+    else:
+        _check_links(session, record, key, content, prior.content if prior else None)
     item = InquiryItem(
+        compared_question_version=compared_version,
         id=key,
         version=latest + 1,
         content=content,

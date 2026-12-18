@@ -9,7 +9,6 @@ def native_choice_schema(definition, target):
     for action, fields in {
         "read": [],
         "adopt_proposal": ["proposal_id"],
-        "execute": ["workspace_plan_id", "workspace_plan_version"],
         "defer": [],
     }.items():
         branch = deepcopy(definition)

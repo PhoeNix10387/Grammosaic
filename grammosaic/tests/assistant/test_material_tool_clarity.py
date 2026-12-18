@@ -16,27 +16,20 @@ def native_tools():
     return {item["name"]: item for item in agent.native_surface()[0]}
 
 
-def test_native_material_and_plan_descriptions_explain_existing_operations():
+def test_native_material_and_result_descriptions_explain_existing_operations():
     tools = native_tools()
     scope = tools["materials__scope"]["description"]
     assert "full adoption" in scope
     assert "same scope" in scope
     assert "measurement.interpret" in scope
     assert "not category inclusion" in scope
-    workspace = tools["workspace__plan__read"]
-    assert "editable workspace plan ID" in workspace["description"]
-    assert "workspace.read" in workspace["description"]
-    plan_id = workspace["parameters"]["properties"]["plan_id"]
-    assert "Editable workspace plan ID" in plan_id["description"]
-    numerical = tools["analysis__plan"]["description"]
-    assert "saved compiled numerical specification" in numerical
-    assert "latest when omitted" in numerical
-    assert "does not check sample support" in numerical
-    assert "analysis_plan_id" in numerical
-    assert "null analysis_plan_id" in numerical
-    reference = tools["analysis__plan"]["parameters"]["properties"]
-    assert "Compiled numerical plan ID" in reference["plan_id"]["description"]
-    assert "reads the latest" in reference["revision"]["description"]
+    run = tools["code__read"]
+    assert "preview_read" in run["description"] and "workspace_import" in run["description"]
+    artifact = tools["code__artifact"]
+    assert {"result_keys", "compare_with", "source_pointer"} <= artifact["parameters"][
+        "properties"
+    ].keys()
+    assert "code__execute" in tools
 
 
 def test_native_coverage_schema_explains_unknown_group_and_column_identity():
@@ -103,38 +96,24 @@ def test_direct_readers_only_open_permitted_read_contracts_from_object_receipts(
                 {"read": {"tool": "code.artifact", "arguments": {"run_id": "run", "name": "view"}}},
             ],
             "operation": {"tool": "code.execute", "arguments": {"source": "model generated"}},
-            "raw": {"tool": "analysis.job"},
+            "raw": {"tool": "code.workspace"},
         },
     }
-    work = [{"read": {"tool": "analysis.job", "arguments": {"job_id": "job"}}}]
-    allowed = {"code.read", "code.execute", "evidence.result", "analysis.job", "code.list"}
+    work = [{"read": {"tool": "code.workspace", "arguments": {"action": "list"}}}]
+    allowed = {"code.read", "code.execute", "evidence.result", "code.workspace", "code.list"}
     assert direct_readers(allowed, completed) == ["code.read", "evidence.result"]
     assert direct_readers(allowed, completed, work) == [
-        "analysis.job", "code.read", "evidence.result",
+        "code.read",
+        "code.workspace",
+        "evidence.result",
     ]
     assert direct_readers(allowed | {"code.artifact"}, completed) == [
         "code.artifact", "code.read", "evidence.result",
     ]
-    job = {
-        "tool": "analysis.job",
-        "data": {"value": {
-            "version": "owned-wide-relationship-job-v1",
-            "id": "input-job",
-            "input_id": "frozen-input",
-            "run_job_id": "run-job",
-        }},
-    }
-    assert direct_readers(allowed | {"analysis.input", "analysis.result"}, job) == [
-        "analysis.input", "analysis.job",
-    ]
-
-    prepared = {
-        "id": "preparation",
-        "status": "queued",
-        "phase": "queued",
-        "analysis_requested": False,
-    }
-    assert direct_readers(allowed, {"preparations": [prepared]}) == ["analysis.job"]
+    assert direct_readers(
+        {"exploration.sample", "exploration.diagnose", "exploration.form"}, {"sample_ref": "fixed"}
+    ) == ["exploration.diagnose", "exploration.sample"]
+    assert direct_readers({"exploration.form"}, {"design_ref": "saved"}) == ["exploration.form"]
 
 
 @pytest.mark.parametrize("tool", ["literature.keyword", "literature.hybrid"])
@@ -174,16 +153,21 @@ def test_projected_source_wording_opens_passage_locator(tool):
         assert direct_readers(permitted, compact(receipt)) == ["evidence.result"]
 
 
-def test_opening_comparison_does_not_expose_unrelated_readers():
+def test_opening_two_outputs_does_not_expose_unrelated_readers():
     from grammosaic.assistant.tools.native_bindings import opening_tools
 
     known = {
-        "analysis.model_comparison", "analysis.result", "analysis.job",
-        "code.read", "research.history", "workspace.report.read",
+        "code.read",
+        "code.artifact",
+        "research.history",
+        "code.execute",
+        "workspace.report.read",
     }
-    assert opening_tools(known, [{"kind": "comparison"}]) == [
-        "analysis.model_comparison", "analysis.result",
+    attached = [
+        {"kind": "code", "request": {"run_id": run, "artifact_name": "a.science.json"}}
+        for run in ["one", "two"]
     ]
+    assert opening_tools(known, attached) == ["code.artifact", "code.read"]
 
 
 def test_each_explicit_attachment_keeps_its_reader_available():
@@ -193,22 +177,16 @@ def test_each_explicit_attachment_keeps_its_reader_available():
     permitted = set(agent.tools.tools)
     for kind, reader in {
         "report": "workspace.report.read",
-        "comparison": "analysis.model_comparison",
         "reduction": "workspace.reduction.read",
         "transform": "workspace.transform.read",
         "literature": "literature.contents",
         "material": "measurement.read",
-        "plan": "workspace.plan.read",
-        "input": "analysis.input",
         "exploration": "exploration.read",
         "trial": "exploration.read",
-        "wide": "data.wide_page",
         "code": "code.read",
         "research_path": "workspace.path.read",
         "visualization": "workspace.visualization.read",
-        "result": "analysis.result",
-        "inclusion": "inclusion.result",
-        "predictive": "analysis.predictive",
+        "common_sample": "exploration.sample",
     }.items():
         assert reader in permitted
         assert reader in opening_tools(permitted, [{"kind": kind}])

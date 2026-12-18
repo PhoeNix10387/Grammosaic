@@ -6,7 +6,7 @@ import pytest
 from grammosaic.app.storage import ArtifactRow, CodeRunRow, TaskRow
 from grammosaic.assistant.tasks.store import TaskCommand
 from grammosaic.errors import ConflictError
-from tests.fixtures.assistant.actions import action_lab, clients, owned, saved, start, task
+from tests.fixtures.assistant.actions import action_lab, clients, start, task
 from tests.fixtures.workspace import op
 
 

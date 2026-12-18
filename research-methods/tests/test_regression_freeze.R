@@ -1,13 +1,47 @@
 args <- commandArgs(TRUE)
 source(args[1])
 source(args[2])
+source(file.path(dirname(args[2]),"prior.R"))
 for (path in args[-(1:2)]) {
   z <- read_regression_input(path)
   stopifnot(identical(rownames(z$B), names(z$y)), identical(rownames(z$spatial$language_A),names(z$y)),
     max(abs(z$spatial$language_A[2,] - (z$spatial$A[2,]+z$spatial$A[3,])/2)) < 1e-10,
     max(abs(Matrix::rowSums(z$B^2)-1)) < 1e-10,
     abs(sum(z$B[1,]*z$B[3,])-1/3)<1e-10, sum(z$B[1,]*z$B[2,])==0)
+  prior <- regression_prior_draws(z,3L,102L,residual_sigma=.8,thresholds=c(-1,1))
+  stopifnot(identical(prior$origin,"prior"),
+    identical(names(prior$effects),c("phylogeny","space")),
+    isTRUE(all.equal(unname(prior$eta),unname(prior$beta%*%t(z$X)+
+      prior$effects$phylogeny+prior$effects$space))),
+    identical(regression_responses(prior)$origin,"prior"))
+  if(z$outcome$family == "gaussian") {
+    set.seed(991)
+    # Known shared ancestry by parity, with one shared branch of length one.
+    n <- length(z$y)
+    B <- as.matrix(z$B)
+    covariance <- outer(seq_len(n)%%2,seq_len(n)%%2,"==")/3+diag(n)*2/3
+    raw <- B%*%matrix(rnorm(ncol(B)*5000),ncol(B))
+    err_bm <- max(abs(tcrossprod(raw)/5000-covariance))
+    # Sample the constrained SPDE directly and compare with an independent
+    # dense conditional covariance, then project its points to language units.
+    spde <- z$spatial$spde
+    Q <- INLA::inla.spde2.precision(spde,theta=log(c(2000/6371.0088,.8)))
+    constraints <- spde$f$extraconstr
+    if(isTRUE(spde$f$constr)) constraints <- list(
+        A=rbind(constraints$A,rep(1,nrow(Q))),e=c(constraints$e,0))
+    V <- solve(as.matrix(Q))
+    C <- as.matrix(constraints$A)
+    Vc <- V-V%*%t(C)%*%solve(C%*%V%*%t(C),C%*%V)
+    draws <- INLA::inla.qsample(5000L,Q=Q,constr=constraints,seed=891,
+                               num.threads="1:1",logdens=FALSE,compute.mean=FALSE)
+    A <- as.matrix(z$spatial$language_A)
+    target <- A%*%Vc%*%t(A)
+    err_field <- max(abs(tcrossprod(A%*%draws)/5000-target))/max(diag(target))
+    cat("Simulated BM, spatial covariance max relative errors",err_bm,err_field,"\n")
+    stopifnot(err_bm<.1,err_field<.1)
+  }
   r <- fit_regression_input(z)
+  stopifnot(identical(r$random_components,c("phylogeny","space")))
   estimates <- r$prior_mean + r$coefficient_transform %*% r$fit$summary.random$coef_id$mean
   stopifnot(estimates[match("beta:x",r$coefficient_names)] > 0, all(is.finite(estimates)),
             nrow(r$fit$summary.random$branch)==ncol(z$B),

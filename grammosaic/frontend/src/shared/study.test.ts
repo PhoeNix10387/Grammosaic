@@ -23,10 +23,8 @@ const initial: Research = {
   notes: "",
   bag: [],
   materials: [],
-  plans: [],
   exclusions: [],
   exploration: null,
-  evidence: null,
   version: 1,
   view_version: 1,
   updated_at: "2026-09-28",
@@ -449,6 +447,25 @@ it("acknowledges a late edit receipt without rolling back refreshed material or 
   expect(result.current.server).toEqual(newer);
   expect(result.current.draft.notes).toBe(newer.notes);
   expect(result.current.status).toBe("已保存");
+  unmount();
+});
+
+it("keeps a manual bookmark and the discussion when the canvas changes in the same event", () => {
+  const continuity = { version: "research-continuity-v1" as const,
+    reading: {kind: "reference" as const, task_id: "a", reference: "book", scroll: 2} };
+  const { result, unmount } = renderHook(() => useStudy({ ...initial,
+    view: { ...initial.view, continuity },
+  }));
+  const discussion = { task_id: "question", generation: 4 };
+  const report = { report_id: "earlier", anchor: 5, top: -22, scroll: 724, expanded: [true] };
+  act(() => {
+    result.current.updateContext({reading_place:{discussion}});
+    result.current.updateContext({reading_place:{report}});
+  });
+  expect(result.current.context.reading_place).toEqual({discussion, report});
+  act(() => result.current.updateContext({reading_place:{report:null}}));
+  expect(result.current.context.reading_place).toEqual({discussion, report:null});
+  expect(result.current.context.continuity).toEqual(continuity);
   unmount();
 });
 

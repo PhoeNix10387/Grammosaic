@@ -1,4 +1,5 @@
-import { bagMaterials } from "../../shared/materials";
+import { ActionHint } from "../../shared/ActionHint";
+import { bagMaterials, databaseName } from "../../shared/materials";
 import {
   Fragment,
   useEffect,
@@ -37,8 +38,22 @@ const mergeCandidates = (
     [...previous, ...next].map((item) => [item.measurement.id, item]),
   ).values(),
 ];
-const branchKey = ({ id, concept }: CandidateGroup["branch"]) =>
-  JSON.stringify([id, concept]);
+// Branch numbers are local to a search. A new opinion is scoped to one question and concept.
+const questionKey = (task?: Task) =>
+  task?.result?.direction?.id ?? task?.inquiry_id;
+const branchKey = ({ concept }: CandidateGroup["branch"]) => concept.trim();
+const definitionLabel = (candidate: Candidate) => {
+  switch (candidate.definition_status) {
+    case "source_text":
+      return "助手已查原文";
+    case "definition":
+      return "助手已读定义";
+    case "codes_only":
+      return "仅查到编码";
+    default:
+      return "定义待核查";
+  }
+};
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 const paragraphs = (value: string) =>
   value
@@ -118,12 +133,17 @@ export function Candidates({
   retry?: (description: string, supplement: boolean) => Promise<void>;
 }) {
   const draft = study.context.candidates;
-  const { groups, groupIds } = useMemo(() => {
+  const { groups, groupIds, history } = useMemo(() => {
     const saved = new Map<string, CandidateGroup>();
     const groupIds = new Map<string, string>();
     const batchIndex = tasks.findIndex((value) => value.id === task?.id);
     const earlierTasks = batchIndex < 0 ? tasks : tasks.slice(0, batchIndex);
-    for (const search of [...earlierTasks, ...(task ? [task] : [])]) {
+    const history = [...earlierTasks, ...(task ? [task] : [])];
+    for (const search of history) {
+      // Opening searches can precede the first named question. Retain their cards, but
+      // never transfer a judgment from one explicit question into another.
+      if (questionKey(search) && questionKey(search) !== questionKey(task))
+        continue;
       for (const group of candidateGroupsForTask(search)) {
         // Search branches can reuse local IDs for different concepts.
         const key = branchKey(group.branch);
@@ -134,23 +154,34 @@ export function Candidates({
             : group.branch.id);
         groupIds.set(key, id);
         const previous = saved.get(id);
-        const candidates = mergeCandidates(
-          previous?.candidates,
-          group.candidates,
+        const pending = !search.result?.candidate_groups?.length;
+        const previousIds = new Set(
+          previous
+            ? groupCandidates(previous).map((item) => item.measurement.id)
+            : [],
         );
-        const direct = new Set(candidates.map((item) => item.measurement.id));
+        const newer = new Set(
+          groupCandidates(group).map((item) => item.measurement.id),
+        );
+        const replaceLane = (old: Candidate[] = [], next: Candidate[] = []) =>
+          mergeCandidates(
+            old.filter((item) => pending || !newer.has(item.measurement.id)),
+            next.filter(
+              (item) => !pending || !previousIds.has(item.measurement.id),
+            ),
+          );
         saved.set(id, {
           ...group,
           branch: { ...group.branch, id },
-          candidates,
-          adjacent_candidates: mergeCandidates(
+          candidates: replaceLane(previous?.candidates, group.candidates),
+          adjacent_candidates: replaceLane(
             previous?.adjacent_candidates,
             group.adjacent_candidates,
-          ).filter((item) => !direct.has(item.measurement.id)),
+          ),
         });
       }
     }
-    return { groups: [...saved.values()], groupIds };
+    return { groups: [...saved.values()], groupIds, history };
   }, [tasks, task]);
   const [selected, setSelected] = useState(draft?.selected ?? []);
   const [supplement, setSupplement] = useState(false);
@@ -428,19 +459,35 @@ export function Candidates({
     browsing,
     onDiscussionReference,
   ]);
+  // Include follow-up assessments up to the next search revising this reading.
+  const assessmentEnd = tasks.findIndex(
+    (item, index) =>
+      index >= history.length &&
+      questionKey(item) === questionKey(task) &&
+      candidateGroupsForTask(item).some(
+        (branch) =>
+          branch.branch.concept === assessmentConcept &&
+          groupCandidates(branch).some(
+            (card) => measurementKey(card.measurement) === currentIdentity,
+          ),
+      ),
+  );
   const assessment =
     current &&
-    [...tasks]
+    tasks
+      .slice(0, assessmentEnd < 0 ? undefined : assessmentEnd)
       .reverse()
-      .find((value) =>
-        value.references.some(
-          (reference) =>
-            reference.request.kind === "variable" &&
-            reference.request.measurement.id === current.measurement.id &&
-            reference.request.measurement.sha256 ===
-              current.measurement.sha256 &&
-            reference.request.concept === assessmentConcept,
-        ),
+      .find(
+        (value) =>
+          questionKey(value) === questionKey(task) &&
+          value.references.some(
+            (reference) =>
+              reference.request.kind === "variable" &&
+              reference.request.measurement.id === current.measurement.id &&
+              reference.request.measurement.sha256 ===
+                current.measurement.sha256 &&
+              reference.request.concept === assessmentConcept,
+          ),
       );
   const outdated =
     !!task &&
@@ -450,13 +497,13 @@ export function Candidates({
   const firstSearch = groups.length === 0 && !finding;
   const starting = firstSearch && !!retry;
   const status =
-    group?.status === "available"
-      ? "直接候选已核查"
+    group?.status === "available" || group?.status === "no_matches"
+      ? "查找已完成"
       : task?.status === "failed"
         ? "查找未完成"
         : finding
           ? unique.length
-            ? "查找中 · 已返回部分候选"
+            ? "查找中，已有候选可看"
             : "查找中"
           : group?.status === "unavailable"
             ? "候选暂不可用"
@@ -506,484 +553,563 @@ export function Candidates({
     <section className="candidate-workspace">
       {canLookUp && (
         <nav className="lookup-navigation" aria-label="查找方式">
-          <button type="button" aria-pressed={!browsing} onClick={() => setLookup(false)}>
-            <Icon name="chat" size={15} />按研究问题
+          <button
+            type="button"
+            aria-pressed={!browsing}
+            onClick={() => setLookup(false)}
+          >
+            <Icon name="chat" size={15} />
+            按研究问题
           </button>
-          <button type="button" aria-pressed={browsing} onClick={() => setLookup(true)}>
-            <Icon name="search" size={15} />按名称或编号
+          <button
+            type="button"
+            aria-pressed={browsing}
+            onClick={() => setLookup(true)}
+          >
+            <Icon name="search" size={15} />
+            按名称或编号
           </button>
         </nav>
       )}
-      {canLookUp && <VariableLookup
-        key={study.server.id}
-        active={browsing} cards={cards} bag={bag} excluded={excluded} save={save} openCard={openCard}
-      />}
-      <div className="candidate-discovery" hidden={browsing} data-starting={starting || undefined}>
-      <header className="candidate-toolbar">
-        {groups.length > 3 ? (
-          <label className="candidate-concept-picker">
-            <span>研究概念</span>
-            <select title={group?.branch.concept} value={group?.branch.id ?? ""} onChange={(event) => openConcept(event.target.value)}>
-              {!group && <option value="">请选择研究概念</option>}
-              {groups.map((value) => (
-                <option key={value.branch.id} value={value.branch.id}>
-                  {value.branch.concept} · {groupCandidates(value).length} 项
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : groups.length > 1 ? (
-          <nav className="candidate-concepts" aria-label="研究概念">
-            {groups.map((value) => (
-              <button
-                type="button"
-                key={value.branch.id}
-                title={value.branch.concept}
-                aria-pressed={group?.branch.id === value.branch.id}
-                onClick={() => openConcept(value.branch.id)}
-              >
-                <strong>{value.branch.concept}</strong>
-                <small>{groupCandidates(value).length} 项</small>
-              </button>
-            ))}
-          </nav>
-        ) : null}
-        {!starting && feedback}
-        {retry && !firstSearch && (
-          <button
-            type="button"
-            className="text-button candidate-supplement-trigger"
-            ref={supplementButton}
-            disabled={!!busy}
-            onClick={() => setSupplement(!supplement)}
-            aria-expanded={supplement}
-            aria-controls={supplement ? supplementId : undefined}
-          >
-            补充寻找
-          </button>
-        )}
-      </header>
-      {(firstSearch || supplement) && retry && (
-        <form
-          className="candidate-supplement"
-          id={supplementId}
-          onSubmit={async (event) => {
-            event.preventDefault();
-            if (!description.trim() || busy) return;
-            setBusy("search");
-            setError("");
-            try {
-              await retry(description.trim(), !firstSearch);
-              setSupplement(false);
-              setDescription("");
-            } catch (cause) {
-              setError((cause as Error).message);
-            } finally {
-              setBusy("");
-            }
-          }}
-        >
-          <label htmlFor={`${supplementId}-description`}>
-            {firstSearch ? "想查找什么变量？" : "描述希望补充寻找的变量或研究概念"}
-          </label>
-          <textarea
-            ref={descriptionField}
-            id={`${supplementId}-description`}
-            value={description}
-            placeholder="描述想比较的现象，以及希望观察哪些语言或社会。"
-            onChange={(event) => setDescription(event.target.value)}
-            autoFocus={supplement}
-          />
-          {firstSearch && (
-            <div className="lookup-prompts" role="group" aria-label="填入查找示例">
-              <span>填入示例</span>
-              {[
-                ["语序与介词", "查找描述主语、宾语和动词顺序，以及介词在名词短语前后位置的变量。"],
-                ["亲属称谓", "哪些变量能区分父系和母系的亲属称谓？我想比较不同语言中的称谓系统。"],
-                ["生计方式", "查找记录社会对采集、捕鱼或农业依赖程度的变量，保留原始计量单位。"],
-              ].map(([name, text]) => (
-                <button key={name} type="button" onClick={() => {
-                  setDescription(text);
-                  descriptionField.current?.focus();
-                }}>{name}</button>
-              ))}
-            </div>
-          )}
-          <button
-            className="primary"
-            disabled={!description.trim() || !!busy}
-            type="submit"
-          >
-            {busy === "search" ? "正在提交…" : "请助手寻找"}
-          </button>
-          {starting && feedback}
-          {firstSearch && !feedback && <p className="lookup-next">找到候选后，可核对原定义与编码，再勾选要加入材料架的变量。</p>}
-          {!firstSearch && (
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy === "search"}
-              onClick={() => setSupplement(false)}
-            >
-              取消
-            </button>
-          )}
-        </form>
+      {canLookUp && (
+        <VariableLookup
+          key={study.server.id}
+          active={browsing}
+          cards={cards}
+          bag={bag}
+          excluded={excluded}
+          save={save}
+          openCard={openCard}
+        />
       )}
       <div
-        ref={browser}
-        hidden={starting}
-        style={{ "--candidate-list-width": `${listWidth}px` } as CSSProperties}
-        className={`candidate-browser${current ? " candidate-show-detail" : ""}`}
+        className="candidate-discovery"
+        hidden={browsing}
+        data-starting={starting || undefined}
       >
-        <section className="candidate-list-panel" aria-label="候选列表">
-          <div className="candidate-list-heading">
-            <strong>{groups.length > 3 ? "候选测量" : group?.branch.concept || "候选变量"}</strong>
-            <span>{unique.length} 项</span>
-          </div>
-          <div
-            className="candidate-list"
-            ref={list}
-            onScroll={(event) => {
-              positions.current.set(
-                listIdentity,
-                event.currentTarget.scrollTop,
-              );
-              patch({
-                group_id: group?.branch.id,
-                scroll: event.currentTarget.scrollTop,
-              });
+        <header className="candidate-toolbar">
+          {groups.length > 3 ? (
+            <label className="candidate-concept-picker">
+              <span>研究概念</span>
+              <select
+                title={group?.branch.concept}
+                value={group?.branch.id ?? ""}
+                onChange={(event) => openConcept(event.target.value)}
+              >
+                {!group && <option value="">请选择研究概念</option>}
+                {groups.map((value) => (
+                  <option key={value.branch.id} value={value.branch.id}>
+                    {value.branch.concept} · {groupCandidates(value).length} 项
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : groups.length > 1 ? (
+            <nav className="candidate-concepts" aria-label="研究概念">
+              {groups.map((value) => (
+                <button
+                  type="button"
+                  key={value.branch.id}
+                  title={value.branch.concept}
+                  aria-pressed={group?.branch.id === value.branch.id}
+                  onClick={() => openConcept(value.branch.id)}
+                >
+                  <strong>{value.branch.concept}</strong>
+                  <small>{groupCandidates(value).length} 项</small>
+                </button>
+              ))}
+            </nav>
+          ) : null}
+          {!starting && feedback}
+          {retry && !firstSearch && (
+            <button
+              type="button"
+              className="text-button candidate-supplement-trigger"
+              ref={supplementButton}
+              disabled={!!busy}
+              onClick={() => setSupplement(!supplement)}
+              aria-expanded={supplement}
+              aria-controls={supplement ? supplementId : undefined}
+            >
+              补充寻找
+            </button>
+          )}
+        </header>
+        {(firstSearch || supplement) && retry && (
+          <form
+            className="candidate-supplement"
+            id={supplementId}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!description.trim() || busy) return;
+              setBusy("search");
+              setError("");
+              try {
+                await retry(description.trim(), !firstSearch);
+                setSupplement(false);
+                setDescription("");
+              } catch (cause) {
+                setError((cause as Error).message);
+              } finally {
+                setBusy("");
+              }
             }}
           >
-            {!unique.length && (
-              <p className="candidate-empty">
-                {!group && concept && groups.length
-                  ? "原候选分组当前不可读，请选择研究概念。"
-                  : finding
-                    ? "等待候选返回…"
-                    : "暂无可审阅的候选。"}
-              </p>
-            )}
-            {shown.map((candidate, index) => {
-              const definition = candidateExcerpt(candidate);
-              const definitionId = `${excerptId}-${index}`;
-              const adjacent = group?.adjacent_candidates?.includes(candidate);
-              const startsLane = index === 0 || adjacent !== group?.adjacent_candidates?.includes(shown[index - 1]);
-              return (
-                <Fragment key={candidate.measurement.id}>
-                {startsLane && Boolean(group?.adjacent_candidates?.length) && (
-                  <h3 className="candidate-lane">{adjacent ? "其他检索线索" : "候选测量"}</h3>
-                )}
-                <article
-                  className={`candidate-row${currentId === candidate.measurement.id ? " candidate-current" : ""}`}
-                >
-                  <input
-                    type="checkbox"
-                    aria-label={`选择 ${candidate.name}`}
-                    checked={
-                      !excluded.includes(candidate.measurement.id) &&
-                      (selected.includes(candidate.measurement.id) ||
-                        inBag(candidate))
-                    }
-                    disabled={
-                      excluded.includes(candidate.measurement.id) ||
-                      inBag(candidate)
-                    }
-                    onChange={() => toggle(candidate.measurement.id)}
-                  />
+            <label htmlFor={`${supplementId}-description`}>
+              {firstSearch
+                ? "想查找什么变量？"
+                : "描述希望补充寻找的变量或研究概念"}
+            </label>
+            <textarea
+              ref={descriptionField}
+              id={`${supplementId}-description`}
+              value={description}
+              placeholder="描述想比较的现象，以及希望观察哪些语言或社会。"
+              onChange={(event) => setDescription(event.target.value)}
+              autoFocus={supplement}
+            />
+            {firstSearch && (
+              <div
+                className="lookup-prompts"
+                role="group"
+                aria-label="填入查找示例"
+              >
+                <span>填入示例</span>
+                {[
+                  [
+                    "语序与介词",
+                    "查找描述主语、宾语和动词顺序，以及介词在名词短语前后位置的变量。",
+                  ],
+                  [
+                    "亲属称谓",
+                    "哪些变量能区分父系和母系的亲属称谓？我想比较不同语言中的称谓系统。",
+                  ],
+                  [
+                    "生计方式",
+                    "查找记录社会对采集、捕鱼或农业依赖程度的变量，保留原始计量单位。",
+                  ],
+                ].map(([name, text]) => (
                   <button
-                    className="candidate-preview-button"
-                    aria-label={`预览 ${candidate.name}`}
-                    aria-describedby={definition ? definitionId : undefined}
-                    aria-current={
-                      currentId === candidate.measurement.id
-                        ? "true"
-                        : undefined
-                    }
-                    ref={
-                      currentId === candidate.measurement.id
-                        ? previewButton
-                        : undefined
-                    }
+                    key={name}
+                    type="button"
                     onClick={() => {
-                      if (currentId !== candidate.measurement.id)
-                        focusTarget.current = "reading";
-                      const identity = measurementKey(candidate.measurement);
-                      setActive(identity);
-                      setDetail(true);
-                      patch({
-                        group_id: group?.branch.id,
-                        active: candidate.measurement,
-                        detail: true,
-                        reading_scroll: readingPosition(identity),
-                      });
-                      closeSource?.();
+                      setDescription(text);
+                      descriptionField.current?.focus();
                     }}
                   >
-                    <strong>{candidate.name}</strong>
-                    {definition && (
-                      <span
-                        id={definitionId}
-                        className="candidate-excerpt"
-                        title={definition}
-                      >
-                        {definition}
-                      </span>
-                    )}
-                    <small className="candidate-row-meta">
-                      <span>{candidate.database}</span>
-                      <code>{candidate.measurement.id.split(":").pop()}</code>
-                      {inBag(candidate) && (
-                        <span className="candidate-saved">已加入材料架</span>
-                      )}
-                    </small>
+                    {name}
                   </button>
-                  {excluded.includes(candidate.measurement.id) && (
-                    <small className="candidate-excluded">
-                      已排除；可在源定义中主动重新加入材料架
-                    </small>
-                  )}
-                </article>
-                </Fragment>
-              );
-            })}
-          </div>
-          {pages > 1 && <nav className="candidate-pagination" aria-label="候选分页">
+                ))}
+              </div>
+            )}
             <button
-              className="text-button"
-              disabled={!currentPage}
-              onClick={() => turnPage(currentPage - 1)}
+              className="primary"
+              disabled={!description.trim() || !!busy}
+              type="submit"
             >
-              上一页
+              {busy === "search" ? "正在提交…" : "请助手寻找"}
             </button>
-            <span>
-              {currentPage + 1} / {pages}
-            </span>
-            <button
-              className="text-button"
-              disabled={currentPage + 1 >= pages}
-              onClick={() => turnPage(currentPage + 1)}
-            >
-              下一页
-            </button>
-          </nav>}
-        </section>
+            {starting && feedback}
+            {!firstSearch && (
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy === "search"}
+                onClick={() => setSupplement(false)}
+              >
+                取消
+              </button>
+            )}
+          </form>
+        )}
         <div
-          className="candidate-splitter"
-          hidden={!current}
-          role="separator"
-          aria-label="调整候选列表宽度"
-          aria-orientation="vertical"
-          tabIndex={0}
-          aria-valuemin={220}
-          aria-valuemax={520}
-          aria-valuenow={Math.round(listWidth)}
-          onPointerDown={(event) => {
-            drag.current = { x: event.clientX, width: listWidth };
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }}
-          onPointerMove={(event) => {
-            if (drag.current)
-              setListWidth(
-                Math.max(
-                  220,
-                  Math.min(
-                    520,
-                    (browser.current?.clientWidth || 900) - 280,
-                    drag.current.width + event.clientX - drag.current.x,
-                  ),
-                ),
-              );
-          }}
-          onPointerUp={() => {
-            drag.current = null;
-          }}
-          onPointerCancel={() => {
-            drag.current = null;
-          }}
-          onKeyDown={(event) => {
-            if (
-              ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
-            ) {
-              event.preventDefault();
-              setListWidth((width) =>
-                event.key === "Home"
-                  ? 220
-                  : event.key === "End"
-                    ? 520
-                    : Math.max(
-                        220,
-                        Math.min(
-                          520,
-                          width + (event.key === "ArrowRight" ? 20 : -20),
-                        ),
-                      ),
-              );
-            }
-          }}
-        />
-        <section
-          className="candidate-preview"
-          aria-label="当前定义预览"
-          tabIndex={-1}
-          hidden={!current}
-          ref={readingPanel}
+          ref={browser}
+          hidden={starting}
+          style={
+            { "--candidate-list-width": `${listWidth}px` } as CSSProperties
+          }
+          className={`candidate-browser${current ? " candidate-show-detail" : ""}`}
         >
-          <button
-            className="text-button candidate-list-back"
-            onClick={() => {
-              focusTarget.current = previewButton.current;
-              setDetail(false);
-              setActive("");
-              patch({ detail: false, active: null });
-              closeSource?.();
-            }}
-          >
-            返回候选列表
-          </button>
-          {current && reference && (
-            <Card
-              key={`${currentIdentity}:${readingRequest}`}
-              reference={reference}
-              initialValue={current.card}
-              definitionOverview={{
-                recordUnit:
-                  current.unit && current.unit !== "Source unit not specified"
-                    ? current.unit
-                    : undefined,
-              }}
-              position={readingPosition(currentIdentity)}
-              savePosition={(value) => {
-                readingPositions.current.set(currentIdentity, value);
+          <section className="candidate-list-panel" aria-label="候选列表">
+            <div className="candidate-list-heading">
+              <strong>
+                {groups.length > 3
+                  ? "候选测量"
+                  : group?.branch.concept || "候选变量"}
+              </strong>
+              <span>{unique.length} 项</span>
+              {shown.some(c => !excluded.includes(c.measurement.id) && !inBag(c)) &&
+                <ActionHint name="候选测量">点名称查看定义，勾选后可加入材料架。</ActionHint>}
+            </div>
+            <div
+              className="candidate-list"
+              ref={list}
+              onScroll={(event) => {
+                positions.current.set(
+                  listIdentity,
+                  event.currentTarget.scrollTop,
+                );
                 patch({
                   group_id: group?.branch.id,
-                  page: currentPage,
-                  active: current.measurement,
-                  reading_scroll: value,
+                  scroll: event.currentTarget.scrollTop,
                 });
               }}
-              openSource={
-                openSource &&
-                ((source) => {
-                  assessmentSourceTrigger.current = null;
-                  openSource(source);
-                })
-              }
-              sourcePreview={sourcePreview}
-              closeSource={closeSource}
-              assessmentAction={
-                assess && (
-                  <button
-                    className="primary"
-                    disabled={!!busy}
-                    onClick={() => void ask()}
-                  >
-                    {busy === current.measurement.id
-                      ? "正在提交评估…"
-                      : "请助手评估概念对应"}
-                  </button>
-                )
-              }
-              assessmentContent={
-                (assessment && (
-                  <div className="candidate-assessment" aria-live="polite">
-                    <strong>
-                      概念对应评估 ·{" "}
-                      {assessment.status === "succeeded"
-                        ? "已完成"
-                        : assessment.status === "failed"
-                          ? "未完成"
-                          : "进行中"}
-                    </strong>
-                    {assessment.result?.text && (
-                      <MarkdownReading
-                        text={assessment.result.text}
-                        formatNumbers
+            >
+              {!unique.length && (
+                <p className="candidate-empty">
+                  {!group && concept && groups.length
+                    ? "原候选分组当前不可读，请选择研究概念。"
+                    : finding
+                      ? "等待候选返回…"
+                      : "暂无可审阅的候选。"}
+                </p>
+              )}
+              {shown.map((candidate, index) => {
+                const definition = candidateExcerpt(candidate);
+                const definitionId = `${excerptId}-${index}`;
+                const adjacent =
+                  group?.adjacent_candidates?.includes(candidate);
+                const startsLane =
+                  index === 0 ||
+                  adjacent !==
+                    group?.adjacent_candidates?.includes(shown[index - 1]);
+                return (
+                  <Fragment key={candidate.measurement.id}>
+                    {startsLane &&
+                      Boolean(group?.adjacent_candidates?.length) && (
+                        <h3 className="candidate-lane">
+                          {adjacent ? "其他检索线索" : "候选测量"}
+                        </h3>
+                      )}
+                    <article
+                      className={`candidate-row${currentId === candidate.measurement.id ? " candidate-current" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${candidate.name}`}
+                        checked={
+                          !excluded.includes(candidate.measurement.id) &&
+                          (selected.includes(candidate.measurement.id) ||
+                            inBag(candidate))
+                        }
+                        disabled={
+                          excluded.includes(candidate.measurement.id) ||
+                          inBag(candidate)
+                        }
+                        onChange={() => toggle(candidate.measurement.id)}
                       />
-                    )}
-                    {(assessment.result?.measurements ?? []).map(
-                      (value, index) => (
-                        <MarkdownReading
-                          key={index}
-                          formatNumbers
-                          text={[value.mapping, ...value.limitations]
-                            .filter(Boolean)
-                            .join("\n\n")}
-                        />
-                      ),
-                    )}
-                    {assessment.error && <p role="alert">{assessment.error}</p>}
-                    {!!assessment.result?.sources?.length && (
-                      <ul className="variable-source-links">
-                        {assessment.result.sources.map((value) => (
-                          <li key={value.result_ref}>
-                            {openSource ? (
-                              <button
-                                className="definition-source-link"
-                                onClick={(event) => {
-                                  assessmentSourceTrigger.current =
-                                    event.currentTarget;
-                                  openSource(value);
-                                }}
-                              >
-                                {value.title || value.work_id} · p. {value.page}
-                              </button>
-                            ) : (
-                              `${value.title || value.work_id} · p. ${value.page}`
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )) ||
-                (assess ? (
-                  <p>尚未评估此变量与当前研究概念的对应。</p>
-                ) : undefined)
-              }
-              relatedContent={
-                current &&
-                current.source_summary.trim() &&
-                current.source_summary.trim() !== current.name.trim() && (
-                  <div className="candidate-context">
-                    <section aria-label="候选记录">
-                      <strong>发现摘要</strong>
-                      <MarkdownReading text={current.source_summary} />
-                    </section>
-                  </div>
-                )
-              }
-            />
-          )}
-        </section>
-      </div>
-      <footer className="candidate-decision" hidden={!pending.length}>
-        <ul className="candidate-selection-tags" aria-label="待加入变量">
-          {pending.map((measurement) => {
-            const name = candidates.get(measurement.id)?.name ?? measurement.id;
-            return (
-              <li key={measurement.id}>
+                      <button
+                        className="candidate-preview-button"
+                        aria-label={`预览 ${candidate.name}`}
+                        aria-describedby={definition ? definitionId : undefined}
+                        aria-current={
+                          currentId === candidate.measurement.id
+                            ? "true"
+                            : undefined
+                        }
+                        ref={
+                          currentId === candidate.measurement.id
+                            ? previewButton
+                            : undefined
+                        }
+                        onClick={() => {
+                          if (currentId !== candidate.measurement.id)
+                            focusTarget.current = "reading";
+                          const identity = measurementKey(
+                            candidate.measurement,
+                          );
+                          setActive(identity);
+                          setDetail(true);
+                          patch({
+                            group_id: group?.branch.id,
+                            active: candidate.measurement,
+                            detail: true,
+                            reading_scroll: readingPosition(identity),
+                          });
+                          closeSource?.();
+                        }}
+                      >
+                        <strong>{candidate.name}</strong>
+                        {definition && (
+                          <span
+                            id={definitionId}
+                            className="candidate-excerpt"
+                            title={definition}
+                          >
+                            {definition}
+                          </span>
+                        )}
+                        <small className="candidate-row-meta">
+                          <span>{databaseName(candidate.database)}</span>
+                          <code>
+                            {candidate.measurement.id.split(":").pop()}
+                          </code>
+                          <span>{definitionLabel(candidate)}</span>
+                          {inBag(candidate) && (
+                            <span className="candidate-saved">
+                              已加入材料架
+                            </span>
+                          )}
+                        </small>
+                      </button>
+                      {excluded.includes(candidate.measurement.id) && (
+                        <small className="candidate-excluded">
+                          已排除。可在材料架的「架外材料」中解除排除。
+                        </small>
+                      )}
+                    </article>
+                  </Fragment>
+                );
+              })}
+            </div>
+            {pages > 1 && (
+              <nav className="candidate-pagination" aria-label="候选分页">
                 <button
-                  className="candidate-selection-tag"
-                  aria-label={`取消选择 ${name}`}
-                  title={name}
-                  onClick={() => toggle(measurement.id)}
+                  className="text-button"
+                  disabled={!currentPage}
+                  onClick={() => turnPage(currentPage - 1)}
                 >
-                  <span>{name}</span>
-                  <Icon name="close" size={16} />
+                  上一页
                 </button>
-              </li>
-            );
-          })}
-        </ul>
-        <button
-          className="primary"
-          disabled={!save || !pending.length || !!busy}
-          onClick={() => void submit()}
-        >
-          {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
-        </button>
-      </footer>
+                <span>
+                  {currentPage + 1} / {pages}
+                </span>
+                <button
+                  className="text-button"
+                  disabled={currentPage + 1 >= pages}
+                  onClick={() => turnPage(currentPage + 1)}
+                >
+                  下一页
+                </button>
+              </nav>
+            )}
+          </section>
+          <div
+            className="candidate-splitter"
+            hidden={!current}
+            role="separator"
+            aria-label="调整候选列表宽度"
+            aria-orientation="vertical"
+            tabIndex={0}
+            aria-valuemin={220}
+            aria-valuemax={520}
+            aria-valuenow={Math.round(listWidth)}
+            onPointerDown={(event) => {
+              drag.current = { x: event.clientX, width: listWidth };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              if (drag.current)
+                setListWidth(
+                  Math.max(
+                    220,
+                    Math.min(
+                      520,
+                      (browser.current?.clientWidth || 900) - 280,
+                      drag.current.width + event.clientX - drag.current.x,
+                    ),
+                  ),
+                );
+            }}
+            onPointerUp={() => {
+              drag.current = null;
+            }}
+            onPointerCancel={() => {
+              drag.current = null;
+            }}
+            onKeyDown={(event) => {
+              if (
+                ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
+              ) {
+                event.preventDefault();
+                setListWidth((width) =>
+                  event.key === "Home"
+                    ? 220
+                    : event.key === "End"
+                      ? 520
+                      : Math.max(
+                          220,
+                          Math.min(
+                            520,
+                            width + (event.key === "ArrowRight" ? 20 : -20),
+                          ),
+                        ),
+                );
+              }
+            }}
+          />
+          <section
+            className="candidate-preview"
+            aria-label="当前定义预览"
+            tabIndex={-1}
+            hidden={!current}
+            ref={readingPanel}
+          >
+            <button
+              className="text-button candidate-list-back"
+              onClick={() => {
+                focusTarget.current = previewButton.current;
+                setDetail(false);
+                setActive("");
+                patch({ detail: false, active: null });
+                closeSource?.();
+              }}
+            >
+              返回候选列表
+            </button>
+            {current?.applicability && reference && !showingSource && (
+              <details className="candidate-applicability">
+                <summary>助手如何理解它与当前问题的关系</summary>
+                <MarkdownReading text={current.applicability} />
+              </details>
+            )}
+            {current && reference && (
+              <Card
+                key={`${currentIdentity}:${readingRequest}`}
+                reference={reference}
+                initialValue={current.card}
+                definitionOverview={{
+                  recordUnit:
+                    current.unit && current.unit !== "Source unit not specified"
+                      ? current.unit
+                      : undefined,
+                }}
+                position={readingPosition(currentIdentity)}
+                savePosition={(value) => {
+                  readingPositions.current.set(currentIdentity, value);
+                  patch({
+                    group_id: group?.branch.id,
+                    page: currentPage,
+                    active: current.measurement,
+                    reading_scroll: value,
+                  });
+                }}
+                openSource={
+                  openSource &&
+                  ((source) => {
+                    assessmentSourceTrigger.current = null;
+                    openSource(source);
+                  })
+                }
+                sourcePreview={sourcePreview}
+                closeSource={closeSource}
+                assessmentAction={
+                  assess && (
+                    <button
+                      className="primary"
+                      disabled={!!busy}
+                      onClick={() => void ask()}
+                    >
+                      {busy === current.measurement.id
+                        ? "正在提交评估…"
+                        : "请助手评估概念对应"}
+                    </button>
+                  )
+                }
+                assessmentContent={
+                  (assessment && (
+                    <div className="candidate-assessment" aria-live="polite">
+                      <strong>
+                        概念对应评估 ·{" "}
+                        {assessment.status === "succeeded"
+                          ? "已完成"
+                          : assessment.status === "failed"
+                            ? "未完成"
+                            : "进行中"}
+                      </strong>
+                      {assessment.result?.text && (
+                        <MarkdownReading
+                          text={assessment.result.text}
+                          formatNumbers
+                        />
+                      )}
+                      {(assessment.result?.measurements ?? []).map(
+                        (value, index) => (
+                          <MarkdownReading
+                            key={index}
+                            formatNumbers
+                            text={[value.mapping, ...value.limitations]
+                              .filter(Boolean)
+                              .join("\n\n")}
+                          />
+                        ),
+                      )}
+                      {assessment.error && (
+                        <p role="alert">{assessment.error}</p>
+                      )}
+                      {!!assessment.result?.sources?.length && (
+                        <ul className="variable-source-links">
+                          {assessment.result.sources.map((value) => (
+                            <li key={value.result_ref}>
+                              {openSource ? (
+                                <button
+                                  className="definition-source-link"
+                                  onClick={(event) => {
+                                    assessmentSourceTrigger.current =
+                                      event.currentTarget;
+                                    openSource(value);
+                                  }}
+                                >
+                                  {value.title || value.work_id} · p.{" "}
+                                  {value.page}
+                                </button>
+                              ) : (
+                                `${value.title || value.work_id} · p. ${value.page}`
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )) ||
+                  (assess ? (
+                    <p>尚未评估此变量与当前研究概念的对应。</p>
+                  ) : undefined)
+                }
+                relatedContent={
+                  current &&
+                  current.source_summary.trim() &&
+                  current.source_summary.trim() !== current.name.trim() && (
+                    <div className="candidate-context">
+                      <section aria-label="候选记录">
+                        <strong>发现摘要</strong>
+                        <MarkdownReading text={current.source_summary} />
+                      </section>
+                    </div>
+                  )
+                }
+              />
+            )}
+          </section>
+        </div>
+        <footer className="candidate-decision" hidden={!pending.length}>
+          <ul className="candidate-selection-tags" aria-label="待加入变量">
+            {pending.map((measurement) => {
+              const name =
+                candidates.get(measurement.id)?.name ?? measurement.id;
+              return (
+                <li key={measurement.id}>
+                  <button
+                    className="candidate-selection-tag"
+                    aria-label={`取消选择 ${name}`}
+                    title={name}
+                    onClick={() => toggle(measurement.id)}
+                  >
+                    <span>{name}</span>
+                    <Icon name="close" size={16} />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <button
+            className="primary"
+            disabled={!save || !pending.length || !!busy}
+            onClick={() => void submit()}
+          >
+            {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
+          </button>
+        </footer>
       </div>
     </section>
   );

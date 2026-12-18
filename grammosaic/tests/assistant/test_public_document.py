@@ -12,7 +12,7 @@ def receipt(tool, data):
 def test_fetch_preserves_all_passages_and_points_to_saved_text(monkeypatch):
     body = "scientific evidence. " * 250
     html = f"<h1>Document</h1><p>{body}</p><h2>Conclusion</h2><p>End.</p>"
-    monkeypatch.setattr(public_text, "download", lambda url: (url, "text/html", html.encode()))
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "text/html", html.encode()))
     data = public_text.acquire("https://example.org")
     assert [text.rstrip() for text in data["value"]["passages"]] == ["Document", body.strip(), "Conclusion", "End."]
     view = compact(receipt("web.fetch", data))["data"]["value"]

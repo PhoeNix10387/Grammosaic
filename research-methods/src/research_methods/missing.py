@@ -52,15 +52,12 @@ def pool_scalar_estimates(estimates, variances, *, estimand, complete_df=inf, ma
     within = float(u.mean())
     between = float(q.var(ddof=1))
     total = within + (1 + 1 / m) * between
-    relative_increase = (1 + 1 / m) * between / within
     missing_variance_share = (1 + 1 / m) * between / total
-    old_df = inf if between == 0 else (m - 1) * (1 + 1 / relative_increase) ** 2
-    df = old_df
+    inverse_df = missing_variance_share**2 / (m - 1)
     if complete_df != inf:
-        observed_df = (
-            (complete_df + 1) / (complete_df + 3) * complete_df * (1 - missing_variance_share)
-        )
-        df = 1 / (1 / old_df + 1 / observed_df)
+        # Use within / total directly. 1 - missing_variance_share loses small positive values.
+        inverse_df += (complete_df + 3) / (complete_df + 1) / complete_df * (total / within)
+    df = 1 / inverse_df if inverse_df else inf
     estimate, se = float(q.mean()), float(np.sqrt(total))
     half_width = float(t.ppf((1 + mass) / 2, df)) * se
     return {

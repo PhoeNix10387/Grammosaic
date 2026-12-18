@@ -105,11 +105,12 @@ function setup(
     },
     context: {
       card: { id: cards[0]?.id, sha256: cards[0]?.sha256 },
-      active_plan_id: "plan",
+      active_analysis_id: "analysis",
     },
     draft: { question: "问题" },
     flush: vi.fn(async () => {}),
     refresh: vi.fn(async () => {}),
+    snapshot: () => study.server,
   } as unknown as Study;
   const openCard = vi.fn();
   const discover = vi.fn();
@@ -189,7 +190,7 @@ it("keeps direct shelf removal independent of material editing and exclusion rea
   expect(document.activeElement).toBe(manage);
   expect(screen.queryByRole("group", { name: "材料操作" })).toBeNull();
   fireEvent.click(manage);
-  fireEvent.click(screen.getByRole("button", { name: "移除所选（1）" }));
+  fireEvent.click(screen.getByRole("button", { name: "移出材料架（1）" }));
   await waitFor(() => expect(study.refresh).toHaveBeenCalled());
   expect(workspaceApi.remove).toHaveBeenCalledWith("r", "grambank:GB001");
   fireEvent.click(screen.getByRole("button", { name: /架外材料/ }));
@@ -301,7 +302,7 @@ it("filters sources and processed materials while keeping names separate from co
   expect(screen.queryByRole("checkbox", { name: "选择 生计合并" })).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 社会现象" }));
   expect(screen.queryByRole("region", { name: "所选材料详情" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "加工" }));
+  fireEvent.click(screen.getByRole("button", { name: "加工产物" }));
   const variable = screen.getByRole("button", { name: /生计合并 加工产物/ });
   expect(variable.textContent).not.toContain("derived_x");
   expect(within(variable).queryByText("来自 社会现象")).toBeNull();
@@ -310,7 +311,7 @@ it("filters sources and processed materials while keeping names separate from co
   expect(screen.queryByRole("button", { name: "查看 生计合并 的加工依据" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "查看 生计合并 的定义与加工前后" }));
   expect(openCard).toHaveBeenCalledWith(cards[2], study.server.materials[2].id);
-  expect(study.context.active_plan_id).toBe("plan");
+  expect(study.context.active_analysis_id).toBe("analysis");
 });
 it("keeps selection across search and height-based pages and drags the selected original identities", () => {
   const cards = Array.from({ length: 7 }, (_, i) =>
@@ -357,7 +358,7 @@ it("keeps selection across search and height-based pages and drags the selected 
   expect(screen.getByText("已选 2")).toBeTruthy();
   expect(openCard).not.toHaveBeenCalled();
   expect(study.context.card?.id).toBe(cards[0].id);
-  expect(study.context.active_plan_id).toBe("plan");
+  expect(study.context.active_analysis_id).toBe("analysis");
 });
 it("supports range selection and drags an unselected row alone", () => {
   const cards = [card("GB001"), card("GB002"), card("GB003")];
@@ -381,7 +382,7 @@ it("removes selected materials directly and preserves the assistant draft", asyn
   const input = screen.getByLabelText("助手输入");
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB001" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB002" }));
-  fireEvent.click(screen.getByRole("button", { name: "移除所选（2）" }));
+  fireEvent.click(screen.getByRole("button", { name: "移出材料架（2）" }));
   await waitFor(() => expect(study.refresh).toHaveBeenCalled());
   expect(workspaceApi.remove).toHaveBeenCalledTimes(2);
   expect(study.flush).toHaveBeenCalledTimes(1);
@@ -393,17 +394,39 @@ it("removes selected materials directly and preserves the assistant draft", asyn
 });
 it("refreshes after a partially failed batch and shows the failure", async () => {
   const { study } = setup([card("GB001"), card("GB002")]);
+  vi.mocked(study.refresh).mockImplementationOnce(async () => {
+    study.server.bag = ["GB002"];
+  });
   vi.mocked(workspaceApi.remove)
     .mockResolvedValueOnce({} as never)
     .mockRejectedValueOnce(new Error("移除失败"));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB001" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 GB002" }));
-  fireEvent.click(screen.getByRole("button", { name: "移除所选（2）" }));
+  fireEvent.click(screen.getByRole("button", { name: "移出材料架（2）" }));
   await waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toBe("移除失败"),
+    expect(screen.getByRole("alert").textContent).toContain("移除失败"),
   );
   expect(study.refresh).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole("button", { name: "移除所选（1）" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "移出材料架（1）" })).toBeTruthy();
+  expect(screen.getByText("已移出 1 项，GB001")).toBeTruthy();
+  expect(screen.getByText(/还在架上.*GB002/)).toBeTruthy();
+  expect(screen.getByRole("button", {name:"放回已移出的 1 项"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"重试其余 1 项"}));
+  await waitFor(() => expect(workspaceApi.remove).toHaveBeenCalledTimes(3));
+  expect(vi.mocked(workspaceApi.remove).mock.calls.map(call => call[1])).toEqual(["GB001","GB002","GB002"]);
+});
+it("verifies a lost response before retrying and never repeats a completed removal", async () => {
+  const {study} = setup([card("GB001"), card("GB002")]);
+  vi.mocked(workspaceApi.remove).mockRejectedValueOnce(new Error("lost response"));
+  vi.mocked(study.refresh).mockRejectedValueOnce(new Error("offline"))
+    .mockImplementationOnce(async () => { study.server.bag = ["GB002"]; });
+  for (const name of ["GB001","GB002"])
+    fireEvent.click(screen.getByRole("checkbox", {name: "选择 " + name}));
+  fireEvent.click(screen.getByRole("button",{name:"移出材料架（2）"}));
+  fireEvent.click(await screen.findByRole("button",{name:"核对材料架"}));
+  fireEvent.click(await screen.findByRole("button",{name:"放回已移出的 1 项"}));
+  await waitFor(() => expect(workspaceApi.collectMaterials).toHaveBeenCalledWith("r",["GB001"]));
+  expect(workspaceApi.remove).toHaveBeenCalledOnce();
 });
 it("drops selection if a material identity changes without a shelf collapse entry", () => {
   const { study, props, view } = setup();
@@ -486,7 +509,7 @@ it("selects and removes scoped materials independently even when their measureme
   view.rerender(<VariableBag {...props} />);
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 另一谱系材料" }));
   expect(screen.getByText("已选 1")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "移除所选（1）" }));
+  fireEvent.click(screen.getByRole("button", { name: "移出材料架（1）" }));
   await waitFor(() =>
     expect(workspaceApi.remove).toHaveBeenCalledWith("r", "scoped-second"),
   );
@@ -679,7 +702,7 @@ it("keeps exploration and removal in a bottom action bar including filtered sele
   fireEvent.click(within(footer).getByRole("button", { name: "加工" }));
   expect(onProcess).toHaveBeenCalledWith(["dplace:EA033", "wals:30A"]);
   fireEvent.click(
-    within(footer).getByRole("button", { name: "移除所选（2）" }),
+    within(footer).getByRole("button", { name: "移出材料架（2）" }),
   );
   await waitFor(() => expect(workspaceApi.remove).toHaveBeenCalledTimes(2));
   expect(workspaceApi.remove).toHaveBeenCalledWith("r", "wals:30A");

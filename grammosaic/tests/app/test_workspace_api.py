@@ -214,7 +214,7 @@ def test_layout_context_only_changes_view_version(clients):
     assert response.status_code == 200
     current = a.get(f"/api/researches/{r['id']}").json()
     assert current["version"] == r["version"]
-    assert current["plans"] == r["plans"]
+    assert current["analyses"] == r["analyses"]
     assert current["view"]["analysis_scroll"] == 480
     assert current["view"]["inspector_collapsed"] is True
     assert current["view"]["center"] == "source"
@@ -298,13 +298,12 @@ def test_view_uses_explicit_center_without_historical_switches():
         "processing",
         "analysis",
         "candidates",
-        "preparation",
     )
     for center in (*reader_returns, "source"):
         assert ViewState(center=center).center == center
     for center in reader_returns:
         assert ViewState(center="source", reader_return=center).reader_return == center
-    for center in ("plan", "sample", "report"):
+    for center in ("sample", "report"):
         for field in ("center", "reader_return"):
             with pytest.raises(ValidationError):
                 ViewState.model_validate({field: center})
@@ -327,7 +326,7 @@ def test_owner_isolation_and_current_research_delete(clients):
     a, b, _ = clients
     study = create(a)
     root = f"/api/researches/{study['id']}"
-    assert study["bag"] == [] and study["evidence"] is None
+    assert study["bag"] == []
     assert b.get(root).status_code == 404
     assert b.patch(root, json=edit_payload(study)).status_code == 404
     assert b.get(root + "/history").status_code == 404
@@ -358,13 +357,13 @@ def test_owner_isolation_and_current_research_delete(clients):
         assert session.get(CodeRunRow, "other-run").research_id == other["id"]
 
 
-def test_bag_exploration_and_plans_are_independent(clients, monkeypatch):
+def test_bag_exploration_and_analyses_are_independent(clients, monkeypatch):
     a, b, _ = clients
     research = create(a)
     root = f"/api/researches/{research['id']}"
     from tests.fixtures.measurements import definition, install_definitions
 
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     install_definitions(
         service,
         monkeypatch,
@@ -377,66 +376,57 @@ def test_bag_exploration_and_plans_are_independent(clients, monkeypatch):
     query = {"variables": added.json()["bag"]}
     explored = a.put(root + "/exploration", json={"query": query})
     assert explored.status_code == 200, explored.text
-    first = a.post(root + "/plans", json=op(title="First", variables=materials)).json()
-    second = a.post(root + "/plans", json=op(title="Second", variables=[materials[0]])).json()
-    assert first["id"] != second["id"] and first["definition"]["y_id"] is None
-    assert b.get(root + "/plans/" + first["id"]).status_code == 404
+    first = a.post(root + "/analyses", json=op(title="First")).json()
+    second = a.post(root + "/analyses", json=op(title="Second")).json()
+    assert first["id"] != second["id"] and first["code_run_ids"] == []
+    assert b.get(root + "/analyses/" + first["id"]).status_code == 404
     removed = a.delete(root + "/bag/" + materials[1]["id"]).json()
     assert removed["bag"] == [materials[0]["id"]]
-    assert removed["plans"] == [first, second]
+    assert removed["analyses"] == [first, second]
     assert removed["exploration"] == explored.json()["exploration"]
     assert removed["exclusions"] == []
     # A shelf action is not a scientific exclusion, so explicit reuse remains direct.
     restored = a.post(root + "/bag", json={"material_ids": [materials[1]["id"]]})
     assert restored.status_code == 200, restored.text
     edited = a.patch(
-        root + "/plans/" + first["id"],
-        json=op(title="Edited first", expected_version=1, variables=[materials[0]]),
+        root + "/analyses/" + first["id"],
+        json=op(title="Edited first"),
     )
     assert edited.status_code == 200, edited.text
     current = a.get(root).json()
-    assert current["plans"][1] == second
+    assert second in current["analyses"]
     assert current["bag"] == added.json()["bag"]
     assert current["exploration"] == removed["exploration"]
-    assert current["plans"][0]["version"] == 2
+    assert edited.json()["title"] == "Edited first" and edited.json() in current["analyses"]
 
 
-def test_plan_edit_conflicts_only_with_that_plan_and_retries_original(clients):
+def test_analysis_edit_retries_return_immutable_receipt_and_conflicting_request_is_rejected(
+    clients,
+):
     a, _, _ = clients
-    root = f"/api/researches/{create(a)['id']}"
-    first = a.post(root + "/plans", json=op(title="First")).json()
-    second = a.post(root + "/plans", json=op(title="Second")).json()
-    request = op(title="First changed", expected_version=1)
-    saved = a.patch(root + "/plans/" + first["id"], json=request).json()
-    assert saved["version"] == 2
-    assert a.patch(root + "/plans/" + first["id"], json=request).json() == saved
-    assert (
-        a.patch(
-            root + "/plans/" + first["id"], json=op(title="Stale", expected_version=1)
-        ).status_code
-        == 409
-    )
-    assert (
-        a.patch(
-            root + "/plans/" + first["id"], json={**request, "title": "Different request"}
-        ).status_code
-        == 409
-    )
-    assert (
-        a.patch(
-            root + "/plans/" + second["id"], json=op(title="Second changed", expected_version=1)
-        ).status_code
-        == 200
-    )
+    root = f"/api/researches/{create(a)['id']}/analyses"
+    first = a.post(root, json=op(title="First")).json()
+    second = a.post(root, json=op(title="Second")).json()
+    request = op(title="Changed")
+    target = root + "/" + first["id"]
+    edited = a.patch(target, json=request)
+    assert edited.status_code == 200 and edited.json()["title"] == "Changed"
+    fresh = a.patch(target, json=op(title="Later"))
+    assert fresh.status_code == 200
+    assert a.patch(target, json=request).json() == edited.json()
+    assert a.get(target).json() == fresh.json()
+    assert a.patch(target, json={**request, "title": "Other"}).status_code == 409
+    assert a.patch(root + "/" + second["id"], json=request).status_code == 409
+    assert a.get(root + "/" + second["id"]).json() == second
 
 
 @pytest.mark.parametrize("route", ["read", "map"])
 def test_exploration_read_checks_owner_before_accessing_sources(clients, monkeypatch, route):
     a, b, _ = clients
     root = f"/api/researches/{create(a)['id']}"
-    service = a.app.state.preparations
+    service = a.app.state.research
     calls = []
-    monkeypatch.setattr(service.assets, "ready", lambda: calls.append("read"))
+    monkeypatch.setattr(service, "exploration_assets", lambda: calls.append("read"))
     response = b.post(root + f"/exploration/{route}", json={"variables": ["grambank:Y"]})
     assert response.status_code == 404 and not calls
 
@@ -517,16 +507,16 @@ def test_runtime_restore_uses_one_snapshot_and_only_research_assets(tmp_path):
     with sqlite3.connect(source / "state/accounts.sqlite3") as db:
         db.execute("CREATE TABLE scripts(version TEXT)")
         db.execute("INSERT INTO scripts VALUES('frozen revision')")
-    for name in ("uploads", "code-runs", "preparations", "relationships", "releases"):
+    for name in ("uploads", "code-runs", "releases"):
         (source / name).mkdir()
         (source / name / "sample").write_bytes(name.encode())
-    restore_runtime(source, target)
+    restore_runtime(source, target, current=source)
     with sqlite3.connect(target / "state/accounts.sqlite3") as db:
         assert db.execute("SELECT version FROM scripts").fetchone() == ("frozen revision",)
-    for name in ("uploads", "code-runs", "preparations", "relationships"):
-        assert (target / name / "sample").read_bytes() == name.encode()
+    for name in ("uploads", "code-runs"):
+        assert not (target / name / "sample").exists()  # no registered owner
     assert not (target / "releases").exists()
     with pytest.raises(ValueError):
-        restore_runtime(source, target)
+        restore_runtime(source, target, current=source)
     with pytest.raises(ValueError):
-        restore_runtime(source, source / "nested")
+        restore_runtime(source, source / "nested", current=source)

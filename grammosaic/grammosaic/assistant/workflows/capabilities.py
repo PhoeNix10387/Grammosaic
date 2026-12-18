@@ -21,7 +21,7 @@ def discoverable_tools(tools, *, actions=False):
         discoverable_reads(tools)
         | {name for name, tool in tools.items() if tool.effect == "workspace_write"}
         | (set(tools) & ACTION_TOOLS if actions else set())
-    ) - {"analysis.start"}  # Recognized host route only; discovery cannot confer start intent.
+    )
 
 
 def catalogue(registry, tools, permitted):

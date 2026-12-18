@@ -20,24 +20,14 @@ class ModelResponseError(RuntimeError):
         self.response_body = response_body
 
 
-MODEL_INPUT_CHARACTER_LIMIT = 1_000_000
-MODEL_INPUT_LIMIT_MESSAGE = "出现预期外异常情况，请联系管理员"
-
-
-def check_model_input(input, tools=None, schema=None):
-    """Reject abnormal request growth; never truncate scientific input."""
+def model_input_metrics(input, tools=None, schema=None):
+    """Measure application JSON without altering the request or deciding whether to send."""
     parts = {"input": input, "tools": tools, "schema": schema}
-    encoded = {
-        key: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    metrics = {
+        key + "_characters": len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
         for key, value in parts.items()
     }
-    metrics = {key + "_characters": len(value) for key, value in encoded.items()}
-    metrics["request_characters"] = len(
-        "{" + ",".join(json.dumps(key) + ":" + value for key, value in encoded.items()) + "}"
-    )
-    metrics["limit_characters"] = MODEL_INPUT_CHARACTER_LIMIT
-    if metrics["request_characters"] > MODEL_INPUT_CHARACTER_LIMIT:
-        raise ModelResponseError(
-            "Model input exceeds character limit", code="model_input_too_large", metrics=metrics
-        )
+    # Count the fixed keys and punctuation without constructing a second full payload.
+    punctuation = len("{}") + len(parts) - 1 + sum(len(f'"{key}":') for key in parts)
+    metrics["request_characters"] = sum(metrics.values()) + punctuation
     return metrics

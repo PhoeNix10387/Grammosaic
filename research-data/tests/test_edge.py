@@ -1,16 +1,13 @@
 """Check published trees, exact source text, branches and root-preserving subsets."""
 
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from research_data.edge import EdgeReader
 from research_data.preprocessing.edge import _parse, prepare
+from snapshot_paths import pinned_upstream
 
-SOURCE = (
-    Path(__file__).resolve().parents[1]
-    / "databases/edge/original/v2.0.0/upstream/summary.tree"
-)
+SOURCE = pinned_upstream("edge") / "summary.tree"
 
 
 def test_published_trees_roundtrip(tmp_path):

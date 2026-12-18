@@ -74,19 +74,10 @@
   background: var(--completeness-usable);
   height: 6px;
 }
-.missing-paired-support .missing-paired-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 18px;
-  margin: 6px 0;
-  padding: 0;
-  list-style: none;
-  color: var(--color-plot-ink);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.missing-paired-counts li {
-  white-space: nowrap;
+.missing-overview .missing-paired-support p {
+  font-size: var(--text-small);
+  line-height: 1.55;
+  margin: 5px 0 0;
 }
 @container (min-width: 700px) {
   .missing-overview:has(.missing-paired-support) {
@@ -128,7 +119,7 @@
 }
 .missing-matrix-scroll {
   background: var(--color-plot-surface);
-  --missing-combination-width: 82px;
+  --missing-combination-width: clamp(118px, 16cqw, 168px);
   --missing-frequency-width: clamp(150px, 25cqw, 280px);
   overflow-x: auto;
   border: 1px solid var(--color-plot-grid);
@@ -358,3 +349,9 @@
 .missing-frequency-content strong { grid-column: 2; grid-row: 1; min-width: 4ch; }
 .missing-frequency-content .missing-frequency-track { grid-column: 1; grid-row: 1; margin: 0; }
 .missing-frequency-content small { grid-column: 1 / -1; }
+
+.missing-frequency-content:has(.missing-frequency-unit) {
+  grid-template-columns: minmax(0,1fr) max-content max-content;
+  gap: 6px;
+}
+.missing-frequency-unit { grid-column: 3; grid-row: 1; font-size: var(--text-small); }

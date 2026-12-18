@@ -11,13 +11,27 @@
     "probability-score",
     "stratified-design"
   ],
+  "validation": [
+    "blocked-validation",
+    "prediction-leakage",
+    "nested-selection",
+    "ranked-probability",
+    "mixed-distance",
+    "probability-score"
+  ],
   "missingness": [
-    "missing-mechanism"
+    "missing-mechanism",
+    "partial-identification",
+    "fractional-optimization"
   ],
   "imputation": [
     "hot-deck",
     "bayesian-bootstrap",
     "imputation-practice",
+    "observation-weighting",
+    "delta-adjustment",
+    "posterior-completion",
+    "simulation-performance",
     "rubin-pooling",
     "finite-mi-df",
     "blocked-validation",

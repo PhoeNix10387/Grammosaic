@@ -3,12 +3,9 @@
 from sqlalchemy import select
 
 from grammosaic.app.storage import MemoryRow, ResearchRecord
-from grammosaic.research.objects import PrepareWorkspacePlan, SaveWorkspacePlan
 from tests.fixtures.measurements import (
     definition,
     install_definitions,
-    preparation_foundation,
-    source_materials,
 )
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
@@ -16,7 +13,7 @@ from tests.fixtures.workspace import create, op
 
 def test_guidance_links_actual_interpretation_scope_and_old_content(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     source = definition("synthetic:society", kind="society")
     install_definitions(service, monkeypatch, {source.id: source})
     monkeypatch.setattr(service, "exploration_assets", lambda: None)
@@ -109,20 +106,16 @@ def test_guidance_links_actual_interpretation_scope_and_old_content(clients, mon
     assert guidance["text"] in saved["operation"]["basis"]["guidance"][0]["content"]
 
 
-def test_guidance_frozen_with_queued_preparation_is_not_completed_work(clients, monkeypatch):
+def test_guidance_frozen_with_queued_calculation_is_not_completed_work(clients, monkeypatch):
     client, _, _ = clients
     research_id = create(client)["id"]
     root = "/api/researches/" + research_id
     owner = client.get("/api/auth/me").json()["id"]
-    service = client.app.state.relationships.research
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, research_id)
-        materials = source_materials(session, record, ["grambank:Y", "dplace:X"], y_id="grambank:Y")
-        session.commit()
-    preparation_foundation(service.preparations, monkeypatch)
-    monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
-    dispatched = []
-    monkeypatch.setattr(service.preparations, "dispatch", dispatched.append)
+    service = client.app.state.research
+    from grammosaic.research.code import CodeCommand, execute
+    from tests.fixtures.workspace import ManualExecutor
+
+    service.numerical_executor = ManualExecutor()
     response = client.post(
         root + "/requirements", json=op(text="Use the retained language and society observations.")
     )
@@ -130,30 +123,25 @@ def test_guidance_frozen_with_queued_preparation_is_not_completed_work(clients, 
     guidance = response.json()["requirements"][0]
     gid = f"requirement:{guidance['id']}:1"
     basis = {"guidance_ids": [gid], "reason": "Prepare the expert-selected measurements"}
-    plan = service.save_plan(
-        owner,
-        research_id,
-        SaveWorkspacePlan(
-            **op(
-                variables=materials,
-                definition={"y_id": "grambank:Y", "society_collection_id": "EA"},
-                operation_basis=basis,
-            )
-        ),
+    command = CodeCommand(
+        **op(
+            operation_basis=basis,
+            title="Inspect requested membership",
+            language="python",
+            code="print(10)",
+            background=True,
+        )
     )
-    command = PrepareWorkspacePlan(**op(expected_version=plan["version"], operation_basis=basis))
-    job = service.prepare_plan(owner, research_id, plan["id"], command)
-    assert job["status"] == "queued"
-    assert job["input"]["operation_basis"]["guidance"][0]["id"] == gid
-    assert service.prepare_plan(owner, research_id, plan["id"], command) == job
-    assert len(dispatched) == 1
+    queued = execute(service, owner, research_id, command)
+    assert queued.status == "queued"
+    assert queued.resolved_operation_basis["guidance"][0]["id"] == gid
+    assert execute(service, owner, research_id, command).id == queued.id
+    assert len(service.numerical_executor.jobs) == 1
     with service.database.session() as session:
         facts = list(session.scalars(select(MemoryRow).where(MemoryRow.research_id == research_id)))
-        assert len(facts) == 2
-        details = {fact.payload["operation"]["name"]: fact.payload["operation"] for fact in facts}
-        assert details["analysis_configuration_saved"]["outcome"] == "succeeded"
-        assert details["preparation_requested"]["outcome"] == "submitted"
-        assert details["preparation_requested"]["inputs"][0]["adoption"] == materials[0]["adoption"]
+        assert not any(
+            (f.payload.get("operation") or {}).get("name") == "execute_code" for f in facts
+        )
         assert (
             session.get(ResearchRecord, research_id).payload["requirements"][0]["status"]
             == "active"

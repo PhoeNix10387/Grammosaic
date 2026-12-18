@@ -35,11 +35,8 @@ def registration_app(tmp_path):
     for app, client in apps:
         client.close()
         app.state.assistant.close()
-        app.state.assistant.store.service.numerical_executor.shutdown(
-            wait=True, cancel_futures=True
-        )
-        app.state.preparations.close()
-        app.state.preparations.assets.close()
+        app.state.assistant.store.service.numerical_executor.shutdown()
+        app.state.assets.close()
         app.state.database.dispose()
 
 

@@ -3,22 +3,22 @@
 from copy import deepcopy
 
 
-def strict_schema(value, *, member_name=None):
-    """Require explicit fields without widening their domain types or null semantics.
+def strict_schema(value, *, member_name=None, require_all=True):
+    """Bind object domains, requiring every field only on strict provider transports.
 
     Pydantic's tagged unions have mutually exclusive literal tags, so anyOf keeps
-    their meaning. Defaults remain application behavior, not provider instructions.
+    their meaning. CLI calls encode arguments as JSON text and may omit defaults.
     Open dictionaries must be bound to known domain keys before this boundary.
     """
     if isinstance(value, list):
-        return [strict_schema(item) for item in value]
+        return [strict_schema(item, require_all=require_all) for item in value]
     if not isinstance(value, dict):
         return value
     result = {}
     for key, item in value.items():
         if key in {"properties", "$defs", "patternProperties", "dependentSchemas"}:
             result[key] = {
-                name: strict_schema(child, member_name=name)
+                name: strict_schema(child, member_name=name, require_all=require_all)
                 for name, child in item.items()
                 if key != "properties" or not isinstance(child, dict) or not child.get("readOnly")
             }
@@ -26,12 +26,18 @@ def strict_schema(value, *, member_name=None):
             member_name, member_name.replace("_", " ").title()
         ):
             continue
-        elif key in {"const", "enum", "examples"}:
+        elif key in {"const", "enum", "examples"} or (
+            not require_all and key == "default" and isinstance(item, (str, int, float))
+        ):
             result[key] = deepcopy(item)
         elif key not in {"discriminator", "default"}:
-            result["anyOf" if key == "oneOf" else key] = strict_schema(item)
+            name = "anyOf" if key == "oneOf" else key
+            result[name] = strict_schema(item, require_all=require_all)
     if result.get("type") == "object":
         if result.get("additionalProperties") is not False:
             raise ValueError("Structured output requires domain-bound object properties")
-        result["required"] = list(result.get("properties", {}))
+        fields = result.get("properties", {})
+        result["required"] = list(fields) if require_all else [
+            name for name in result.get("required", ()) if name in fields
+        ]
     return result

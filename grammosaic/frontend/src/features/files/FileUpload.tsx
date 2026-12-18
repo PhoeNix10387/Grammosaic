@@ -1,8 +1,13 @@
 import { useRef, useState } from "react";
-import { filesApi, type ResearchFile } from "../../shared/api/files";
+import {
+  type ResearchFile,
+  type ArchiveImport,
+  type UploadPurpose,
+} from "../../shared/api/files";
 import { operationId } from "../../shared/api/client";
 import type { Study } from "../../shared/study";
 import { Icon } from "../../shared/Icon";
+import { acceptedUploads, uploadProblem, uploadPurpose, uploadOriginal } from "./uploadOriginal";
 import "./FileShelf.css";
 
 export const fileSize = (size: number) =>
@@ -11,25 +16,37 @@ export const fileSize = (size: number) =>
     : size < 1024 ** 2
       ? `${(size / 1024).toFixed(1)} KB`
       : `${(size / 1024 ** 2).toFixed(1)} MB`;
-const accepted = ".csv,.tsv,.xlsx,.json,.txt,.md,.pdf,.docx";
+
 export function FileUpload({
   study,
   disabled = false,
   onUploaded,
+  onArchive,
 }: {
   study: Study;
   disabled?: boolean;
-  onUploaded?: (file: ResearchFile) => void;
+  onUploaded?: (files: ResearchFile[]) => void;
+  onArchive?: (receipt: ArchiveImport) => void;
 }) {
   const chooser = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<{
     file: File;
     operation: string;
   } | null>(null);
-  const [purpose, setPurpose] = useState<ResearchFile["purpose"]>("data");
+  const [purpose, setPurpose] = useState<UploadPurpose>("data");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [receipt, setReceipt] = useState<ArchiveImport>();
+  const archive = /\.zip$/i.test(pending?.file.name ?? "");
+  const pdfLiterature =
+    purpose !== "data" && (archive || /\.pdf$/i.test(pending?.file.name ?? ""));
+  const web =
+    study.draft?.web_search_enabled ?? study.server.web_search_enabled;
+  const inShelf =
+    receipt &&
+    onArchive &&
+    study.server.files?.some((f) => f.id === receipt.files[0]?.id);
   const upload = async () => {
     if (!pending || busy || disabled) return;
     setBusy(true);
@@ -37,14 +54,16 @@ export function FileUpload({
     setNotice("");
     try {
       await study.flush();
-      const saved = await filesApi.upload(
-        study.server.id,
-        pending.file,
-        purpose,
-        pending.operation,
-      );
+      const { file, operation } = pending;
+      const { files:saved, archive:result } = await uploadOriginal(study.server.id, file, purpose, operation);
+      if (result) {
+        setReceipt(result);
+        onArchive?.(result);
+        setNotice(`已从 ${file.name} 导入 ${saved.length} 份文件`);
+      } else {
+        setNotice(`已上传 ${saved[0].filename}`);
+      }
       setPending(null);
-      setNotice(`已上传 ${saved.filename}`);
       onUploaded?.(saved);
       try {
         await study.refresh();
@@ -64,7 +83,7 @@ export function FileUpload({
         hidden
         disabled={busy || disabled}
         type="file"
-        accept={accepted}
+        accept={acceptedUploads}
         aria-label="选择上传文件"
         onChange={(event) => {
           if (busy || disabled) return;
@@ -73,31 +92,44 @@ export function FileUpload({
           setError("");
           setNotice("");
           if (!file) return;
-          if (file.size > 50 * 1024 ** 2) {
-            setError("文件超过 50 MB，请选择较小的文件。");
+          setReceipt(undefined);
+          setPending(null);
+          const issue = uploadProblem(file);
+          if (issue) {
+            setError(issue);
             return;
           }
-          if (!/\.(csv|tsv|xlsx|json|txt|md|pdf|docx)$/i.test(file.name)) {
-            setError("支持 CSV、TSV、XLSX、JSON、TXT、MD、PDF 和 DOCX 文件。");
-            return;
-          }
-          setPurpose(/\.(pdf|docx)$/i.test(file.name) ? "literature" : "data");
+          setPurpose(uploadPurpose(file));
           setPending({ file, operation: operationId() });
         }}
       />
-      <button
-        type="button"
-        disabled={busy || disabled}
-        className="file-shelf-upload"
-        title="选择数据文件或参考文献，最大 50 MB"
-        onClick={() => chooser.current?.click()}
-      >
-        <Icon name="plus" size={15} /> 上传文件
-      </button>
+      <div className="file-upload-heading">
+        <small>单个文件或 ZIP 压缩包</small>
+        <button
+          type="button"
+          disabled={busy || disabled}
+          className="file-shelf-upload"
+          title="选择数据、参考文献或 ZIP 压缩包，最大 50 MiB"
+          onClick={() => chooser.current?.click()}
+        >
+          <Icon name="plus" size={15} /> 上传文件
+        </button>
+      </div>
       {pending && (
         <div className="file-upload-form">
-          <strong>{pending.file.name}</strong>
-          <small>{fileSize(pending.file.size)}</small>
+          <div>
+            <strong>{pending.file.name}</strong>{" "}
+            <small>{fileSize(pending.file.size)}</small>
+          </div>
+          {archive && (
+            <details>
+              <summary>仅保存包内文件，查看导入规则</summary>
+              <small>
+                可含子文件夹，最多 200 个文件。解压后每个文件不超过 50
+                MiB，合计不超过 200 MiB。跳过空文件、不支持的格式和内嵌压缩包。
+              </small>
+            </details>
+          )}
           <label>
             文件用途{" "}
             <select
@@ -106,20 +138,35 @@ export function FileUpload({
               value={purpose}
               onChange={(event) => {
                 if (busy || disabled) return;
-                setPurpose(event.target.value as ResearchFile["purpose"]);
+                setPurpose(event.target.value as UploadPurpose);
                 setPending(
                   (current) =>
                     current && { ...current, operation: operationId() },
                 );
               }}
             >
+              {archive && <option value="auto">按文件类型分配</option>}
               <option value="data">研究数据</option>
               <option value="literature">参考文献</option>
             </select>
           </label>
+          {archive && purpose === "auto" && (
+            <small>PDF 和 DOCX 作为参考文献，其余可用文件作为研究数据。</small>
+          )}
+          {pdfLiterature && (
+            <small className="upload-privacy">
+              {web
+                ? "网页搜索已开启。服务可用时会用文献 PDF 的题名或书号等标识向外部书目库查询，不发送正文。可先关闭网页搜索。"
+                : "文献 PDF 在本地提取文字，书目信息仅从文件中读取。"}
+            </small>
+          )}
           <div>
-            <button type="button" disabled={busy || disabled} onClick={() => void upload()}>
-              {busy ? "正在上传…" : "确认上传"}
+            <button
+              type="button"
+              disabled={busy || disabled}
+              onClick={() => void upload()}
+            >
+              {busy ? "正在上传…" : archive ? "导入压缩包" : "确认上传"}
             </button>{" "}
             <button
               type="button"
@@ -134,10 +181,28 @@ export function FileUpload({
 
       {error && <p role="alert">{error}</p>}
       {notice && (
-        <p className="sr-only" role="status">
+        <p className={inShelf ? "sr-only" : "file-upload-notice"} role="status">
           {notice}
         </p>
       )}
+      {!inShelf && receipt && receipt.skipped.length > 0 && (
+        <details className="file-upload-skipped">
+          <summary>有 {receipt.skipped.length} 份文件未导入，查看原因</summary>
+          <SkippedList skipped={receipt.skipped} />
+        </details>
+      )}
     </>
+  );
+}
+
+export function SkippedList({ skipped }: Pick<ArchiveImport, "skipped">) {
+  return (
+    <ul>
+      {skipped.map(({ path, reason }) => (
+        <li key={path}>
+          {path}（{reason}）
+        </li>
+      ))}
+    </ul>
   );
 }

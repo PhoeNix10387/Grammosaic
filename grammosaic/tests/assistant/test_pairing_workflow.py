@@ -3,13 +3,14 @@
 import json
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from grammosaic.app.storage import PairingScenarioRow
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
-from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_inputs import PairingScenarioInput, resolve_files
-from grammosaic.research.pairing_authority import verify_pairing_decision
+from grammosaic.research.pairing_authority import dispositions
+from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate
 from tests.fixtures.assistant.native import current_frame, response, tool_receipts, user_text
 from tests.fixtures.assistant.tools import create, start
 from tests.fixtures.assistant.tools import tools as tools
@@ -33,7 +34,7 @@ def test_agent_audits_pairs_without_requesting_identifiers(tools, tmp_path):
                     for r in tool_receipts(request["input"])
                     if r.get("status") == "ok"
                 }
-                for view in ("impacts", "code_impacts"):
+                for view in ("impacts",):
                     if view not in checked:
                         assert "exploration__pairing" in {t["name"] for t in request["tools"]}
                         return response(
@@ -125,13 +126,17 @@ def test_agent_audits_pairs_without_requesting_identifiers(tools, tmp_path):
         final = runtime.store.get("alice", research["id"], task["id"])
         assert final["status"] == "succeeded", (final.get("error"), calls, list(seen))
         assert len(calls) == 5
-        assert (
-            verify_pairing_decision(tools.service, "alice", research["id"], question)["task_id"]
-            == task["id"]
-        )
-        with pytest.raises(InvalidInputError):
-            verify_pairing_decision(tools.service, "alice", research["id"], "未发送过的专家决定")
         sc = seen[("exploration.pairing_compare", None)]
+        assert dispositions(tools.service, "alice", research["id"], sc) == []
+        for quote in (question, "未发送过的专家决定"):
+            with pytest.raises(ValidationError):
+                PairingScenarioEvaluate.model_validate(
+                    dict(
+                        sample_ref=sc["sample_ref"],
+                        exact_only=True,
+                        decision_ref=quote,
+                    )
+                )
         second = start(runtime, research, "沿用刚才的对照，看看影响了哪些已有分析。")
         runtime._execute("alice", research["id"], second)
         assert runtime.store.get("alice", research["id"], second["id"])["status"] == "succeeded"

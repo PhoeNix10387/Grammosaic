@@ -1,3 +1,7 @@
+import { beginResearch, startRequest, type ResearchStart, type StagedFile } from "./researchStart";
+import { BrowserDrafts, DraftContext, sessionValue } from "../shared/browserDrafts";
+import { Modal } from "../shared/Modal";
+import { LocalAccount } from "../shared/ActionHint";
 import { Icon } from "../shared/Icon";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -19,13 +23,15 @@ function Active({
   user,
   choose,
   original,
+  preview,
   logout,
 }: {
   research: Research;
   data: WorkspaceData;
   original?: FindingOriginal;
+  preview?: string;
   user: User;
-  choose: () => void;
+  choose: (unsentMessage: boolean) => void;
   logout: () => Promise<void>;
 }) {
   const study = useStudy(research);
@@ -51,7 +57,8 @@ function Active({
         username={user.username}
         webSearchAvailable={user.web_search_available}
         initialOriginal={original}
-        choose={() => guard(choose)}
+        initialUpload={preview}
+        choose={(unsentMessage) => guard(() => choose(unsentMessage))}
         logout={() => guard(logout)}
       />
     </>
@@ -81,13 +88,24 @@ function EmptyWorkbench({ open }: { open: () => void }) {
 }
 export function App() {
   const [user, setUser] = useState<User>();
+  const drafts = React.useMemo(() => user?.id ? new BrowserDrafts(user.id) : undefined, [user?.id]);
+  const [confirmExit, setConfirmExit] = useState(false);
+  useEffect(() => drafts?.connect(() => {
+    setUser(undefined);
+    setResearch(undefined);
+    setData(undefined);
+    setCreatePending(undefined);
+    setPicker(null);
+    setConfirmExit(false);
+    setAuth(true);
+  }), [drafts]);
   const [auth, setAuth] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [data, setData] = useState<WorkspaceData>();
   const [original, setOriginal] = useState<{ study: string; target: FindingOriginal }>();
   const [research, setResearch] = useState<Research>();
   const [items, setItems] = useState<ResearchSummary[]>([]);
-  const [picker, setPicker] = useState(false);
+  const [picker, setPicker] = useState<{ unsentMessage?: boolean } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const deletePending = React.useRef(new Map<string, string>());
@@ -107,11 +125,11 @@ export function App() {
     window.addEventListener("session-expired", expired);
     return () => window.removeEventListener("session-expired", expired);
   }, []);
-  const choose = async () => {
+  const choose = async (unsentMessage = false) => {
     try {
       setError("");
       setItems(await request<ResearchSummary[]>("/researches"));
-      setPicker(true);
+      setPicker({ unsentMessage });
     } catch (e) {
       showReadError(e);
     }
@@ -121,14 +139,17 @@ export function App() {
     try {
       const current = await request<Research>("/researches/" + r.id);
       setResearch(current);
-      sessionStorage.setItem("research:" + user!.id, current.id);
-      setPicker(false);
+      setPreview(undefined);
+      sessionValue("research:" + user!.id, current.id);
+      setPicker(null);
     } catch (e) {
       showReadError(e);
     }
   };
   useEffect(() => {
     if (!user) return;
+    const resume = drafts?.read<ResearchStart>("creating");
+    setCreatePending(resume);
     const c = new AbortController();
     Promise.all([
       httpAdapter.load(c.signal),
@@ -138,10 +159,14 @@ export function App() {
         setData(d);
         setItems(list);
         const address = reportAddress();
-        const previous = address?.study ?? sessionStorage.getItem("research:" + user.id);
+        const previous = address?.study ?? sessionValue("research:" + user.id);
+        if (resume?.create && !address) {
+          setPicker({});
+          return;
+        }
         const found = list.find((r) => r.id === previous && r.available);
         if (found) {
-          setPicker(true);
+          setPicker({});
           const current = await request<Research>("/researches/" + found.id, {
             signal: c.signal,
           });
@@ -150,9 +175,9 @@ export function App() {
             setOriginal({study: found.id, target: reportOriginal(report, address.index)});
           }
           setResearch(current);
-          setPicker(false);
+          setPicker(null);
         } else {
-          setPicker(true);
+          setPicker({});
           if (address) setError("当前账户无法打开这份报告所属的研究。");
         }
       })
@@ -161,40 +186,37 @@ export function App() {
       });
     return () => c.abort();
   }, [user?.id]);
-  const createPending = React.useRef<{
-    operation_id: string;
-    question: string;
-    web_search_enabled: boolean;
-    start_discussion: boolean;
-  } | null>(null);
-  const create = async (question: string, allowWeb: boolean) => {
+  const [createPending, setCreatePending] = useState<ResearchStart>();
+  const [startStatus, setStartStatus] = useState("");
+  const [preview, setPreview] = useState<{research: string; file:string}>();
+  const enterCreated = (r: Research, showFile?: string) => {
+    setCreatePending(undefined);
+    drafts?.write("creating","",undefined);
+    drafts?.write("interest","",undefined);
+    setResearch(r);
+    setPreview(showFile ? {research:r.id,file:showFile} : undefined);
+    setPicker(null);
+    sessionValue("research:" + user!.id, r.id);
+  };
+  const rememberStart = (plan: ResearchStart) => {
+    drafts?.write("creating","",plan);
+    drafts?.write("interest","",undefined);
+    setCreatePending(plan);
+  };
+  const create = async (question: string, allowWeb: boolean, files: StagedFile[] = []) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      if (
-        createPending.current &&
-        createPending.current.question !== question.trim()
-      )
+      if (createPending && createPending.create.question !== question.trim())
         throw new Error("前一次创建结果尚未确认，请用原问题重试后再编辑。");
-      if (!createPending.current)
-        createPending.current = {
-          operation_id: operationId(),
-          question: question.trim(),
-          web_search_enabled: allowWeb,
-          start_discussion: true,
-        };
-      const r = await request<Research>("/researches", {
-        method: "POST",
-        body: JSON.stringify(createPending.current),
-      });
-      createPending.current = null;
-      setResearch(r);
-      sessionStorage.setItem("research:" + user!.id, r.id);
-      setPicker(false);
+      const plan = createPending ?? startRequest(question, allowWeb, files);
+      const r = await beginResearch(plan, rememberStart, setStartStatus);
+      enterCreated(r, !question.trim() ? r.files?.[0]?.id : undefined);
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      setStartStatus("");
       setBusy(false);
     }
   };
@@ -204,10 +226,12 @@ export function App() {
     deletePending.current.set(r.id, operation_id);
     const finishRemoval = () => {
       deletePending.current.delete(r.id);
+      drafts?.clear(r.id);
+      if (createPending?.id === r.id) setCreatePending(undefined);
       setItems((current) => current.filter((item) => item.id !== r.id));
       if (research?.id === r.id) {
         setResearch(undefined);
-        sessionStorage.removeItem("research:" + user!.id);
+        sessionValue("research:" + user!.id,null);
       }
     };
     try {
@@ -261,10 +285,14 @@ export function App() {
   };
   const logout = async () => {
     await request("/auth/logout", { method: "POST" });
+    drafts?.logout();
+    setConfirmExit(false);
     setUser(undefined);
+    setCreatePending(undefined);
+    setPreview(undefined);
     setResearch(undefined);
     setData(undefined);
-    setPicker(false);
+    setPicker(null);
     setAuth(true);
   };
   const completeAuth = (signedIn: User) => {
@@ -272,17 +300,23 @@ export function App() {
     setAuth(false);
   };
   return (
-    <>
+    <DraftContext.Provider value={drafts}>
       {user && research && data ? (
+        <LocalAccount.Provider value={user.id}>
         <Active
           key={`${user.id}:${research.id}:${research.version}:${research.view_version}`}
           research={research}
           original={original?.study === research.id ? original.target : undefined}
+          preview={preview?.research === research.id ? preview.file : undefined}
           data={data}
           user={user}
-          choose={() => void choose()}
-          logout={logout}
+          choose={(unsentMessage) => void choose(unsentMessage)}
+          logout={async () => {
+            if (drafts?.hasDrafts()) setConfirmExit(true);
+            else await logout();
+          }}
         />
+        </LocalAccount.Provider>
       ) : user ? (
         <EmptyWorkbench open={() => void choose()} />
       ) : auth && loaded ? (
@@ -303,19 +337,38 @@ export function App() {
         <Picker
           items={items}
           currentId={research?.id}
+          unsentMessage={picker.unsentMessage}
           select={select}
           create={create}
           remove={remove}
           error={error}
           clearError={() => setError("")}
           busy={busy}
-          pendingQuestion={createPending.current?.question}
-          pendingWebSearch={createPending.current?.web_search_enabled}
+          pendingQuestion={createPending?.create.question}
+          pendingWebSearch={createPending?.create.web_search_enabled}
+          plan={createPending}
+          status={startStatus}
+          onUpdatePlan={rememberStart}
+          openStarted={async () => {
+            if (!createPending?.id) return;
+            const study = await request<Research>("/researches/" + createPending.id);
+            setError("");
+            enterCreated(study, study.files?.[0]?.id);
+          }}
           webSearchAvailable={user.web_search_available}
-          close={research ? () => setPicker(false) : undefined}
+          close={research ? () => setPicker(null) : undefined}
         />
       )}
-    </>
+      {confirmExit && <Modal title="退出这个账户？" close={() => setConfirmExit(false)}>
+        <div className="draft-notice">
+          <p>退出会清除这个账户在此浏览器各个窗口中保存的草稿。已交给助手的问题和已登记的材料仍在研究中。</p>
+          <div><button type="button" onClick={() => setConfirmExit(false)}>继续使用</button>
+            <button type="button" onClick={() => void logout().catch(e => {setConfirmExit(false); showReadError(e);})}>
+              清除草稿并退出
+            </button></div>
+        </div>
+      </Modal>}
+    </DraftContext.Provider>
   );
 }
 class Boundary extends React.Component<

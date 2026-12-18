@@ -694,6 +694,7 @@ def _missing_patterns(value, selected, top):
     top += 49
     reasons = {
         "no_observation": "无观察",
+        "no_corresponding_object": "没有对应对象",
         "missing": "缺失",
         "source_missing": "来源缺失",
         "outside_category_selection": "未纳入本次比较",

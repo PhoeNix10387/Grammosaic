@@ -2,6 +2,30 @@ import { expect, it } from "vitest";
 import { draft, material } from "../test/materials";
 import { processingReference, resumeMaterialIds } from "./processingPages";
 
+it("discusses the exact output on reopening a completed page and its inputs when editing the scope", () => {
+  const source = material({ id: "wals:81A", sha256: "source" });
+  const output = material({ id: "derived:one", sha256: "saved" }, "是否为 SOV");
+  const page = {
+    id: "saved",
+    title: "语序",
+    mode: "transform" as const,
+    open: true,
+    material_ids: [source.id],
+    draft: { input_materials: [source], output_material_id: output.id },
+  };
+  expect(processingReference(page, [source, output])).toEqual({
+    kind: "material",
+    material_id: output.id,
+  });
+  expect(processingReference(page, [source])).toBeNull();
+  expect(
+    processingReference({ ...page, mode: "scope" }, [source, output]),
+  ).toMatchObject({
+    kind: "trial",
+    draft: { variables: [{ source_material_id: source.id }] },
+  });
+});
+
 it("freezes the pending scope against exact ordered source materials", () => {
   const first = material({ id: "grambank:GB001", sha256: "one" });
   const second = material({ id: "dplace:EA001", sha256: "two" });

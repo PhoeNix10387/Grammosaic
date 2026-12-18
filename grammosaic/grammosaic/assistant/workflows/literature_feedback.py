@@ -7,6 +7,36 @@ from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.research.passages import document_outline, reading_lines, source_units
 
 
+def passage_matches_view(result):
+    """Keep every selection with its wording. Share only identical section paths."""
+    page = result["data"]["value"]
+    positions = page["locations"]
+    per_passage = {"matched_passages", "locations", "original_text"}
+    info = {k: v for k, v in page.items() if k not in per_passage}
+    common = positions[0].get("section_path") if len(positions) > 1 else None
+    if common and all(where.get("section_path") == common for where in positions):
+        info["common_section_path"] = common
+
+    passages = []
+    for ref, where in zip(page["matched_passages"], positions, strict=True):
+        location = dict(where)
+        path = location.get("section_path")
+        if path and location.get("section") == " / ".join(path):
+            del location["section"]
+        if "common_section_path" in info:
+            del location["section_path"]
+        # A document unit is addressed by the source_ref, including any exact
+        # character range. Keep the extraction ID in the original locator list.
+        if "#/data/value/units/" in ref and str(location.get("id")).startswith("unit:"):
+            del location["id"]
+            info["full_locations_ref"] = result["result_ref"] + "#/data/value/locations"
+        hit = {"source_ref": ref, "location": location}
+        if "original_text" in page:
+            hit["text"] = page["original_text"][ref]
+        passages.append(hit)
+    return {**result, "data": {"value": {**info, "passages": passages}}}
+
+
 def literature_units_view(result):
     page = result["data"]["value"]
     units = page["units"]
@@ -181,7 +211,10 @@ def literature_catalogue_view(result):
         "Catalogue entries describe holdings, not source-text support. Filter with query, "
         "categories or priority to discover complete bibliography matches; supply work_ids "
         "for full selected metadata, including available abstracts and curation rationale. "
-        "Pass metadata_read or classification_read as result_ref to evidence.result for exact detail."
+        "Pass metadata_read or classification_read as result_ref to evidence.result "
+        "for exact detail. "
+        "For original wording use a readable work's read, or scope a keyword search by work_ids. "
+        "An overview locates headings only. A units receipt covers its saved range."
     )
     if not narrowed:
         categories, priorities = {}, {}
@@ -237,6 +270,7 @@ def literature_catalogue_view(result):
     for index, item in enumerate(items):
         base = result["result_ref"] + f"#/data/items/{index}"
         metadata = item.get("metadata") or {}
+        document = item.get("document_id") if item.get("readable") else None
         rows.append(
             {
                 **{
@@ -258,6 +292,10 @@ def literature_catalogue_view(result):
                 },
                 "metadata_read": base + "/metadata",
                 "classification_read": base + "/classification",
+                **({"read": {
+                    "tool": "literature.contents",
+                    "arguments": {"document_id": document, "view": "units"},
+                }} if document else {}),
             }
         )
     return {

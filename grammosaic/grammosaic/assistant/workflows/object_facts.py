@@ -100,7 +100,18 @@ def common_sample_locator(tool, value):
             conditions["scope"] = scope
         if conditions:
             result.setdefault("column_conditions", {})[key] = conditions
-    result.update(fields(sample, "match_filter", "weighting", "total_weight", "selected_cell"))
+    result.update(
+        fields(
+            sample, "match_filter", "weighting", "total_weight", "selected_cell", "sample_reading"
+        )
+    )
+    if sample.get("diagnosis"):
+        result["diagnosis"] = diagnosis_locator(sample["diagnosis"])
+    if sample.get("design_refs"):
+        result["designs"] = [
+            {"tool": "exploration.form", "arguments": {"mode": "read", "design_ref": ref}}
+            for ref in sample["design_refs"]
+        ]
     if tool == "data.connections":
         result["source_coverage"] = column_coverage(value["summary"])
     if table := sample.get("table"):
@@ -115,6 +126,51 @@ def common_sample_locator(tool, value):
             ]
         result["tables"] = [reading]
     return result
+
+
+def diagnosis_locator(value):
+    args = {"sample_ref": value["sample_ref"], "audit": value["audit"]}
+    return {
+        **fields(value, "sample_ref", "base", "selected", "conditions", "within_group", "unit"),
+        "records": {"tool": "exploration.diagnose", "arguments": {**args, "view": "records"}},
+        "code_input": {"kind": "common_sample", "name": "candidates.json", **args},
+    }
+
+
+def cell_actions(sample, reference):
+    """Routes for the exact saved reading, without copying the table into later turns."""
+    focus = sample.get("sample_reading") or {}
+    if not focus.get("cell"):
+        return {}
+    args = {
+        "sample_ref": sample["sample_ref"],
+        "weighting": focus["weighting"],
+        "column_ids": focus["axes"],
+        "cell": focus["cell"],
+    }
+    pointer = reference + "/selected_cell"
+    if focus.get("metric") in {"row_proportion", "column_proportion", "joint_proportion"}:
+        args["metric"] = focus["metric"]
+        pointer += "/" + focus["metric"]
+    return {
+        "selected_ref": pointer,
+        "members_read": {"tool": "exploration.sample", "arguments": {**args, "view": "members"}},
+        **(
+            {
+                "denominator_read": {
+                    "tool": "exploration.sample",
+                    "arguments": {
+                        **args,
+                        "view": "members",
+                        "member_scope": "denominator",
+                    },
+                }
+            }
+            if "metric" in args
+            else {}
+        ),
+        "code_file": {"kind": "common_sample", "name": "sample.json", **args},
+    }
 
 
 def column_coverage(summary):
@@ -226,6 +282,31 @@ def scientific_facts(receipt):
                     measurement_meaning(item, include_codes=len(items) == 1) for item in items
                 ]
             }
+    if tool == "exploration.diagnose" and value.get("sample_ref"):
+        return {"sample_diagnosis": diagnosis_locator(value)}
+    if tool == "exploration.form" and value.get("design_ref"):
+        return {
+            "sample_design": {
+                **fields(value, "design_ref", "target_population"),
+                "joint": fields(
+                    value["joint"],
+                    "sample_ref",
+                    "unit",
+                    "members",
+                    "languages",
+                    "societies",
+                    "weighting",
+                    "total_weight",
+                ),
+                "read": {
+                    "tool": "exploration.form",
+                    "arguments": {
+                        "mode": "read",
+                        "design_ref": value["design_ref"],
+                    },
+                },
+            }
+        }
     if located := pairing_locator(tool, value):
         return {"pairing_scenario": located}
     if tool in {"exploration.sample", "exploration.read"}:

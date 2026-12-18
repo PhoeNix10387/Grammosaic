@@ -6,6 +6,18 @@ from pydantic import Field, JsonValue, StrictInt, ValidationError, model_validat
 
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.chart_reading import (
+    ChartMeasure,
+    GroupRates,
+    IntervalGuide,
+    group_rates,
+    interval_guide,
+)
+from grammosaic.research.contributions import (
+    ContributionReading,
+    LanguageContributions,
+    resolve_contributions,
+)
 from grammosaic.research.key_comparisons import (
     ComparisonRef,
     KeyComparison,
@@ -39,6 +51,7 @@ class ViewChart(Model):
     source: ChartSource
     x: str = Field(min_length=1)
     y: str = Field(min_length=1)
+    measure: ChartMeasure | None = Field(default=None, exclude_if=lambda value: value is None)
     row_unit: str | None = Field(default=None, min_length=1, description="What one source row represents, when known.")
     denominator_columns: list[str] = Field(default_factory=list, description="Original CSV columns explicitly defining row-specific denominators, when applicable.")
     x_scale: Literal["numeric", "category"] | None = None
@@ -65,6 +78,11 @@ class ViewChart(Model):
     )
     group_keys: dict[str, str] = Field(
         default_factory=dict, description="Map original CSV group values to stable category codes."
+    )
+    contributions: LanguageContributions | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="For a proportion or difference in proportions, link a separate CSV with one "
+        "language per scenario and group. Use unrounded y. Omit for summary-only plots.",
     )
     show_legend: bool = True
 
@@ -97,6 +115,15 @@ class ViewMembers(Model):
 
 
 class MemberBinding(Model):
+    language_key_column: str | None = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Column with original namespaced language keys, such as "
+            "wals:<language_id> or grambank:<language_id>."
+        ),
+    )
     member_unit: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="What one original member row represents, when known. A mark's unit describes the plotted object separately.")
     glottocode_column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present.")
     member_group: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional label for this subset of sample_members, e.g. the outcome category within a denominator.")
@@ -114,7 +141,13 @@ class ViewSource(MemberBinding):
 
     @model_validator(mode="after")
     def records(self):
-        if (self.member_unit or self.member_group or self.member_role or self.glottocode_column) and not self.sample_members:
+        if (
+            self.member_unit
+            or self.member_group
+            or self.member_role
+            or self.glottocode_column
+            or self.language_key_column
+        ) and not self.sample_members:
             raise ValueError("Member units, groups, proportion roles and language columns require sample_members=true")
         if not self.artifact_name.lower().endswith(".csv"):
             raise ValueError("View sources must name original CSV records")
@@ -133,7 +166,11 @@ class ViewSource(MemberBinding):
         column = self.glottocode_column
         if self.sample_members and column is None and "glottocode" in columns:
             column = "glottocode"
-        return self.model_copy(update={"run_id": self.run_id or current_run, "glottocode_column": column})
+        key = self.language_key_column
+        if self.sample_members and key is None and column is None and "language_key" in columns:
+            key = "language_key"
+        return self.model_copy(update={"run_id": self.run_id or current_run,
+            "glottocode_column": column, "language_key_column": key})
 
 
 class ViewObject(Model):
@@ -199,7 +236,8 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
     run = read_run(service, owner, research_id, run_id)
     view = CodeView.model_validate(command.model_dump(exclude={"operation_id"}))
     tables = _read_sources(service, owner, research_id, run, view.selections)
-    resolved = _resolve_chart(service, owner, research_id, run, view, source_tables=tables)
+    resolved = _resolve_chart(service, owner, research_id, run, view, source_tables=tables,
+                              authoring=True)
     # Persist explicit original identities, including default source run IDs.
     saved = resolved.original_manifest()
     view = CodeView.model_validate(saved)
@@ -229,12 +267,14 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
         if command.operation_id in operations:
             existing = operations[command.operation_id]
             if existing["command_sha256"] != command_digest:
-                raise ConflictError("This chart operation already saved a different view")
+                raise ConflictError(
+                    "这次保存已生成另一版图形，请核对已保存的图形后再提交当前修改。"
+                )
             return CodeArtifact.model_validate(
                 next(a for a in row.payload["artifacts"] if a["name"] == existing["name"])
             )
         name = "chart-" + uuid4().hex + ".view.json"
-        directory = _root(service, run_id) / "views"
+        directory = _root(service, research_id, run_id) / "views"
         directory.mkdir(parents=True, exist_ok=True)
         (directory / name).write_bytes(encoded)
         artifact = CodeArtifact(
@@ -282,6 +322,44 @@ class CodeVisualSelection(Model):
     title: str
     encoding: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda v: not v)
     items: list[VisualObjectSnapshot]
+
+    def verify_focus(self, focus):
+        """Check the one submitted selection against its own frozen bindings."""
+        if focus is None:
+            return
+        rows, numerator, denominator, units = set(), set(), set(), set()
+        for item in self.items:
+            for source in item.sources:
+                ref = source.reference
+                if not source.sample_members or (ref.run_id, ref.artifact_name) != (
+                    focus.run_id, focus.artifact_name
+                ):
+                    continue
+                units.add(
+                    (source.member_unit, source.glottocode_column, source.language_key_column)
+                )
+                rows.update(source.selection.row_indices)
+                if source.member_role == "numerator":
+                    numerator.update(source.selection.row_indices)
+                if source.member_role == "denominator":
+                    denominator.update(source.selection.row_indices)
+        chosen = set(focus.row_indices)
+        valid = len(units) == 1 and len(chosen) == len(focus.row_indices)
+        if focus.role == "records":
+            valid = valid and bool(chosen) and chosen <= rows
+        else:
+            expected = {"numerator": numerator, "denominator": denominator,
+                        "remainder": denominator - numerator}[focus.role]
+            valid = valid and bool(denominator) and numerator <= denominator and chosen == expected
+        if focus.reference_rows is not None:
+            comparison = set(focus.reference_rows)
+            valid = (
+                valid
+                and len(comparison) == len(focus.reference_rows)
+                and chosen <= comparison <= rows
+            )
+        if not valid:
+            raise ConflictError("所选名单与图中记录的范围不一致，请重新选择。")
 
 
 def read_findings(service, owner, research_id, run_id, artifact_name=None, *, analysis_scope=False):
@@ -332,7 +410,7 @@ def _current_file(service, run, name):
 
     if not any(item.name == name for item in run.artifacts):
         raise InvalidInputError(f"View refers to an unavailable output: {name}")
-    return _safe_file(_root(service, run.id) / "work" / "outputs", name)
+    return _safe_file(_root(service, run.research_id, run.id) / "work" / "outputs", name)
 
 
 def _read_sources(service, owner, research_id, run, objects, *, collecting=False):
@@ -347,6 +425,8 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
             requests.setdefault(key, set()).update(source.row_indices)
             if source.glottocode_column:
                 member_columns.setdefault(key, set()).add(source.glottocode_column)
+            if source.language_key_column:
+                member_columns.setdefault(key, set()).add(source.language_key_column)
     tables = {}
     for (run_id, name), indices in requests.items():
         if collecting and run_id == run.id:
@@ -379,6 +459,11 @@ class ResolvedCodeView(CodeView):
     )
     generated_selection_ids: list[str] = Field(default_factory=list)
     resolved_key_comparisons: list[ResolvedKeyComparison] = Field(default_factory=list)
+    contribution_readings: list[ContributionReading] = Field(default_factory=list)
+    group_rates: GroupRates | None = Field(default=None, exclude_if=lambda value: value is None)
+    interval_guide: IntervalGuide | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def original_manifest(self):
         """Retain authored selections without persisting row-level UI projections."""
@@ -386,7 +471,8 @@ class ResolvedCodeView(CodeView):
         manifest = self.model_dump(
             mode="json",
             exclude={"columns", "rows", "row_indices", "x_offsets", "derived_selections",
-                     "generated_selection_ids", "resolved_key_comparisons", "selections"},
+                     "generated_selection_ids", "resolved_key_comparisons", "contribution_readings",
+                     "group_rates", "interval_guide", "selections"},
         )
         manifest["selections"] = [
             item.model_dump(mode="json") for item in self.selections if item.id not in generated
@@ -403,7 +489,39 @@ def _scatter_offsets(amplitude, row_keys):
     ]
 
 
-def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, source_tables=None):
+def _check_draw_sources(service, owner, research_id, run, chart, rows, collecting):
+    """Check only the referenced columns at authoring. Inspect draws when a reader opens them."""
+    import csv
+
+    from grammosaic.research.code import read_artifact
+
+    seen = set()
+    headers = {}
+    for item in chart.measure.posterior_draws:
+        if chart.kind != "point_interval" or item.row_index >= len(rows) or item.row_index in seen:
+            raise InvalidInputError("Bind one posterior series to each referenced interval row.")
+        seen.add(item.row_index)
+        key = item.run_id or run.id, item.artifact_name
+        if key not in headers:
+            path = (
+                _current_file(service, run, item.artifact_name)
+                if collecting and key[0] == run.id
+                else read_artifact(service, owner, research_id, *key)[0]
+            )
+            try:
+                with path.open(encoding="utf-8-sig", newline="") as stream:
+                    headers[key] = next(csv.reader(stream, strict=True), [])
+            except (UnicodeError, csv.Error) as exc:
+                raise InvalidInputError("Cannot read the posterior source CSV.") from exc
+        for col in (item.value_column, item.draw_column, item.focal_column, item.reference_column):
+            if col is not None and headers[key].count(col) != 1:
+                raise InvalidInputError(
+                    f"Posterior draw column {col!r} must occur once in {key[1]}."
+                )
+
+
+def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, source_tables=None,
+                   authoring=False):
     import csv
     import math
     from collections import Counter
@@ -426,9 +544,14 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, 
     except (csv.Error, UnicodeError) as error:
         raise InvalidInputError(f"Cannot read chart CSV: {error}") from error
     chart = view.chart
+    if (authoring or collecting) and chart.measure and chart.measure.posterior_draws:
+        _check_draw_sources(service, owner, research_id, run, chart, rows, collecting)
     fields = {
         name: getattr(chart, name) for name in ("x", "y", "group", "lower", "upper", "point_key")
     }
+    if chart.measure:
+        fields.update(fit_count_column=chart.measure.fit_count_column,
+                      average_count_column=chart.measure.average_count_column)
     missing = {name: column for name, column in fields.items() if column and column not in columns}
     if absent := set(chart.denominator_columns) - set(columns):
         raise InvalidInputError(f"Denominator columns are absent from the chart source: {sorted(absent)}")
@@ -542,7 +665,12 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, 
             original = binding.resolved(run.id, headers)
             bindings.append(original)
             if original.member_role:
-                population = (*key, original.member_unit, original.glottocode_column)
+                population = (
+                    *key,
+                    original.member_unit,
+                    original.glottocode_column,
+                    original.language_key_column,
+                )
                 roles = proportions.setdefault(population, {})
                 roles.setdefault(original.member_role, set()).update(original.row_indices)
         for roles in proportions.values():
@@ -607,12 +735,38 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, 
                 ],
             )
         )
+    chart = chart.model_copy(update={"source": source.model_copy(update={"run_id": source_run})})
+    readings = []
+    if spec := chart.contributions:
+        spec = spec.model_copy(update={"run_id": spec.run_id or run.id})
+        chart = chart.model_copy(update={"contributions": spec})
+        if (spec.run_id, spec.artifact_name) == (source_run, source.artifact_name):
+            raise InvalidInputError("Use a separate table of language records for contributions.")
+        table = read_comparison_table(spec.run_id, spec.artifact_name, None)
+        readings = resolve_contributions(spec, chart, columns, rows, table)
+        by_row = {reading.plot_row: reading.groups for reading in readings}
+        for item in selections:
+            # A selected scenario and its member table must also travel together in a discussion.
+            for index in chart_source_rows(chart, item):
+                for share in by_row.get(index, ()):
+                    linked = ViewSource(
+                        run_id=spec.run_id, artifact_name=spec.artifact_name,
+                        row_indices=share.row_indices, sample_members=True,
+                        member_group=spec.groups[share.group], member_unit="语言",
+                        glottocode_column=spec.glottocode_column,
+                    ).resolved(run.id, table.columns)
+                    if linked not in item.sources:
+                        item.sources.append(linked)
     return ResolvedCodeView(
         **{
             **view.model_dump(),
-            "chart": view.chart.model_copy(
-                update={"source": source.model_copy(update={"run_id": source_run})}
+            "chart": chart,
+            "contribution_readings": readings,
+            "group_rates": group_rates(
+                chart, columns, rows, selections,
+                comparisons=key_comparisons, contributions=readings,
             ),
+            "interval_guide": interval_guide(chart, columns, rows),
             "selections": selections,
             "columns": columns,
             "rows": rows,
@@ -641,6 +795,16 @@ def read_view(service, owner, research_id, run_id, name):
     return _resolve_chart(service, owner, research_id, run, view, source_tables=tables)
 
 
+def chart_source_rows(chart, item):
+    """The mark's plotted rows, excluding other supporting member records."""
+    return list(dict.fromkeys(
+        index for source in item.sources
+        if source.artifact_name == chart.source.artifact_name
+        and source.run_id == chart.source.run_id
+        for index in source.row_indices
+    ))
+
+
 def chart_mark_directory(view, query):
     """Identify selectable chart marks using the same resolved rows as the workbench."""
     chart = view.chart
@@ -653,12 +817,7 @@ def chart_mark_directory(view, query):
     for item in view.selections:
         if query and not any(query in text.casefold() for text in (item.id, item.label)):
             continue
-        indices = dict.fromkeys(
-            index for source in item.sources
-            if source.artifact_name == chart.source.artifact_name
-            and source.run_id == chart.source.run_id
-            for index in source.row_indices
-        )
+        indices = chart_source_rows(chart, item)
         items.append({
             "id": item.id, "label": item.label, "unit": item.unit,
             "values": [[view.rows[index][pos] for pos in positions] for index in indices],
@@ -716,7 +875,7 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
     path, _ = read_artifact(service, owner, research_id, run_id, name)
     view = CodeView.model_validate_json(path.read_text())
     by_id = {item.id: item for item in view.selections}
-    if any(i not in by_id for i in selection_ids):
+    if view.chart.contributions or any(i not in by_id for i in selection_ids):
         view = _resolve_chart(service, owner, research_id, run, view)
         by_id = {item.id: item for item in view.selections}
     if len(set(selection_ids)) != len(selection_ids) or any(i not in by_id for i in selection_ids):
@@ -759,6 +918,8 @@ def read_visual_selection(service, owner, research_id, run_id, name, selection_i
             "x_scale",
             "row_unit",
             "denominator_columns",
+            "contributions",
+            "measure",
             "group",
             "lower",
             "upper",

@@ -110,6 +110,27 @@ it("browses more than three questions and keeps the same work when only the visi
   expect(screen.getAllByText("Shared work")).toHaveLength(1);
 });
 
+it("returns keyboard focus to the same question without directing the next message to it", () => {
+  function Reader() {
+    const graph = useResearchGraph("study-a");
+    return <>
+      <InquiryMap overview={data} selected={graph.focus.questionId} explicit={graph.focus.explicit}
+        reset={graph.focus.reset} onSelect={graph.focus.select} onOpen={vi.fn()} />
+      <output>{graph.inquiryAtSend(true, data) ?? "all"}</output>
+    </>;
+  }
+  const {container} = render(<Reader />);
+  const branch = () => container.querySelector<HTMLButtonElement>('[data-port="q2"] .graph-branch-head')!;
+  fireEvent.click(branch());
+  expect(container.querySelector("output")?.textContent).toBe("q2");
+  const back = screen.getByRole("button", {name: "回到全图"});
+  back.focus();
+  fireEvent.click(back);
+  expect(document.activeElement).toBe(branch());
+  expect(branch().getAttribute("aria-pressed")).toBe("false");
+  expect(container.querySelector("output")?.textContent).toBe("all");
+});
+
 it("retains question focus while visiting evidence and clears it on switching studies", () => {
   const state = renderHook((research: string) => useResearchGraph(research),
     { initialProps: "study-a" });
@@ -160,7 +181,7 @@ it("saves just the edited question at its base version; conflict keeps edits for
 });
 
 it("uses the acknowledged question immediately and ignores earlier reads and replayed edits", async () => {
-  const initial = { activities: [], items: [], analyses: [], inquiry: data };
+  const initial = { activities: [], items: [], runs: [], inquiry: data };
   const edited = { ...first, version: 2, content: { ...first.content, text: "Revised wording" } };
   const revised = { ...initial, inquiry: { ...data, items: data.items.map(i => i === first ? edited : i) } };
   let release!: (old: typeof initial) => void;

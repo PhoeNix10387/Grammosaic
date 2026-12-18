@@ -15,7 +15,7 @@ from tests.fixtures.workspace import create
 def test_exact_guidance_snapshot_and_success_link(clients):
     a, _, _ = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     with service.database.session() as session:
         record = service.owned(session, owner, research["id"])
@@ -87,7 +87,7 @@ def test_exact_guidance_snapshot_and_success_link(clients):
 def test_assistant_requires_same_research_real_user_message(clients):
     a, _, _ = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     foreign = create(a)
     with service.database.session() as session:
@@ -221,7 +221,7 @@ def test_basis_accepts_synthesized_readable_findings(clients, monkeypatch):
 
     a, _, _ = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     calls = []
 

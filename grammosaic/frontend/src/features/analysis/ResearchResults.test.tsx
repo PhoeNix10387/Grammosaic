@@ -15,7 +15,7 @@ import {
 } from "../../shared/api/visualizations";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { ReadingPosition } from "../sources/evidenceNavigation";
-import type { RelationshipJob } from "../../shared/api/relationships";
+import type { CodeRun } from "../../shared/api/code";
 import { ResearchResults } from "./ResearchResults";
 import { codeApi } from "../../shared/api/code";
 import {
@@ -75,12 +75,16 @@ vi.mock("../code/CodeRunsPanel", () => ({
     onReference,
   }: {
     onReference?: (reference: ResearchObjectReference | null) => void;
-    selectionRequest?: {artifact_name?: string};
+    selectionRequest?: { artifact_name?: string };
     discussionRecords: React.ReactNode;
     figureFindings?: React.ReactNode;
     active: boolean;
   }) => (
-    <div data-testid="code-reader" data-active={active} data-request={selectionRequest?.artifact_name}>
+    <div
+      data-testid="code-reader"
+      data-active={active}
+      data-request={selectionRequest?.artifact_name}
+    >
       已保存的研究图形
       {figureFindings}
       <button
@@ -132,34 +136,24 @@ const props = {
   refresh: vi.fn(),
   reading: { run_id: "current" },
   onOpen: vi.fn(),
-  onView: vi.fn(),
-  model: (active: boolean) => (
-    <div data-testid="model-reader" data-active={active}>
-      数值模型
-    </div>
-  ),
-  hasModelResults: false,
+  onOpenFigures: vi.fn(),
   onDiscussion: vi.fn(),
 };
 
-it("provides the model reader with a shared heading target and hides it for other result content", async () => {
-  const model = vi.fn((active: boolean, _target?: HTMLElement | null) =>
-    props.model(active),
+const run = { id: "current", artifacts: [] } as unknown as CodeRun;
+const map = { id: "map", title: "本分析地图" } as VisualizationSummary;
+it("keeps the shared figure toolbar in the heading and hides it on the linked map", async () => {
+  const { container } = render(
+    <ResearchResults {...props} runs={[run]} visualizations={[map]} />,
   );
-  const view = render(
-    <ResearchResults {...props} hasModelResults model={model} view="model" />,
-  );
-  await waitFor(() => {
-    const target = model.mock.calls.at(-1)?.[1] as HTMLElement | undefined;
-    expect(target?.closest(".research-results-heading")).toBeTruthy();
-    expect(target?.hidden).toBe(false);
+  const toolbar = container.querySelector(
+    ".research-results-heading .research-figure-toolbar",
+  ) as HTMLElement;
+  expect(toolbar.hidden).toBe(false);
+  fireEvent.change(await screen.findByRole("combobox", { name: "结果内容" }), {
+    target: { value: "domain:map" },
   });
-  view.rerender(
-    <ResearchResults {...props} hasModelResults model={model} view="code" />,
-  );
-  const call = model.mock.calls.at(-1);
-  expect(call?.[0]).toBe(false);
-  expect((call?.[1] as HTMLElement | undefined)?.hidden).toBe(true);
+  expect(toolbar.hidden).toBe(true);
 });
 beforeEach(() => {
   vi.mocked(memoryApi.findings).mockResolvedValue([]);
@@ -174,20 +168,30 @@ beforeEach(() => {
   vi.mocked(researchActionsApi.questions).mockResolvedValue([question]);
 });
 
-it("does not activate the code reader while a model result is selected", async () => {
-  const view = render(
-    <ResearchResults {...props} view="model" hasModelResults />,
-  );
-  await screen.findByText("数值模型");
+it("only activates the figure reader in an active tab on the current calculation", async () => {
+  const input = { ...props, runs: [run], visualizations: [map] };
+  const view = render(<ResearchResults {...input} active={false} />);
   expect(screen.getByTestId("code-reader").dataset.active).toBe("false");
-  expect(screen.getByTestId("model-reader").dataset.active).toBe("true");
-  view.rerender(<ResearchResults {...props} view="code" hasModelResults />);
+  expect(codeApi.findings).not.toHaveBeenCalled();
+  view.rerender(<ResearchResults {...input} />);
   expect(screen.getByTestId("code-reader").dataset.active).toBe("true");
-  expect(screen.getByTestId("model-reader").dataset.active).toBe("false");
+  fireEvent.change(await screen.findByRole("combobox", { name: "结果内容" }), {
+    target: { value: "domain:map" },
+  });
+  expect(screen.getByTestId("code-reader").dataset.active).toBe("false");
   view.rerender(
-    <ResearchResults {...props} view="model" hasModelResults active={false} />,
+    <ResearchResults
+      {...input}
+      requestedReading={{
+        kind: "code",
+        run_id: "current",
+        scroll: 0,
+        artifact_name: "selected.view.json",
+      }}
+      reading={{ run_id: "current", artifact_name: "selected.view.json" }}
+    />,
   );
-  expect(screen.getByTestId("model-reader").dataset.active).toBe("false");
+  expect(screen.getByTestId("code-reader").dataset.active).toBe("true");
 });
 afterEach(() => {
   cleanup();
@@ -211,11 +215,18 @@ it("shows the exact analysis interpretation and keeps unrelated questions out of
 });
 
 it("shows judgments citing the selected original table without presenting them as figure findings", async () => {
-  const table = { kind: "code" as const, id: "current", artifact_name: "counts.csv", row_indices: [3] };
+  const table = {
+    kind: "code" as const,
+    id: "current",
+    artifact_name: "counts.csv",
+    row_indices: [3],
+  };
   vi.mocked(codeApi.findings).mockResolvedValue([
     {
       ...claim,
-      code_targets: [{ kind: "code", id: "current", artifact_name: "contrast.view.json" }],
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "contrast.view.json" },
+      ],
       cited_code_targets: [table],
     },
     {
@@ -239,13 +250,21 @@ it("shows judgments citing the selected original table without presenting them a
       ...claim,
       id: "other-run",
       claim: { ...claim.claim, text: "另一次运行的判断" },
-      cited_code_targets: [{ kind: "code", id: "earlier", artifact_name: "counts.csv" }],
+      cited_code_targets: [
+        { kind: "code", id: "earlier", artifact_name: "counts.csv" },
+      ],
     },
   ]);
   const view = render(
-    <ResearchResults {...props} reading={{ run_id: "current", artifact_name: "counts.csv" }} />,
+    <ResearchResults
+      {...props}
+      reading={{ run_id: "current", artifact_name: "counts.csv" }}
+    />,
   );
-  const section = await screen.findByRole("region", { name: "引用此文件的判断" });
+  fireEvent.click(await screen.findByRole("button", { name: /^引用此文件的判断 / }));
+  const section = await screen.findByRole("region", {
+    name: "引用此文件的判断",
+  });
   expect(section.textContent).toContain(claim.claim.text);
   expect(section.textContent).toContain("跨图综合引用原表");
   expect(section.textContent).toContain("运行判断引用原表");
@@ -255,9 +274,13 @@ it("shows judgments citing the selected original table without presenting them a
   expect(screen.queryByText("另一次运行的判断")).toBeNull();
 
   view.rerender(
-    <ResearchResults {...props} reading={{ run_id: "current", artifact_name: "contrast.view.json" }} />,
+    <ResearchResults
+      {...props}
+      reading={{ run_id: "current", artifact_name: "contrast.view.json" }}
+    />,
   );
-  expect(await screen.findByRole("heading", { name: "图中发现" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "对应解读" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "图中发现" })).toBeNull();
   expect(screen.queryByRole("region", { name: "引用此文件的判断" })).toBeNull();
 });
 
@@ -283,13 +306,17 @@ it("keeps run-wide findings separate and shows only the selected artifact's inte
     {
       ...claim,
       id: "a",
-      code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "a.view.json" },
+      ],
       claim: { ...claim.claim, text: "图 A 解读" },
     },
     {
       ...claim,
       id: "b",
-      code_targets: [{ kind: "code", id: "current", artifact_name: "b.view.json" }],
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "b.view.json" },
+      ],
       claim: { ...claim.claim, text: "图 B 解读" },
     },
   ]);
@@ -313,7 +340,11 @@ it("keeps run-wide findings separate and shows only the selected artifact's inte
   expect(screen.getByLabelText("分析整体解读").textContent).toContain(
     claim.claim.text,
   );
-  expect(screen.getByRole("button", {name: "解读与讨论"}).getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen
+      .getByRole("button", { name: "解读与讨论" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
   view.rerender(
     <ResearchResults
       {...props}
@@ -328,7 +359,7 @@ it("keeps run-wide findings separate and shows only the selected artifact's inte
   expect(screen.getByLabelText("对应解读").textContent).not.toContain(
     "图 A 解读",
   );
-  fireEvent.click(screen.getByRole("button", {name: "解读与讨论"}));
+  fireEvent.click(screen.getByRole("button", { name: "解读与讨论" }));
   expect(codeApi.findings).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("region", { name: "分析整体解读" })).toBeTruthy();
 });
@@ -337,7 +368,10 @@ it("reads program facts with the substantive interpretation without a records di
   const artifact = "a.view.json";
   const fact = "共同样本已核对为原始对象交集";
   vi.mocked(codeApi.findings).mockResolvedValue([
-    { ...claim, code_targets: [{ kind: "code", id: "current", artifact_name: artifact }] },
+    {
+      ...claim,
+      code_targets: [{ kind: "code", id: "current", artifact_name: artifact }],
+    },
     {
       ...claim,
       id: "fact",
@@ -354,26 +388,55 @@ it("reads program facts with the substantive interpretation without a records di
   );
   const interpretation = await screen.findByLabelText("对应解读");
   expect(interpretation.textContent).toContain(claim.claim.text);
-  expect(interpretation.textContent).toContain(fact);
-  expect(screen.queryByRole("button", { name: /解读与讨论|收起解读/ })).toBeNull();
-  expect(interpretation.querySelector("details")).toBeNull();
+  expect(interpretation.textContent).not.toContain(fact);
+  fireEvent.click(screen.getByRole("button", { name: "下一项发现" }));
+  const factPanel = screen.getByLabelText("对应解读");
+  expect(factPanel.textContent).toContain(fact);
+  expect(
+    screen.queryByRole("button", { name: /解读与讨论|收起解读/ }),
+  ).toBeNull();
+  expect(factPanel.querySelector("details")).toBeNull();
   expect(screen.queryByText(/资料与计算记录/)).toBeNull();
 });
 
 it("keeps synthesis across original runs separate from the exact figure finding", async () => {
   const name = "same.view.json";
   const targets = ["current", "earlier"].map((id) => ({
-    kind: "code" as const, id, artifact_name: name,
+    kind: "code" as const,
+    id,
+    artifact_name: name,
   }));
   vi.mocked(codeApi.findings).mockResolvedValue([
-    { ...claim, id: "first", summary: "当前图的观察", code_targets: [{ ...targets[0], selection_ids: ["row:3"] }] },
-    { ...claim, id: "second", summary: "另一运行的观察", code_targets: targets.slice(1) },
-    { ...claim, id: "both", summary: "两份图的科学综合", code_targets: targets },
+    {
+      ...claim,
+      id: "first",
+      summary: "当前图的观察",
+      code_targets: [{ ...targets[0], selection_ids: ["row:3"] }],
+    },
+    {
+      ...claim,
+      id: "second",
+      summary: "另一运行的观察",
+      code_targets: targets.slice(1),
+    },
+    {
+      ...claim,
+      id: "both",
+      summary: "两份图的科学综合",
+      code_targets: targets,
+    },
   ]);
-  render(<ResearchResults {...props} reading={{ run_id: "current", artifact_name: name }} />);
+  render(
+    <ResearchResults
+      {...props}
+      reading={{ run_id: "current", artifact_name: name }}
+    />,
+  );
   const current = await screen.findByRole("region", { name: "对应解读" });
   expect(current.closest('[data-testid="code-reader"]')).toBeTruthy();
-  const locate = screen.getByRole("button", { name: "在图中定位：当前图的观察" });
+  const locate = screen.getByRole("button", {
+    name: "在图中定位：当前图的观察",
+  });
   fireEvent.click(locate);
   expect(locate.getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "收起图下解读" }));
@@ -390,28 +453,61 @@ it("keeps synthesis across original runs separate from the exact figure finding"
   expect(screen.queryByText("另一运行的观察")).toBeNull();
   expect(screen.queryByRole("region", { name: "跨图综合" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "解读与讨论" }));
-  expect(screen.getByRole("region", { name: "跨图综合" }).textContent).toContain("两份图的科学综合");
+  expect(
+    screen.getByRole("region", { name: "跨图综合" }).textContent,
+  ).toContain("两份图的科学综合");
 });
 
 it("keeps a chart summary and its qualification in view while checking the saved comparison", async () => {
-  const target = { kind: "code" as const, id: "current", artifact_name: "contrast.view.json" };
-  vi.mocked(codeApi.findings).mockResolvedValue([{
-    ...claim, code_targets: [target], summary: "语系内差异较小",
-    key_comparisons: [{
-      kind: "proportion", scope: "共同样本", outcome: "后置",
-      focal: { label: "语序组", numerator: [], denominator: [], numerator_count: 1, denominator_count: 2, rate: 0.5 },
-      caption: "语序组 1/2 (50%)",
-    }],
-  }]);
-  render(<ResearchResults {...props} reading={{ run_id: "current", artifact_name: target.artifact_name }} />);
-  const toggle = await screen.findByText("比较明细");
-  const details = toggle.closest("details")!;
-  expect(details.open).toBe(false);
-  expect(details.contains(screen.getByText("语系内差异较小"))).toBe(false);
-  expect(details.contains(screen.getByText("不能推断因果"))).toBe(false);
+  const target = {
+    kind: "code" as const,
+    id: "current",
+    artifact_name: "contrast.view.json",
+  };
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    {
+      ...claim,
+      code_targets: [target],
+      title: "共同样本内差异较小",
+      research_question: "样本如何改变差异？",
+      summary: "语系内差异较小",
+      key_comparisons: [
+        {
+          kind: "proportion",
+          scope: "共同样本",
+          outcome: "后置",
+          focal: {
+            label: "语序组",
+            numerator: [],
+            denominator: [],
+            numerator_count: 1,
+            denominator_count: 2,
+            rate: 0.5,
+          },
+          caption: "语序组 1/2 (50%)",
+        },
+      ],
+    },
+  ]);
+  render(
+    <ResearchResults
+      {...props}
+      reading={{ run_id: "current", artifact_name: target.artifact_name }}
+    />,
+  );
+  const toggle = await screen.findByRole("button", { name: "核对计算" });
+  expect(screen.getByRole("heading", { name: "共同样本内差异较小" })).toBeTruthy();
+  expect(screen.getByText(claim.claim.text)).toBeTruthy();
+  expect(screen.getByText("不能推断因果")).toBeTruthy();
+  expect(screen.queryByText("样本如何改变差异？")).toBeNull();
   fireEvent.click(toggle);
-  expect(details.open).toBe(true);
-  expect(details.textContent).toContain("语序组 1/2 (50%)");
+  const modal = screen.getByRole("dialog", {name: "比较依据与计算"});
+  expect(modal.textContent).toContain("语序组");
+  expect(modal.textContent).toContain("50.0%");
+  expect(screen.getByText("语系内差异较小").closest("details")?.open).toBe(false);
+  expect(screen.getByText("样本如何改变差异？").closest("details")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "关闭窗口"}));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("does not create a duplicate question disclosure for a short analysis title", async () => {
@@ -526,31 +622,17 @@ it("does not fall back to all domain views for an empty analysis scope", async (
   expect(codeApi.findings).not.toHaveBeenCalled();
 });
 
-it("switches the main reading area between figures, samples and model results", async () => {
-  vi.mocked(visualizationsApi.list).mockResolvedValue([
-    { id: "map", title: "本分析地图" } as VisualizationSummary,
-  ]);
-  const rendered = render(
-    <ResearchResults {...props} view="code" hasModelResults />,
-  );
+it("switches the main reading area between figures and sample maps without re-reading an unchanged finding", async () => {
+  render(<ResearchResults {...props} runs={[run]} visualizations={[map]} />);
   const content = await screen.findByRole("combobox", { name: "结果内容" });
   fireEvent.change(content, { target: { value: "domain:map" } });
   await screen.findByText("领域图 map");
   expect(screen.getByTestId("code-reader").dataset.active).toBe("false");
   expect(screen.getByTestId("code-reader").closest("[hidden]")).toBeTruthy();
-  fireEvent.change(content, { target: { value: "model" } });
-  expect(props.onView).toHaveBeenCalledWith("model");
-  rendered.rerender(
-    <ResearchResults
-      {...props}
-      view="model"
-      hasModelResults
-      requestedReading={{ kind: "run", id: "original" } as RelationshipJob}
-    />,
-  );
-  expect(screen.getByRole("region", { name: "模型结果" })).toBeTruthy();
+  fireEvent.change(content, { target: { value: "code" } });
+  expect(props.onOpenFigures).toHaveBeenCalledOnce();
   expect(screen.queryByRole("region", { name: "样本与分布" })).toBeNull();
-  expect(screen.getByTestId("code-reader").closest("[hidden]")).toBeTruthy();
+  expect(screen.getByTestId("code-reader").closest("[hidden]")).toBeNull();
   expect(codeApi.findings).toHaveBeenCalledTimes(1);
 });
 it("opens the exact saved domain reference in the main area without changing figure identity", async () => {
@@ -576,11 +658,17 @@ it("opens the exact saved domain reference in the main area without changing fig
   expect(screen.getByRole("region", { name: "样本与分布" })).toBeTruthy();
   expect(screen.getByTestId("code-reader").closest("[hidden]")).toBeTruthy();
   expect(props.onOpen).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("图形对象键").textContent).toBe("captured-member");
+  expect(screen.getByLabelText("图形对象键").textContent).toBe(
+    "captured-member",
+  );
   fireEvent.click(screen.getByRole("button", { name: "选择领域对象" }));
-  expect(screen.getByLabelText("图形对象键").textContent).toBe("original-member");
+  expect(screen.getByLabelText("图形对象键").textContent).toBe(
+    "original-member",
+  );
   rendered.rerender(reader({ ...position }));
-  expect(screen.getByLabelText("图形对象键").textContent).toBe("captured-member");
+  expect(screen.getByLabelText("图形对象键").textContent).toBe(
+    "captured-member",
+  );
 });
 
 it("shows the full analysis question without a duplicate report entry", async () => {
@@ -592,12 +680,6 @@ it("shows the full analysis question without a duplicate report entry", async ()
 
 it("publishes only the visible reader's exact current object", async () => {
   const onReference = vi.fn();
-  const modelReference = {
-    kind: "result" as const,
-    result_handle: "original-result",
-    input_id: "original-input",
-    content_result_id: "original-content",
-  };
   const domain = {
     id: "domain",
     title: "原样本",
@@ -606,12 +688,10 @@ it("publishes only the visible reader's exact current object", async () => {
   render(
     <ResearchResults
       {...props}
-      view="code"
+      runs={[run]}
       reading={{ run_id: "current", artifact_name: "figure.view.json" }}
       visualizations={[domain]}
       onReference={onReference}
-      modelReference={modelReference}
-      hasModelResults
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "选择图中对象" }));
@@ -655,7 +735,9 @@ it("keeps the current figure's answer, limits and saved scientific concern toget
   vi.mocked(codeApi.findings).mockResolvedValue([
     {
       ...claim,
-      code_targets: [{ kind: "code", id: "current", artifact_name: "current.view.json" }],
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "current.view.json" },
+      ],
       research_question: "区域差异能否解释？",
       limitations: ["只覆盖原始样本"],
       concern: {
@@ -671,7 +753,9 @@ it("keeps the current figure's answer, limits and saved scientific concern toget
     {
       ...claim,
       id: "other",
-      code_targets: [{ kind: "code", id: "current", artifact_name: "other.view.json" }],
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "other.view.json" },
+      ],
       claim: { ...claim.claim, text: "其他图的不同解释" },
     },
   ] as ResearchFinding[]);
@@ -704,7 +788,8 @@ it("keeps the current figure's answer, limits and saved scientific concern toget
       })
       .closest("details"),
   ).toBeNull();
-  expect(current.querySelector("details")).toBeNull();
+  expect(current.querySelector("details")?.open).toBe(false);
+  expect(current.querySelector("details")?.textContent).toContain("区域差异能否解释？");
   expect(current.textContent).not.toContain("分组定义会改变解释对象");
   expect(current.textContent).not.toContain("先核对原始定义");
   expect(current.textContent).not.toContain("其他图的不同解释");
@@ -714,7 +799,9 @@ it("shows linked expert guidance without claiming a new computation and keeps di
   vi.mocked(codeApi.findings).mockResolvedValue([
     {
       ...claim,
-      code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
+      code_targets: [
+        { kind: "code", id: "current", artifact_name: "a.view.json" },
+      ],
       corrected: true,
       claim: {
         ...claim.claim,
@@ -773,8 +860,8 @@ it("reads the saved summary once without duplicating the complete technical reco
   expect(memoryApi.record).not.toHaveBeenCalled();
 });
 
-it("reads only the exact model result and never carries its interpretation to another result", async () => {
-  vi.mocked(memoryApi.findings).mockResolvedValueOnce([
+it("reads only the exact calculation and never carries its interpretation to a different run", async () => {
+  vi.mocked(codeApi.findings).mockResolvedValueOnce([
     {
       ...claim,
       artifact_names: [],
@@ -784,66 +871,46 @@ it("reads only the exact model result and never carries its interpretation to an
       },
     } as ResearchFinding,
   ]);
-  const reference = {
-    kind: "result" as const,
-    result_handle: "result-1",
-    input_id: "input-1",
-    content_result_id: "content-1",
-  };
   const view = render(
-    <ResearchResults
-      {...props}
-      view="model"
-      hasModelResults
-      modelReference={reference}
-    />,
+    <ResearchResults {...props} reading={{ run_id: "result-1" }} />,
   );
   await screen.findByText("总体条件关联仍成立，within-family尚未单独识别。");
-  expect(memoryApi.findings).toHaveBeenCalledWith(
+  expect(codeApi.findings).toHaveBeenCalledWith(
     "r",
-    "result",
     "result-1",
     expect.any(AbortSignal),
   );
-  expect(codeApi.findings).not.toHaveBeenCalled();
   view.rerender(
-    <ResearchResults
-      {...props}
-      view="model"
-      hasModelResults
-      modelReference={{
-        ...reference,
-        result_handle: "result-2",
-        input_id: "input-2",
-        content_result_id: "content-2",
-      }}
-    />,
+    <ResearchResults {...props} reading={{ run_id: "result-2" }} />,
   );
   expect(
     screen.queryByText("总体条件关联仍成立，within-family尚未单独识别。"),
   ).toBeNull();
   await waitFor(() =>
-    expect(memoryApi.findings).toHaveBeenCalledWith(
+    expect(codeApi.findings).toHaveBeenCalledWith(
       "r",
-      "result",
       "result-2",
       expect.any(AbortSignal),
     ),
   );
 });
 
-it("reads every current finding without an explanation directory", async () => {
+it("switches by finding identity, clears location and keeps the reader's choice across refresh", async () => {
   const one = {
     ...claim,
     id: "one",
     claim: { ...claim.claim, text: "原范围内的解释" },
-    code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
+    code_targets: [
+      { kind: "code", id: "current", artifact_name: "a.view.json", selection_ids: ["row:1"] },
+    ],
   } as ResearchFinding;
   const two = {
     ...claim,
     id: "two",
     claim: { ...claim.claim, text: "最近保存的补充" },
-    code_targets: [{ kind: "code", id: "current", artifact_name: "a.view.json" }],
+    code_targets: [
+      { kind: "code", id: "current", artifact_name: "a.view.json" },
+    ],
   } as ResearchFinding;
   vi.mocked(codeApi.findings).mockResolvedValue([one, two]);
   const view = render(
@@ -852,13 +919,18 @@ it("reads every current finding without an explanation directory", async () => {
       reading={{ run_id: "current", artifact_name: "a.view.json" }}
     />,
   );
-  await screen.findByText("最近保存的补充");
-  expect(screen.getByText("原范围内的解释")).toBeTruthy();
+  await screen.findByText("原范围内的解释");
+  expect(screen.queryByText("最近保存的补充")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /在图中定位/ }));
+  expect(screen.getByRole("button", { name: "结束定位" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "下一项发现" }));
+  expect(screen.getByText("最近保存的补充")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "结束定位" })).toBeNull();
   expect(screen.queryByRole("button", { name: /解释记录/ })).toBeNull();
   vi.mocked(codeApi.findings).mockResolvedValue([
-    one,
     two,
     { ...two, id: "three", claim: { ...claim.claim, text: "后台新增的记录" } },
+    one,
   ]);
   view.rerender(
     <ResearchResults
@@ -867,7 +939,12 @@ it("reads every current finding without an explanation directory", async () => {
       reading={{ run_id: "current", artifact_name: "a.view.json" }}
     />,
   );
-  await screen.findByText("后台新增的记录");
+  await screen.findByText("1 / 3");
+  expect(screen.getByText("最近保存的补充")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "下一项发现" }));
+  expect(screen.getByText("后台新增的记录")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "上一项发现" }));
+  fireEvent.click(screen.getByRole("button", { name: "上一项发现" }));
   expect(screen.getByText("原范围内的解释")).toBeTruthy();
 });
 
@@ -893,10 +970,13 @@ it("loads findings for the actual domain view and clears them on a different vie
         ]
       : [],
   );
-  const view = render(<ResearchResults {...props} />);
+  const view = render(<ResearchResults {...props} reading={undefined} />);
   await screen.findByText("原地图范围的专业限定");
-  expect(screen.getByRole("region", { name: "对应解读" }).closest(".research-results-domain"))
-    .toBe(screen.getByRole("region", { name: "样本与分布" }));
+  expect(
+    screen
+      .getByRole("region", { name: "对应解读" })
+      .closest(".research-results-domain"),
+  ).toBe(screen.getByRole("region", { name: "样本与分布" }));
   expect(screen.queryByRole("complementary", { name: "研究解读" })).toBeNull();
   expect(memoryApi.findings).toHaveBeenCalledWith(
     "r",
@@ -905,7 +985,9 @@ it("loads findings for the actual domain view and clears them on a different vie
     expect.any(AbortSignal),
   );
   vi.mocked(visualizationsApi.list).mockResolvedValue([next]);
-  view.rerender(<ResearchResults {...props} version="v2" />);
+  view.rerender(
+    <ResearchResults {...props} reading={undefined} version="v2" />,
+  );
   await screen.findByText("领域图 other-map");
   expect(screen.queryByText("原地图范围的专业限定")).toBeNull();
 });
@@ -930,7 +1012,7 @@ it("gives the figure space when notes close and retains the selected record", as
 });
 
 it("keeps revised interpretation and its check beside the unchanged numerical reader", async () => {
-  vi.mocked(memoryApi.findings).mockResolvedValue([
+  vi.mocked(codeApi.findings).mockResolvedValue([
     {
       ...claim,
       claim: { ...claim.claim, text: "这一结果仅描述总体关系。" },
@@ -948,45 +1030,71 @@ it("keeps revised interpretation and its check beside the unchanged numerical re
       ],
     },
   ]);
-  render(
-    <ResearchResults
-      {...props}
-      view="model"
-      modelReference={{
-        kind: "result",
-        result_handle: "original-result",
-        input_id: "original-input",
-        content_result_id: "original-content",
-      }}
-      hasModelResults
-    />,
-  );
+  render(<ResearchResults {...props} reading={{ run_id: "current" }} />);
   expect(await screen.findByText("这一结果仅描述总体关系。")).toBeTruthy();
   expect(screen.queryByText("查看判断的核对理由")).toBeNull();
   expect(screen.queryByRole("button", { name: "阅读检查依据" })).toBeNull();
   expect(screen.queryByText("总体模型不能单独回答语系内关系。")).toBeNull();
-  expect(screen.getByTestId("model-reader").dataset.active).toBe("true");
-  expect(screen.getByText("数值模型")).toBeTruthy();
+  expect(screen.getByTestId("code-reader").dataset.active).toBe("true");
+  expect(screen.getByText("已保存的研究图形")).toBeTruthy();
 });
 
-
 it("passes an explicit opening request only to the figure it addresses", () => {
-  const position = {kind: "code", run_id: "current", artifact_name: "first.view.json", scroll: 0} as const;
-  const {rerender} = render(<ResearchResults {...props} requestedReading={position} reading={position}/>);
-  expect(screen.getByTestId("code-reader").dataset.request).toBe("first.view.json");
-  rerender(<ResearchResults {...props} requestedReading={position} reading={{...position, artifact_name: "second.view.json"}}/>);
+  const position = {
+    kind: "code",
+    run_id: "current",
+    artifact_name: "first.view.json",
+    scroll: 0,
+  } as const;
+  const { rerender } = render(
+    <ResearchResults
+      {...props}
+      requestedReading={position}
+      reading={position}
+    />,
+  );
+  expect(screen.getByTestId("code-reader").dataset.request).toBe(
+    "first.view.json",
+  );
+  rerender(
+    <ResearchResults
+      {...props}
+      requestedReading={position}
+      reading={{ ...position, artifact_name: "second.view.json" }}
+    />,
+  );
   expect(screen.getByTestId("code-reader").dataset.request).toBeUndefined();
 });
 
 it("shares one collapsible reading area between direct findings and other judgments about the file", async () => {
-  const target = { kind: "code" as const, id: "current", artifact_name: "contrast.view.json" };
+  const target = {
+    kind: "code" as const,
+    id: "current",
+    artifact_name: "contrast.view.json",
+  };
   vi.mocked(codeApi.findings).mockResolvedValue([
-    { ...claim, id: "chart", code_targets: [{ ...target, selection_ids: ["row:3"] }] },
-    { ...claim, id: "cited", code_targets: [], cited_code_targets: [target], summary: "跨图结论" },
+    {
+      ...claim,
+      id: "chart",
+      code_targets: [{ ...target, selection_ids: ["row:3"] }],
+    },
+    {
+      ...claim,
+      id: "cited",
+      code_targets: [],
+      cited_code_targets: [target],
+      summary: "跨图结论",
+    },
   ]);
-  render(<ResearchResults {...props} reading={{ run_id: "current", artifact_name: target.artifact_name }} />);
+  render(
+    <ResearchResults
+      {...props}
+      reading={{ run_id: "current", artifact_name: target.artifact_name }}
+    />,
+  );
   expect(await screen.findByRole("region", { name: "对应解读" })).toBeTruthy();
-  const cited = () => screen.queryByRole("region", { name: "引用此文件的判断" });
+  const cited = () =>
+    screen.queryByRole("region", { name: "引用此文件的判断" });
   expect(cited()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^在图中定位/ }));
   expect(screen.getByRole("button", { name: "结束定位" })).toBeTruthy();

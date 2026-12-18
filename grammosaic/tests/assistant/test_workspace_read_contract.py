@@ -1,6 +1,5 @@
 """Workspace readers cross the registered tool output boundary intact."""
 
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -13,15 +12,10 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
 def test_workspace_metadata_survives_registered_dispatch(tools):
-    relationship_plans = [{"id": "saved-result", "workspace_plan": {"id": "original-plan"}}]
-    tools.service.relationships = SimpleNamespace(
-        plans=lambda *args, **kwargs: [{**plan, "jobs": []} for plan in relationship_plans]
-    )
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     result = tools.call(tools.begin("alice", study["id"]), "workspace.read", {})
     assert result.status == "ok", result.error
     assert result.data["analyses"] == []
-    assert result.data["relationship_plans"] == [{**relationship_plans[0], "jobs": []}]
     assert result.data["reports"] == []
     assert result.data["value"]["id"] == study["id"]
 
@@ -51,14 +45,13 @@ def test_assistant_read_keeps_scientific_state_and_ignores_browser_navigation(to
     with pytest.raises(ConflictError):
         tools.service.get("alice", identity)
     assert tools.read_current(ctx)["question"] == browser["question"]
-    tools.service.relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
     for name in ("workspace.read", "research.context"):
         result = tools.call(ctx, name, {})
         assert result.status == "ok", result.error
         assert result.data["reading"]["question"] == browser["question"]
 
 
-def test_assistant_projection_reads_current_evidence_and_checks_owner_and_cancellation(tools):
+def test_assistant_projection_reads_current_question_and_checks_owner_and_cancellation(tools):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     identity = study["id"]
     ctx = tools.begin("alice", identity)
@@ -71,9 +64,9 @@ def test_assistant_projection_reads_current_evidence_and_checks_owner_and_cancel
 
     with tools.service.database.session() as session:
         row = tools.service.owned(session, "alice", identity)
-        row.payload = {**row.payload, "evidence": "new-selection"}
+        row.payload = {**row.payload, "question": "Updated question"}
         session.commit()
-    assert query(ctx)["evidence"] == "new-selection"
+    assert query(ctx)["question"] == "Updated question"
 
     ctx.cancel()
     with pytest.raises(ToolFailure) as cancelled:

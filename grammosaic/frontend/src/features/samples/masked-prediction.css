@@ -1,0 +1,118 @@
+.mask-reading {
+  display: grid;
+  gap: 0.95rem;
+  min-width: 0;
+  font-size: var(--text-body, 1rem);
+  grid-template-columns: minmax(0, 1fr);
+}
+.mask-heading h3,
+.mask-members h4 {
+  margin: 0 0 0.5rem;
+  font: 600 1.25rem/1.45 var(--research-reading-title-font);
+}
+.mask-table {
+  max-height: 21rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.mask-table table {
+  width: 100%;
+  text-align: start;
+  line-height: 1.5;
+  font-size: 0.91rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.mask-table :is(td, th) {
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+  padding: 0.55rem 0.6rem;
+  vertical-align: middle;
+}
+.mask-table th {
+  font-weight: 550;
+}
+.mask-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+  z-index: 1;
+}
+.mask-table thead small {
+  display: block;
+  font-weight: 400;
+}
+.mask-table thead small,
+.mask-hint,
+.mask-filters span,
+.mask-reading details p {
+  font-size: 0.84rem;
+  color: var(--color-text-secondary);
+}
+.mask-table tr[data-active="true"] {
+  background: color-mix(in srgb, var(--color-primary) 5%, transparent);
+}
+.mask-table td > button {
+  display: block;
+}
+.mask-reading button,
+.mask-reading summary,
+.mask-action .evidence-button {
+  font: inherit;
+  color: var(--color-primary);
+  padding: 0.24rem 0.4rem;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  justify-self: start;
+}
+.mask-reading button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.mask-reading
+  button:is(:hover:not(:disabled), :focus-visible, [aria-pressed="true"]) {
+  background: var(--color-selected-surface);
+}
+.mask-reading button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--color-emphasis);
+}
+.mask-comparison {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  flex-wrap: wrap;
+}
+.mask-comparison span:nth-child(2) {
+  color: var(--color-text-secondary);
+}
+.mask-comparison strong {
+  font-weight: 650;
+}
+.mask-members {
+  border-top: 1px solid var(--color-border);
+  padding-top: 0.9rem;
+}
+.mask-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  margin-block: 0.3rem;
+  font-size: 0.88rem;
+}
+.mask-filters input {
+  border: 1px solid var(--color-border);
+  border-radius: 0.55rem;
+  padding: 0.42rem 0.7rem;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+.mask-members .mask-table {
+  font-size: 0.85rem;
+}
+.mask-action .evidence-button {
+  font-size: var(--text-control);
+  padding-inline: 0;
+}

@@ -4,7 +4,7 @@
 
 `python -m scripts.ops.install_data_assets` 检查六源及三类关联，并准备应用关键词索引。它不生成语义向量，不重建来源、配对、Area或谱系。`build_variable_index.py`与`search_variables.py`维护应用检索；语义资源生成需单独执行。
 
-旧源下载、prepare、refresh_cards、audit_cards、build_read_assets和build_catalog_context命令已退出。`audit.py`保留为原资料诊断工具。旧 Area 方法比较与冻结目录重建脚本见[历史 Area 实验](../experiments/geographic_areas/README.md)。
+运行 `python -m scripts.data.audit ../research-data /path/to/audit.json` 只读核查六个原生库的完整性、实际表行数、AUTOTYP 登记对象与语言表的对应，以及 Glottolog 的标识和祖先关系。[区域方法比较](../experiments/geographic_areas/README.md) 独立于工作台样本。
 
 默认检索使用每变量一份基础说明，BM25与向量融合后以自身定义重排。完整来源保留独立FTS供`variables.source.search`补查。构建时使用当前表示的SQLite，旧分层索引不能直接加载。构建命令：
 

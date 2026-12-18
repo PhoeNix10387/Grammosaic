@@ -52,20 +52,51 @@ def test_delivered_claim_retains_original_run_without_reopening_tool_receipts(to
     run_id = str(uuid4())
     ref = "result:run-reading"
     with tools.service.database.session() as session:
-        session.add(CodeRunRow(id=run_id, research_id=ctx.research_id, operation_id=str(uuid4()),
-                               payload={"status": "succeeded", "artifacts": []}))
+        session.add(
+            CodeRunRow(
+                id=run_id,
+                research_id=ctx.research_id,
+                operation_id=str(uuid4()),
+                payload={"status": "succeeded", "artifacts": [{"name": "results.science.json"}]},
+            )
+        )
         session.commit()
     artifact = {"tool": "code.read", "status": "ok", "result_ref": ref,
                 "research_id": ctx.research_id, "input": {"run_id": run_id},
                 "data": {"value": {"id": run_id, "status": "succeeded", "count": 7}}}
     cited = ref + "#/data/value/count"
     score_root = "result:prediction"
-    score = {"tool": "analysis.model_comparison", "status": "ok", "result_ref": score_root,
-             "research_id": ctx.research_id, "data": {"value": {
-                 "left": "reference", "right": "alternative",
-                 "value": {"comparable": True, "elpd_new_minus_old": 1.3, "paired_se": 1.1,
-                           "score_semantics": {"direction": "new_minus_old"}}}}}
-    score_ref = score_root + "#/data/value/value/elpd_new_minus_old"
+    original = {
+        "kind": "code",
+        "id": run_id,
+        "artifact_name": "results.science.json",
+        "pointer": "/items/2",
+    }
+    score = {
+        "tool": "code.artifact",
+        "status": "ok",
+        "result_ref": score_root,
+        "research_id": ctx.research_id,
+        "data": {
+            "value": {
+                "name": "results.science.json",
+                "run_id": run_id,
+                "results": {
+                    "items": [
+                        {
+                            "key": "prediction",
+                            "kind": "score",
+                            "label": "Score difference",
+                            "contrast": "alternative minus reference",
+                            "values": {"point": 1.3, "se": 1.1},
+                            "record_target": original,
+                        }
+                    ]
+                },
+            }
+        },
+    }
+    score_ref = score_root + "#/data/value/results/items/0/values/point"
     output = {"claims": [
         {"text": "Seven selected observations.", "basis": "program_fact", "evidence_refs": [cited]},
         {"text": "The alternative gains 1.3.", "basis": "program_fact", "evidence_refs": [score_ref]},
@@ -99,9 +130,9 @@ def test_delivered_claim_retains_original_run_without_reopening_tool_receipts(to
         assert [t.id for t in claim.evidence_objects] == [run_id]
         assert not claim.targets
         quantity, = next(e for e in entries if e.id == f"task:{ctx.task_id}:claim:1").quantity_readings
-        assert quantity.values == {"elpd_new_minus_old": 1.3}
-        assert quantity.context == {"left": "reference", "right": "alternative"}
-        assert quantity.semantics["direction"] == "new_minus_old"
+        assert quantity.values == {"point": 1.3}
+        assert quantity.context["target"] == original
+        assert quantity.semantics["contrast"] == "alternative minus reference"
         assert statements and not any("workspace_task_artifacts" in sql for sql in statements)
 
 
@@ -710,72 +741,44 @@ def test_guidance_projection_keeps_trial_target():
 
 @pytest.mark.parametrize("second_state", ["complete", "missing", "malformed"])
 def test_cross_result_claim_validates_each_original_and_preserves_correction_scope(
-    active, second_state
+    tools, active, second_state
 ):
-    from grammosaic.modeling.methods.additive_contracts import CONTRACT
+    from grammosaic.research.claims import Claim
     from grammosaic.research.memory_contracts import MemoryEntry
     from grammosaic.research.records import _apply_corrections, _task_records
 
     ctx, _, _ = active
-    first = dict(
-        analysis_contract=CONTRACT,
-        analysis_plan="first-plan",
-        analysis_revision=1,
-        analysis_input_job="first-job",
-        analysis_input_id="first-input",
-        analysis_result="first-result",
-        analysis_content_result_id="first-content",
-    )
-    second = {
-        **first,
-        "analysis_plan": "second-plan",
-        "analysis_input_job": "second-job",
-        "analysis_input_id": "second-input",
-        "analysis_result": "second-result",
-        "analysis_content_result_id": "second-content",
-    }
-    artifacts = {
-        "result:first": {"status": "ok", "tool": "analysis.result", "data": {"binding": first}},
-        "result:second": {
+    refs = []
+    for run in ("first", "second"):
+        root_ref = f"result:{run}"
+        ctx.results[root_ref] = {
+            "tool": "code.artifact",
+            "result_ref": root_ref,
             "status": "ok",
-            "tool": "analysis.result",
-            "data": {"binding": dict(second)},
-        },
-    }
+            "research_id": ctx.research_id,
+            "data": {"value": {"run_id": run, "name": "results.csv", "rows": [{"score": 10}]}},
+        }
+        refs.append(root_ref + "#/data/value/rows/0/score")
     if second_state == "missing":
-        del artifacts["result:second"]
+        del ctx.results["result:second"]
     elif second_state == "malformed":
-        artifacts["result:second"]["data"]["binding"]["analysis_input_id"] = None
-    entries, origins = _task_records(
-        ctx.task_id,
-        {
-            "result": {
-                "claims": [
-                    {
-                        "text": "Compare these two original results",
-                        "basis": "inference",
-                        "analysis_fact_refs": [
-                            "result:first#/data/value",
-                            "result:second#/data/value",
-                        ],
-                    }
-                ]
-            }
-        },
-        artifacts,
-        first,
+        refs[1] = refs[1].replace("/0/", "/2/")
+    claim = Claim(
+        text="Compare these two original results",
+        basis="inference",
+        evidence_refs=refs,
+        qualification="",
+        scope_basis="frozen",
     )
-    entry = entries[0]
+    tools.validate_claim(ctx, claim)
+    entries = _task_records(ctx.task_id, {"result": {"claims": [claim.model_dump()]}})
+    (entry,) = entries
     expected_status = "active" if second_state == "complete" else "needs_review"
     assert entry.status == expected_status
-    assert entry.bindings[0].model_dump() == first
-    if second_state == "complete":
-        assert entry.bindings[1].model_dump() == second
-        assert entry.applicability == "other_scope"
-        assert entry.review_reasons == []
-    else:
-        assert entry.applicability == "unknown"
-        assert entry.review_reasons
+    assert entry.evidence_refs == refs
+    assert entry.scope_basis == "frozen"
+    if second_state != "complete":
+        assert len(claim.citation_issues) == 1 and refs[1] in claim.citation_issues[0]
     payload = {
         "id": "cross-result-correction",
         "kind": "researcher_note",
@@ -786,13 +789,11 @@ def test_cross_result_claim_validates_each_original_and_preserves_correction_sco
     _apply_corrections(
         entries,
         [(payload, MemoryEntry.from_saved(payload))],
-        interpretation_origins=origins,
-        discussion_target=first,
     )
     corrected = entries[-1]
     assert corrected.status == expected_status
-    assert corrected.bindings == entry.bindings
-    assert corrected.applicability == entry.applicability
+    assert corrected.evidence_refs == refs
+    assert corrected.scope_basis == "frozen"
     assert corrected.review_reasons == entry.review_reasons
 
 
@@ -859,25 +860,7 @@ def test_guidance_scope_uses_targets_and_keeps_referenced_source_through_human_r
         )
         original = research.payload["requirements"][-1]
         session.commit()
-    focus = [
-        {
-            "kind": "result",
-            "request": {"result_handle": "different-result"},
-            "value": {
-                "id": "different-result",
-                "input_job_id": "different-input-job",
-                "plan": {
-                    "id": "different-plan",
-                    "revision": 1,
-                    "specification": {"version": "wide-additive-binary-relationship-v3"},
-                },
-                "value": {
-                    "input": {"input_id": "different-input"},
-                    "result_id": "different-content",
-                },
-            },
-        }
-    ]
+    focus = [{"kind": "code", "request": {"run_id": "different-run"}}]
     entries = current_memory(tools.service, ctx.owner, ctx.research_id, None, focus)["entries"]
     identity = f"requirement:{original['id']}:1"
     entry = next(e for e in entries if e["id"] == identity)
@@ -903,7 +886,6 @@ def test_guidance_scope_uses_targets_and_keeps_referenced_source_through_human_r
                 entry_id=current.id,
                 action=action,
                 text=text,
-                discussion_target=None,
             ),
         )
         latest = next(
@@ -936,7 +918,7 @@ def test_explicit_guidance_scope_is_not_expanded_by_source_chart_reference():
     }
     entries = list(_guidance(SimpleNamespace(payload={"requirements": [requirement]})))
     assert entries[0].origin.message_event_id == 123
-    assert select_entries(entries, targets=[RecordTarget(kind="result", id="other-result")]) == []
+    assert select_entries(entries, targets=[RecordTarget(kind="code", id="other-result")]) == []
     assert select_entries(entries, targets=[RecordTarget(kind="code", id="source-run")]) == []
     assert (
         select_entries(entries, targets=[RecordTarget(kind="material", id="original-material")])
@@ -1009,7 +991,7 @@ def test_record_artifacts_select_exact_task_alias_and_keep_inherited_evidence(to
 
 
 @pytest.mark.parametrize("code_event", ["tool_completed", "reference_read", None])
-def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unneeded_bodies(
+def test_saved_record_targets_keep_plural_objects_and_code_without_reading_unneeded_bodies(
     tools, active, monkeypatch, code_event
 ):
     from grammosaic.app.storage import ArtifactRow
@@ -1023,7 +1005,7 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
         "result:explicit-target",
     )
     for ref, tool, value, event_kind in [
-        (predictive_ref, "analysis.predictive", {}, "tool_completed"),
+        (predictive_ref, "code.read", {}, "tool_completed"),
         (code_ref, "code.artifact", {"run_id": "original-code", "name": "plot.svg"}, code_event),
         (explicit_ref, "code.read", {"id": "irrelevant-code"}, "tool_completed"),
     ]:
@@ -1048,9 +1030,9 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
             with tools.service.database.session() as session:
                 session.add(ArtifactRow(task_id=ctx.task_id, ref=ref, payload=artifact))
                 session.commit()
-    bindings = [
-        {"analysis_result": "first-result", "analysis_input_job": "first-job"},
-        {"analysis_input_job": "second-job"},
+    targets = [
+        {"kind": "common_sample", "id": "first-sample"},
+        {"kind": "material", "id": "second-measure"},
     ]
     saved = [
         MemoryEntry(
@@ -1060,7 +1042,7 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
             text="An existing judgment on multiple original inputs and one code figure.",
             content="An existing judgment on multiple original inputs and one code figure.",
             source_task=ctx.task_id,
-            bindings=bindings,
+            targets=targets,
             evidence_refs=[predictive_ref, code_ref],
         ),
         MemoryEntry(
@@ -1069,7 +1051,7 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
             record_type="finding",
             text="An explicit target stays exact.",
             source_task=ctx.task_id,
-            targets=[{"kind": "result", "id": "explicit-result"}],
+            targets=[{"kind": "code", "id": "explicit-result"}],
             evidence_refs=[explicit_ref],
         ),
     ]
@@ -1100,12 +1082,8 @@ def test_saved_record_targets_keep_plural_bindings_and_code_without_reading_unne
         projected = {item.id: item for item in records.read_records(session, research)}
     assert not any(seen)
     inferred = projected["inferred-targets"]
-    assert inferred.bindings == saved[0].bindings
     assert inferred.evidence_refs == [predictive_ref, code_ref]
-    assert [target.model_dump(exclude_none=True) for target in inferred.targets] == [
-        {"kind": "result", "id": "first-result"},
-        {"kind": "job", "id": "second-job"},
-    ]
+    assert [target.model_dump(exclude_none=True) for target in inferred.targets] == targets
     assert projected["explicit-targets"].targets == saved[1].targets
 
 

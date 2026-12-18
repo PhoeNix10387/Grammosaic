@@ -7,7 +7,7 @@ import { Icon } from "../../shared/Icon";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { Modal } from "../../shared/Modal";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { useRelationshipRead } from "../analysis/useRelationships";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { WebExcerpt } from "./WebExcerpt";
 
 type Document = components["schemas"]["WebDocument"];
@@ -22,7 +22,7 @@ function ReadingPane({
   position: Position;
 }) {
   const [id, pointer] = position.reference.split("#", 2);
-  const read = useRelationshipRead(research + position.reference, (signal) =>
+  const read = useObjectRead(research + position.reference, (signal) =>
     request<Trace>(`/researches/${research}/evidence/trace`, {
       method: "POST",
       readOnly: true,
@@ -93,7 +93,7 @@ export function WebReadings({
   const dock = useContext(ModalAssistantContext);
   const scope = task ? "?task_id=" + encodeURIComponent(task) : "";
   const path = `/researches/${research}/evidence/web-readings` + scope;
-  const read = useRelationshipRead(
+  const read = useObjectRead(
     path,
     (signal) => request<Document[]>(path, { signal }),
     version,
@@ -141,7 +141,12 @@ export function WebReadings({
   });
   return (
     <>
-      {task && direct.length > 0 ? (
+      {task && direct.length > 1 ? (
+        <button type="button" className="reading-index-open"
+          onClick={() => setActive(direct[0].reference)}>
+          {direct.every(preferred) ? "引用原文" : "已查阅的原文"}（{direct.length} 处）
+        </button>
+      ) : task && direct.length > 0 ? (
         <div className="answer-passages">
           <span>{direct.every(preferred) ? "引用原文" : "已查阅的原文"}</span>
           {direct.map((p) => (

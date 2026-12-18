@@ -27,7 +27,7 @@ def test_installed_api_credentials_do_not_change_the_default_workbench_model(tmp
         app.state.assistant.close()
         app.state.assistant.store.service.upload_preparation.close()
         app.state.assistant.store.service.numerical_executor.shutdown()
-        app.state.preparations.close()
+        app.state.assets.close()
         app.state.database.dispose()
 
 

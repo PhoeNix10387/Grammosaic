@@ -19,7 +19,7 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { ResearchQuestion } from "../../shared/api/researchActions";
 import type { Study } from "../../shared/study";
 import { Assistant, type RecommendationDraft } from "./Assistant";
-import type { NextStep } from "./RecommendationInput";
+import { RecommendationInput, type NextStep } from "./RecommendationInput";
 import type { Task } from "./taskState";
 import type { Assistance } from "./useAssistant";
 
@@ -55,7 +55,7 @@ const updated: NextStep = {
   references: [],
 };
 const study = {
-  server: { id: "r", plans: [], materials: [] },
+  server: { id: "r", materials: [] },
   context: {},
   refresh: vi.fn(async () => {}),
 } as unknown as Study;
@@ -76,7 +76,6 @@ const first: Task = {
   result: {
     text: "可以先从资料覆盖入手。",
     next_steps: [primary, alternative],
-    fit_executed: false,
   },
 };
 const next: Task = {
@@ -85,7 +84,7 @@ const next: Task = {
   origin: "host_continuation",
   parent_id: first.id,
   created_at: "2026-11-10T00:02:00Z",
-  result: { next_steps: [updated], fit_executed: false },
+  result: { next_steps: [updated] },
 };
 const send = vi.fn(),
   command = vi.fn();
@@ -118,7 +117,7 @@ function View({
         server: {
           ...study.server,
           delegations: [
-            { id: "delegated", deliverable: "research", status: "active" },
+            { id: "delegated", status: "active" },
           ] as Study["server"]["delegations"],
         },
       }
@@ -208,6 +207,33 @@ const select = (step: NextStep) =>
   fireEvent.click(screen.getByRole("button", { name: `填入输入框：${step.title}` }));
 const sendMessage = () => fireEvent.submit(message().closest("form")!);
 
+it("presents the delivered order on a blank stage, only drafts on click and restores the original page", () => {
+  const stage = { current: document.createElement("main") };
+  document.body.appendChild(stage.current);
+  const onUse = vi.fn();
+  const steps = [
+    {...primary, sketch: {scope: "所有记录", groups: ["都有", "缺一项"], preferred: false}},
+    {...alternative, sketch: {scope: "限于都有的一组", preferred: true, from_group: "都有"}},
+  ];
+  const input = (page: string) => <RecommendationInput
+    steps={steps} progressing={false} disabled={false} hasDraft={false}
+    onUse={onUse} surface={{stage, page, blank: page === "overview"}} />;
+  const {rerender} = render(input("overview"));
+  const sketch = within(stage.current);
+  expect(sketch.getAllByRole("heading", {level:3}).map(element => element.textContent))
+    .toEqual([primary.title, alternative.title + "建议先看"]);
+  expect(onUse).not.toHaveBeenCalled();
+  fireEvent.click(sketch.getAllByRole("button", {name: /^起草提问/})[1]);
+  expect(onUse).toHaveBeenCalledExactlyOnceWith(1);
+  rerender(input("figure"));
+  expect(stage.current.childNodes).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", {name:"对比这两种思路"}));
+  fireEvent.click(sketch.getByText("回到原处"));
+  expect(stage.current.childNodes).toHaveLength(0);
+  expect(document.activeElement?.textContent).toContain("对比这两种思路");
+  stage.current.remove();
+});
+
 it.each([false, true])("handles a pending question with blocking=%s alongside a completed draft", async (blocking) => {
   questions = [{
     id: "question",
@@ -272,7 +298,7 @@ it("fills one editable composer with the exact object selection and sends only t
   expect(message().value).toBe(primary.message);
   expect(document.activeElement).toBe(message());
   expect(
-    screen.getByRole("button", { name: "领域视图 · 所选 2 个对象" }),
+    screen.getByRole("button", { name: "领域视图（所选 2 个对象）" }),
   ).toBeTruthy();
   expect(send).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();
@@ -305,11 +331,28 @@ it("renders a single editable direction without an option list or repeated title
   expect(send).not.toHaveBeenCalled();
 });
 
-it("protects existing text and explicit attachments, then replaces both only on confirmation", async () => {
+it("keeps extra directions available with their original positions", async () => {
+  render(
+    <View tasks={[{
+      ...first,
+      result: { ...first.result!, next_steps: [primary, alternative, updated] },
+    }]} />,
+  );
+  const more = screen.getByText("另有 1 个方向");
+  expect(more.closest("details")?.open).toBe(false);
+  fireEvent.click(more);
+  select(updated);
+  expect(message().value).toBe(updated.message);
+  sendMessage();
+  await waitFor(() => expect(send).toHaveBeenCalledWith(
+    updated.message, expect.objectContaining({ recommendationIndex: 2 }),
+  ));
+});
+
+it("protects existing text and explicit attachments, then appends a suggestion only on confirmation", async () => {
   const sameReferences: Task = {
     ...first,
     result: {
-      fit_executed: false,
       next_steps: [{ ...primary, references: [] }, alternative],
     },
   };
@@ -321,16 +364,16 @@ it("protects existing text and explicit attachments, then replaces both only on 
     />,
   );
   select(primary);
-  fireEvent.click(screen.getByRole("button", { name: "保留草稿" }));
+  fireEvent.click(screen.getByRole("button", { name: "保留原稿" }));
   expect(message().value).toBe("我的未发送草稿");
   expect(screen.getByRole("button", { name: "manual-variable" })).toBeTruthy();
   expect(screen.getByText(alternative.reason)).toBeTruthy();
   select(alternative);
   expect(message().value).toBe("我的未发送草稿");
-  fireEvent.click(screen.getByRole("button", { name: "使用建议" }));
-  expect(message().value).toBe(alternative.message);
-  expect(screen.queryByRole("button", { name: "manual-variable" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "移除引用 1" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "加入草稿" }));
+  expect(message().value).toBe("我的未发送草稿\n" + alternative.message);
+  expect(screen.queryByRole("button", { name: "manual-variable" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "移除引用 1" })).toBeTruthy();
   expect(send).not.toHaveBeenCalled();
   fireEvent.change(message(), { target: { value: "继续" } });
   sendMessage();
@@ -339,7 +382,7 @@ it("protects existing text and explicit attachments, then replaces both only on 
     viewing: focus,
     parentTaskId: first.id,
     recommendationIndex: 1,
-    references: [],
+    references: [explicit],
   });
 });
 
@@ -361,11 +404,28 @@ it("lets the user explicitly remove or add references without restoring ambient 
   sendMessage();
   await waitFor(() => expect(message().value).toBe(""));
   expect(send).toHaveBeenCalledExactlyOnceWith(primary.message, {
-    viewing: focus,
     parentTaskId: first.id,
     recommendationIndex: 0,
     references: additions,
   });
+});
+
+it("only opens a comparison on request over the current reading and returns focus without closing it", () => {
+  render(<View initialPrompt="在这里接着写。" />);
+  fireEvent.click(screen.getByRole("button", { name: "打开材料窗口" }));
+  const dialog = screen.getByRole("dialog", { name: "另一份材料" });
+  const panel = within(dialog);
+  const excerpt = panel.getByText("正在阅读另一份材料。");
+  const compare = panel.getByRole("button", { name: "对比这两种思路" });
+  expect(screen.queryByRole("region", { name: "讨论草图" })).toBeNull();
+  fireEvent.click(compare);
+  const sketch = panel.getByRole("region", { name: "讨论草图" });
+  expect(sketch.parentElement).toBe(excerpt.closest(".modal-main"));
+  expect(fireEvent.keyDown(sketch, { key: "Escape" })).toBe(false);
+  expect(panel.getByText("正在阅读另一份材料。")).toBe(excerpt);
+  expect(document.activeElement).toBe(compare);
+  expect(message().value).toBe("在这里接着写。");
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("shares the same draft and object binding from the reading modal back to the workspace", async () => {
@@ -381,7 +441,7 @@ it("shares the same draft and object binding from the reading modal back to the 
   sendMessage();
   await waitFor(() => expect(message().value).toBe(""));
   expect(send).toHaveBeenCalledExactlyOnceWith("保留原图中两个语言的选择。", {
-    viewing: focus,
+    viewing: { kind: "report", report_id: "modal-focus" },
     parentTaskId: first.id,
     recommendationIndex: 0,
     references: [selected],
@@ -393,13 +453,13 @@ it("replaces the displayed recommendation after a background update and keeps th
   select(primary);
   fireEvent.change(message(), { target: { value: "原图的手写问题" } });
   select(primary);
-  expect(screen.getByRole("button", { name: "使用建议" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "加入草稿" })).toBeTruthy();
   rerender(<View tasks={[first, { ...next, status: "running" }]} />);
   expect(screen.queryByRole("region", { name: "下一步建议" })).toBeNull();
   rerender(<View tasks={[first, next]} />);
   expect(screen.getByRole("button", { name: `填入输入框：${updated.title}` })).toBeTruthy();
   expect(screen.queryByRole("button", { name: `填入输入框：${primary.title}` })).toBeNull();
-  expect(screen.queryByRole("button", { name: "使用建议" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "加入草稿" })).toBeNull();
   expect(message().value).toBe("原图的手写问题");
   expect(send).not.toHaveBeenCalled();
   sendMessage();
@@ -430,13 +490,13 @@ it("keeps an explicitly filled recommendation bound to its source when a newer t
     ...next,
     status: "waiting_for_input",
     origin: "user",
-    result: { question: "哪一项是主要比较？", fit_executed: false },
+    result: { question: "哪一项是主要比较？" },
   };
   rerender(<View tasks={[first, waiting]} />);
   expect(message().disabled).toBe(false);
   expect(message().value).toBe(primary.message);
   expect(
-    screen.getByRole("button", { name: "领域视图 · 所选 2 个对象" }),
+    screen.getByRole("button", { name: "领域视图（所选 2 个对象）" }),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "提交回答" })).toBeNull();
   fireEvent.change(message(), { target: { value: "只检查明确列出的对象。" } });
@@ -470,7 +530,7 @@ it("locates the question of the displayed reply without sending, and preserves a
   const direction = { id: "branch", version: 2, text: "哪种人称对立发生变化？" };
   render(<View tasks={[{ ...first, result: { ...first.result!, direction } }]}
     reading={null} onOpenDirection={open} inquiryAtSend="other-question" />);
-  fireEvent.click(screen.getByRole("button", { name: direction.text }));
+  fireEvent.click(screen.getByRole("button", { name: /在研究图中查看问题.*哪种人称对立发生变化/ }));
   expect(open).toHaveBeenCalledWith(direction.id);
   expect(send).not.toHaveBeenCalled();
   fireEvent.change(message(), { target: { value: "只谈样本。" } });

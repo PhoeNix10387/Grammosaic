@@ -3,7 +3,7 @@ import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
-import { comparisonDeliveryLabel, labels, type Event, type Task } from "./taskState";
+import { labels, readableWorkLabel, type Event, type Task } from "./taskState";
 
 const pollingStatuses = new Set<Task["status"]>([
   "queued",
@@ -171,18 +171,14 @@ const toolLabels: Record<string, string> = {
   "workspace.report.generate": "撰写研究报告",
   "workspace.report.progress": "保存研究进展报告",
   "workspace.report.read": "阅读研究报告",
-  "workspace.plan.start": "提交分析任务",
-  "workspace.plan.compare_start": "提交模型对照任务",
-  "analysis.start": "提交分析任务",
-  "workspace.plan.prepare": "准备分析资料",
-  "workspace.plan.read": "阅读分析设置",
-  "workspace.plan.save": "保存分析设置",
   "workspace.trial.transform": "加工研究资料",
   "workspace.trial.save_materials": "保存加工后的材料",
   "workspace.reduction.read": "读取降维结果",
   "workspace.transform.read": "核查加工前后资料",
   "exploration.read": "探索资料分布",
+  "exploration.form": "形成样本并核对观察单位",
   "exploration.sample": "核查共同样本",
+  "exploration.diagnose": "核查样本缺口与分布",
   "exploration.missing_records": "核查缺失记录",
   "exploration.pairing": "核查语言与社会配对",
   "exploration.pairing_compare": "比较备选配对",
@@ -191,25 +187,6 @@ const toolLabels: Record<string, string> = {
   "exploration.masked_prediction": "检验遮蔽预测",
   "data.assets": "读取原始资料",
   "data.source_schema": "核查原始资料的表和字段",
-  "data.wide_measurement": "核查宽表中的测量定义",
-  "data.wide_schema": "核查资料结构",
-  "data.wide_summary": "核查资料概况",
-  "data.wide_page": "读取资料记录",
-  "data.availability": "核查资料可用性",
-  "analysis.result": "阅读分析结果",
-  "analysis.input": "核查分析输入",
-  "analysis.plan": "阅读分析设置",
-  "analysis.support": "核查分析支持条件",
-  "analysis.model_comparison": "比较模型结果",
-  "analysis.family_comparison": "比较语系结果",
-  "analysis.predictive": "检查模型预测",
-  "analysis.measurement": "核查分析测量",
-  "analysis.contributions": "核查原观察贡献",
-  "analysis.location": "核查原观察位置",
-  "inclusion.result": "阅读纳入分析",
-  "inclusion.members": "核查纳入成员",
-  "inclusion.source": "核查成员来源",
-  "inclusion.predictive": "检查纳入模型预测",
   "research.ask": "提出研究问题",
 };
 const recordOnly = new Set([
@@ -218,9 +195,7 @@ const recordOnly = new Set([
   "research.memory",
   "research.history",
   "research.actions",
-  "analysis.binary_defaults",
   "code.list",
-  "analysis.job",
   "workspace.delegation.start",
   "research.worker.read",
   "workspace.goal.save",
@@ -346,10 +321,6 @@ function toolLabel(event: Event, names: ActivityNames, task?: Task) {
           ? "整理研究材料"
           : tool.startsWith("workspace.")
             ? "更新研究工作台"
-            : tool.startsWith("analysis.")
-              ? "核查分析资料"
-              : tool.startsWith("inclusion.")
-                ? "核查纳入分析"
                 : "处理研究资料");
   const measurement = record(args.measurement);
   const variables = Array.isArray(args.ids)
@@ -368,7 +339,7 @@ function toolLabel(event: Event, names: ActivityNames, task?: Task) {
     readable(names.materials?.[String(args.material_id ?? "")]);
   return {
     tool,
-    label: target ? `${base} · ${target}` : base,
+    label: target ? `${base}（${target}）` : base,
     quiet: recordOnly.has(tool),
   };
 }
@@ -389,11 +360,6 @@ function operationDetail(tool: string, args: Record<string, unknown>) {
 
 const completedOperationLabels: Record<string, string> = {
   "data.assets": "已读取资料库可用状态",
-  "data.wide_schema": "已读取宽表的列和来源",
-  "data.wide_measurement": "已读取宽表中的测量定义",
-  "data.wide_summary": "已读取样本准备时的覆盖统计",
-  "data.wide_page": "已读取一页宽表记录",
-  "data.availability": "已读取记录的可用性说明",
   "code.artifact": "已读取分析产物",
   "code.edit": "脚本修订已保存",
   "exploration.sample": "共同样本读取完成",
@@ -460,7 +426,7 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
       const execution =
         tool === "code.execute" ? record(event.data.execution) : {};
       const title = readable(execution.title);
-      if (title) item.label = `${toolLabels[tool]} · ${title}`;
+      if (title) item.label = `${toolLabels[tool]}（${title}）`;
       Object.assign(item, {
         end: event.at,
         state:
@@ -517,30 +483,26 @@ function operationState(item: Operation) {
   if (item.state === "execution_stopped") return "执行已停止";
   if (item.state === "unfinished") return "未确认完成";
   if (item.state === "running") return "进行中";
-  if (
-    [
-      "analysis.start",
-      "workspace.plan.start",
-      "workspace.plan.compare_start",
-    ].includes(item.tool)
-  )
-    return "已提交";
   // A successful tool response is not scientific validation of an analysis.
   if (item.tool === "code.execute") return "已返回执行反馈";
   return "已完成";
 }
 
-export function AssistantOperationHistory({ task, events }: { task: Task; events: Event[] }) {
+export function AssistantOperationHistory({ task, events, full = false }: {
+  task: Task;
+  events: Event[];
+  full?: boolean;
+}) {
   const operationsForRound = groupedOperations(operations(
     events.filter((event) => event.generation === task.generation ||
       (hasRetiredAttempt(task) && event.generation <= task.generation)),
     {},
-    false,
-  )).filter((item) => item.tool === "code.workspace" || completedOperationLabels[item.tool]);
+    full && pollingStatuses.has(task.status),
+  )).filter((item) => full || item.tool === "code.workspace" || completedOperationLabels[item.tool]);
   if (!operationsForRound.length) return null;
   return (
     <details className="assistant-research-operations">
-      <summary>样本与脚本操作</summary>
+      <summary>{full ? "操作经过" : "样本与脚本操作"}</summary>
       <ul className="assistant-recent-activity">
         {operationsForRound.map((item) => (
           <li key={item.id} data-state={item.state}>
@@ -630,7 +592,9 @@ function savedWebSources(events: Event[]) {
   return [...sources.values()];
 }
 
-export function AssistantWebSources({ events, completed }: { events: Event[]; completed?: boolean }) {
+export function AssistantWebSources({ events, completed, failuresOnly }: {
+  events: Event[]; completed?: boolean; failuresOnly?: boolean;
+}) {
   const sources = savedWebSources(events);
   const fetches = events.filter((event) =>
     event.kind === "tool_completed" && event.data.tool === "web.fetch",
@@ -650,12 +614,13 @@ export function AssistantWebSources({ events, completed }: { events: Event[]; co
     titleCount && `仅返回标题 ${titleCount} 次`,
     unavailableCount && `未取回网页 ${unavailableCount} 次`,
   ].filter(Boolean).join("，");
-  if (!sources.length && !summary) return null;
+  if ((!sources.length && !summary) || (failuresOnly && !unavailableCount)) return null;
   return (
     <section className="assistant-web-progress" aria-label="网页查证进展">
-      {summary && (!completed || !sources.length) && <p role="status">{summary}</p>}
+      {summary && !failuresOnly && (!completed || !sources.length) && <p role="status">{summary}</p>}
+      {failuresOnly && !!sources.length && unavailableCount > 0 && <p>部分来源暂未取得正文，可在工作详情中核对。</p>}
       {!sources.length && unavailableCount > 0 && <p>本次未取得网页正文。可以稍后重试，或上传原文继续核对。</p>}
-      {sources.length > 0 && (
+      {!failuresOnly && sources.length > 0 && (
         <details className="assistant-web-sources">
           <summary>{completed ? "查看网页查阅记录" : "网页查阅记录"}（{sources.length}）</summary>
           {completed && summary && <p>{summary}</p>}
@@ -689,6 +654,26 @@ const phaseEvents = new Set([
   "error",
   "stopped",
 ]);
+
+/** Polling replaces the event array, but a receipt without a newer event is
+ * still the same wait. Time alone is never evidence of a failure or retry. */
+export function useAssistantPhase(
+  task: Task | undefined, events: Event[], names: ActivityNames, unavailable: boolean,
+) {
+  const phase = task && assistantPhase(task, events, names);
+  const receipt = phase && "onLongWait" in phase && !unavailable
+    ? JSON.stringify([task?.id, task?.generation, phase.event.id])
+    : undefined;
+  const [waiting, setWaiting] = useState<string>();
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = setTimeout(() => setWaiting(receipt), 60_000);
+    return () => clearTimeout(timer);
+  }, [receipt]);
+  return receipt && waiting === receipt && phase && "onLongWait" in phase
+    ? { ...phase, label: phase.onLongWait }
+    : phase;
+}
 
 export function assistantPhase(task: Task, events: Event[], names: ActivityNames = {}) {
   const event = [...events].reverse().find(
@@ -769,6 +754,13 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
         return label(`${reason}，正在自动重试`);
       }
       if (event.data.state === "resumed") return label("助手已恢复响应");
+      if (event.data.state === "accepted") {
+        const wait = "已等待超过一分钟，助手尚未回复";
+        return {
+          ...label(preparing ?? "助手正在工作"),
+          onLongWait: confirmed ? `${confirmed}。${wait}` : wait,
+        };
+      }
       return label(preparing ?? "助手正在工作");
     case "model_started":
       return label(preparing ?? (event.data.source === "surrogate" ? "正在连接助手" : "助手正在工作"));
@@ -841,9 +833,11 @@ export function AssistantMessages({
   events,
   finalText,
   onDiscuss,
+  showTime = true,
 }: {
   events: Event[];
   finalText?: string | null;
+  showTime?: boolean;
   onDiscuss?: (text: string) => void;
 }) {
   const final = normalize(finalText ?? "");
@@ -870,7 +864,7 @@ export function AssistantMessages({
                 className="assistant-interim-message"
                 key={`${event.id}:${index}`}
               >
-                {timestamp(event.at)}
+                {showTime && timestamp(event.at)}
                 <ResearchMarkdown text={text} />
                 {onDiscuss && <AssistantMessageActions text={text} onDiscuss={onDiscuss} />}
               </div>
@@ -948,6 +942,7 @@ function TaskRetry({
 
 export function AssistantActivity({
   task,
+  managed = false,
   events,
   error,
   names = {},
@@ -966,18 +961,19 @@ export function AssistantActivity({
   onRefreshStatus?: () => void;
   onRetryTask?: () => Promise<unknown>;
   retryTaskDisabled?: boolean;
+  managed?: boolean;
 }) {
-  const phase = assistantPhase(task, events, names);
+  const transportError = error || !!connectionError;
+  const phase = useAssistantPhase(task, events, names, transportError)!;
   const intent = task.status === "running" && events.find(
     event => event.generation === task.generation && event.kind === "work_intent",
   )?.data.text;
   const terminal = terminalStatuses.has(task.status);
-  const transportError = error || !!connectionError;
   const live = phase.active && !transportError;
   const phaseLabel = task.status === "failed"
-    ? comparisonDeliveryLabel(task) ?? "本轮任务失败"
+    ? readableWorkLabel(task) ?? "本轮任务失败"
     : phase.label;
-  const items = operations(currentStageEvents(events), names, phase.active);
+  const items = managed ? [] : operations(currentStageEvents(events), names, phase.active);
   // The audit trail keeps both attempts. Only unresolved questions belong in the status.
   const savedQuestions = new Set<string>();
   const outstanding = items.slice().reverse().filter(item => {
@@ -1006,7 +1002,7 @@ export function AssistantActivity({
         <strong>
           {transportError && !terminal ? `上次确认的状态：${phaseLabel}` : phaseLabel}
         </strong>
-        {timestamp(phase.event?.at)}
+        {!managed && timestamp(phase.event?.at)}
       </div>
       {terminal && task.error && (
         <p className="assistant-activity-error" role="alert">{task.error}</p>

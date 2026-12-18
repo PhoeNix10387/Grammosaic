@@ -56,7 +56,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New session runtime directory")
     parser.add_argument(
-        "--data-root", type=Path, required=True, help="Root of the historical source snapshot"
+        "--data-root", type=Path, required=True, help="Root of the installed research-data release"
     )
     args = parser.parse_args()
     config = ResourceConfig()

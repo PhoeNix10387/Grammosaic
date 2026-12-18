@@ -8,6 +8,10 @@ from scripts.check.docs import check as check_docs
 
 RETIRED_PACKAGES = (
     "grammosaic.application",
+    "grammosaic.modeling",
+    "grammosaic.app.preparations",
+    "grammosaic.app.relationships",
+    "scripts.modeling",
     "grammosaic.capabilities",
     "grammosaic.auth",
     "grammosaic.infrastructure",
@@ -23,7 +27,7 @@ RETIRED_PACKAGES = (
 
 def check(root: Path = PROJECT_ROOT):
     errors = []
-    for name in ("application", "capabilities", "auth", "infrastructure"):
+    for name in ("application", "capabilities", "auth", "infrastructure", "modeling"):
         if (root / "grammosaic" / name).exists():
             errors.append(f"Removed technical-layer package remains: grammosaic/{name}")
     for base in ("grammosaic", "tests", "scripts"):
@@ -61,7 +65,6 @@ def check(root: Path = PROJECT_ROOT):
                     (
                         "grammosaic.app",
                         "grammosaic.data",
-                        "grammosaic.modeling",
                         "grammosaic.assistant",
                     )
                 ):
@@ -73,23 +76,10 @@ def check(root: Path = PROJECT_ROOT):
                         (
                             "grammosaic.app",
                             "grammosaic.assistant",
-                            "grammosaic.modeling",
                         )
                     )
                 ):
                     errors.append(f"{relative}: sample/source facts depend on a workflow: {name}")
-                if module.startswith("grammosaic.modeling.methods.") and name.startswith(
-                    (
-                        "grammosaic.app",
-                        "grammosaic.assistant",
-                        "grammosaic.modeling.plans",
-                        "grammosaic.modeling.runs",
-                    )
-                ):
-                    errors.append(
-                        f"{relative}: scientific calculation depends on an application service: "
-                        f"{name}"
-                    )
     errors.extend(check_docs(root))
     if errors:
         raise SystemExit("\n".join(errors))

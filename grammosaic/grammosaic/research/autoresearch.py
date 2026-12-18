@@ -2,7 +2,6 @@
 
 from sqlalchemy.orm import object_session
 
-from grammosaic.app.storage import PreparationRow, RelationshipJobRow
 from grammosaic.errors import ConflictError, StaleVersionError
 
 
@@ -12,56 +11,14 @@ def active_for_task(record, task):
     from grammosaic.research.delegations import find
 
     value = find(record, task.payload["delegation_id"])
-    if value["deliverable"] != "research":
-        return None
     if value["task_id"] != task.id or value["status"] not in {"active", "delivering", "waiting"}:
         raise StaleVersionError("研究委托已暂停或结束，不能继续修改。")
     return value
 
 
-def plan_saved(record, task, plan):
-    from grammosaic.research.delegations import put
-
-    value = next(
-        (
-            d
-            for d in record.payload.get("delegations", [])
-            if d["id"] == task.payload.get("delegation_id")
-        ),
-        None,
-    )
-    if not value:
-        return
-    if value["deliverable"] != "research":
-        return
-    targets = list(value["targets"])
-    target = {"kind": "plan", "id": plan["id"]}
-    if target not in targets:
-        targets.append(target)
-    put(record, {
-        **value, "plan": plan, "targets": targets,
-        "result": value.get("result") if value.get("plan") == plan else None,
-    })
-
-
 def check_background_finished(record, value):
-    """The worker rows, rather than a delayed callback, own completion state."""
+    """The execution records own completion state."""
     session = object_session(record)
-    waiting = value["waiting"]
-    if waiting is not None:
-        row = session.get(
-            PreparationRow if waiting["kind"] == "preparation" else RelationshipJobRow,
-            waiting["id"],
-        )
-        if (
-            row is None
-            or row.research_id != record.id
-            or row.generation != waiting["generation"]
-            or row.binding.get("delegation_id") != value["id"]
-            or (waiting["kind"] != "preparation" and row.kind != waiting["kind"])
-            or row.status not in {"ready", "succeeded", "failed", "stopped", "interrupted", "stale"}
-        ):
-            raise ConflictError("后台分析尚未结束，请先读取完成后的结果。")
     from grammosaic.research.background_work import pending
 
     work = pending(session, record, value["id"])
@@ -88,7 +45,6 @@ def finalize(record, task):
         {
             **value,
             "status": "completed",
-            "waiting": None,
             "feedback": "研究报告已保存。",
         },
     )

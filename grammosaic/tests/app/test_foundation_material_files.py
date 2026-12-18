@@ -137,7 +137,7 @@ def test_foundation_code_measurement_save_and_exploration(foundation_app):
     with service.database.session() as session:
         owner = session.get(ResearchRecord, research).owner_id
     run_id = uuid4().hex
-    root = code._root(service, run_id)
+    root = code._root(service, research, run_id)
     root.mkdir(parents=True)
     request = MaterialsInput(name="source.json", kind="materials", material_ids=[material["id"]])
     files = resolve_files(service, owner, research, [request], root / "files")
@@ -302,7 +302,9 @@ def lookup_tables(foundation_app, ids, codes):
     _, reader.service = foundation_app
     reader.evidence = reader.service.evidence
     query = VariableRead(
-        ids=ids, lookup_objects=[{"field": "iso639_3", "value": code} for code in codes]
+        ids=ids,
+        lookup_objects=[{"field": "iso639_3", "value": code} for code in codes],
+        for_table=True,
     )
     return {v["source"]: v for v in reader.read_variables(None, query)["source_tables"]}
 
@@ -318,6 +320,43 @@ def test_table_lookup_resolves_source_objects_before_reading_values(foundation_a
     assert welsh["candidate_count"] == 1 and absent["candidate_count"] == 0
     assert sources["wals"]["object_lookup"]["objects"][1]["candidate_count"] > 1
     assert any(t["table"] == "observations" for t in sources["grambank"]["tables"])
+
+
+def test_named_objects_link_to_source_specific_records_without_a_script(foundation_app):
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.tools.native_bindings import direct_readers
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    client, service = foundation_app
+    rid = client.post("/api/researches", json={"operation_id": str(uuid4())}).json()["id"]
+    tools = ResearchTools(service, service.config)
+    ctx = tools.begin(client.get("/api/auth/me").json()["id"], rid)
+    receipt = tools.call(ctx, "variables.read", {
+        "ids": ["grambank:GB132", "wals:81A"],
+        "lookup_objects": [{"field": "iso639_3", "value": iso} for iso in ("cmn", "zzz")],
+    })
+    view = compact(receipt.model_dump(mode="json"))
+    assert direct_readers({"data.connections", "code.execute"}, view) == ["data.connections"]
+    assert not direct_readers({"code.execute"}, view)
+    sources = {row["source"]: row for row in view["data"]["source_tables"]}
+    for source, key, measurement, raw in [
+        ("grambank", "mand1415", "GB132", "GB132-1"), ("wals", "mnd", "81A", "81A-2"),
+    ]:
+        assert "tables" not in sources[source]
+        selected, absent = sources[source]["object_lookup"]["objects"]
+        assert not absent["candidates"]
+        if source == "wals":
+            assert selected["candidate_count"] > 1
+        for candidate in selected["candidates"]:
+            assert candidate["read"]["arguments"]["object_ids"] == [candidate["object_id"]]
+        read = next(c["read"] for c in selected["candidates"] if c["source_id"] == key)
+        assert read["arguments"]["measurement_ids"] == [f"{source}:{measurement}"]
+        records = tools.call(ctx, read["tool"], read["arguments"])
+        assert records.status == "ok"
+        feature, = records.data["value"]["items"]
+        observed, = feature["observations"]
+        assert feature["object_id"] == f"{source}:{key}"
+        assert observed["raw_code"] == observed["raw_record"]["code_id"] == raw
 
 
 def test_table_lookup_finds_source_iso_even_without_glottocode(foundation_app):

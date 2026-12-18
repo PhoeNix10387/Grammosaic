@@ -1,13 +1,13 @@
 """Reusable isolated tools fixtures; no test module imports."""
 
 from functools import cache
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from grammosaic.app.accounts.initialization import initialize_accounts
 from grammosaic.app.accounts.service import AuthService
+from grammosaic.app.assets import DataAssets
 from grammosaic.app.research.contracts import CreateResearch, EditResearch
 from grammosaic.app.storage import TABLES
 from grammosaic.assistant.tasks.store import StartTask
@@ -35,11 +35,12 @@ def tools(tmp_path):
     auth = AuthService(db, session_lifetime_hours=1)
     for name in ("alice", "bob"):
         auth.register(name, "isolated-password")
-    service = ResearchService(db, FoundationCatalog(config.research_data_root))
-    service.preparations = SimpleNamespace(assets=SimpleNamespace(ready=source_read_assets))
+    service = ResearchService(db, FoundationCatalog(config.research_data_root),config=config)
+    service.assets = DataAssets(service.evidence.foundation)
     tool = ResearchTools(service, config)
     yield tool
     tool.close()
+    service.assets.close()
     db.dispose()
 
 
@@ -50,7 +51,7 @@ def begin(tools, template="blank"):
     return tools.begin("alice", r["id"])
 
 
-def call(tools, ctx, name, **args):
+def call(tools, ctx, name, /, **args):
     result = tools.call(ctx, name, args)
     assert result.status != "error", result
     return result

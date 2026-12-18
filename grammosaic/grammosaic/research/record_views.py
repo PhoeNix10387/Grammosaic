@@ -32,6 +32,7 @@ class ResearchFindingConcern(Model):
 
 class ResearchFinding(Model):
     id: str
+    title: str | None = None
     summary: str
     source_task: str
     created_at: str
@@ -107,6 +108,7 @@ def project_findings(records, matches, target_kind):
         findings.append(
             ResearchFinding(
                 id=entry.id,
+                title=entry.title,
                 summary=entry.summary or entry.content or entry.text,
                 evidence_scope=entry.evidence_scope,
                 quantity_readings=entry.quantity_readings,
@@ -119,7 +121,9 @@ def project_findings(records, matches, target_kind):
                     scope_basis=entry.scope_basis,
                     evidence_refs=entry.evidence_refs,
                     qualification=entry.qualification or "",
-                    citation_status="unresolved" if record_reading(entry) == "pending" else "resolved",
+                    citation_status=(
+                        "unresolved" if record_reading(entry) == "pending" else "resolved"
+                    ),
                 ),
                 status="needs_review" if record_reading(entry) == "pending" else "active",
                 question_uses=entry.question_uses,
@@ -147,12 +151,12 @@ def project_findings(records, matches, target_kind):
 
 
 def read_findings(service, owner, research_id, target_kind, target_id):
-    from grammosaic.research.records import _validate_targets, read_records
+    from grammosaic.research.records import read_records, validate_targets
 
     with service.database.session() as session:
         research = service.owned(session, owner, research_id)
         target = RecordTarget(kind=target_kind, id=target_id)
-        _validate_targets(session, research, [target])
+        validate_targets(session, research, [target])
         return project_findings(
             read_records(session, research),
             lambda item: item.kind == target_kind and item.id == target_id,

@@ -8,14 +8,35 @@ from math import fsum
 from grammosaic.data.exploration.observation_evidence import (
     direct_input_evidence,
     exclusion_details,
-    in_measurement_domain,
     observation_evidence,
 )
 from grammosaic.data.exploration.sampling import has_source_record, reason
+from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 
-FORMATION_VERSION = "sample-formation-v1"
-LANGUAGE = "original_language_record"
-SOCIETY = "original_society_record"
+FORMATION_VERSION = "sample-formation-v2"
+
+
+def pair_coverage(sample):
+    """Count the same candidate records that form the immutable correspondence stage."""
+    if sample["basis"] != "language_equal_paired":
+        return None
+    counts = Counter()
+    languages = set()
+    for row in sample["candidates"]:
+        if row["actual_correspondence"]:
+            counts["pairs"] += 1
+            languages.add(row["language_key"])
+        elif row["society_key"] is not None:
+            # A society's assigned language may be outside the selected materials.
+            counts["unpaired_societies"] += 1
+        else:
+            counts["unpaired_languages"] += 1
+    return dict(
+        pairs=counts["pairs"],
+        paired_languages=len(languages),
+        unpaired_languages=counts["unpaired_languages"],
+        unpaired_societies=counts["unpaired_societies"],
+    )
 
 
 def _id(*parts):
@@ -40,17 +61,49 @@ def _endpoint(row):
         label=row.name or row.object_id,
         glottocode=row.glottocode,
         family_root=row.family_root,
+        family_name=row.family_name,
+        source_groups=row.source_groups,
+        latitude=row.latitude,
+        longitude=row.longitude,
         society_area=row.society_area,
         object_key=row.object_key,
     )
+
+
+def _observation_time(row):
+    """A value's published year is not the society focal year or fieldwork date."""
+    raw = row.raw_record or {}
+    if row.source != "dplace" or "year" not in raw:
+        return {}
+    year = raw["year"]
+    literal = str(year).strip() if year is not None else ""
+    return {
+        "observation_time": {
+            "source": "dplace",
+            "field": "year",
+            "meaning": "year_attached_to_value",
+            "raw": year,
+            "year": int(literal)
+            if literal.isascii() and literal.isdigit() and len(literal) <= 4
+            else None,
+        }
+    }
 
 
 def _record(card, row):
     evidence = observation_evidence(card, row)
     direct = []
     if evidence.record_kind == "derived":
+        roles = defaultdict(list)
+        for use in (row.raw_record or {}).get("origins", []):
+            for role, field in (("anchor", "anchor_indices"), ("calculation", "record_indices")):
+                for index in use.get(field, []):
+                    roles[use["variable_id"], index].append(role)
+        positions = Counter()
         for item in direct_input_evidence(card, row):
             original = item.observation
+            key = (original.variable_id, positions[original.variable_id])
+            positions[original.variable_id] += 1
             direct.append(
                 dict(
                     measurement_id=original.variable_id,
@@ -58,8 +111,10 @@ def _record(card, row):
                     if item.measurement_ref
                     else None,
                     kind=item.record_kind,
+                    **({"roles": roles[key]} if roles[key] else {}),
                     object_key=original.object_key,
                     observation_id=original.observation_id,
+                    **_observation_time(original),
                     source=dict(source=original.source, version=original.source_version),
                     location=item.location.model_dump(mode="json") if item.location else None,
                     uploaded_file=item.uploaded_file,
@@ -76,18 +131,26 @@ def _record(card, row):
         object_key=row.object_key,
         observation_id=row.observation_id,
         status=row.status,
+        **_observation_time(row),
         **({"transform_reason": row.transform_reason} if row.transform_reason else {}),
         value=row.value,
         raw_code=row.model_dump(mode="json", include={"raw_code"})["raw_code"],
         selection_eligible=row.selection_eligible,
         inputs=direct,
+        **(
+            {"origins": row.raw_record["origins"]}
+            if evidence.record_kind == "derived" and (row.raw_record or {}).get("origins")
+            else {}
+        ),
     )
 
 
-def _applicable(rows):
-    # An unobserved original remains in the denominator. A saved measurement
-    # that never covered it, or originals all explicitly inapplicable, do not.
-    return any(in_measurement_domain(row) for row in rows)
+def _applicability(rows):
+    """Absence from a source does not settle whether the construction is possible."""
+    actual = {row.status for row in rows if has_source_record(row)}
+    if "not_applicable" in actual:
+        return "conflict" if "usable" in actual else "not_applicable"
+    return "attested" if "usable" in actual else "unknown"
 
 
 def _stage(stage, unit, rows, **fields):
@@ -113,6 +176,22 @@ def _stage(stage, unit, rows, **fields):
     )
 
 
+def _classification_paths(topology):
+    """Freeze real classification branches without treating each code as a unique observation."""
+    nodes = {node.id: node for node in topology.nodes}
+    paths = {}
+    for language in topology.languages:
+        if language.state != "mapped":
+            continue
+        node = nodes.get(language.node_id)
+        branch = []
+        while node:
+            branch.append({"id": node.glottocode, "name": node.name or node.glottocode})
+            node = nodes.get(node.parent_id)
+        paths[language.object_key] = list(reversed(branch))
+    return paths
+
+
 def build_sample_formation(population, sample):
     """Return the compact denominator summary and separately pageable immutable members."""
     columns = sorted(sample["sample_column_ids"])
@@ -121,19 +200,28 @@ def build_sample_formation(population, sample):
     for row in population.observations:
         if row.column_id in indexed:
             indexed[row.column_id][row.object_key].append(row)
+    paths = _classification_paths(population.topology)
+    single_positions = (
+        {
+            (row["language_key"] or row["society_key"]): index
+            for index, row in enumerate(sample["sample_sites"])
+        }
+        if len(columns) == 1
+        else {}
+    )
     stages = []
     joint_stages = (
         ("candidate_pairs", "actual_correspondence", "joint_usable")
         if len(columns) > 1
         else ("joint_usable",)
     )
-    ledger = {stage: [] for stage in ("source_records", "applicable_population", *joint_stages)}
+    ledger = {stage: [] for stage in ("source_records", "enumerated_population", *joint_stages)}
     material_records = defaultdict(dict)
     material_causes = defaultdict(dict)
     for column in columns:
         card = cards[column]
         source = []
-        applicable = []
+        enumerated = []
         refs_by_id = {}
         for key, rows in sorted(indexed[column].items()):
             ordered = sorted(rows, key=lambda row: (row.ordinal or 0, row.observation_id or ""))
@@ -141,10 +229,15 @@ def build_sample_formation(population, sample):
             refs_by_id.update((ref["id"], ref) for ref in refs)
             causes = material_causes[column][key] = _row_reasons(rows)
             material_records[column][key] = refs
-            if _applicable(rows):
-                applicable.append(
+            if any(not row.outside_measurement_scope for row in rows):
+                enumerated.append(
                     dict(
                         **_endpoint(ordered[0]),
+                        classification_path=paths.get(key, []),
+                        **(
+                            {"site_index": single_positions[key]} if key in single_positions else {}
+                        ),
+                        applicability=_applicability(rows),
                         id=_id("object", column, key),
                         column_id=column,
                         records=[ref for ref in refs if ref["kind"] != "gap"],
@@ -178,14 +271,17 @@ def build_sample_formation(population, sample):
                 )
             )
         ledger["source_records"].extend(source)
-        ledger["applicable_population"].extend(applicable)
+        ledger["enumerated_population"].extend(enumerated)
         stages.extend(
             (
                 _stage("source_records", "source_observation_record", source, column_id=column),
                 _stage(
-                    "applicable_population",
+                    "enumerated_population",
                     card.unit,
-                    applicable,
+                    enumerated,
+                    applicability_counts=dict(
+                        sorted(Counter(r["applicability"] for r in enumerated).items())
+                    ),
                     column_id=column,
                     basis=card.population_basis,
                 ),

@@ -12,7 +12,7 @@ from tests.fixtures.assistant.tools import tools as tools
 
 def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools):
     ctx = begin(tools)
-    measures = ["grambank:GB079", "grambank:GB080"]
+    measures = ["dplace:EA011", "grambank:GB051"]
     source = call(tools, ctx, "data.connections", kind="coverage", measurement_ids=measures)
     summary = source.data["value"]["summary"]
     ref = (summary.get("matched_sample") or summary["sample"])["sample_ref"]
@@ -23,7 +23,8 @@ def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools)
         ctx,
         "exploration.imputation",
         **args,
-        event="GB079-1",
+        mode="analyze",
+        event="EA011-2",
         seed=42,
         sensitivity_log_odds=log(2),
         variance_cluster="family",
@@ -31,13 +32,29 @@ def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools)
     value = receipt.data["value"]
     view = compact(receipt.model_dump())["data"]["value"]
     assert view["population"] == preview.data["value"]["population"]
-    assert preview.data["value"]["method_references"] == []
+    preliminary = compact(preview.model_dump())["data"]["value"]
+    assert {r["url"] for r in preliminary["method_references"]} >= {
+        "https://doi.org/10.1016/j.patter.2023.100804"
+    }
+    assert preliminary["prediction_input"]["population"] == "eligible"
+    assert (
+        preliminary["profile_support"]["missing"]["units"] == view["population"]["target_missing"]
+    )
+    location = preliminary["profile_support"]["profiles_ref"]
+    read_profiles = call(tools, ctx, "evidence.result", result_ref=location)
+    index = compact(read_profiles.model_dump(), result_lookup=ctx.results.get)["data"]["value"]
+    assert index["count"] == view["population"]["eligible"] and len(str(index)) < 900
+    assert (
+        "nearest"
+        in call(tools, ctx, "evidence.result", result_ref=index["first_unit_ref"]).data["value"]
+    )
     assert {r["url"] for r in view["method_references"]} >= {
-        "https://doi.org/10.1111/j.1751-5823.2010.00103.x", "https://doi.org/10.1002/9780470316696",
+        "https://doi.org/10.1111/j.1751-5823.2010.00103.x",
+        "https://doi.org/10.1002/9780470316696",
     }
     pop = view["population"]
     assert pop["target_observed"] + pop["target_missing"] == pop["eligible"]
-    assert view["event"]["code"] == "GB079-1"
+    assert view["event"]["code"] == "EA011-2"
     assert "details" not in view and "datasets" not in view["scenarios"][0]
     audit = value["details"]
     observed = {
@@ -48,7 +65,7 @@ def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools)
     missing = {
         u for u, row in audit["population"]["units"].items() if row["target_group"] == "missing"
     }
-    positives = sum(v == "GB079-1" for v in observed.values())
+    positives = sum(v == "EA011-2" for v in observed.values())
     assert view["complete_case"]["estimate"] == pytest.approx(positives / len(observed))
     assert (
         set(audit["support"]["supported_missing_unit_ids"])
@@ -63,7 +80,7 @@ def test_imputation_returns_only_supported_estimates_and_traceable_donors(tools)
                 audit["support"]["supported_missing_unit_ids"]
             )
             assert all(observed[d["donor_unit_id"]] == d["value"] for d in dataset["draws"])
-            assigned = sum(d["value"] == "GB079-1" for d in dataset["draws"])
+            assigned = sum(d["value"] == "EA011-2" for d in dataset["draws"])
             assert dataset["estimate"] == pytest.approx(
                 (positives + assigned) / dataset["unit_count"]
             )
@@ -122,7 +139,7 @@ def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, e
         read_assets_id="r",
         target="y",
         predictors=["x"],
-        columns={"x": {"kind": "nominal"}, "y": {"kind": kind}},
+        columns={"x": {"kind": "nominal"}, "y": {"kind": kind, "unit": "original_society_record"}},
         rows=rows,
         summary={},
         details={"units": [{"unit_id": r["unit_id"]} for r in rows]},
@@ -132,7 +149,9 @@ def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, e
         None,
         None,
         None,
-        dict(sample_ref="s", target_column="y", predictor_columns=["x"], event=event),
+        dict(
+            sample_ref="s", mode="analyze", target_column="y", predictor_columns=["x"], event=event
+        ),
     )
     assert result["complete_case"]["estimate"] == expected
     assert result["support"]["supported_missing_count"] == 1
@@ -141,9 +160,9 @@ def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, e
         assert result["complete_case"]["event_count"] == 1
 
 
-def test_rank_candidates_inside_folds_on_frozen_grambank(tools):
+def test_rank_candidates_inside_folds_for_societies(tools):
     ctx = begin(tools)
-    measures = ["grambank:GB079", "grambank:GB080", "grambank:GB083"]
+    measures = ["dplace:EA011", "grambank:GB051", "grambank:GB079"]
     source = call(tools, ctx, "data.connections", kind="coverage", measurement_ids=measures)
     summary = source.data["value"]["summary"]
     ref = (summary.get("matched_sample") or summary["sample"])["sample_ref"]
@@ -154,7 +173,8 @@ def test_rank_candidates_inside_folds_on_frozen_grambank(tools):
         sample_ref=ref,
         target_column=measures[0],
         predictor_columns=measures[1:],
-        event="GB079-1",
+        mode="analyze",
+        event="EA011-2",
         selection="training_ranked",
         seed=42,
         imputations=10,
@@ -166,10 +186,10 @@ def test_rank_candidates_inside_folds_on_frozen_grambank(tools):
     )
     audit = value["selection"]
     assert {s["predictor"] for s in audit["candidate_scores"]} == set(measures[1:])
-    assert audit["baseline_supported_count"] > 0 and audit["held_out_count"] < 2173
+    assert audit["baseline_supported_count"] > 0 and audit["held_out_count"] < 1267
     assert (
-        value["population"]["target_observed"] == 2173
-        and value["population"]["target_missing"] == 294
+        value["population"]["target_observed"] == 1267
+        and value["population"]["target_missing"] == 24
     )
     folds = value["details"]["validation"]["held_out_family"]["folds"]
     freq = value["prediction_check"]["protocols"]["held_out_family"]["training_recipes"]
@@ -216,3 +236,29 @@ def test_rank_candidates_inside_folds_on_frozen_grambank(tools):
             }
         )
     )
+
+
+def test_language_targets_only_return_coverage_even_if_analyze_was_requested(tools, monkeypatch):
+    from grammosaic.research import imputation as module
+
+    monkeypatch.setattr(module, "multiple_imputation", lambda *a, **kw: pytest.fail("no draws"))
+    ctx = begin(tools)
+    measures = ["grambank:GB079", "grambank:GB080"]
+    result = call(tools, ctx, "data.connections", kind="coverage", measurement_ids=measures)
+    summary = result.data["value"]["summary"]
+    ref = (summary.get("matched_sample") or summary["sample"])["sample_ref"]
+    for arguments in ({}, {"mode": "analyze", "event": "GB079-1"}):
+        receipt = call(
+            tools,
+            ctx,
+            "exploration.imputation",
+            sample_ref=ref,
+            target_column=measures[0],
+            predictor_columns=measures[1:],
+            **arguments,
+        )
+        view = compact(receipt.model_dump())["data"]["value"]
+        assert view["mode"] == "coverage" and not view["completion_available"]
+        assert view["population"]["target_missing"] == 294
+        assert "No imputation was run" in view["limitation"]
+        assert "scenarios" not in receipt.data["value"]

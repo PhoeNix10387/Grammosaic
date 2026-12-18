@@ -25,7 +25,6 @@ def test_single_artifact_reads_only_requested_owned_result(clients, monkeypatch)
         tool="code.read",
         status="ok",
         research_id=research["id"],
-        evidence=None,
         result_ref="result:chosen",
         data={"value": {"original": "unchanged"}},
     ).model_dump(mode="json")
@@ -243,7 +242,6 @@ def test_stopped_task_exposes_committed_web_receipts_without_raw_content(clients
         tool="web.fetch",
         status="ok",
         research_id=research["id"],
-        evidence=None,
         result_ref="result:web-fetch",
         data={"value": {
             "title": "Example Domain",
@@ -354,8 +352,13 @@ def test_unchanged_task_poll_skips_assembly_but_checks_owner(clients, monkeypatc
     assert runtime.store.write(task["id"], task["generation"], "error", {"message": "测试结束"}, status="failed")
     finished = client.get(url, headers={"If-None-Match": running.headers["ETag"]})
     assert finished.status_code == 200 and finished.json()[0]["status"] == "failed"
-    runtime.store.close_poll_reader()
-    assert client.get(url, headers={"If-None-Match": finished.headers["ETag"]}).status_code == 200
+    from grammosaic.assistant.tasks.store import TaskStore
+
+    restarted = TaskStore(runtime.store.service, runtime.store.config)
+    tag, rows = restarted.poll(
+        client.get("/api/auth/me").json()["id"], research["id"], None, finished.headers["ETag"]
+    )
+    assert tag != finished.headers["ETag"] and rows[0].status == "failed"
 
 
 def test_workbench_hides_live_disabled_worker_roles_but_keeps_saved_reviews(clients, monkeypatch):
@@ -413,7 +416,7 @@ def test_workbench_poll_lists_saved_scientific_files_during_the_turn(clients, mo
             ("failed", study["id"], "failed"),
             ("foreign", foreign["id"], "succeeded"),
         ]:
-            outputs = _root(runtime.store.service, identity) / "work" / "outputs"
+            outputs = _root(runtime.store.service, research_id, identity) / "work" / "outputs"
             (outputs / "internal").mkdir(parents=True)
             (outputs / "gb058_区间比较.csv").write_text(expected_table)
             (outputs / "standard_error_test.png").write_bytes(b"test image")
@@ -467,4 +470,6 @@ def test_workbench_poll_lists_saved_scientific_files_during_the_turn(clients, mo
         row = session.get(TaskRow, task_id)
         row.payload = {**row.payload, "withdrawn_from_generation": generation}
         session.commit()
-    assert client.get(workbench).json()[0]["products"] == []
+    withdrawn = client.get(workbench, headers={"If-None-Match": updated.headers["ETag"]})
+    assert withdrawn.status_code == 200 and withdrawn.json()[0]["products"] == []
+    assert withdrawn.headers["ETag"] != updated.headers["ETag"]

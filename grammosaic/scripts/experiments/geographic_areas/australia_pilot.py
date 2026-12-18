@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 
 from grammosaic.data.samples.coordinates import valid_area_point
-from grammosaic.data.samples.readable_types import scalar_type
+from scripts.experiments.geographic_areas.evaluation_bundle import scalar_type
 
 AUSTRALIA_RULE = {
     "version": "australia-area-pilot-v1",

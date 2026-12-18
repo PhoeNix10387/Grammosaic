@@ -5,8 +5,10 @@ from typing import Literal
 from pydantic import Field
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research.claims import ClaimBasis
 from grammosaic.research.judgment_state import JudgmentKind
 from grammosaic.research.memory_contracts import record_reading
+from grammosaic.research.objects import RecordTarget
 
 
 class GraphRate(Model):
@@ -40,6 +42,8 @@ class GraphFinding(Model):
     statement: str
     qualification: str | None = None
     judgment_kind: JudgmentKind | None = None
+    basis: ClaimBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    readings: list[RecordTarget] = Field(default_factory=list, exclude_if=lambda v: not v)
     positions: list[GraphPosition]
     # Placement (the subject) and the work actually cited are deliberately distinct.
     analysis_ids: list[str]
@@ -58,7 +62,7 @@ def _rate(group, weighted):
     )
 
 
-def _comparison(index, value):
+def comparison_reading(index, value):
     return GraphComparison(
         index=index,
         outcome=value.outcome,
@@ -70,7 +74,7 @@ def _comparison(index, value):
     )
 
 
-def graph_findings(analyses, entries, *, grouped, methods=()):
+def graph_findings(analyses, entries, *, grouped):
     """Project one fact once even when several branches disagree about its use.
 
     No artifact reads, no matching names, no edges inferred from temporal proximity.
@@ -82,16 +86,9 @@ def graph_findings(analyses, entries, *, grouped, methods=()):
         for kind, field in (
             ("code", "code_run_ids"),
             ("visualization", "visualization_ids"),
-            ("plan", "workspace_plan_ids"),
-            ("plan", "relationship_plan_ids"),
         ):
             for identity in work.get(field, ()):
                 owners[kind, identity] = work["id"]
-    for row in methods:
-        if analysis := owners.get(("plan", row.plan_id)):
-            owners["job", row.id] = analysis
-            if row.result_id:
-                owners["result", row.result_id] = analysis
 
     def linked(objects):
         return {owners[key] for obj in objects if (key := (obj.kind, obj.id)) in owners}
@@ -130,6 +127,15 @@ def graph_findings(analyses, entries, *, grouped, methods=()):
             statement=entry.summary or entry.content or entry.text,
             qualification=entry.qualification or next(iter(entry.limitations), None),
             judgment_kind=entry.judgment_kind,
+            basis=entry.basis,
+            readings=[
+                target for target in entry.evidence_objects
+                if target.kind == "passage" or (
+                    target.kind == "common_sample" and target.sample_reading
+                    and target.sample_reading.axes and not target.sample_reading.cell
+                    and target.sample_reading.member_index is None
+                )
+            ],
             positions=positions,
             analysis_ids=sorted(subjects or linked(entry.targets) or cited),
             cited_analysis_ids=sorted(cited),
@@ -151,5 +157,5 @@ def graph_findings(analyses, entries, *, grouped, methods=()):
                     ]
                 )
             ),
-            comparisons=[_comparison(i, c) for i, c in enumerate(entry.key_comparisons)],
+            comparisons=[comparison_reading(i, c) for i, c in enumerate(entry.key_comparisons)],
         )

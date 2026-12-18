@@ -1,12 +1,12 @@
 import type { components } from "./api/generated";
 
 type MaterialScope = components["schemas"]["Material"]["scope"];
-type PlanScope = NonNullable<components["schemas"]["WorkspacePlan"]["scope"]>;
+type JointScope = components["schemas"]["CombinedMaterialScope-Output"];
 
 /** Display the scopes of an edited material selection; the server validates execution. */
 export function materialSelectionScope(
   materials: readonly components["schemas"]["Material"][],
-): PlanScope | null {
+): JointScope | null {
   const sides = new Map<MaterialScope["kind"], MaterialScope>();
   const normalize = (values?: string[] | null) =>
     values == null ? null : [...new Set(values)].sort();
@@ -28,7 +28,7 @@ export function materialSelectionScope(
     if (previous && canonical(previous) !== canonical(scope)) return null;
     sides.set(scope.kind, scope);
   }
-  const result: PlanScope = {
+  const result: JointScope = {
     family_roots: null,
     excluded_family_roots: null,
     society_areas: null,

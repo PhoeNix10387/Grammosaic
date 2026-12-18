@@ -19,7 +19,7 @@ from grammosaic.platform.codex_session import (
     codex_failure_code,
 )
 from grammosaic.platform.codex_web import WebSearch
-from grammosaic.platform.model_requests import ModelResponseError, check_model_input
+from grammosaic.platform.model_requests import ModelResponseError, model_input_metrics
 
 ACTION_SCHEMA = {
     "type": "object",
@@ -52,8 +52,8 @@ _ACTION_INSTRUCTIONS = (
     "Return one step for Grammosaic. Interpret the supplied Responses input in order. "
     "Request workbench operations by returning their exact available function names in calls, "
     "with arguments encoded as a JSON object string. Only Grammosaic executes workbench operations. "
-    "When requesting them, set text to an empty string. For a direct answer, use "
-    "text and an empty calls list. Follow the supplied instructions about finish."
+    "Use empty text with calls. A reply can be a finish call (see its contract for "
+    "structured replies) or plain text with no calls."
 )
 _WEB_INSTRUCTIONS = (
     "Use built-in web search when helpful, outside calls. Respect the researcher's scope. "
@@ -62,8 +62,8 @@ _WEB_INSTRUCTIONS = (
     "For reusable original wording, use saved passages or save a public URL with web.fetch."
 )
 _OPENING_INSTRUCTIONS = (
-    "If the supplied evidence answers this request, answer directly; use null for work_intent "
-    "on a direct or finish-only reply. When tool work is needed, accompany the first operation "
+    "Use null for work_intent on a plain reply or finish. When tool work is needed, "
+    "accompany the first operation "
     "with work_intent: one plain sentence in the researcher's language saying what they will "
     "be able to see or decide. Keep it to the requested deliverable, without internal steps, "
     "assumed findings or optional extensions."
@@ -102,6 +102,13 @@ def cli_environment(codex_home=None):
                     "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "NO_PROXY", "no_proxy")
         if key in os.environ
     }
+    # The service starts from its installation file, not an interactive shell.
+    proxy = os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()
+    if proxy:
+        for key in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
+            env[key] = proxy
+        bypass = env.get("no_proxy") or env.get("NO_PROXY") or "localhost,127.0.0.1,::1"
+        env["no_proxy"] = env["NO_PROXY"] = bypass
     env["CODEX_HOME"] = str(home)
     return env
 
@@ -137,12 +144,12 @@ class CodexClient:
 
     async def respond(
         self, *, owner_id, input, tools=None, schema=None, name="research_step",
-        thinking=REASONING_EFFORT, timeout=300, max_output_tokens=8192,
+        thinking=REASONING_EFFORT, timeout=300,
     ):
         if not self.executable:
             raise ModelResponseError("Codex CLI not installed", code="model_unavailable")
         request_tools = self._request_tools(tools, schema)
-        dimensions = check_model_input(input, request_tools, schema)
+        dimensions = model_input_metrics(input, request_tools, schema)
         tool_step = schema is None
         opening = tool_step and name == "research_opening"
         self.web = WebSearch(self.native_web and tool_step, self.on_progress)
@@ -290,7 +297,8 @@ async def _read_exec(process, prompt, web):
 def _read_turn(stdout, stderr, returncode, expected_thread):
     thread_id = None
     message = None
-    usage = None
+    completed = False
+    usage = {}
     errors = []
     try:
         events = map(json.loads, stdout.splitlines()) if isinstance(stdout, bytes) else stdout
@@ -299,7 +307,8 @@ def _read_turn(stdout, stderr, returncode, expected_thread):
             if kind == "thread.started":
                 thread_id = str(UUID(event["thread_id"]))
             elif kind == "turn.completed":
-                usage = event.get("usage") or {}
+                completed = True
+                usage = event["usage"] if isinstance(event.get("usage"), dict) else {}
             elif kind == "item.completed":
                 item = event["item"]
                 if item["type"] == "agent_message":
@@ -309,7 +318,7 @@ def _read_turn(stdout, stderr, returncode, expected_thread):
                     raise ModelResponseError("Unexpected Codex native action", code="provider_error")
             elif kind in {"turn.failed", "error"}:
                 errors.append(str(event.get("error") or event.get("message") or ""))
-        if returncode or usage is None:
+        if returncode or not completed:
             diagnostic = " ".join(errors) + stderr.decode(errors="replace")
             code = codex_failure_code(diagnostic, resuming=bool(expected_thread))
             raise ModelResponseError("Codex CLI did not complete the step", code=code)

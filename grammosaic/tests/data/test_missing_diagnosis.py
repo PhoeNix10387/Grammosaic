@@ -1,6 +1,5 @@
 """Compare saved candidate membership on one explicit population."""
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -119,8 +118,8 @@ def test_exact_sites_and_eligible_endpoint_counts():
         diagnose_missing_pattern(exploration, pattern, sites=[sites[0]])
 
 
-def test_real_paired_distribution():
-    root = Path(__file__).resolve().parents[3] / "research-data"
+def test_real_paired_distribution(public_data_root):
+    root = public_data_root
     if not (root / "associations/language-society/prepared/data.sqlite").exists():
         pytest.skip("saved foundation assets unavailable")
     exploration = explore_data(

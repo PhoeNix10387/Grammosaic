@@ -31,7 +31,7 @@ def test_sensitivity_keeps_frozen_values_weights_and_reassignments_addressable(t
     ctx = begin(tools)
     comparison_tools = {"exploration.sensitivity", "exploration.masked_prediction"}
     assert not opening_tools(comparison_tools, [])
-    assert set(opening_tools(comparison_tools, [{"kind": "common_sample"}])) == comparison_tools
+    assert not opening_tools(comparison_tools, [{"kind": "common_sample"}])
     study = ctx.research_id
     target, other = "grambank:GB020", "dplace:SCCS1"
     society = "dplace:dplace-dataset-sccs:SCCS83"
@@ -220,6 +220,87 @@ def test_sensitivity_reweights_same_members_when_languages_repeat(tools):
         )
     assert weighted_group["weighted_numerator"] == pytest.approx(weighted[code])
     alternative = result["alternatives"]["languages"]
-    assert alternative["decomposition"]["reweighting_delta"] == pytest.approx(expected)
+    assert alternative["decomposition"]["values_and_groups_then_weights"][
+        "second_delta"
+    ] == pytest.approx(expected)
     assert alternative["decomposition"]["membership_delta"] == 0
     print(f"{code} equal-language adjustment {expected:.8f}, 143 societies, 110 languages")
+
+
+def test_frozen_societies_from_tool_receipt_to_isolated_validation(tools):
+    ctx = begin(tools)
+    target, predictor = "dplace:EA011", "grambank:GB051"
+    ref = _coverage(tools, ctx, predictor, target)
+    args = dict(sample_ref=ref, target_column=target, predictor_columns=[predictor])
+    preview = call(tools, ctx, "exploration.imputation", mode="coverage", **args)
+    support = preview.data["value"]["profile_support"]
+    assert (support["observed"]["units"], support["observed"]["complete"]) == (1267, 731)
+    assert (support["missing"]["units"], support["missing"]["complete"]) == (24, 17)
+    mask = call(tools, ctx, "exploration.masked_prediction", **args)
+    summary = compact(mask.model_dump())["data"]["value"]
+    assert (
+        summary["protocols"]["held_out_area"]["test_units_sharing_training_endpoint"]["language"]
+        == 62
+    )
+    frame = summary["prediction_input"]
+    assert frame["population"] == "joint" and frame["sample_ref"] == ref
+    key = frame["predictor_columns"][0]
+    script = """
+from grammosaic.research.prediction_worker import run_worker
+def fit(rows,task):
+    probabilities=[sum(r['y']==s for r in rows)/len(rows) for s in task['levels']]
+    return probabilities,list(task['candidates']),{}
+def predict(model,rows,task):
+    assert all(set(r)=={'id','x'} for r in rows)
+    return {r['id']:model for r in rows}
+run_worker(fit,predict)
+"""
+    run = call(
+        tools,
+        ctx,
+        "code.execute",
+        title="Independent validation",
+        code=script,
+        language="python",
+        files=[frame],
+        timeout_seconds=60,
+        assessment=dict(
+            target="target",
+            unit="unit_id",
+            kind="categorical",
+            levels=["EA011-1", "EA011-2", "EA011-3", "EA011-9"],
+            strategy="fixed",
+            audit=["language"],
+            designs=[dict(name="new language", blocks=["language"], folds=2)],
+            auxiliaries=[
+                dict(
+                    name=key,
+                    kind="categorical",
+                    relation="distinct",
+                    available="at_prediction",
+                    rationale="predictive test only",
+                )
+            ],
+        ),
+    )
+    value = run.data["value"]
+    assert value["status"] == "succeeded", (value.get("stderr"), value.get("error"))
+    feedback = compact(run.model_dump())
+    assert feedback["data"]["value"]["assessment_summary"]["nominated"] == 1
+    assert "assessment" not in feedback["data"]["value"]
+    access = feedback["detail_reads"]["assessment"]
+    original = call(tools, ctx, access["tool"], **access["arguments"]).data["value"]
+    assert original["auxiliaries"][0]["name"] == key
+    assert original["auxiliaries"][0]["relation"] == "distinct"
+    result = call(
+        tools,
+        ctx,
+        "code.artifact",
+        run_id=value["id"],
+        name="assessment.science.json",
+        result_keys=["new language"],
+    )
+    item = result.data["value"]["results"]["items"][0]
+    assert item["key"] == "new language"
+    assert item["values"]["supported"] == 731 and item["values"]["point"] == 0
+    assert item["values"]["shared_0"] == 0

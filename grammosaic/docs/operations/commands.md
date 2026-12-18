@@ -17,7 +17,34 @@ export GRAMMOSAIC_RESEARCH_DATA_ROOT="$PWD/../research-data"
 export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
 ```
 
-将 `my-task` 换成任务名。每次执行都会创建独立目录。需要应用数据库时，执行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"` 初始化当前结构与索引。使用 pytest 临时库的测试直接运行，不设置上述环境变量。
+将 `my-task` 换成任务名。每次执行都会创建独立目录。需要应用数据库时，执行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"` 初始化当前结构与索引。使用 pytest 临时库的测试不需要另行指定运行目录或数据库地址。
+
+### 从干净源码复核
+
+在独立的仓库副本中，从应用目录执行下列命令。先按[公开数据说明](../../../research-data/README.md)准备六个来源和三类关联，指向同一份安装目录。Python 依赖取自四项目共用的锁文件，R 及其包、Node 和系统库需单独准备。
+
+```bash
+source scripts/dev/env.sh
+uv lock --check
+uv sync --frozen --extra dev
+export PATH="$PWD/.venv/bin:$PATH"
+export GRAMMOSAIC_RESEARCH_DATA_ROOT=/path/to/public-data
+export RESEARCH_DATA_ROOT="$GRAMMOSAIC_RESEARCH_DATA_ROOT"
+uv pip check --python "$PWD/.venv/bin/python"
+python -m scripts.ops.install_data_assets
+npm ci --prefix frontend
+python -m scripts.dev.export_openapi
+npm --prefix frontend run generate:api
+git diff --exit-code HEAD -- frontend/openapi.json frontend/src/shared/api/generated.ts
+npm --prefix frontend run build
+npm --prefix frontend test
+python -m pytest -ra
+for project in research-data research-literature research-methods; do
+    (cd "../$project" && python -m pytest -ra) || exit 1
+done
+```
+
+留存源码版本、数据清单、索引指纹、环境版本与各组测试结果。核对跳过原因。空馆藏、缺少本机实验原件和未准备完整快照会影响覆盖范围，需另列实测范围。复核研究用量和耗时时使用只读的[用量检查](../../scripts/check/README.md)。重建已有调用的输入与结果不需要重新请求模型。
 
 ## 按改动选择检查
 

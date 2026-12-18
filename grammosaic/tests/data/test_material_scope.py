@@ -1,12 +1,9 @@
 """Material scopes apply locally before fixed cross-side correspondence."""
 
-from types import SimpleNamespace
-
 import pytest
 
-from grammosaic.data.exploration import ExplorationQuery
-from grammosaic.data.exploration.scope import scope_members
-from tests.fixtures.data.preparation import node
+from grammosaic.data.exploration.reader import read_observations
+from tests.fixtures.data.exploration import exploration as exploration
 
 
 @pytest.mark.parametrize(
@@ -31,55 +28,19 @@ from tests.fixtures.data.preparation import node
     ],
 )
 def test_scopes_do_not_read_or_propagate_matching_profiles(
-    filters, expected_languages, expected_societies
+    filters, expected_languages, expected_societies, exploration, monkeypatch
 ):
-    cards = [
-        SimpleNamespace(
-            id=source,
-            database=source,
-            reading=SimpleNamespace(object_table="objects", glottocode_field="code"),
-        )
-        for source in ("grambank", "dplace")
-    ]
-    objects = {
-        "grambank": {
-            "objects": {
-                "l1": {"code": "lang0001"},
-                "l2": {"code": "lang0002"},
-                "unknown": {"code": None},
-            }
-        },
-        "dplace": {"objects": {"s1": {}, "s2": {}}},
-    }
-    classification = {
-        "available": {"glottolog"},
-        "type_config_identity": None,
-        "languoids": {
-            n["ID"]: n
-            for n in [
-                node("fami0001", "family"),
-                node("bran0001", "family", ["fami0001"]),
-                node("lang0001", "language", ["fami0001"]),
-                node("lang0002", "language", ["fami0001", "bran0001"]),
-            ]
-        },
-    }
-    from grammosaic.data.samples.preparation import _identity
-    from grammosaic.data.samples.readable_utils import object_key
+    def forbidden(*args):
+        pytest.fail("material scope must not read fixed pair decisions")
 
-    reports = {s: {"source": s} for s in objects}
-    # Passing no assets proves scope selection requires no matching-profile reads.
-    result = scope_members(
-        None,
-        cards,
-        objects,
-        reports,
-        classification,
-        ExplorationQuery(variables=["grambank:Y"], **filters),
-        {("dplace", "objects", "s1"): "A"},
-    )
-    for source, identifiers in [("grambank", expected_languages), ("dplace", expected_societies)]:
-        assert result[source] == {
-            object_key(source, _identity(reports[source]), "objects", identifier)
-            for identifier in identifiers
-        }
+    monkeypatch.setattr(exploration[0].connections, "decisions", forbidden)
+    result = read_observations(*exploration, {"variables": ["grambank:Y1", "dplace:X1"], **filters})
+    for source, selected, universe in [
+        ("grambank", expected_languages, {"l1": "l1", "l2": "l2", "l5": "unknown"}),
+        ("dplace", expected_societies, {"s1": "s1", "s2": "s2"}),
+    ]:
+        assert {
+            universe[o.object_id]
+            for o in result.observations
+            if o.source == source and o.object_id in universe
+        } == selected

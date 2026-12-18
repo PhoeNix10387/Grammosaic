@@ -2,17 +2,11 @@ import type { components } from "./generated";
 import { request } from "./client";
 
 export type ResearchFinding = components["schemas"]["ResearchFinding"];
-export type MemorySnapshot = components["schemas"]["MemorySnapshot"];
 export type MemoryEntry = components["schemas"]["MemoryEntry"];
-export type MemoryCorrection = components["schemas"]["MemoryCorrection"];
-export type DiscussionTarget = components["schemas"]["RelationshipFocus"];
-
-const root = (research: string) =>
-  `/researches/${encodeURIComponent(research)}/memory`;
 export const memoryApi = {
   findings: (
     research: string,
-    kind: "result" | "visualization",
+    kind: "visualization",
     id: string,
     signal?: AbortSignal,
   ) =>
@@ -25,26 +19,6 @@ export const memoryApi = {
       `/researches/${encodeURIComponent(research)}/records/${encodeURIComponent(id)}`,
       { signal },
     ),
-  read: (
-    research: string,
-    discussionTarget: DiscussionTarget | null,
-    signal?: AbortSignal,
-  ) =>
-    request<MemorySnapshot>(`${root(research)}/snapshot`, {
-      method: "POST",
-      body: JSON.stringify({ discussion_target: discussionTarget }),
-      signal,
-    }),
-  correct: (
-    research: string,
-    command: MemoryCorrection,
-    signal?: AbortSignal,
-  ) =>
-    request<MemorySnapshot>(root(research), {
-      method: "POST",
-      body: JSON.stringify(command),
-      signal,
-    }),
 };
 
 export const pendingImpactText =

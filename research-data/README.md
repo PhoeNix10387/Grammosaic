@@ -45,10 +45,10 @@
 
 ```bash
 python -m pytest tests
-RESEARCH_DATA_DPLACE_SOURCE=databases/dplace/original/snapshot-d82fbb6e955d/upstream/cldf RESEARCH_DATA_GRAMBANK_SOURCE=databases/grambank/original/snapshot-37f73da55cf8/upstream/cldf RESEARCH_DATA_WALS_SOURCE=databases/wals/original/snapshot-f97440d6edba/upstream/cldf python -m pytest tests
+RESEARCH_DATA_ROOT=/path/to/public-data python -m pytest -ra tests
 ```
 
-第一条执行自包含测试及可用本地准备库的发现资料核对；第二条增加完整真实快照核对。测试准备库均位于临时目录。新包的可选测试依赖为 `.[test]`，当前工作环境已具备。
+第一条执行自包含测试及可用本地准备库的核对。第二条指定含 `databases/` 和 `associations/` 的公开数据安装目录。测试从同一目录读取准备库，按 `public_sources.json` 锁定的版本定位原件，重新生成的测试库写到临时目录。只核对单个来源时可用 `RESEARCH_DATA_WALS_SOURCE` 等变量显式指定原始资料目录。未安装的快照可能跳过，完整验收需核对 `-ra` 列出的原因。测试依赖为 `.[test]`。
 
 Agent 工具注册、完整导出和命令行使用见[接口说明](docs/agent-interface.md)。
 

@@ -1,0 +1,196 @@
+import { createContext, useContext, useState, type ReactNode } from "react";
+import type { NativeView } from "../../shared/api/code";
+import { formatPoints } from "../../shared/formatNumber";
+import { chartReading } from "./chartMeasure";
+import { Icon } from "../../shared/Icon";
+import { Modal } from "../../shared/Modal";
+import { ModalAssistantContext } from "../../shared/ModalAssistant";
+import { plotColors } from "../../shared/scientificVisuals";
+
+type Comparison = NonNullable<NativeView["resolved_key_comparisons"]>[number];
+type Group = Comparison["focal"];
+
+// Only a single, directly attached finding can take over the figure's calculation link.
+export const FindingComparisons = createContext<readonly Comparison[]>([]);
+
+function binding(item: Comparison) {
+  const source = (s: Group["numerator"]) => Array.isArray(s)
+    ? s.map(c => [c.run_id, c.artifact_name, c.row_index, c.column, "value" in c ? c.value : null])
+    : [s.run_id, s.artifact_name, s.where?.map(c => [c.column, c.value])];
+  const group = (g: Group) => [g.label, source(g.numerator), source(g.denominator)];
+  return JSON.stringify([item.kind, item.scope, item.outcome, item.weighting, group(item.focal),
+    item.reference && group(item.reference)]);
+}
+
+/** Only connect two percentages with an explicit, one-to-one binding to the same two CSV rows. */
+export function pairedBarReading(view: NativeView, runId: string) {
+  const { chart, resolved_key_comparisons: comparisons } = view;
+  if (chart.kind !== "bar" || chart.group || view.rows.length !== 2 || comparisons?.length !== 1 ||
+      chartReading(chart).percentage !== "%" || chart.denominator_columns?.length !== 1) return;
+  const { focal, reference, difference, weighting } = comparisons[0];
+  if (!reference || difference == null || weighting) return;
+  const match = (group: Group) => {
+    const { numerator, denominator } = group;
+    if (!("numerator_count" in group) || !Array.isArray(numerator) || !Array.isArray(denominator) ||
+        numerator.length !== 1 || denominator.length !== 1) return;
+    const [n] = numerator, [d] = denominator;
+    if (d.column !== chart.denominator_columns?.[0] || n.row_index !== d.row_index ||
+        ![n, d].every(c => c.run_id === (chart.source.run_id ?? runId) && c.artifact_name === chart.source.artifact_name)) return;
+    const row = view.rows[view.row_indices.indexOf(d.row_index)];
+    const cell = (column: string) => row?.[view.columns.indexOf(column)]?.trim();
+    const value = cell(chart.y);
+    // A row can also contain other outcomes. Refuse conflicting values, even if rounding hides it.
+    if (!value || !Number.isFinite(Number(value)) || Math.abs(Number(value) - group.rate * 100) > 100 * Number.EPSILON ||
+        !cell(n.column) || Number(cell(n.column)) !== group.numerator_count ||
+        Number(cell(d.column)) !== group.denominator_count) return;
+    return { column: n.column, key: row[view.columns.indexOf(chart.x)], row: d.row_index,
+      numerator: group.numerator_count, denominator: group.denominator_count,
+      count: `${group.numerator_count}/${group.denominator_count}` };
+  };
+  const a = match(focal), b = match(reference);
+  if (!a || !b || a.column !== b.column || a.key === b.key) return;
+  return { focal, reference, difference, counts: new Map([[a.key, a.count], [b.key, b.count]]),
+    emptyNumerators: new Map([a, b].filter(entry => entry.numerator === 0)
+      .map(entry => [entry.row, entry.denominator])) };
+}
+
+export function barContrast(reading: ReturnType<typeof pairedBarReading>, bars: {cx: number; cy: number}[]) {
+  if (!reading?.difference || bars.length !== 2) return;
+  const { focal, reference, difference } = reading;
+  const [short, long] = bars[0].cx < bars[1].cx ? bars : [bars[1], bars[0]];
+  const label = focal.label + " 比 " + reference.label + (difference > 0 ? " 高 " : " 低 ") +
+    formatPoints(Math.abs(difference) * 100) + " 个百分点";
+  const middle = (short.cx + long.cx) / 2;
+  if (long.cx - short.cx < label.length * 15 + 40) return;
+  return <g data-role="bar-contrast" pointerEvents="none" role="img"
+    aria-label={`${focal.label}比${reference.label}${difference > 0 ? "高" : "低"} ${label}`}>
+    <text x={middle} y={short.cy + 5} textAnchor="middle" fontWeight={600} fontSize={15}
+      fill={plotColors.estimate}>{label}</text>
+  </g>;
+}
+
+function groupReading(group: Group) {
+  return "numerator_count" in group
+    ? <>{group.label} <span className="figure-count">{group.numerator_count}/{group.denominator_count}</span></>
+    : <>{group.label} <span className="figure-count">{formatPoints(group.rate * 100)}%</span></>;
+}
+
+function comparisonReading({ focal, reference, difference, weighting, outcome }: Comparison) {
+  if (!reference)
+    return <>{outcome}，{focal.label} <strong>{formatPoints(focal.rate * 100)}%</strong>
+      {"numerator_count" in focal && <>（{focal.numerator_count}/{focal.denominator_count}）</>}</>;
+  if (difference == null) return <>{groupReading(focal)} 与 {groupReading(reference)}</>;
+  return <>
+    {weighting && "加权后，"}{groupReading(focal)}
+    {difference === 0
+      ? <> 与 {groupReading(reference)} 的比例相同</>
+      : <> 比 {groupReading(reference)} {difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(difference) * 100)}</strong> 个百分点</>}
+  </>;
+}
+
+function location(source: Group["numerator"], distinguishRuns: boolean) {
+  const file = (s: { artifact_name: string; run_id: string }) =>
+    distinguishRuns ? `${s.artifact_name}（运行 ${s.run_id}）` : s.artifact_name;
+  if (!Array.isArray(source)) {
+    const where = source.where?.map(c => `${c.column} = ${c.value}`).join(" 且 ");
+    return `${file(source)}（${where || "全部记录"}）`;
+  }
+  return source.map(cell =>
+    `${file(cell)} 第 ${cell.row_index + 1} 条「${cell.column}」${"value" in cell ? " " + cell.value : ""}`
+  ).join(" + ");
+}
+
+/** Use the exact saved operands. Do not reconstruct rates by parsing a caption or a plotted label. */
+function ComparisonBasis({ item, distinguishRuns }: { item: Comparison; distinguishRuns: boolean }) {
+  const groups = item.reference ? [item.focal, item.reference] : [item.focal];
+  const difference = item.difference;
+  return <section className="comparison-basis">
+    <h3>{item.scope}</h3>
+    {item.weighting && <p>{item.weighting}</p>}
+    <table>
+      <caption>{item.outcome}</caption>
+      <thead><tr>
+        <th scope="col">比较对象</th>
+        <th scope="col">分子{item.weighting && "权重和"}</th>
+        <th scope="col">分母{item.weighting && "权重和"}</th>
+        <th scope="col">{item.weighting && "加权"}比例</th>
+      </tr></thead>
+      <tbody>{groups.map(group => <tr key={group.label}>
+        <th scope="row">{group.label}</th>
+        <td>{"numerator_count" in group ? group.numerator_count : group.numerator_weight}</td>
+        <td>{"denominator_count" in group ? group.denominator_count : group.denominator_weight}</td>
+        <td>{formatPoints(group.rate * 100)}%</td>
+      </tr>)}</tbody>
+    </table>
+    {difference != null && item.reference && <p className="comparison-result">
+      {item.focal.label} 减 {item.reference.label}
+      <strong>{formatPoints(difference * 100).replace(/^-/, "−")} 个百分点</strong>
+    </p>}
+    <details>
+      <summary>原表位置与计算原值</summary>
+      {groups.map(group => <div key={group.label} className="comparison-operand">
+        <b>{group.label}</b>　比例 {group.rate}
+        <div>分子　{location(group.numerator, distinguishRuns)}</div>
+        <div>分母　{location(group.denominator, distinguishRuns)}</div>
+      </div>)}
+      {difference != null && <p>按原始分子、分母计算的比例差为 {difference}，乘以 100 后以百分点表示。</p>}
+    </details>
+  </section>;
+}
+
+export function CheckCalculation({ items, children }: { items: readonly Comparison[]; children?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button className="figure-calculation" type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <Icon name="table" size={15}/> 核对计算
+    </button>
+    {open && <ModalAssistantContext.Provider value={null}>
+      <Modal className="comparison-dialog" title="比较依据与计算" close={() => setOpen(false)}>
+        <CalculationContent items={items}>{children}</CalculationContent>
+      </Modal>
+    </ModalAssistantContext.Provider>}
+  </>;
+}
+
+function CalculationContent({ items, children }: { items: readonly Comparison[]; children?: ReactNode }) {
+  const runs = new Set(items.flatMap(item => [item.focal, item.reference].flatMap(group => group
+    ? [group.numerator, group.denominator].flat().map(cell => cell.run_id) : [])));
+  return <div className="comparison-content">
+    {items.map((item, index) => <ComparisonBasis key={index} item={item} distinguishRuns={runs.size > 1} />)}
+    {children && <details className="comparison-record"><summary>研究问题与判断摘要</summary>{children}</details>}
+  </div>;
+}
+
+export function FigureCaption({ view, annotated, draft, besideTable, showCalculation, composition }: {
+  view: NativeView; annotated: boolean; draft: boolean; besideTable?: boolean; showCalculation?: boolean;
+  composition?: "aligned" | "full";
+}) {
+  const notes = useContext(FindingComparisons);
+  const comparisons = view.resolved_key_comparisons ?? [];
+  if (!comparisons.length && !view.description && !composition) return null;
+  const shared = !showCalculation && !draft && comparisons.every(item => notes.some(n => binding(n) === binding(item)));
+  return <figcaption>
+    {!annotated && comparisons.map((item, index) => (
+      <div className="figure-comparison" key={index}>
+        <div className="figure-contrast">
+          {item.reference && !besideTable && <span>{item.outcome}　</span>}
+          {besideTable && item.reference && item.difference
+            ? <>{item.focal.label} 比 {item.reference.label} {item.difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(item.difference) * 100)}</strong> 个百分点</>
+            : comparisonReading(item)}
+        </div>
+        {!(besideTable && view.description) && item.scope !== view.description && <p className="figure-weighting">{item.scope}</p>}
+        {item.weighting && <p className="figure-weighting">{item.weighting}</p>}
+      </div>
+    ))}
+    <div className="figure-caption-reading">
+      {composition ? <p className="figure-description">
+        {composition === "full" ? "每行合计为 100%，段长表示组内比例，数字表示成员数。点图例可逐组比较同一类。"
+          : "各条从零开始，数字表示这一类的成员数与整组总数。"}
+        {view.group_rates?.unit && <> 计数单位为 {view.group_rates.unit}。</>}
+      </p> : (view.description || annotated) && <p className="figure-description">
+        {view.description || comparisons[0].scope}
+      </p>}
+      {!shared && comparisons.length > 0 && <CheckCalculation items={comparisons} />}
+    </div>
+  </figcaption>;
+}

@@ -43,7 +43,6 @@ it.each([
     "operations/op%2Fid",
     () => researchActionsApi.operation("r", "op/id"),
   ],
-  ["live job", "jobs/job%2Fid", () => researchActionsApi.job("r", "job/id")],
 ] as const)("reads %s through the public route", async (_name, path, read) => {
   const { fetch, value } = transport();
   expect(await read()).toEqual(value);

@@ -1,7 +1,10 @@
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import { remarkFormatNumbers } from "./remarkFormatNumbers";
 import "./MarkdownReading.css";
+
+const prose = [remarkGfm, remarkCjkFriendly];
 
 /** Read saved prose as Markdown, without loading images or interpreting HTML. */
 export function MarkdownReading({
@@ -9,13 +12,13 @@ export function MarkdownReading({
   formatNumbers = false,
 }: {
   text: string;
-  formatNumbers?: boolean;
+  formatNumbers?: boolean | "figure";
 }) {
   return (
     <div className="markdown-reading">
       <Markdown
         remarkPlugins={
-          formatNumbers ? [remarkGfm, remarkFormatNumbers] : [remarkGfm]
+          formatNumbers ? [...prose, [remarkFormatNumbers, { figure: formatNumbers === "figure" }]] : prose
         }
         urlTransform={(url) =>
           /^(https?:|mailto:|#)/i.test(url) ? defaultUrlTransform(url) : ""

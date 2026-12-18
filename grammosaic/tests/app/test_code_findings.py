@@ -4,9 +4,8 @@ import pytest
 
 from grammosaic.app.storage import ArtifactRow, CodeRunRow, MemoryRow, TaskRow
 from grammosaic.research.records import task_citation_index
-from tests.fixtures.modeling.additive_saved import saved as saved  # noqa: F401
-from tests.fixtures.relationships import owned as owned  # noqa: F401
-from tests.fixtures.workspace import clients as clients  # noqa: F401
+from tests.fixtures.assistant.actions import action_lab as action_lab  # noqa: F401
+from tests.fixtures.assistant.actions import clients as clients
 
 
 def seal_finding(session, research_id):
@@ -19,8 +18,8 @@ def seal_finding(session, research_id):
 
 
 @pytest.fixture
-def findings(owned):
-    o = owned
+def findings(action_lab):
+    o = action_lab
     o.root_findings = f"/api/researches/{o.research['id']}/code-runs"
     o.claim_id = "task:finding-task:claim:0"
     with o.service.database.session() as session:
@@ -284,15 +283,27 @@ def test_findings_do_not_build_full_research_memory(findings, monkeypatch):
     assert len(read(findings)) == 1
 
 
-def test_analysis_interpretation_does_not_gain_known_scope_from_code_run(findings):
+def test_partly_unresolved_interpretation_does_not_gain_known_scope_from_one_run(findings):
     o = findings
     with o.service.database.session() as session:
         row = session.get(TaskRow, "finding-task")
         claim = {
             **row.payload["result"]["claims"][0],
-            "analysis_fact_refs": ["result:bound"],
+            "evidence_refs": ["result:bound", "result:unknown"],
         }
-        row.payload = {**row.payload, "result": {"claims": [claim]}}
+        from grammosaic.assistant.tools.dispatcher import ResearchTools
+        from grammosaic.assistant.tools.types import Invocation
+        from grammosaic.research.claims import ReplyClaim
+
+        tools = ResearchTools(o.service, o.config)
+        ctx = Invocation(o.owner, o.research["id"], o.research, task_id=row.id, task_generation=1)
+        ctx.results["result:bound"] = session.get(
+            ArtifactRow, ("finding-task", "result:bound")
+        ).payload
+        actual = ReplyClaim.model_validate(claim)
+        tools.validate_claim(ctx, actual)
+        assert actual.citation_issues == ["Evidence location is unavailable: result:unknown"]
+        row.payload = {**row.payload, "result": {"claims": [actual.model_dump(mode="json")]}}
         seal_finding(session, o.research["id"])
         session.commit()
     assert read(o)[0]["status"] == "needs_review"
@@ -533,12 +544,12 @@ def test_finding_links_preserve_origin_and_unresolved_challenges_across_correcti
     assert all(item["concern"]["status"] == "open" for item in value["linked_concerns"])
 
 
-@pytest.mark.parametrize("target_kind", ["result", "visualization"])
+@pytest.mark.parametrize("target_kind", ["code", "visualization"])
 def test_domain_findings_require_owned_actual_exact_target(findings, target_kind):
     from grammosaic.app.storage import VisualizationRow
 
     o = findings
-    target_id = "saved-result" if target_kind == "result" else "domain-view"
+    target_id = "old-run" if target_kind == "code" else "domain-view"
     other = o.a.post(
         "/api/researches", json={"operation_id": "other-research", "question": "Other"}
     ).json()
@@ -588,10 +599,10 @@ def test_domain_findings_require_owned_actual_exact_target(findings, target_kind
     )
     assert o.a.get(
         endpoint, params={"target_kind": "visualization", "target_id": "domain-view"}
-    ).json() == ([] if target_kind == "result" else response.json())
+    ).json() == ([] if target_kind == "code" else response.json())
     assert (
         o.a.get(endpoint, params={"target_kind": "code", "target_id": "current-run"}).status_code
-        == 422
+        == 200
     )
     assert all(item["id"] != "domain-finding" for item in read(o))
 

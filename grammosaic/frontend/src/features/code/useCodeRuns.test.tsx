@@ -42,3 +42,23 @@ it("does not scan completed code runs every 2.5 seconds while visible", async ()
   });
   expect(codeApi.list).toHaveBeenCalledTimes(2);
 });
+
+it("announces each new group of settled runs once, across a failed read", async () => {
+  vi.useFakeTimers();
+  const onSettled = vi.fn();
+  const runs = (...states: CodeRunSummary["status"][]) => states.map(
+    (status, index) => ({ research_id: "r", id: String(index), status }) as CodeRunSummary,
+  );
+  vi.mocked(codeApi.list)
+    .mockResolvedValueOnce(runs("succeeded", "queued", "running", "running"))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(runs("succeeded", "running", "failed", "succeeded"))
+    .mockResolvedValue(runs("succeeded", "stopped", "failed", "succeeded"));
+  renderHook(() => useCodeRuns("r", "1", true, onSettled));
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(onSettled).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(onSettled).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(32500); });
+  expect(onSettled).toHaveBeenCalledTimes(2);
+});

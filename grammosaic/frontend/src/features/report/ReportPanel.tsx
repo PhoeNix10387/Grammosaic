@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
+import { reportDate as shortDate } from "./reportEdition";
+import { useReadingWindow } from "../../shared/useReadingWindow";
 import { Icon } from "../../shared/Icon";
 import { ResearchElement } from "../../shared/ResearchElement";
 import "./report.css";
-import { SavedReportPreview, reportDeliveryHtml } from "./SavedReportPreview";
+import { ReportDownload } from "./ReportDownload";
+import { SavedReportPreview, reportKey, type EditionPosition, type ReportPositions } from "./SavedReportPreview";
 import type { Study } from "../../shared/study";
 import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import {
@@ -18,13 +22,17 @@ function publicationLabel(item: Pick<ReportSummary, "publication" | "final_for_d
 
 export function ReportPanel({
   study,
-  active = true,
-  planId,
+  active: inWorkbench = true,
   onGenerate,
   work,
   reportId,
+  request,
+  onLeave,
   onReportChange,
   onOriginal,
+  checking,
+  onEscape,
+  closeWindowRef,
   keepReading = false,
   savedEvent,
   findingVersion,
@@ -33,15 +41,38 @@ export function ReportPanel({
   active?: boolean;
   savedEvent?: string;
   findingVersion?: string;
-  planId?: string;
   reportId?: string;
+  request?: { manual: boolean };
+  onLeave?: () => void;
   onReportChange?: (report: ProgressReport | null) => void;
-  onOriginal?: (target: FindingOriginal, report: ProgressReport) => void;
+  onOriginal?: (target: FindingOriginal, report: ProgressReport, enter?: boolean) => void;
+  checking?: boolean;
+  onEscape?: () => void;
+  closeWindowRef?: Ref<() => void>;
   keepReading?: boolean;
-  onGenerate?: (planId?: string) => Promise<unknown>;
+  onGenerate?: () => Promise<unknown>;
   work?: { pending: boolean; text: string };
 }) {
   const research = study.server.id;
+  const [blocked, setBlocked] = useState(false);
+  const separate = useReadingWindow(research, "report", setBlocked);
+  useImperativeHandle(closeWindowRef, () => () => separate.release(false));
+  const { view } = separate;
+  const active = inWorkbench || !!view;
+  const [positions] = useState<ReportPositions>(() => {
+    const saved = study.context?.reading_place?.report;
+    const map: ReportPositions = new Map();
+    if (saved) map.set(reportKey(research, saved.report_id), {
+      anchor: saved.anchor ?? -1, top: saved.top ?? 0, scroll: saved.scroll ?? 0,
+      expanded: saved.expanded ?? [], review: saved.review ?? undefined,
+    });
+    return map;
+  });
+  const remember = (id: string, position?: EditionPosition) => {
+    if (request) study.updateContext({ reading_place: {
+      report: { report_id: id, anchor: -1, top: 0, scroll: 0, ...position },
+    } });
+  };
   const identity = useRef(research);
   identity.current = research;
   const sequence = useRef(0);
@@ -51,6 +82,7 @@ export function ReportPanel({
   const [pinned, setPinned] = useState<{
     research: string;
     request?: string;
+    opening?: typeof request;
     id: string;
   } | null>(null);
   const [reports, setReports] = useState<ReportSummary[]>([]);
@@ -67,13 +99,16 @@ export function ReportPanel({
   const deliveredReports = JSON.stringify(
     (study.server.delegations ?? [])
       .map((item) =>
-        item.deliverable === "research" && item.status === "completed"
+        item.status === "completed"
           ? item.id
           : null,
       )
       .filter(Boolean),
   );
   const current = report?.research_id === research ? report : null;
+  useEffect(() => {
+    if (view && current) view.slot.ownerDocument.title = current.title + "　Grammosaic";
+  }, [view, current]);
   // A cached edition stays intact. Only the annotations belong to today's study.
   const checked = useRef("");
   const [refreshFailed, setRefreshFailed] = useState("");
@@ -95,15 +130,15 @@ export function ReportPanel({
         checked.current = checkKey;
         setRefreshFailed("");
         setReport(previous => previous === current &&
-          JSON.stringify(previous.judgment_updates ?? {}) !== JSON.stringify(updates)
-          ? { ...previous, judgment_updates: updates }
+          JSON.stringify(previous.affected_passages ?? {}) !== JSON.stringify(updates)
+          ? { ...previous, affected_passages: updates }
           : previous);
       },
       () => { if (!signal.aborted) setRefreshFailed(checkKey); },
     );
     return () => controller.abort();
   }, [active, research, current, checkKey]);
-  const needsList = !reportId || Boolean(current);
+  const needsList = !reportId || Boolean(current) || !!error;
   useEffect(() => {
     if (listedResearch.current !== research) {
       setReports([]);
@@ -155,11 +190,21 @@ export function ReportPanel({
   const latest = listedResearch.current === research ? reports[0] : undefined;
   useEffect(() => {
     setPinned(null);
-  }, [research, reportId]);
+  }, [research, reportId, request]);
   const automaticReportId =
-    pinned && pinned.research === research && pinned.request === reportId
+    pinned && pinned.research === research && pinned.request === reportId && pinned.opening === request
       ? pinned.id
       : (reportId ?? (keepReading && current ? current.id : latest?.id));
+  const choose = (id: string) => setPinned({ research, request: reportId, opening: request, id });
+  const intent = pinned && pinned.id === automaticReportId && pinned.opening === request
+    ? pinned : request?.manual ? request : undefined;
+  const acknowledged = useRef<typeof intent>(undefined);
+  useEffect(() => {
+    if (!inWorkbench || !intent || intent === acknowledged.current ||
+        !current || current.id !== automaticReportId) return;
+    acknowledged.current = intent;
+    remember(current.id, positions.get(reportKey(research, current.id)));
+  }, [intent, inWorkbench, current?.id, automaticReportId]);
   const selectedSummary = reports.find((item) => item.id === automaticReportId);
   const selectionVersion =
     selectedSummary?.publication ?? selectedSummary?.final_for_delegation_id;
@@ -228,7 +273,7 @@ export function ReportPanel({
     setError(null);
     setSubmitted(false);
     try {
-      await onGenerate(planId);
+      await onGenerate();
       if (identity.current !== research || seq !== sequence.current) return;
       setSubmitted(true);
     } catch (cause) {
@@ -248,23 +293,16 @@ export function ReportPanel({
     onReportChange?.(current);
     return () => onReportChange?.(null);
   }, [current?.id, onReportChange]);
-  const shortDate = (value: string) => {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime())
-      ? value
-      : new Intl.DateTimeFormat("zh-CN", {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }).format(date);
-  };
   // A directly opened edition can be outside the latest list. Keep the
   // selector tied to the visible document while another request is pending.
   const choices = current && latest && !reports.some(item => item.id === current.id)
     ? [...reports, current] : reports;
+  const editionName = (item: ReportSummary) =>
+    [shortDate(item.created_at), publicationLabel(item), item.title || "研究报告"].join("　");
+  const editionNames = choices.map(editionName);
+  const distinguish = (index: number) => index >= 0 &&
+    editionNames.indexOf(editionNames[index]) !== editionNames.lastIndexOf(editionNames[index])
+    ? "列表第 " + (index + 1) + " 份" : "";
   const generationFailed = error && failedStep === "generate";
   const listProgress = listBusy && !busy && (
     <p role="status" className={current ? "sr-only" : "report-progress"}>
@@ -315,7 +353,7 @@ export function ReportPanel({
               : "已保存报告读取未完成。"}
             {current
               ? "当前报告仍可继续阅读与导出。"
-              : "可重试对应步骤；已保存的研究和分析结果不受影响。"}
+              : "可以重试，同时保留原来的研究和分析结果。"}
           </p>
           <p className="report-error-detail">{error}</p>
           {failedStep === "read" && (
@@ -329,6 +367,9 @@ export function ReportPanel({
             >
               重试读取这份报告
             </button>
+          )}
+          {failedStep === "read" && !current && onLeave && (
+            <button type="button" className="text-button" onClick={onLeave}>回到研究</button>
           )}
         </div>
       )}
@@ -344,36 +385,31 @@ export function ReportPanel({
             title={current?.title || "切换已保存报告"}
             value={current?.id ?? ""}
             disabled={busy || listBusy || !reports.length}
-            onChange={(event) => {
-              setPinned({
-                research,
-                request: reportId,
-                id: event.target.value,
-              });
-            }}
+            onChange={(event) => choose(event.target.value)}
           >
             <option value="" disabled>
               {reports.length ? "选择报告" : "暂无报告"}
             </option>
-            {choices.map((item) => (
+            {choices.map((item, index) => (
               <option
                 key={item.id}
                 value={item.id}
-                title={`${item.title} · ${item.created_at}`}
+                title={`${item.title}　${item.created_at}`}
               >
-                {item.id === latest?.id ? "最新" : "历史版本"} · {shortDate(item.created_at)} · {publicationLabel(item)} · {item.title || "研究报告"}
+                {item.id === latest?.id ? "最新" : "历史版本"}
+                {distinguish(index) && "（" + distinguish(index) + "）"}　{editionNames[index]}
               </option>
             ))}
           </select>
         )}
         {current && choices.length <= 1 && (
           <time className="report-saved-time" dateTime={current.created_at} title={current.created_at}>
-            {publicationLabel(current)} · {shortDate(current.created_at)}
+            {publicationLabel(current)}　{shortDate(current.created_at)}
           </time>
         )}
         {keepReading && current && latest && latest.id !== current.id && (
           <button className="text-button" type="button" disabled={busy || listBusy}
-            onClick={() => setPinned({ research, request: reportId, id: latest.id })}>
+            onClick={() => choose(latest.id)}>
             查看最新报告
           </button>
         )}
@@ -387,27 +423,20 @@ export function ReportPanel({
           </div>
         )}
         {current && (
-          <button
-            className="report-download text-button"
-            type="button"
-            title="下载当前保存报告的原始 HTML"
-            onClick={() => {
-              const url = URL.createObjectURL(
-                new Blob([reportDeliveryHtml(current)], {
-                  type: "text/html;charset=utf-8",
-                }),
-              );
-              const link = document.createElement("a");
-              link.href = url;
-              link.download = "research-report.html";
-              link.click();
-              setTimeout(() => URL.revokeObjectURL(url), 1000);
-            }}
-          >
-            <Icon name="download" />
-            下载 HTML
+          <button className="report-window-action text-button" type="button"
+            aria-label={view ? "前往独立报告窗口" : "在独立窗口阅读报告"}
+            title={view ? "前往独立报告窗口" : "在独立窗口阅读报告"}
+            onClick={() => { setBlocked(false); separate.open(); }}>
+            <Icon name="window" size={16} />
+            <span>独立窗口</span>
           </button>
         )}
+        {current && <ReportDownload report={current} key={research}
+          distinction={distinguish(choices.findIndex(item => item.id === current.id))} />}
+        {!current && !choices.length && !busy && !listBusy && !error &&
+          !listError && !work?.text && !submitted && (
+            <p className="report-empty">{onGenerate ? "可以根据当前研究记录生成一份报告。" : "暂无正式报告"}</p>
+          )}
         {onGenerate && (
           <button
             className={current ? "report-generate text-button" : "report-generate primary"}
@@ -427,14 +456,28 @@ export function ReportPanel({
         </p>
       )}
       {feedback}
-      {current ? (
-        <SavedReportPreview report={current} active={active} onOriginal={onOriginal} />
-      ) : (
-        !busy &&
-        !listBusy &&
-        !error &&
-        !listError && <div className="report-empty">暂无正式报告</div>
+      {blocked && <p role="alert" className="report-progress">
+        浏览器阻止了独立窗口，可以继续在这里阅读。
+        <button className="text-button" onClick={() => setBlocked(false)}>知道了</button>
+      </p>}
+      {current && (
+        <SavedReportPreview report={current} active={inWorkbench} positions={positions} onOriginal={onOriginal}
+          onRead={place => remember(current.id, place)}
+          checking={checking} onEscape={onEscape} />
       )}
+      {current && view && <>
+        {createPortal(<>
+          <Icon name="book" size={18} />
+          <strong title={current.title}>{current.title}</strong>
+          <button type="button" className="text-button" onClick={() => { window.focus(); separate.release(); }}>关闭独立窗口</button>
+        </>, view.header)}
+        {createPortal(<SavedReportPreview report={current} positions={new Map(positions)}
+          onRead={place => remember(current.id, place)}
+          onOriginal={onOriginal && ((target, version) => {
+            onOriginal(target, version, true);
+            window.focus();
+          })} />, view.slot)}
+      </>}
     </section>
   );
 }

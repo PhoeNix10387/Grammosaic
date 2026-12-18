@@ -26,17 +26,8 @@ export function productNode(source: HistorySource): PathNode | undefined {
     kind === "code" ||
     kind === "visualization" ||
     kind === "report" ||
-    kind === "preparation" ||
     kind === "material"
       ? { kind, id: source.ref.id }
-      : kind === "plan"
-        ? source.details?.plan_type === "numerical"
-          ? typeof source.details.workspace_plan_id === "string"
-            ? { kind: "plan" as const, id: source.details.workspace_plan_id }
-            : undefined
-          : { kind: "plan" as const, id: source.ref.id }
-        : kind === "result" && typeof source.details?.job_id === "string"
-          ? { kind: "job" as const, id: source.details.job_id, result_id: source.ref.id }
           : undefined;
   if (!target) return undefined;
   return {

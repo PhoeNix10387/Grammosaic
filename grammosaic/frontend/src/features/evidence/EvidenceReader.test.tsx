@@ -44,6 +44,26 @@ function open(target: Location) {
   return visit;
 }
 
+it("preserves distinct citation captions and identifies the original page", async () => {
+  const target = {kind: "task", id: "answer"} as const;
+  const passage = {kind: "passage", id: "result:paper", pointer: "/data/value/units/2/text"};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "助手答复",
+    inputs: [{role: "cited", target: passage, label: "重新分析", detail: "重新分析"}],
+  }).mockResolvedValueOnce({
+    target: passage, title: "来源读件",
+    original: {
+      source: {title: "An original study", year: 2023},
+      reading: {location: {page: 8}}, content: {text: "Original wording."},
+    },
+  });
+  open(target);
+  fireEvent.click(await screen.findByRole("button", {name: /重新分析/}));
+  expect(await screen.findByRole("heading", {name: "An original study"})).toBeTruthy();
+  expect(screen.getByText(/2023\s+第 8 页/)).toBeTruthy();
+  expect(screen.getByText("Original wording.")).toBeTruthy();
+});
+
 it("preserves the cited mark when navigating through the same answer twice", async () => {
   const task = { kind: "task", id: "answer" } as const;
   const answer = {
@@ -118,9 +138,7 @@ it("keeps the weighting and denominators from the report to the sample", async (
 
 it("retains the exact saved result reading instead of replacing it with the entire fit", () => {
   const target = {
-    kind: "result",
-    id: "fit",
-    pointer: "/data/value/parameters/0/posterior/mean",
+kind:"code",id:"fit",artifact_name:"fit.science.json",pointer:"/items/0",
   };
   const link = document.createElement("a");
   link.dataset.workbenchObject = JSON.stringify(target);

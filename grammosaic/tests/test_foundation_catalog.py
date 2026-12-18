@@ -1,7 +1,5 @@
 """Foundation discovery preserves source identities without a legacy card projection."""
 
-from pathlib import Path
-
 import pytest
 
 from grammosaic.data.sources.foundation import FoundationData
@@ -86,8 +84,8 @@ def test_synthetic_descriptor_hash_and_search(tmp_path, monkeypatch):
         catalog.check()
 
 
-def test_actual_foundation_definitions():
-    root = Path(__file__).resolve().parents[2] / "research-data"
+def test_actual_foundation_definitions(public_data_root):
+    root = public_data_root
     if not (root / "databases/grambank/prepared/data.sqlite").exists():
         pytest.skip("Read-only foundation fixture is unavailable")
     access = pytest.importorskip("research_data.access")
@@ -112,10 +110,8 @@ def test_actual_foundation_definitions():
             assert reader.metadata["source"]
 
 
-def test_literal_mentions_preserve_source_identity_and_code_boundaries(tmp_path):
-    from grammosaic.data.variables.catalog import VariableCatalog
-
-    catalogue = VariableCatalog(tmp_path)
+def test_literal_mentions_preserve_source_identity_and_code_boundaries():
+    catalogue = FoundationCatalog.__new__(FoundationCatalog)
     catalogue.cards = {i: {} for i in ("wals:81A", "grambank:GB051", "dplace:GB051",
                                         "dplace:CARNEIRO4_001", "dplace:K1")}
     assert catalogue.mentioned_ids("比较 wals:81a、gb051 和 CARNEIRO4_001，另查K1") == set(catalogue.cards)

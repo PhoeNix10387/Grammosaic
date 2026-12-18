@@ -16,7 +16,7 @@ def study(clients):
     a, b, _ = clients
     owner, foreign_owner = [c.get("/api/auth/me").json()["id"] for c in (a, b)]
     return (
-        a.app.state.relationships.research,
+        a.app.state.research,
         owner,
         create(a)["id"],
         foreign_owner,
@@ -174,9 +174,9 @@ def test_withdrawn_revisions_keep_snapshot_but_yield_active_head(study):
 
 
 @pytest.mark.parametrize(
-    "name", ["../main.py", "x/main.py", r"x\main.py", ".hidden.py", "main.txt"]
+    "name", ["../main.py", "x/sub/main.py", "x/../main.py", "/main.py", r"x\main.py", ".hidden.py", "main.txt"]
 )
-def test_workspace_requires_flat_script_names(study, name):
+def test_workspace_requires_scoped_safe_script_names(study, name):
     service, owner, research, *_ = study
     with pytest.raises(InvalidInputError):
         workspace.save_file(service, owner, research, name, text="")

@@ -2,11 +2,11 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from grammosaic.app.research.contracts.continuity import ResearchContinuity
+from grammosaic.app.research.contracts.continuity import ResearchContinuity, WorkbenchPlace
 from grammosaic.data.exploration.types import TransformMethod
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import (
-    CodeLocation,
+    CodeSelection,
     ExplorationReference,
     LanguageMaterialScope,
     Material,
@@ -39,12 +39,7 @@ class CandidateDraft(Model):
     detail: bool = False
 
 
-class PreparationView(Model):
-    id: str | None = None
-    scroll: float = Field(default=0, ge=0)
-
-
-class CodeReading(CodeLocation):
+class CodeReading(CodeSelection):
     pass
 
 
@@ -90,6 +85,7 @@ class ProcessingScopesDraft(Model):
 
 class MaterialProcessingDraft(Model):
     input_materials: list[Material] | None = None
+    output_material_id: str | None = None
     transform: ProcessingTransformDraft | None = None
     layout: ProcessingLayoutDraft | None = None
     editor: str | None = None
@@ -115,39 +111,30 @@ class ProcessingPage(Model):
 
 
 class ViewState(Model):
+    reading_place: WorkbenchPlace | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     path_reading: PathReading | None = None
     active_analysis_id: str | None = None
     open_analysis_ids: list[str] = Field(default_factory=list)
     analysis_section: Literal["method", "execution", "results"] | None = None
-    active_plan_id: str | None = None
     continuity: ResearchContinuity | None = None
-    center: Literal[
-        "overview", "exploration", "processing", "source", "analysis", "candidates", "preparation"
-    ] = "overview"
+    center: Literal["overview", "exploration", "processing", "source", "analysis", "candidates"] = (
+        "overview"
+    )
     explorations: list[ExplorationPage] = Field(default_factory=list)
     active_exploration_id: str | None = None
     processing_pages: list[ProcessingPage] = Field(default_factory=list)
     active_processing_id: str | None = None
 
     candidates: CandidateDraft | None = None
-    preparation: PreparationView | None = None
 
     analysis_scroll: float | None = Field(default=None, ge=0)
-    results_view: Literal["model", "code"] | None = None
     code_reading: CodeReading | None = None
     reader_return: (
-        Literal["overview", "exploration", "processing", "analysis", "candidates", "preparation"]
-        | None
+        Literal["overview", "exploration", "processing", "analysis", "candidates"] | None
     ) = None
     inspector_collapsed: bool | None = None
-    analysis_plan: str | None = None
-    analysis_result: str | None = None
-    analysis_revision: int | None = None
-    analysis_contract: Literal["wide-additive-binary-relationship-v3",] | None = None
-    analysis_input_job: str | None = None
-    analysis_input_id: str | None = None
-    analysis_content_result_id: str | None = None
-    evidence: str | None = None
     card: Measurement | None = None
     card_material_id: str | None = None
     inspector: Literal["members", "evidence", "assistant"] = "assistant"

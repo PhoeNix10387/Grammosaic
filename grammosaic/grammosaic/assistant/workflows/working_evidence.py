@@ -7,7 +7,7 @@ from grammosaic.app.evidence.references import reading_target
 
 from .analysis_evidence import evidence_read
 from .object_facts import scientific_facts
-from .segment_supply import retained_receipt, share_retained_fields
+from .segment_supply import retained_receipt
 
 
 def _wire(value):
@@ -33,7 +33,7 @@ def _bound_refs(obj):
         return set()
     refs = set()
     for key, value in obj.items():
-        if key in {"evidence_refs", "source_refs", "fact_refs", "analysis_fact_refs"}:
+        if key in {"evidence_refs", "source_refs", "result_refs"}:
             if isinstance(value, list):
                 refs.update(v for v in value if isinstance(v, str))
         elif key in {"reference", "evidence_ref"} and isinstance(value, str):
@@ -127,7 +127,6 @@ class EvidenceWindow:
         self._older_overviews = set()
         self._start_overviews = True
         self._selected = set()
-        self._shared_anchors = {}
         self._latest_at = {}
         self._passages = set()
         self._start_passages = True
@@ -192,10 +191,6 @@ class EvidenceWindow:
         if not isinstance(origin, str):
             return
         overview = retained_receipt(receipt)
-        if receipt.get("tool") in {"data.wide_schema", "workspace.plan.read"}:
-            shared = share_retained_fields(overview or receipt, self._shared_anchors)
-            if shared != receipt:
-                overview = shared
         brief = _location(receipt, origin)
         if facts := scientific_facts(receipt):
             brief["object_facts"] = facts
@@ -356,7 +351,6 @@ class EvidenceWindow:
         if self._distribution not in surviving:
             self._distribution = self._distribution_brief = None
         self._latest_at = {r.origin: k for k, r in self.readings.items()}
-        self._shared_anchors.clear()
 
     def project(self, call_id, original):
         reading = self.readings.get(call_id)

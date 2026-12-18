@@ -5,11 +5,17 @@ from pydantic import ValidationError
 
 from grammosaic.data.exploration import ExplorationQuery, ExplorationResult, explore_data
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
-from grammosaic.data.sources.read_assets import ReadAssets
 from grammosaic.errors import InvalidInputError
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import node
-from tests.fixtures.data.preparation import sources as sources
+from tests.fixtures.data.exploration import with_pairs
+
+
+def node(code, level, ancestors=(), **core):
+    return {
+        "ID": code,
+        "ancestors": list(ancestors),
+        "sections": {"core": {"name": code, "level": level, **core}},
+    }
 
 
 def read(exploration, variables, **query):
@@ -21,7 +27,7 @@ def test_multiple_candidate_language_variables_without_response(exploration):
     assert [v.variable_id for v in result.variables] == ["grambank:Y1", "grambank:Y2", "wals:Y3"]
     assert [v.coverage.units for v in result.variables] == [5, 5, 1]
     first, second, _ = result.variables
-    assert first.definition.meaning.definition == "Published definition"
+    assert first.measurement.definition == "Published definition"
     assert first.coverage.observation_records == 5
     assert first.coverage.observed_units == 4
     assert first.coverage.unobserved_units == 1
@@ -31,11 +37,10 @@ def test_multiple_candidate_language_variables_without_response(exploration):
     assert first.coverage.multiple_observation_units == 1
     assert first.coverage.status_counts == {
         "no_observation": 1,
-        "undetermined": 1,
-        "source_missing": 1,
+        "source_missing": 2,
         "usable": 3,
     }
-    assert second.coverage.status_counts == {"undetermined": 1, "no_observation": 3, "unknown": 1}
+    assert second.coverage.status_counts == {"source_missing": 1, "no_observation": 3, "unknown": 1}
     assert result.total == 12
     assert not result.has_more
     assert (
@@ -48,15 +53,18 @@ def test_raw_values_missingness_and_multiple_originals_preserved(exploration):
     result = read(exploration, ["grambank:Y1"])
     zero, null, absent, repeated_one, repeated_two, missing = result.observations
     assert zero.raw_value == "0" and zero.value == "Y1-0" and zero.raw_code == "Y1-0"
-    assert zero.raw_record["Comment"] == "original"
+    assert zero.raw_record["comment"] == "original"
     assert zero.ordinal == 1 and zero.observation_id == "zero"
     assert zero.latitude == 10 and zero.longitude == 20
     assert zero.family_root == "fami0001" and zero.family_name == "Family one"
-    assert null.value_present and null.raw_value is None and null.status == "undetermined"
-    assert null.physical_state == "null" and null.semantic == "uninterpreted"
+    assert null.value_present and null.raw_value == "" and null.status == "source_missing"
+    assert null.physical_state == "null" and null.semantic == "source_missing"
     assert not absent.value_present and absent.raw_record is None
     assert absent.status == "no_observation" and absent.ordinal is None
-    assert repeated_one.observation_id == repeated_two.observation_id == "repeated"
+    assert {repeated_one.observation_id, repeated_two.observation_id} == {
+        "repeated-a",
+        "repeated-b",
+    }
     assert repeated_one.ordinal != repeated_two.ordinal
     assert repeated_one.unit_usable is repeated_two.unit_usable is None
     assert repeated_one.unit_observation_count == 2
@@ -77,12 +85,15 @@ def test_social_only_and_disjoint_x_values_do_not_form_common_sample(exploration
     ]
     assert usable[0].value == 12.5 and usable[0].raw_value == "12.5"
     assert usable[1].value == 0 and usable[1].raw_value == "0"
-    assert usable[0].raw_record["Year"] == "1900"
+    assert usable[0].raw_record["year"] == "1900"
     assert "Neither side filters the other" in result.scope_basis
     unknown_population = read(exploration, ["dplace:X3"]).variables[0]
-    assert unknown_population.collection_id is None
+    assert unknown_population.collection_id == "other"
     assert unknown_population.coverage.units == 1
-    assert "observed original societies only" in unknown_population.population_basis
+    assert (
+        "original society records in declared source collections"
+        in unknown_population.population_basis
+    )
 
 
 def test_language_and_society_units_stay_separate(exploration):
@@ -120,12 +131,12 @@ def test_mixed_source_matching_is_stable_and_reports_actual_frozen_profile(explo
 
     assert membership(result.descriptive) == membership(reordered.descriptive)
     explicit = read(exploration, variables, matching_language_source="wals")
-    population, matching = exploration[0].matching_profile("wals", "sample")
+    profile = exploration[0].connections.decisions("wals", "sample")["profile"]["profile_id"]
     assert explicit.descriptive.matching.model_dump(mode="json") == dict(
         language_source="wals",
         society_collection_id="sample",
-        population_id=population.id,
-        matching_id=matching.id,
+        population_id=profile,
+        matching_id=profile,
         selection="explicit",
     )
     assert explicit.descriptive.matching.matching_id != result.descriptive.matching.matching_id
@@ -189,10 +200,10 @@ def test_unknown_variable_and_changed_sources_fail_explicitly(exploration):
     assets, catalog = exploration
     with pytest.raises(InvalidInputError, match="Unknown exploration variable"):
         read(exploration, ["grambank:absent"])
-    path = next(iter(catalog._dependencies))
+    path = assets.root / "databases/grambank/prepared/data.sqlite"
     with path.open("ab") as handle:
         handle.write(b"changed")
-    with pytest.raises(FrozenAssetChangedError, match="revoked"):
+    with pytest.raises(FrozenAssetChangedError, match="changed"):
         read(exploration, ["grambank:Y1"])
 
 
@@ -235,7 +246,7 @@ def test_dispatcher_distinguishes_correctable_exploration_queries_from_asset_fai
         assert "query.family_roots" in result.error.message
         corrected = tools.call(ctx, "exploration.read", {"query": {"variables": ["grambank:Y1"]}})
         assert corrected.status == "ok"
-        path = next(iter(exploration[1]._dependencies))
+        path = exploration[0].root / "databases/grambank/prepared/data.sqlite"
         with path.open("ab") as handle:
             handle.write(b"changed")
         damaged = tools.call(ctx, "exploration.read", {"query": {"variables": ["grambank:Y1"]}})
@@ -322,25 +333,7 @@ def test_preserved_group_sample_changes_pair_support(exploration, monkeypatch):
     originals = read(exploration, ["grambank:Y1", "dplace:X1"]).observations
     language = next(o.object_key for o in originals if o.object_id == "l1")
     society = next(o.object_key for o in originals if o.object_id == "s1")
-    population, matching = exploration[0].matching_profile("grambank", "sample")
-    monkeypatch.setattr(
-        ReadAssets,
-        "matching_profile",
-        lambda *args: (
-            population,
-            matching.model_copy(
-                update={
-                    "id": "synthetic-single-assignment",
-                    "societies": tuple(
-                        m.model_copy(update={"language_object_key": language, "state": "matched"})
-                        if m.society_object_key == society
-                        else m
-                        for m in matching.societies
-                    ),
-                }
-            ),
-        ),
-    )
+    with_pairs(monkeypatch, exploration[0], language, {society})
     pair = read(exploration, ["grambank:Y1", "dplace:X1"]).descriptive
     group = read(
         exploration,
@@ -376,8 +369,7 @@ def test_weighted_inverse_ecdf_is_not_interpolated(exploration):
     assert summary.histogram[-1].upper == 20
 
 
-def test_cross_side_weights_split_one_language_across_usable_societies(exploration):
-    from types import SimpleNamespace
+def test_cross_side_weights_split_one_language_across_usable_societies(exploration, monkeypatch):
 
     from grammosaic.data.exploration.descriptive import describe
 
@@ -385,27 +377,8 @@ def test_cross_side_weights_split_one_language_across_usable_societies(explorati
     originals = result.observations
     language = next(o.object_key for o in originals if o.object_id == "l1")
     society_keys = {o.object_key for o in originals if o.object_id in {"s1", "s2"}}
-    population, matching = exploration[0].matching_profile("grambank", "sample")
-    fixed = SimpleNamespace(
-        check=exploration[0].check,
-        manifest=exploration[0].manifest,
-        metadata=exploration[0].metadata,
-        dependency_digest=exploration[0].dependency_digest,
-        matching_profile=lambda *_: (
-            population,
-            matching.model_copy(
-                update={
-                    "id": "synthetic-two-assignments",
-                    "societies": tuple(
-                        m.model_copy(update={"language_object_key": language, "state": "matched"})
-                        if m.society_object_key in society_keys
-                        else m
-                        for m in matching.societies
-                    ),
-                }
-            ),
-        ),
-    )
+    fixed = exploration[0]
+    with_pairs(monkeypatch, fixed, language, society_keys)
     originals = [
         o.model_copy(update={"unit_usable": True, "status": "usable", "value": 30.0})
         if o.variable_id == "dplace:X1" and o.object_id == "s2"
@@ -529,7 +502,9 @@ def test_full_population_reads_once_with_the_same_scientific_summaries(explorati
     query = {"variables": ["grambank:Y1", "dplace:X1"], "offset": 2, "limit": 1}
     expected = explore_data(*exploration, {**query, "offset": 0, "limit": 1000})
     describe = reader.describe
-    topology = reader.classification_closure
+    from grammosaic.data.exploration import foundation_reading
+
+    topology = foundation_reading.classification_closure
     calls = {"describe": 0, "topology": 0}
 
     def counted_describe(*args, **kwargs):
@@ -541,7 +516,7 @@ def test_full_population_reads_once_with_the_same_scientific_summaries(explorati
         return topology(*args)
 
     monkeypatch.setattr(reader, "describe", counted_describe)
-    monkeypatch.setattr(reader, "classification_closure", counted_topology)
+    monkeypatch.setattr(foundation_reading, "classification_closure", counted_topology)
     actual = explore_data(*exploration, query, full_population=True)
     assert calls == {"describe": 1, "topology": 1}
     assert actual.observations == expected.observations
@@ -554,17 +529,6 @@ def test_full_population_reads_once_with_the_same_scientific_summaries(explorati
 
 
 def test_joint_description_joins_after_independent_material_scopes(exploration, monkeypatch):
-    from grammosaic.data.exploration import scope
-
-    # The original fixture uses a source-native table identity; take it directly.
-    from grammosaic.data.exploration.measurement_reading import load_measurement
-
-    card = load_measurement(exploration[0], "dplace:X1")
-    monkeypatch.setattr(
-        scope,
-        "installed_areas",
-        lambda _: ({("dplace", card.bindings[0].object_table, "s1"): "A"}, {"A"}),
-    )
     result = read(
         exploration,
         ["grambank:Y1", "dplace:X1"],

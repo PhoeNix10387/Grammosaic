@@ -10,12 +10,12 @@ from research_methods.sensitivity import compare_sensitivity
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
+from .pairing_alignment import align_sensitivity
 from .sample_validation_data import (
     masking_rows,
     measurement_signature,
     read_sample_validation_data,
     resolve_column,
-    sensitivity_rows,
 )
 
 
@@ -196,27 +196,33 @@ def sensitivity(service, owner, study, args):
             "target_column": target,
             "group_column": group,
         }
-        inputs[choice.label] = sensitivity_rows(data, target, group)
-    try:
-        analysis = compare_sensitivity(
-            inputs.pop(query.baseline.label),
-            inputs,
-            target_key=expected["target_ref"],
-            statistic=statistic,
-            category=query.category,
-            contrast=(query.contrast.reference, query.contrast.comparison)
-            if query.contrast
-            else None,
-            bootstrap_replicates=query.bootstrap_replicates,
-            seed=query.seed,
-        )
-    except ValueError as exc:
-        raise InvalidInputError(str(exc)) from exc
-    details = {}
-    for label, comparison in analysis["alternatives"].items():
-        members = comparison.pop("support")
+        inputs[choice.label] = data, target, group
+    baseline = inputs.pop(query.baseline.label)
+    details, alternatives = {}, {}
+    for label, alternative in inputs.items():
+        before, after, basis, alignment = align_sensitivity(baseline, alternative)
+        try:
+            analysis = compare_sensitivity(
+                before,
+                {label: after},
+                target_key=expected["target_ref"],
+                statistic=statistic,
+                category=query.category,
+                contrast=(query.contrast.reference, query.contrast.comparison)
+                if query.contrast
+                else None,
+                bootstrap_replicates=query.bootstrap_replicates,
+                seed=query.seed,
+            )
+        except ValueError as exc:
+            raise InvalidInputError(str(exc)) from exc
+        comparison = alternatives[label] = analysis["alternatives"][label]
+        members = {**comparison.pop("support"), **alignment}
+        if basis:
+            comparison["pairing_alignment"] = basis
         details[label] = members
         comparison["support_counts"] = {status: len(keys) for status, keys in members.items()}
+    analysis["alternatives"] = alternatives
     return {
         "question": query.question,
         "method_references": method_references("bootstrap") if query.bootstrap_replicates else [],
@@ -238,6 +244,8 @@ def masked_prediction(service, owner, study, args):
     predictors = [resolve_column(data, ref) for ref in query.predictor_columns]
     if len({data.columns[k]["measurement_id"] for k in predictors}) != len(predictors):
         raise InvalidInputError("Select each auxiliary measurement once.")
+    from .prediction_frames import observation_endpoints
+
     rows = masking_rows(data, target, predictors)
     try:
         analysis = compare_masked_predictions(
@@ -247,6 +255,7 @@ def masked_prediction(service, owner, study, args):
             within_group_key=query.within_group_key,
             seed=query.seed,
             include_neighbors=False,
+            endpoints=observation_endpoints(data, target),
         )
     except ValueError as exc:
         raise InvalidInputError(str(exc)) from exc
@@ -279,10 +288,14 @@ def masked_prediction(service, owner, study, args):
     return {
         "source": _source(data),
         "method_references": method_references(
-            "blocked-validation", "mixed-distance",
+            "blocked-validation",
+            "prediction-leakage",
+            "mixed-distance",
             *(["probability-score"] if _kind(data, target) == "categorical" else []),
         ),
         "evaluation_population": "known target observations in the frozen jointly usable sample",
+        "evaluation_scope": "Fixed profiles. Check shared endpoints for transfer claims. "
+        "An outcome-informed nomination is exploratory.",
         "classification": {
             "family": "frozen Glottolog family root",
             "area": "frozen area of the target endpoint",

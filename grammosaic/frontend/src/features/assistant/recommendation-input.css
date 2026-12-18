@@ -6,8 +6,7 @@
   border-top: 1px solid var(--color-border);
   overflow-wrap: anywhere;
 }
-.recommendation-label,
-.research-actions .research-pending > h3 {
+.recommendation-label {
   margin: 0;
   color: var(--color-primary);
   font-size: var(--text-small);
@@ -20,6 +19,12 @@
 }
 .assistant-recommendation li + li {
   border-top: 1px solid var(--color-border);
+}
+.assistant-recommendation summary {
+  color: var(--color-primary);
+  font-size: var(--text-small);
+  cursor: pointer;
+  padding-block: 4px;
 }
 .assistant-recommendation .recommendation-title {
   display: grid;
@@ -93,26 +98,31 @@
   text-wrap: pretty;
 }
 .assistant-direction {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   border: 0;
-  padding: 6px 4px;
+  padding: 4px 0;
   min-width: 0;
-  width: 100%;
   color: var(--color-primary);
   background: transparent;
   text-align: start;
   line-height: 1.55;
   font-size: var(--text-small);
 }
-.assistant-direction span {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-wrap: pretty;
-}
 .assistant-direction svg { flex: none; }
-.assistant-direction svg:last-child { margin-left: auto; }
+.reply-revision {
+  flex-basis: 100%;
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+  line-height: 1.65;
+}
+.reply-revision summary { cursor: pointer; }
+.reply-revision[open] {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--color-border);
+}
+.assistant-output .reply-revision p { margin: 4px 0 0; }
 .assistant-direction:hover, .assistant-direction:focus-visible {
   background: var(--color-surface-soft);
 }

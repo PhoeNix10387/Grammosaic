@@ -7,15 +7,11 @@ from uuid import uuid4
 
 import pytest
 
-
 from grammosaic.app.report_publication import require_report_covered
 from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
     MemoryRow,
-    RelationshipJobRow,
-    RelationshipPlanRow,
-    RelationshipResultRow,
     ReportRow,
     TaskRow,
 )
@@ -28,7 +24,7 @@ from grammosaic.assistant.tools.types import Invocation, ToolFailure
 from grammosaic.assistant.tools.worker_scope import check_worker_call
 from grammosaic.errors import ConflictError
 from grammosaic.research.memory_contracts import MemoryEntry, ScientificConcern
-from tests.fixtures.assistant.frozen_reviews import finish
+from tests.fixtures.assistant.actions import finish_review as finish
 from tests.fixtures.assistant.native import current_frame
 from tests.fixtures.workspace import clients, create
 
@@ -83,7 +79,10 @@ def record(runtime, ctx, identity="finding", revision=1, **extra):
                 id=identity,
                 research_id=ctx.research_id,
                 revision=revision,
-                payload=value.model_dump(mode="json"),
+                payload={
+                    **value.model_dump(mode="json", exclude={"evidence_objects"}),
+                    "cited_locations": [t.model_dump(mode="json") for t in value.evidence_objects],
+                },
             )
         )
         session.commit()
@@ -214,9 +213,11 @@ def test_report_editions_share_manual_and_automatic_scientific_review(case):
     def save(identity, *, mandate="mandate", qualification="", evidence_ref="source:a",
              sample="measurement:a", title="Association", layout_only=False):
         payload = {
-            "id": identity, "research_id": ctx.research_id,
+            "id": identity,
+            "research_id": ctx.research_id,
             "authored_for_delegation_id": mandate,
-            "created_at": identity, "html": f"<h1>{identity}</h1><p>Observed association</p>",
+            "created_at": identity,
+            "html": f"<h1>{identity}</h1><p>Observed association</p>",
             "materials": {
                 "narrative": {
                     "title": title,
@@ -226,19 +227,27 @@ def test_report_editions_share_manual_and_automatic_scientific_review(case):
                         ),
                         "citation_status": "resolved" if layout_only else "not_applicable",
                         "basis": "inference",
-                        "qualification": qualification, "evidence_refs": [evidence_ref],
+                        "qualification": qualification,
+                        "evidence_refs": [evidence_ref],
                     },
                 },
-                "research": {"bag": [
-                    {"id": "population", "measurement": {"id": sample}},
-                    *([{"id": "unrelated", "measurement": {"id": "measurement:extra"}}]
-                      if layout_only else []),
-                ]},
-                "plans": [{"id": "unrelated-plan"}] if layout_only else [],
-                "evidence": [{
-                    "reference": evidence_ref, "tool": "code.execute",
-                    "binding": {"material_id": "population"},
-                }],
+                "research": {
+                    "bag": [
+                        {"id": "population", "measurement": {"id": sample}},
+                        *(
+                            [{"id": "unrelated", "measurement": {"id": "measurement:extra"}}]
+                            if layout_only
+                            else []
+                        ),
+                    ]
+                },
+                "evidence": [
+                    {
+                        "reference": evidence_ref,
+                        "tool": "code.execute",
+                        "workbench_objects": [{"kind": "material", "id": "population"}],
+                    }
+                ],
             },
         }
         with runtime.store.database.session() as session:
@@ -330,13 +339,15 @@ def test_linked_closure_and_document_can_receive_one_exact_review(case):
     assert len(submitted) == 1
 
 
-def test_saved_predictive_receipt_names_current_reader_without_replacing_history(case, monkeypatch):
+def test_saved_predictive_receipt_retains_exact_request_without_current_data_substitution(
+    case, monkeypatch
+):
     runtime, ctx, _ = case
     from grammosaic.assistant.tasks import session as saved_session
 
-    args = {"input_job_id": "original-input", "kind": "posterior", "result_id": "original-fit"}
+    args = {"run_id": "original-fit", "name": "predictive.csv"}
     receipt = {
-        "tool": "analysis.predictive",
+        "tool": "code.artifact",
         "input": args,
         "status": "ok",
         "data": {"value": {"status": "running"}},
@@ -344,7 +355,12 @@ def test_saved_predictive_receipt_names_current_reader_without_replacing_history
     monkeypatch.setattr(saved_session, "saved_evidence", lambda *a: receipt)
     item = reviewers.source_evidence_directory(runtime.store.service, ctx, ["receipt"])[0]
     assert item["reading_identity"] == "immutable_saved_receipt"
-    assert item["current_read"] == {"tool": "analysis.predictive", "arguments": args}
+    assert item["availability"] == "available_in_informed_review"
+    item = reviewers.source_evidence_directory(
+        runtime.store.service, ctx, ["receipt"], review_stage="informed"
+    )[0]
+    assert item["original_request"] == args
+    assert "current_read" not in item
     assert receipt["data"]["value"]["status"] == "running"
 
 
@@ -494,21 +510,31 @@ def test_file_observations_do_not_initiate_review_but_remain_consultable(case, b
     assert "finding:file-audit" in child["worker"]["review"]["nodes"]
 
 
-@pytest.mark.parametrize("extra", [
-    {
-        "basis": "researcher_decision", "judgment_kind": "observation",
-        "summary": "Adopt a binary measurement of gender for the study.",
-        "targets": [{"kind": "material", "id": "adopted-measurement"}],
-    },
-    {
-        "basis": "researcher_decision", "judgment_kind": "observation",
-        "summary": "Exclude conflicting source rows from the adopted sample.",
-        "targets": [{"kind": "code", "id": "sample-derivation"}],
-    },
-    {"basis": "inference", "judgment_kind": "interpretation"},
-    {"basis": "program_fact", "targets": [{"kind": "result", "id": "analysis-result"}]},
-    {"basis": "program_fact", "bindings": [{"analysis_result": "analysis-result"}]},
-])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {
+            "basis": "researcher_decision",
+            "judgment_kind": "observation",
+            "summary": "Adopt a binary measurement of gender for the study.",
+            "targets": [{"kind": "material", "id": "adopted-measurement"}],
+        },
+        {
+            "basis": "researcher_decision",
+            "judgment_kind": "observation",
+            "summary": "Exclude conflicting source rows from the adopted sample.",
+            "targets": [{"kind": "code", "id": "sample-derivation"}],
+        },
+        {"basis": "inference", "judgment_kind": "interpretation"},
+        {"basis": "inference", "targets": [{"kind": "code", "id": "analysis-result"}]},
+        {
+            "basis": "program_fact",
+            "evidence_objects": [
+                {"kind": "code", "id": "other-run", "artifact_name": "output.csv"}
+            ],
+        },
+    ],
+)
 def test_saved_scientific_choices_and_analysis_initiate_review(case, extra):
     runtime, ctx, submitted = case
     record(runtime, ctx, "scientific-checkpoint", **extra)
@@ -673,7 +699,6 @@ def research_delegation(
                 request=request,
                 origin="user_action",
                 task_id=parent.id,
-                deliverable="research",
                 status=status,
                 created_at=now(),
                 updated_at=now(),
@@ -756,7 +781,7 @@ def test_completed_current_mandate_still_allows_explicit_consultation(case):
 def test_code_scope_facts_use_manifest_and_sources_without_inline_tables(case):
     runtime, ctx, _ = case
     inputs = {"posterior": {"unit": "probability", "draws": [0.123456789] * 10000}}
-    source_refs = [{"result_ref": "result-actual", "tool": "analysis.predictive"}]
+    source_refs = [{"result_ref": "result-actual", "tool": "code.artifact"}]
     files = [
         {
             "name": "observations",
@@ -995,17 +1020,19 @@ def test_two_native_readings_are_fresh_and_initial_opinions_saved(case, assigned
     result_ref = "result:reviewed-fit"
     if assigned_fit:
         with runtime.store.database.session() as session:
-            session.add(ArtifactRow(
-                task_id=ctx.task_id,
-                ref=result_ref,
-                payload={
-                    "tool": "analysis.result",
-                    "status": "ok",
-                    "result_ref": result_ref,
-                    "input": {"result_id": "published-fit"},
-                    "data": {"value": {"result_id": "fit-content"}},
-                },
-            ))
+            session.add(
+                ArtifactRow(
+                    task_id=ctx.task_id,
+                    ref=result_ref,
+                    payload={
+                        "tool": "code.artifact",
+                        "status": "ok",
+                        "result_ref": result_ref,
+                        "input": {"run_id": "published-fit", "name": "output.csv"},
+                        "data": {"value": {"run_id": "published-fit", "name": "output.csv"}},
+                    },
+                )
+            )
             session.commit()
         evidence_refs.append(result_ref)
     record(runtime, ctx, evidence_refs=evidence_refs)
@@ -1032,18 +1059,20 @@ def test_two_native_readings_are_fresh_and_initial_opinions_saved(case, assigned
             self.calls += 1
             frame = current_frame(kwargs["input"])
             native_tools = {item["name"] for item in kwargs["tools"]}
-            assert not {"code__read", "data__wide_page"} & native_tools
-            if assigned_fit:
-                assert {"analysis__result", "evidence__result"} <= native_tools
+            assert not {"code__read", "exploration__read"} & native_tools
+            assert "code__artifact" not in native_tools
+            if assigned_fit and frame["review_stage"] == "informed":
+                assert "evidence__result" in native_tools
                 (fit_source,) = frame["evidence_directory"]
                 assert fit_source["read"] == {
                     "tool": "evidence.result", "arguments": {"result_ref": result_ref},
                 }
-                assert fit_source["current_read"] == {
-                    "tool": "analysis.result", "arguments": {"result_id": "published-fit"},
+                assert fit_source["original_request"] == {
+                    "run_id": "published-fit",
+                    "name": "output.csv",
                 }
             else:
-                assert not {"analysis__result", "evidence__result"} & native_tools
+                assert "evidence__result" not in native_tools
             check_worker_call(worker, tools.tools, "evidence.result", {})
             if self.calls == 1:
                 assert frame["review_stage"] == "independent"
@@ -1119,7 +1148,7 @@ def test_current_author_context_includes_expert_correction_of_original_result(ca
     from copy import deepcopy
 
     runtime, ctx, _ = case
-    target = {"kind": "result", "id": "original-result"}
+    target = {"kind": "code", "id": "original-result"}
     record(runtime, ctx, targets=[target])
     child = reviewers.refresh(runtime, ctx)[0]
     row = runtime.store.get(ctx.owner, ctx.research_id, child["id"])
@@ -1144,7 +1173,7 @@ def test_current_author_context_includes_expert_correction_of_original_result(ca
         ctx,
         "other-result-finding",
         3,
-        targets=[{"kind": "result", "id": "other-result"}],
+        targets=[{"kind": "code", "id": "other-result"}],
         content="Unrelated result",
     )
 
@@ -1481,273 +1510,7 @@ def test_explicit_retry_replaces_failure_without_automatic_retry(case):
     assert len(submitted) == 2
 
 
-@pytest.fixture
-def saved_method(case, monkeypatch):
-    from copy import deepcopy
-
-    runtime, _, _ = case
-    original = runtime.store.service.get
-    plan = {
-        "id": "scope",
-        "preparation_job_id": None,
-        "analysis_plan_id": None,
-        "definition": {"response": {"id": "y"}, "terms": []},
-        "scope": {"family_roots": ["family-a"]},
-        "variables": [
-            {
-                "id": "y",
-                "measurement": {"id": "grambank:y", "sha256": "source"},
-                "scope": {"kind": "language"},
-            }
-        ],
-    }
-    monkeypatch.setattr(
-        runtime.store.service,
-        "get",
-        lambda *a, **kw: {
-            **original(*a, **kw),
-            "plans": [deepcopy(plan)],
-        },
-    )
-    return plan
-
-
-def adopt_method(runtime, ctx, plan, identity="compiled-method"):
-    from copy import deepcopy
-
-    plan.update(preparation_job_id="prepared-materials", analysis_plan_id=identity)
-    with runtime.store.database.session() as session:
-        session.add(
-            RelationshipPlanRow(
-                id=identity,
-                research_id=ctx.research_id,
-                revision=1,
-                payload={
-                    "workspace_plan": deepcopy(plan),
-                    "specification": {"scope": deepcopy(plan["scope"])},
-                    "preparation": {
-                        "preparation_job_id": plan["preparation_job_id"],
-                        "preparation_id": "prepared-content",
-                        "source_preparation_id": "prepared-content",
-                        "catalog_context_id": "original-catalog",
-                    },
-                },
-            )
-        )
-        session.commit()
-
-
-def test_method_draft_can_be_consulted_without_automatic_review(case, saved_method):
-    runtime, ctx, submitted = case
-    assert reviewers.refresh(runtime, ctx) == []
-    research_delegation(runtime, ctx)
-    saved_method["preparation_job_id"] = "prepared-materials"
-    saved_method["scope"]["family_roots"] = ["family-b"]
-    assert reviewers.refresh(runtime, ctx) == []
-    assert submitted == []
-    request = ReviewRequest(
-        operation_id=uuid4().hex,
-        question="Is the draft scope a reasonable choice?",
-        rationale="Consult before adopting the proposed method.",
-    )
-    child = reviewers.refresh(runtime, ctx, request=request)[0]
-    assert len(submitted) == 1
-    assert len(child["review"]) == 1
-    assert next(iter(child["review"])).startswith("consult:")
-    saved = runtime.store.get(ctx.owner, ctx.research_id, child["id"])["worker"]["review"]
-    fact = saved["facts"]["nodes"]["scope:plan:scope"]
-    assert fact["scope"]["family_roots"] == ["family-b"]
-    assert "execution" not in fact
-    author = reviewers.author_context(runtime, ctx, saved)
-    assert author["reviewed_nodes"]["scope:plan:scope"]["status"] == "context_only"
-
-
-def test_adopted_scope_changes_but_draft_edits_and_display_changes_do_not_retrigger(
-    case, saved_method
-):
-    runtime, ctx, submitted = case
-    plan = saved_method
-    adopt_method(runtime, ctx, plan)
-    first = reviewers.refresh(runtime, ctx)[0]
-    finish(runtime, first)
-    plan["title"] = "New label"
-    plan["choice_reasons"] = ["Rephrased explanation"]
-    reviewers.refresh(runtime, ctx)
-    assert len(submitted) == 1
-    original_review = runtime.store.get(ctx.owner, ctx.research_id, first["id"])["worker"]["review"]
-    current = reviewers.author_context(runtime, ctx, original_review)
-    assert current["reasoning"]["scope:plan:scope"]["choices"] == ["Rephrased explanation"]
-    assert current["reviewed_nodes"]["scope:plan:scope"]["status"] == "unchanged"
-    plan["scope"]["family_roots"] = ["family-b"]
-    # The old frozen method is still stored and readable under its original handle.
-    assert reviewers.refresh(runtime, ctx) == []
-    current = reviewers.author_context(runtime, ctx, original_review)
-    assert current["reviewed_nodes"]["scope:plan:scope"]["status"] == "changed"
-    assert current["reviewed_nodes"]["scope:plan:scope"]["current_stamp"] is None
-    adopt_method(runtime, ctx, plan, "updated-compiled-method")
-    second = reviewers.refresh(runtime, ctx)
-    assert len(submitted) == 2
-    assert any(r["status"] == "queued" for r in second)
-
-
-def test_current_frozen_input_and_published_result_trigger_scope_review(case, saved_method):
-    runtime, ctx, submitted = case
-    adopt_method(runtime, ctx, saved_method)
-    first = reviewers.refresh(runtime, ctx)[0]
-    finish(runtime, first)
-
-    def job(identity, kind, status, **payload):
-        return RelationshipJobRow(
-            id=identity,
-            research_id=ctx.research_id,
-            plan_id=saved_method["analysis_plan_id"],
-            kind=kind,
-            status=status,
-            generation=1,
-            payload={"revision": 1, **payload},
-            binding={},
-        )
-
-    with runtime.store.database.session() as session:
-        session.add_all(
-            [
-                job("ready-input", "input", "ready", input_id="sample-content"),
-                job("old-input", "input", "ready", revision=2, input_id="different-sample"),
-                job("queued-input", "input", "queued", input_id="unfinished-sample"),
-            ]
-        )
-        session.commit()
-    second = next(item for item in reviewers.refresh(runtime, ctx) if item["id"] != first["id"])
-    saved = runtime.store.get(ctx.owner, ctx.research_id, second["id"])["worker"]["review"]
-    execution = saved["facts"]["nodes"]["scope:plan:scope"]["execution"]
-    assert execution["inputs"] == [
-        {
-            "input_id": "sample-content",
-            "read": {"tool": "analysis.input", "arguments": {"input_job_id": "ready-input"}},
-        }
-    ]
-    assert execution["results"] == []
-    finish(runtime, second)
-
-    binding = {
-        "input_job_id": "ready-input",
-        "input_id": "sample-content",
-        "content_result_id": "fit-content",
-    }
-    with runtime.store.database.session() as session:
-        session.add(job("run", "run", "running", **binding, result_handle="published-fit"))
-        session.flush()
-        session.add(
-            RelationshipResultRow(
-                id="published-fit", run_id="run", payload={**binding, "generation": 1}
-            )
-        )
-        session.commit()
-    third = next(
-        item
-        for item in reviewers.refresh(runtime, ctx)
-        if item["id"] not in {first["id"], second["id"]}
-    )
-    saved = runtime.store.get(ctx.owner, ctx.research_id, third["id"])["worker"]["review"]
-    execution = saved["facts"]["nodes"]["scope:plan:scope"]["execution"]
-    assert execution["results"] == [
-        {
-            "input_id": "sample-content",
-            "content_result_id": "fit-content",
-            "read": {"tool": "analysis.result", "arguments": {"result_id": "published-fit"}},
-        }
-    ]
-    finish(runtime, third)
-    with runtime.store.database.session() as session:
-        session.get(RelationshipJobRow, "run").status = "succeeded"
-        session.add(job("recreated-input", "input", "ready", input_id="sample-content"))
-        session.commit()
-    reviewers.refresh(runtime, ctx)
-    assert len(submitted) == 3
-
-
-@pytest.mark.parametrize("saved_output", ["empty", "initial", "partial", "final"])
-def test_obsolete_ended_review_blocks_only_with_saved_scientific_output(
-    case, saved_method, saved_output
-):
-    from grammosaic.assistant.tasks.workers import stop
-    from grammosaic.assistant.tools.handlers.workers import WorkerStop
-
-    runtime, ctx, submitted = case
-    adopt_method(runtime, ctx, saved_method)
-    previous = reviewers.refresh(runtime, ctx)[0]
-    concern = {
-        "question": "Does the measure support a behavioral interpretation?",
-        "basis": "The original definition describes norms.",
-        "possible_answer_change": "Limit the interpretation to norms.",
-        "minimal_remedy": "Verify the source definition.",
-    }
-    if saved_output == "initial":
-        assert runtime.store.write(
-            previous["id"],
-            previous["generation"],
-            "reviewer_initial",
-            {"review_concerns": [concern]},
-        )
-    elif saved_output == "partial":
-        with runtime.store.database.session() as session:
-            row = session.get(TaskRow, previous["id"])
-            row.payload = {
-                **row.payload,
-                "partial_delivery": {
-                    "status": "partial",
-                    "items": [
-                        {
-                            "id": "source",
-                            "description": "Read the original measurement definition.",
-                            "state": "fulfilled",
-                            "evidence_refs": ["result:original-definition"],
-                        }
-                    ],
-                },
-            }
-            session.commit()
-    if saved_output == "final":
-        finish(runtime, previous, concerns=[concern])
-    else:
-        stop(
-            runtime,
-            ctx,
-            WorkerStop(operation_id=uuid4().hex, worker_id=previous["id"]),
-        )
-    with pytest.raises(ToolFailure) as error:
-        reviewers.require_handled(runtime, ctx)
-    assert error.value.code == "review_pending"
-    assert len(submitted) == 1
-
-    saved_method["scope"]["family_roots"] = ["family-b"]
-    adopt_method(runtime, ctx, saved_method, "updated-compiled-method")
-    with pytest.raises(ToolFailure) as error:
-        reviewers.require_handled(runtime, ctx)
-    assert error.value.code == "review_pending"
-    assert len(submitted) == 2
-    updated = submitted[-1][2]
-    assert updated["worker"]["review"]["nodes"].keys() == previous["review"].keys()
-    assert updated["worker"]["review"]["nodes"] != previous["review"]
-    finish(runtime, updated)
-
-    if saved_output == "empty":
-        reviewers.require_handled(runtime, ctx)
-        stored = runtime.store.get(ctx.owner, ctx.research_id, previous["id"])
-        assert stored["status"] == "stopped" and not stored.get("review_resolution")
-        assert previous["id"] in {
-            item["id"] for item in reviewers.status(reviewers.reviews(runtime, ctx))
-        }
-    else:
-        pending = reviewers.refresh(runtime, ctx)
-        old = next(item for item in pending if item["id"] == previous["id"])
-        assert old["current_basis"] is False
-        with pytest.raises(ToolFailure) as error:
-            reviewers.require_handled(runtime, ctx)
-        assert error.value.code == "review_pending"
-
-
-def test_changed_closure_and_finding_coalesce_before_final_delivery(case, saved_method):
+def test_changed_closure_and_finding_coalesce_before_final_delivery(case):
     from grammosaic.research.memory_contracts import ClosureReview
 
     runtime, ctx, submitted = case
@@ -1770,7 +1533,7 @@ def test_changed_closure_and_finding_coalesce_before_final_delivery(case, saved_
     assert len(submitted) == 1
     child = submitted[0][2]
     assert set(child["worker"]["review"]["nodes"]) == {"finding:finding", "closure:closure"}
-    assert "scope:plan:" + saved_method["id"] not in child["worker"]["review"]["facts"]["nodes"]
+    assert not any(key.startswith("scope:") for key in child["worker"]["review"]["facts"]["nodes"])
     finish(runtime, child)
     reviewers.require_handled(runtime, ctx)
 
@@ -2152,7 +1915,7 @@ def test_review_names_saved_measurements_and_reads_only_supplied_source_location
         "variables.keyword",
         "variables.semantic",
         "code.execute",
-        "data.wide_page",
+        "exploration.read",
         "research.history",
         "research.record.read",
     ):

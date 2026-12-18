@@ -1,0 +1,42 @@
+# Missing outcomes in society records
+
+Compare a common target over explicitly eligible original societies. Keep conflicting, inapplicable, unresolved and excluded records separate. Never write estimated values into the original data. Language measurements remain unfilled in the workbench.
+
+```python
+from research_methods.completion import Population
+from research_methods.completion_analysis import analyze, attainable
+
+p = Population.from_rows(rows, kind="binary", levels=[0, 1])
+donor, = p.donors({"occupation": "categorical"}, event=1, seed=12, imputations=50)
+base, tilt = p.conditional({"occupation": "categorical", "year": "numeric"},
+                           groups={"area": .5}, event=1, seed=12, imputations=50,
+                           sensitivity_log_odds=-.5)
+options = dict(estimand="Event share across eligible societies", event=1, cluster="area")
+estimates = [analyze(s, **options) for s in
+             (p.complete_case(), p.weighted(by=["area"]), donor, base, tilt)]
+span = attainable(estimates[0], assumptions="Each eligible gap can take either category")
+```
+
+Each row has a unique string `unit_id`, `target` (null for missing) and predictors. A supplied `status` column distinguishes observed and missing from inapplicable, excluded, conflict, unresolved or unpaired records. Declare levels in order for ordinal measurements. Numeric means use no event. Fixed bounds on a continuous outcome require `limits`.
+
+The observed mean describes recorded societies. Inverse response weights use observed fractions by stratum or supplied chances, assuming positive support and adequate adjustment for recording. [Donor draws](imputation.md) preserve cell structure. In training-ranked searches keep indispensable restrictions in `required_predictors`. Predictor selection is repeated in each validation fold. Masked accuracy alone cannot establish the behavior of unobserved outcomes.
+
+The conditional model uses a Gaussian regression for numeric outcomes and categorical or proportional-odds regression for discrete outcomes. It retains missing predictor patterns, supports group coefficients with stated prior scales, squares and interactions. Discrete posterior sampling uses importance resampling. Inspect proposal concentration, effective count and sensitivity to priors. Joint support is the default. Marginal checks permit extrapolation. Paired changes in log odds or numeric location are assumptions. No change is informative if the event cannot vary.
+
+The same original is completed once before expansion to keyed `members`. Set `weight` and `cluster` separately. For contrasts use `difference=(field, positive, reference)`, optional strata and standard masses, or regression terms and contrast coefficients. Pool link-scale estimates before exponentiating. Scalar pooling requires compatible repeated completions and valid within-set variances. A failed set, missing variance and lack of support have distinct outcomes. Explicit partial estimates apply only to the supported population. Bounds concern the fixed frame and are independent of sampling intervals. Use `calibration.calibration` with truth and summary pairs from all scheduled repetitions, including failures.
+
+For logistic contrasts the implementation checks complete and quasi-complete separation, solves the weighted score equations with their analytic derivative and checks the remaining correction on the linear predictor scale. It reports the cluster sandwich variance on the link scale. If aggregation within groups cancels all influence up to floating-point precision, a finite point estimate can remain usable but its interval is unavailable. This can occur when standardization strata are also used as the variance clusters. Reconsider what is sampled and which groups can vary independently before interpreting an interval.
+
+## Method references
+
+- [Observation weighting](https://doi.org/10.1177/0962280210395740)
+- [Posterior simulation and prediction](https://sites.stat.columbia.edu/gelman/book/)
+- [Delta sensitivity analysis](https://doi.org/10.1093/aje/kww107)
+- [Finite-sample pooling](https://doi.org/10.1093/biomet/86.4.948)
+- [Simulation performance and Monte Carlo uncertainty](https://doi.org/10.1002/sim.8086)
+
+## Checking inference against known outcomes
+
+Use `paired_calibration([(truth, baseline.summary, alternative.summary), ...], estimand=...)` from `research_methods.calibration`. Each triple must come from one replication with the same population, missingness realization, parameter and scale. Use the generating parameter to evaluate a sampling interval for that parameter. Check the known finite roster separately against its attainable range. For a log-odds fit, pass truth on the log scale.
+
+Each arm retains attempts, restricted results, failures and missing intervals. Conditional coverage uses issued intervals. The fraction both delivered and covering divides by all attempts. Paired changes in absolute error, coverage and width use only replicates where both procedures return the relevant quantity. Inspect their denominators and Monte Carlo standard errors. A point estimate closer to truth does not validate its interval. A partial estimate from `allow_partial=True` with unsupported units is excluded from full-target calibration. Explicitly construct a new population and matching truth to evaluate the restricted target.

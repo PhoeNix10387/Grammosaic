@@ -140,7 +140,7 @@ it("aborts the old source and ignores its delayed success after switching", asyn
     expect(screen.queryByText("Old wrong passage")).toBeNull(),
   );
 });
-it("checkpoints original source and return identity before leaving for an original interpretation", async () => {
+it("checkpoints original source and return identity before leaving for an original reference", async () => {
   vi.mocked(request).mockResolvedValue(source);
   const saveContinuity = vi.fn(async () => ({}));
   const study = {
@@ -159,9 +159,9 @@ it("checkpoints original source and return identity before leaving for an origin
           ...reader,
         },
         return_to: {
-          kind: "interpretation",
+          kind:"reference",
           task_id: "original-task",
-          pointer: "/result/result_interpretations/0",
+          reference:"read:original",
           scroll: 12,
         },
       },
@@ -169,7 +169,7 @@ it("checkpoints original source and return identity before leaving for an origin
   } as unknown as Study;
   render(<SourceReader study={study} />);
   await screen.findByText("Original passage");
-  fireEvent.click(screen.getByRole("button", { name: "← 返回原解释" }));
+  fireEvent.click(screen.getByRole("button", { name: "← 返回原引用" }));
   expect(study.updateContext).not.toHaveBeenCalled();
   await waitFor(() =>
     expect(study.updateContext).toHaveBeenCalledWith({
@@ -187,16 +187,16 @@ it("checkpoints original source and return identity before leaving for an origin
         scroll: 28,
       }),
       return_to: {
-        kind: "interpretation",
+        kind:"reference",
         task_id: "original-task",
-        pointer: "/result/result_interpretations/0",
+        reference:"read:original",
         scroll: 12,
       },
     }),
   );
 });
 
-it("returns to the original current wide view with one click and retries the original save", async () => {
+it("returns to the original calculation table with one click and retries the original save", async () => {
   vi.mocked(request).mockResolvedValue(source);
   let finish!: () => void;
   const saveContinuity = vi
@@ -209,23 +209,7 @@ it("returns to the original current wide view with one click and retries the ori
         }),
     );
   const target = {
-    kind: "data",
-    scroll: 360,
-    request: {
-      kind: "wide",
-      preparation_job_id: "original-preparation",
-      read: {
-        expected_generation: 4,
-        source_preparation_id: "original-frozen",
-        preparation_id: "original-frozen",
-        query: {
-          variable_ids: ["Y", "X"],
-          scope: { family_roots: ["family"], society_areas: null },
-        },
-        offset: 50,
-        limit: 20,
-      },
-    },
+kind:"code",run_id:"original-run",artifact_name:"table.csv",row_indices:[50,51],scroll:360,
   };
   const study = {
     ...makeStudy(),
@@ -233,7 +217,7 @@ it("returns to the original current wide view with one click and retries the ori
     context: {
       center: "source",
       reader,
-      reader_return: "preparation",
+      reader_return: "analysis",
       continuity: {
         version: "research-continuity-v1",
         reading: {
@@ -249,7 +233,7 @@ it("returns to the original current wide view with one click and retries the ori
   const onResume = vi.fn();
   render(<SourceReader study={study} onResume={onResume} />);
   await screen.findByText("Original passage");
-  fireEvent.click(screen.getByRole("button", { name: "← 返回资料" }));
+  fireEvent.click(screen.getByRole("button", { name: "← 返回原图表与数表" }));
   await screen.findByRole("alert");
   expect(study.updateContext).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "重试保存" }));

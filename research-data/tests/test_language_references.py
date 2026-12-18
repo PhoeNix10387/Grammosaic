@@ -2,7 +2,6 @@
 
 from contextlib import nullcontext
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,8 +9,7 @@ from research_data.access import open_database
 from research_data.linking import language_references as references
 from research_data.preprocessing.edge import prepare as prepare_edge
 from research_data.preprocessing.glottolog import prepare as prepare_glottolog
-
-ROOT = Path(__file__).resolve().parents[1]
+from snapshot_paths import DATA_ROOT as ROOT
 
 
 def _source_stats(root):

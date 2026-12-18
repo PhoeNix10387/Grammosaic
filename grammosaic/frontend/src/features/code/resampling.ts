@@ -1,6 +1,51 @@
-import { csvRows } from "./CodeArtifactPreview";
+import { csvRows } from "./csvRows";
+
+export type SamplingPlan = {
+  scheme: string;
+  target: string;
+  design: {
+    repeats: number;
+    seed: number;
+    replacement: boolean;
+    shortfall: "fail" | "census" | "supplement";
+    constraint?: string | null;
+    max_attempts: number;
+    allocation: {
+      stratum: string[];
+      population: number;
+      requested: number;
+      allocated: number;
+      supplements: number;
+      problem?: string | null;
+    }[];
+  };
+  summary: {
+    units: number;
+    strata: number;
+    attempts: number;
+    estimated: number;
+    accepted: number;
+    not_estimable: number;
+    rejected: number;
+    without_sample: number;
+    mandatory_in_proposal: number;
+    zero_chance_in_proposal: number;
+    never_in_accepted: number;
+  };
+  units: {
+    unit: string;
+    rows: number[];
+    stratum: string[];
+    proposal_status: "mandatory" | "excluded" | "variable" | "infeasible";
+    proposal_inclusion: number | null;
+    inclusion: number | null;
+    accepted: number;
+    selections: number;
+  }[];
+};
 
 export type Draw = {
+  state: "estimated" | "not_estimable" | "infeasible" | "rejected";
   index: number;
   scheme: string;
   label: string;
@@ -9,7 +54,11 @@ export type Draw = {
   members: number[];
 };
 
-export function readResampling(text: string, memberText: string) {
+export function readResampling(
+  text: string,
+  memberText: string,
+  designText?: string,
+) {
   const [columns, ...records] = csvRows(text);
   const [fields, ...frame] = csvRows(memberText);
   const required = [
@@ -26,8 +75,7 @@ export function readResampling(text: string, memberText: string) {
     required.some((key) => !columns.includes(key))
   )
     throw new Error("抽样表缺少轮次或必要的列。");
-  if (!fields?.includes("glottocode"))
-    throw new Error("成员表缺少语言标识列 glottocode。");
+  if (!fields?.length) throw new Error("没有成员表表头。");
   function numeric(value: string) {
     if (!value.trim()) return null;
     const n = Number(value);
@@ -65,15 +113,72 @@ export function readResampling(text: string, memberText: string) {
       reason = get("reason");
     if (estimate === null && !reason.trim())
       throw new Error("缺少估计的轮次需要说明原因。");
-    return { index, scheme, label, estimate, reason, members };
+    const state =
+      get("state") ||
+      (estimate !== null
+        ? "estimated"
+        : members.length
+          ? "not_estimable"
+          : "infeasible");
+    if (
+      (state !== "estimated" &&
+        state !== "not_estimable" &&
+        state !== "infeasible" &&
+        state !== "rejected") ||
+      (state === "estimated") !== (estimate !== null)
+    )
+      throw new Error("抽样状态与本轮结果不一致。");
+    const attempt = get("attempt");
+    return {
+      index,
+      scheme,
+      label: get("repeat")
+        ? get("repeat") +
+          (attempt && attempt !== "1" ? "（第 " + attempt + " 次尝试）" : "")
+        : label,
+      state,
+      estimate,
+      reason,
+      members,
+    };
   });
-  return { quantity, baseline, neutral, draws, fields, frame };
+  const plans = new Map<string, SamplingPlan>();
+  if (designText) {
+    const { designs } = JSON.parse(designText) as { designs: SamplingPlan[] };
+    for (const plan of designs) {
+      const attempts = draws.filter((d) => d.scheme === plan.scheme);
+      if (
+        plans.has(plan.scheme) ||
+        !plan.design.allocation ||
+        plan.summary.attempts !== attempts.length ||
+        plan.units.some(
+          (u) =>
+            !u.rows.length ||
+            u.rows.some((i) => !Number.isInteger(i) || !frame[i]),
+        )
+      )
+        throw new Error("抽样设计与所选轮次或原记录不对应。");
+      plans.set(plan.scheme, plan);
+    }
+  }
+  return { quantity, baseline, neutral, draws, fields, frame, plans };
 }
 
 export type SamplingResult = ReturnType<typeof readResampling>;
 
+export const drawOutcome = {
+  rejected: "未满足抽样条件",
+  infeasible: "未取得样本",
+  not_estimable: "已取样，无法估计",
+  estimated: "得到估计",
+} satisfies Record<Draw["state"], string>;
+
+export function acceptedDraw(draw: Draw) {
+  return draw.state === "estimated" || draw.state === "not_estimable";
+}
+
 /** One scale across designs, with the upper endpoint included in the last bin. */
-export function samplingScale(draws: Draw[], references: (number | null)[]) {
+export function samplingScale(draws: Pick<Draw, "estimate">[], references: (number | null)[]) {
   const values = references.filter((v): v is number => v !== null);
   let lo = values.length ? Math.min(...values) : Infinity;
   let hi = values.length ? Math.max(...values) : -Infinity;

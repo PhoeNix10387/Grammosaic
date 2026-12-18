@@ -8,7 +8,6 @@ from grammosaic.data.exploration.sampling import reason, select_sample
 from grammosaic.data.exploration.selection import apply_category_selection, selection_counts
 from tests.fixtures.data.exploration import exploration as exploration
 from tests.fixtures.data.material_columns import _columns
-from tests.fixtures.data.preparation import sources as sources
 
 
 def test_parallel_category_reads_preserve_source_and_empty_selection(exploration):
@@ -60,28 +59,15 @@ def test_unavailable_duplicates_and_saved_scope_take_priority(exploration):
     )
 
 
-def test_category_selection_reweights_retained_fixed_society_contributions(exploration):
+def test_category_selection_reweights_retained_fixed_society_contributions(
+    exploration, monkeypatch
+):
     population = explore_data(*exploration, {"variables": ["grambank:Y1", "dplace:X1"]})
     assets = exploration[0]
-    binding, matching = assets.matching_profile("grambank", "sample")
-    language = next(o.object_key for o in population.observations if o.object_id == "l1")
-    fixed = SimpleNamespace(
-        check=assets.check,
-        manifest=assets.manifest,
-        metadata=assets.metadata,
-        dependency_digest=assets.dependency_digest,
-        matching_profile=lambda *_: (
-            binding,
-            matching.model_copy(
-                update={
-                    "societies": tuple(
-                        m.model_copy(update={"language_object_key": language, "state": "matched"})
-                        for m in matching.societies
-                    )
-                }
-            ),
-        ),
-    )
+    from tests.fixtures.data.exploration import with_pairs
+
+    keys = {o.object_id: o.object_key for o in population.observations}
+    with_pairs(monkeypatch, assets, keys["l1"], {keys["s1"], keys["s2"]})
     originals = [
         o.model_copy(
             update={"unit_usable": True, "status": "usable", "value": 30.0, "raw_code": "exclude"}
@@ -91,12 +77,12 @@ def test_category_selection_reweights_retained_fixed_society_contributions(explo
         for o in population.observations
     ]
     ids = [v.column_id for v in population.variables]
-    baseline = select_sample(population.variables, originals, ids, fixed)
+    baseline = select_sample(population.variables, originals, ids, assets)
     selected = [
         apply_category_selection([o], ["retain"])[0] if o.variable_id == "dplace:X1" else o
         for o in originals
     ]
-    sample = select_sample(population.variables, selected, ids, fixed)
+    sample = select_sample(population.variables, selected, ids, assets)
     assert baseline["counts"]["common_units"] == 2
     assert [p["weight"] for p in baseline["members"]] == [0.5, 0.5]
     assert sample["counts"]["candidate_units"] == baseline["counts"]["candidate_units"]

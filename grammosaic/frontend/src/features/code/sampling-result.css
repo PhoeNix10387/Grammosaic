@@ -3,6 +3,35 @@
   margin: 0 auto;
   padding: clamp(12px, 2.4vw, 34px);
 }
+.posterior-reader[open] {
+  padding-block: 0.45rem;
+  max-width: 54rem;
+}
+.posterior-reader p {
+  color: var(--color-text-secondary);
+  line-height: 1.55;
+}
+.posterior-reader dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 2rem;
+  font-variant-numeric: tabular-nums;
+}
+.posterior-reader dt {
+  font-size: 0.86rem;
+  color: var(--color-text-secondary);
+}
+.posterior-reader dd {
+  margin: 0;
+  font-weight: 550;
+  color: var(--color-text);
+}
+.posterior-reader input {
+  width: 6rem;
+}
+.posterior-reader .sampling-controls {
+  margin-top: 0.65rem;
+}
 .sampling-result > header h3 {
   font: 600 clamp(1.35rem, 2vw, 2rem) / 1.35 var(--research-reading-title-font);
   margin: 0 0 0.55rem;
@@ -117,6 +146,63 @@
   border-top: 1px solid var(--color-border);
   padding-top: 1rem;
 }
+.sampling-jump {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.sampling-controls input,
+.sampling-controls select {
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.45rem;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+.sampling-jump input {
+  width: 6.8rem;
+}
+.sampling-controls > span,
+.sampling-help {
+  color: var(--color-text-secondary);
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+.sampling-scheme-title button,
+.sampling-actions button,
+.sampling-jump button,
+.sampling-frequency td button {
+  color: var(--color-primary);
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+}
+.sampling-scheme-title button {
+  white-space: normal;
+}
+.sampling-result
+  :is(
+    .sampling-scheme-title,
+    .sampling-actions,
+    .sampling-frequency,
+    .sampling-jump
+  )
+  button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--color-selected-surface);
+}
+.sampling-frequency td button {
+  padding: 0.16rem 0.4rem;
+}
+.sampling-inclusion {
+  margin-top: 0.85rem;
+}
+.sampling-frequency td {
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.sampling-frequency th {
+  z-index: 1;
+}
 .sampling-detail h4 {
   margin: 0 0 0.65rem;
 }
@@ -153,4 +239,69 @@
 .sampling-frequency th {
   padding: 0.25rem 0.55rem;
   border-bottom: 1px solid var(--color-border);
+}
+
+.sampling-result .sampling-target {
+  color: var(--color-text-secondary);
+  margin: -0.25rem 0 0.5rem;
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.sampling-plan {
+  margin: 0 0 1rem;
+  border-block: 1px solid var(--color-border);
+  padding-block: 0.85rem;
+  font-size: 0.92rem;
+  line-height: 1.7;
+}
+.sampling-plan summary {
+  cursor: pointer;
+  color: var(--color-primary);
+}
+.sampling-plan summary span + span {
+  color: var(--color-text-secondary);
+  margin-left: 1.1rem;
+}
+.sampling-inclusion .sampling-controls {
+  font-size: 0.92rem;
+  color: var(--color-text-secondary);
+}
+.sampling-inclusion p {
+  max-width: 52rem;
+  line-height: 1.7;
+}
+.sampling-inclusion input {
+  color: var(--color-text);
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+}
+.sampling-inclusion .sampling-frequency td:nth-last-child(-n + 3),
+.sampling-inclusion .sampling-frequency th:nth-last-child(-n + 3) {
+  text-align: right;
+}
+
+.sampling-result > header .sampling-help {
+  display: block;
+  font-size: 0.94rem;
+  margin: 0.2rem 0 1.2rem;
+  line-height: 1.7;
+}
+.sampling-mean {
+  margin-inline-start: auto;
+  font-weight: 600;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.sampling-axis {
+  font-size: 0.9rem;
+}
+.sampling-bins {
+  background: linear-gradient(
+    90deg,
+    transparent calc(50% - 0.5px),
+    var(--color-border) 50%,
+    transparent calc(50% + 0.5px)
+  );
 }

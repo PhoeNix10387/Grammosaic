@@ -1,25 +1,34 @@
 """Reusable inert-queue owned action lab and deterministic production worker helpers."""
 
 # ruff: noqa: F401,F811
-import pytest
+from types import SimpleNamespace
 
-from grammosaic.app.storage import ResearchRecord
+import pytest
+from sqlalchemy import select
+
+from grammosaic.app.research.action_contracts import ActionContext
+from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.execution import DurableTools
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.types import Invocation
 from tests.fixtures.assistant.native import response
-from tests.fixtures.assistant.relationships import install_synthetic_measurements, owned
-from tests.fixtures.modeling.additive_saved import saved
-from tests.fixtures.workspace import clients, op
+from tests.fixtures.workspace import clients, create, op
 
 
 @pytest.fixture
-def action_lab(owned, monkeypatch):
-    o = owned
-    o.runtime = o.a.app.state.assistant
-    o.actions = o.a.app.state.actions
-    o.measurements = install_synthetic_measurements(
-        o.service.research.evidence, o.reader, monkeypatch
+def action_lab(clients, monkeypatch):
+    a, b, config = clients
+    research = create(a)
+    o = SimpleNamespace(
+        a=a,
+        b=b,
+        config=config,
+        service=a.app.state.research,
+        research=research,
+        owner=a.get("/api/auth/me").json()["id"],
+        root=f"/api/researches/{research['id']}",
+        runtime=a.app.state.assistant,
+        actions=a.app.state.actions,
     )
     o.submitted = []
     monkeypatch.setattr(o.runtime, "submit", lambda *args: o.submitted.append(args[-1]))
@@ -29,7 +38,7 @@ def action_lab(owned, monkeypatch):
 
 
 def start(o, text="Suggest a grounded next step", **extra):
-    r = o.service.research.get(o.owner, o.research["id"])
+    r = o.service.get(o.owner, o.research["id"])
     return o.runtime.store.command(
         o.owner,
         r["id"],
@@ -38,12 +47,7 @@ def start(o, text="Suggest a grounded next step", **extra):
             **op(
                 expected_version=r["version"],
                 question=text,
-                references=extra.pop(
-                    "references",
-                    [{"kind": "plan", "plan_id": o.workspace_plan["id"]}]
-                    if getattr(o, "workspace_plan", None)
-                    else [],
-                ),
+                references=extra.pop("references", []),
                 **extra,
             )
         ),
@@ -115,7 +119,7 @@ def run_script(o, row, decisions, *, purpose="choose_next_step", skills=None):
     return task(o, row["id"])
 
 
-def step(name, **args):
+def step(name, /, **args):
     return {"step": {"kind": "tool", "name": name, "arguments": args}}
 
 
@@ -128,7 +132,7 @@ def ask_step(action, target):
                 {
                     "id": "next",
                     "label": action,
-                    "reason": "Inspect the saved existing-method specification",
+                    "reason": "Inspect the saved material",
                     "gaps": ["Substantive support requires review"],
                     "consequence": "Only the named action",
                     "action": action,
@@ -151,80 +155,42 @@ def choose(o, row, *, outcome="select", text=""):
             text=text,
         ),
     )
-    assert reply["execution_authorized"] is False
     return reply
 
 
-def target(o, present=True):
-    from grammosaic.research.objects import WorkspacePlan
-    from tests.fixtures.requested_analysis import design_from_specification
+def finish_review(runtime, child, *, concerns=None, status="succeeded"):
+    output = dict(
+        summary="Evidence checked.",
+        actual_read_scope=["Original definition"],
+        findings=["The measure concerns norms."],
+        contrary_evidence=[],
+        limitations=[],
+        evidence_refs=[],
+        requests=[],
+        review_concerns=concerns or [],
+    )
+    runtime.store.write(
+        child["id"],
+        child["generation"],
+        "result",
+        {
+            "worker_output": output,
+            "disposition": "answer",
+            "status": "answered",
+        },
+        status=status,
+    )
 
-    source_ids = {
-        variable.description.id: (
-            variable.description.id
-            if ":" in variable.description.id
-            else variable.source_reference.database + ":" + variable.description.id
-        )
-        for variable in o.reader.source.variables
-    }
-    with o.service.database.session() as session:
-        record = session.get(ResearchRecord, o.research["id"])
-        if present:
-            design = design_from_specification(o.plan["specification"])
-            scope = design.pop("scope")
-            plan = WorkspacePlan(
-                id=op()["operation_id"],
-                title="Explicit plan",
-                version=1,
-                variables=[
-                    {
-                        "id": "material-" + identity,
-                        "name": identity,
-                        "measurement": o.measurements[source_ids[identity]],
-                        "scope": {
-                            "kind": "language"
-                            if source_ids[identity].startswith(("grambank:", "wals:"))
-                            else "society"
-                        },
-                    }
-                    for identity in (
-                        design["y_id"],
-                        *[term["variable_id"] for term in design["terms"]],
-                    )
-                ],
-                definition=design,
-                scope=scope,
-                analysis_plan_id=o.plan["id"],
-                preparation_job_id=o.plan["preparation"]["preparation_job_id"],
-            ).model_dump(mode="json")
-            from grammosaic.data.measurements.store import content_reference
-            from tests.fixtures.measurements import adopt_frozen_materials
 
-            definitions, interpretations = {}, {}
-            for variable in o.reader.source.variables:
-                identity = source_ids[variable.description.id]
-                definition = variable.description.model_copy(update={"id": identity})
-                definitions[identity] = definition
-                interpretations[identity] = [
-                    value.model_copy(update={"measurement": content_reference(definition)})
-                    for value in variable.interpretations
-                ]
-            adopt_frozen_materials(
-                session, record, plan["variables"], definitions, interpretations
+def context(task):
+    return ActionContext(task_id=task["id"], generation=task["generation"])
+
+
+def no_runs(lab):
+    with lab.service.database.session() as session:
+        return (
+            session.scalar(
+                select(CodeRunRow.id).where(CodeRunRow.research_id == lab.research["id"])
             )
-            record.payload = {
-                **record.payload,
-                "plans": [*record.payload["plans"], plan],
-                "materials": [
-                    *record.payload["materials"],
-                    *(
-                        material
-                        for material in plan["variables"]
-                        if material["id"] not in {m["id"] for m in record.payload["materials"]}
-                    ),
-                ],
-            }
-            o.workspace_plan = plan
-        else:
-            o.workspace_plan = None
-        session.commit()
+            is None
+        )

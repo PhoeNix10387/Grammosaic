@@ -38,7 +38,7 @@ def source_store(tmp_path_factory):
     for name in ("alice", "bob"):
         auth.register(name, "isolated-password")
     service = ResearchService(db, FoundationCatalog(config.research_data_root))
-    service.preparations = SimpleNamespace(assets=SimpleNamespace(ready=source_read_assets))
+    service.assets = SimpleNamespace(ready=source_read_assets)
     yield service, config
     db.dispose()
 
@@ -84,7 +84,6 @@ def saved(tools, ctx, name, arguments, data, *, status="ok"):
         input=arguments,
         status=status,
         research_id=ctx.research_id,
-        evidence=ctx.research["evidence"],
         resource_versions=tools.resource_versions(),
         result_ref="result:" + str(uuid4()),
         data=data,
@@ -497,9 +496,9 @@ def test_source_cache_does_not_extend_to_current_research_reads(tools):
     for name in (
         "research.context",
         "research.memory",
-        "data.preparation",
+        "exploration.sample",
         "samples.resolve",
-        "analysis.plan",
+        "code.list",
     ):
         assert tools.saved_read(ctx, name, {}) is None
 
@@ -523,7 +522,11 @@ def test_discovery_cannot_reuse_a_source_failure_or_wrong_variable_identity(tool
 
 def test_real_literature_directory_body_and_quote_reuse_checked_sources(tools):
     ctx = begin(tools, "blank")
-    document = next(iter(tools.library().documents))
+    library = tools.library()
+    if library.release.get("empty"):
+        assert not library.documents
+        pytest.skip("A nonempty library is required to exercise quotation reuse")
+    document = next(iter(library.documents))
     directory = call(tools, ctx, "literature.contents", document_id=document, view="units", limit=1)
     unit = directory.data["value"]["units"][0]
     body = call(
@@ -560,6 +563,7 @@ def test_one_reader_compares_cards_and_normalizes_repeated_ids(tools):
 
 def test_attempts_have_separate_outcomes_and_one_saved_reading(durable):
     from sqlalchemy import select
+
     from grammosaic.app.storage import ArtifactRow, EventRow
 
     worker, ctx, _ = durable

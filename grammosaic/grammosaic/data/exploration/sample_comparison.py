@@ -1,6 +1,5 @@
 """Compare actual original-record support without recalculating either sample."""
 
-from math import fsum
 from typing import Literal
 
 from pydantic import Field
@@ -21,7 +20,6 @@ class SampleCounts(Model):
 
 class SampleSupport(Model):
     read_assets_id: str | None
-    model_input_id: str | None
     sample_variables: list[str]
     sample_column_ids: list[str] = Field(default_factory=list)
     columns: list[ExplorationVariable] = Field(default_factory=list)
@@ -93,7 +91,7 @@ def compare_samples(left, right) -> SampleComparison:
     left_sites, left_members, left_societies = indexed(left)
     right_sites, right_members, right_societies = indexed(right)
 
-    def reasons(key, sites, societies, absent):
+    def reasons(key, sites, societies):
         if key in sites:
             return sites[key]["reasons"]
         if paired:
@@ -105,7 +103,7 @@ def compare_samples(left, right) -> SampleComparison:
             language_site = sites.get((language, ""))
             if language_site is not None:
                 return language_site["reasons"]
-        return {"__sample__": absent}
+        return {"__sample__": "outside_candidate_population"}
 
     def compare_member(key):
         left_site, right_site = left_sites.get(key), right_sites.get(key)
@@ -126,14 +124,13 @@ def compare_samples(left, right) -> SampleComparison:
                 if left_weight is not None and right_weight is not None
                 else None
             ),
-            left_reasons=reasons(key, left_sites, left_societies, left_absent),
-            right_reasons=reasons(key, right_sites, right_societies, right_absent),
+            left_reasons=reasons(key, left_sites, left_societies),
+            right_reasons=reasons(key, right_sites, right_societies),
         )
 
     def support(sample):
         return SampleSupport(
             read_assets_id=sample.get("read_assets_id"),
-            model_input_id=sample.get("model_input_id"),
             sample_variables=sample["sample_variables"],
             sample_column_ids=sample.get("sample_column_ids", sample["sample_variables"]),
             columns=sample.get("columns", []),
@@ -141,10 +138,6 @@ def compare_samples(left, right) -> SampleComparison:
             counts=sample["counts"],
         )
 
-    left_absent, right_absent = (
-        "not_in_frozen_model_sample" if s.get("model_input_id") else "outside_candidate_population"
-        for s in (left, right)
-    )
     shared = [compare_member(key) for key in sorted(left_members & right_members)]
     left_only = [compare_member(key) for key in sorted(left_members - right_members)]
     right_only = [compare_member(key) for key in sorted(right_members - left_members)]
@@ -164,57 +157,4 @@ def compare_samples(left, right) -> SampleComparison:
         shared=shared,
         left_only=left_only,
         right_only=right_only,
-    )
-
-
-def sample_from_model_input(model_input):
-    """Use the sealed input's actual contributions from a code file of kind model_input."""
-    meta = model_input["input"]
-    rows = model_input["artifacts"]["contributions.json"]["value"]
-    specification, bindings = meta["specification"], meta["bindings"]
-    society_keys = {row["society_object_key"] for row in rows}
-    society_backed = bool(society_keys - {None})
-    if society_backed and None in society_keys:
-        raise InvalidInputError("A sealed input must have one contribution unit")
-    matching = None
-    if bindings["matching_id"] is not None:
-        matching = SampleMatchingBinding(
-            language_source=specification["y_id"].partition(":")[0],
-            society_collection_id=specification["society_collection_id"],
-            population_id=bindings["population_id"],
-            matching_id=bindings["matching_id"],
-            selection="frozen",
-        ).model_dump(mode="json")
-    sites = [
-        dict(
-            language_key=row["language_object_key"],
-            society_key=row["society_object_key"],
-            object_keys=[
-                key
-                for key in (row["language_object_key"], row["society_object_key"])
-                if key is not None
-            ],
-            common_usable=True,
-            weight=row["weight"],
-            reasons={},
-        )
-        for row in rows
-    ]
-    return dict(
-        model_input_id=meta["input_id"],
-        basis="language_equal_paired" if society_backed else "language_equal",
-        sample_variables=[
-            specification["y_id"],
-            *(term["variable_id"] for term in specification["terms"]),
-        ],
-        matching=matching,
-        sample_sites=sites,
-        counts=dict(
-            candidate_units=None,
-            common_units=len(rows),
-            language_count=len({row["language_object_key"] for row in rows}),
-            society_count=len(society_keys - {None}),
-            contribution_count=len(rows),
-            total_weight=fsum(row["weight"] for row in rows),
-        ),
     )

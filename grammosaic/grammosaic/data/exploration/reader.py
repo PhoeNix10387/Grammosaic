@@ -1,28 +1,16 @@
 """Read separate variable populations; never manufacture a cross-variable sample."""
 
-from collections import Counter, defaultdict
-from functools import lru_cache
-from pathlib import Path
-
-from research_data.source_catalog import MEASUREMENT_SOURCES
 
 from grammosaic.data.exploration.descriptive import describe
 from grammosaic.data.exploration.measurement_reading import (
     measurement_value,
     numeric_definition,
     observation_status,
-    observation_value,
-    source_code_counts,
-    source_measurement,
 )
 from grammosaic.data.exploration.types import (
     OUTSIDE_MEASUREMENT_SCOPE,
-    ExplorationClassificationTopology,
-    ExplorationCoverage,
-    ExplorationObservation,
     ExplorationQuery,
     ExplorationResult,
-    ExplorationVariable,
     InputObservationSource,
     ObservationPopulation,
 )
@@ -34,20 +22,10 @@ from grammosaic.data.measurements.derived import (
     uploaded_source_populations,
 )
 from grammosaic.data.measurements.semantics import (
-    compile_interpretation,
     compile_value_interpretation,
-    default_interpretation,
 )
-from grammosaic.data.measurements.source import MeasurementSource
-from grammosaic.data.samples.classification_topology import classification_closure
-from grammosaic.data.samples.coordinates import valid_area_point
-from grammosaic.data.samples.preparation import _identity, _key, _object_facts
-from grammosaic.data.samples.preparation_decisions import classification_summary
-from grammosaic.data.samples.preparation_selection import society_collection
-from grammosaic.data.samples.readable_utils import key, name, object_key
-from grammosaic.data.sources.database import SourceDatabase
-from grammosaic.data.sources.read_assets import ReadAssets
-from grammosaic.data.variables.catalog import VariableCatalog
+from grammosaic.data.sources.foundation import FoundationData
+from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.errors import InvalidInputError
 
 SCOPE_BASIS = (
@@ -60,54 +38,9 @@ SCOPE_BASIS = (
 )
 
 
-def _classification(code, loaded):
-    facts = classification_summary({"glottocode": code}, loaded)
-    root = facts["language_classification_root_code"]
-    return (
-        root,
-        facts["language_classification_root_name"],
-        "available" if root is not None else facts["language_classification_state"],
-    )
-
-
-def _source_objects(source, cards, assets):
-    """Load each requested object table once, keeping source identity explicit."""
-    result = {}
-    for table in dict.fromkeys(c.reading.object_table for c in cards):
-        keys = {c.reading.object_key for c in cards if c.reading.object_table == table}
-        if len(keys) != 1:
-            raise ValueError("Selected variables disagree about the original object identity")
-        key = next(iter(keys))
-        rows = {}
-        for row in source.records(table):
-            identifier = _key(row.get(key))
-            if identifier is None or identifier in rows:
-                raise ValueError("Missing or repeated original object identity")
-            rows[identifier] = row
-        result[table] = rows
-    assets.check()
-    return result
-
-
-@lru_cache(maxsize=2)
-def _classification_source(assets):
-    reports = assets.metadata("reports")
-    if "glottolog" not in reports:
-        return {}, None
-    source = SourceDatabase(Path(assets.manifest["data_root"]) / "databases/prepared/glottolog")
-    assets.dependency_digest(source.path)
-    nodes = {}
-    for row in source.records("languoids"):
-        if row["ID"] in nodes:
-            raise ValueError("Repeated Glottolog classification identity")
-        nodes[row["ID"]] = row
-    assets.check()
-    return nodes, key("languoids", list(nodes.values()))
-
-
 def read_observations(
-    read_assets: ReadAssets,
-    catalog: VariableCatalog,
+    read_assets: FoundationData,
+    catalog: FoundationCatalog,
     query: ExplorationQuery | dict,
     *,
     products=None,
@@ -141,349 +74,20 @@ def read_observations(
             ),
         }
     )
-    requested = list(dict.fromkeys([*query.variables, *(query.sample_variables or [])]))
-    from grammosaic.data.sources.foundation import FoundationData
+    from grammosaic.data.exploration.foundation_reading import read_population
 
-    if isinstance(read_assets, FoundationData):
-        from grammosaic.data.exploration.foundation_reading import read_population
-
-        population, allowed = read_population(
-            read_assets,
-            query,
-            catalog=catalog,
-            interpretations=interpretations,
-            measurement_definitions=measurement_definitions,
-            saved_sources=uploaded_source_populations(products, derived_requested),
-        )
-        variables, rows = _project_products(
-            read_assets,
-            population.variables,
-            population.observations,
-            allowed,
-            derived_requested,
-            source_ids,
-            products,
-            interpretations,
-            measurement_definitions,
-        )
-        return population.model_copy(
-            update={
-                "query": original_query,
-                "variables": variables,
-                "observations": rows,
-            }
-        )
-    read_assets.check()
-    catalog.check()
-    root = Path(read_assets.manifest["data_root"])
-    read_assets.bind_root(root)
-    for identifier in requested:
-        if identifier.split(":", 1)[0] not in MEASUREMENT_SOURCES:
-            raise InvalidInputError(
-                f"Exploration reads {', '.join(MEASUREMENT_SOURCES)} assets; "
-                f"unsupported variable source: {identifier}"
-            )
-        if identifier not in catalog.cards:
-            raise InvalidInputError(f"Unknown exploration variable: {identifier}")
-    cards = read_assets.variables(requested)
-    reports = read_assets.metadata("reports")
-    for card in cards:
-        if card.database != card.id.split(":", 1)[0]:
-            raise ValueError("Variable identity disagrees with its source")
-        # The catalog and immutable read handle must refer to the same source bytes.
-        path = (root / "databases/prepared" / card.database / "records.sqlite").resolve()
-        if path not in catalog._dependencies:
-            raise ValueError("Variable catalog belongs to a different source root")
-        read_assets.dependency_digest(path)
-
-    has_classification = "glottolog" in reports
-    nodes, classification_id = _classification_source(read_assets)
-    known_nodes = {*nodes, "__unknown__"}
-    if (set(query.family_roots or []) | set(query.excluded_family_roots or [])) - known_nodes:
-        raise InvalidInputError(
-            "Unknown node in installed Glottolog classification. Use a node Glottocode "
-            "from the actual topology, or __unknown__ for unclassified objects."
-        )
-    classification = {
-        "languoids": nodes,
-        "available": set(reports),
-        # Root ancestry uses the shared source rule; no language type or genealogical
-        # family is inferred without the separately bound language-type configuration.
-        "type_config_identity": None,
-    }
-
-    definitions, shared, adopted, source_observations = {}, {}, {}, {}
-    observations = {c.id: defaultdict(list) for c in cards}
-    objects = {}
-    grouped = defaultdict(list)
-    for card in cards:
-        grouped[card.database].append(card)
-    for database, group in grouped.items():
-        source = SourceDatabase(root / "databases/prepared" / database)
-        objects[database] = _source_objects(source, group, read_assets)
-        reader = MeasurementSource(source)
-        requested_rows = {}
-        by_table = defaultdict(list)
-        for card in group:
-            by_table[card.reading.table].append(card.id)
-        with source.connect() as connection:
-            for table, identifiers in by_table.items():
-                requested_rows[table] = [
-                    {"ordinal": ordinal, "source_id": sid, "payload": raw}
-                    for ordinal, sid, raw in read_assets.records(
-                        database, table, identifiers, connection
-                    )
-                ]
-        raw_by_table = {
-            table: {row["ordinal"]: row["payload"] for row in rows}
-            for table, rows in requested_rows.items()
-        }
-        for card in group:
-            parameter_id = next(iter(card.reading.selector.values()))
-            reader, measurement = source_measurement(
-                source, card.id, parameter_id, society=database == "dplace", reader=reader
-            )
-            measurement = (measurement_definitions or {}).get(card.id, measurement)
-            definitions[card.id] = measurement
-            shared[card.id] = default_interpretation(measurement)
-            adopted[card.id] = list((interpretations or {}).get(card.id, []))
-            interpret = compile_interpretation(measurement, [shared[card.id], *adopted[card.id]])
-            actual = list(
-                reader.observations(measurement, rows=requested_rows[measurement.bindings[0].table])
-            )
-            source_observations[card.id] = actual
-            raw_rows = raw_by_table[measurement.bindings[0].table]
-            for observation in actual:
-                identifier = _key(observation.object_key[card.reading.object_key])
-                if identifier not in objects[database][card.reading.object_table]:
-                    raise ValueError("Observation refers to an absent original object")
-                interpreted = interpret(observation)
-                value = observation_value(
-                    measurement, interpreted, interpretations=[shared[card.id], *adopted[card.id]]
-                )
-                status = observation_status(value, interpreted.semantic)
-                ordinal = observation.location.ordinal
-                raw = raw_rows[ordinal]
-                observations[card.id][identifier].append(
-                    (
-                        ordinal,
-                        observation.source_id,
-                        raw,
-                        observation.physical_state != "absent_field",
-                        observation.value,
-                        observation.code,
-                        value,
-                        status,
-                        interpreted,
-                    )
-                )
-
-    from grammosaic.data.exploration.scope import installed_areas, scope_members
-
-    areas, known_areas = installed_areas(read_assets)
-    if (set(query.society_areas or []) | set(query.excluded_society_areas or [])) - (
-        known_areas | {"__unknown__"}
-    ):
-        raise InvalidInputError("Unknown Area in installed catalog")
-    allowed = scope_members(read_assets, cards, objects, reports, classification, query, areas)
-
-    variables, all_rows = [], []
-    language_objects = {}
-    total = 0
-    for card in cards:
-        unit = (
-            "original_society_record" if card.database == "dplace" else "original_language_record"
-        )
-        collection = _key(card.source_metadata.get("parameter", {}).get("Contribution_ID"))
-        all_objects = objects[card.database][card.reading.object_table]
-        population_basis = "original source language records"
-        if card.database == "dplace":
-            # A parameter's contribution identifies its measurement source.
-            # Environmental contributions refer directly to existing societies;
-            # they do not declare a new society population of their own.
-            society_collections = {
-                _key(obj.get("Contribution_ID"))
-                for obj in all_objects.values()
-                if obj.get("type") == "society"
-            }
-            if (
-                query.society_collection_id is not None
-                and query.society_collection_id not in society_collections
-            ):
-                raise InvalidInputError("Unknown society collection in installed D-PLACE societies")
-            collection = society_collection(card, society_collections)
-            if collection is None:
-                # Without a declared collection, absent observations have no known denominator.
-                all_objects = {
-                    k: v
-                    for k, v in all_objects.items()
-                    if k in observations[card.id] and v.get("type") == "society"
-                }
-                population_basis = (
-                    "observed original societies only; variable collection is undeclared"
-                )
-            else:
-                all_objects = {
-                    k: v
-                    for k, v in all_objects.items()
-                    if v.get("type") == "society" and _key(v.get("Contribution_ID")) == collection
-                }
-                population_basis = "original society records in the variable's declared collection"
-            if set(observations[card.id]) - all_objects.keys():
-                raise ValueError(
-                    "Society observation conflicts with variable collection or record type"
-                )
-            if query.society_collection_id is not None:
-                if collection is not None and collection != query.society_collection_id:
-                    raise InvalidInputError(
-                        "Requested society collection conflicts with the variable's "
-                        "declared collection"
-                    )
-                all_objects = {
-                    k: v
-                    for k, v in objects[card.database][card.reading.object_table].items()
-                    if v.get("type") == "society"
-                    and _key(v.get("Contribution_ID")) == query.society_collection_id
-                }
-                collection = query.society_collection_id
-                population_basis = "original society records in the explicitly selected collection"
-        counts = Counter()
-        statuses = Counter()
-        source_identity = _identity(reports[card.database])
-        schema = read_assets.metadata("schemas:" + card.database)[card.reading.object_table]
-        for identifier, obj in sorted(all_objects.items()):
-            code = _key(obj.get(card.reading.glottocode_field))
-            family, family_name, state = _classification(code, classification)
-            original_key = object_key(
-                card.database, source_identity, card.reading.object_table, identifier
-            )
-            if original_key not in allowed[card.id]:
-                continue
-            if unit == "original_language_record":
-                language_objects[original_key] = {
-                    "object_key": original_key,
-                    "name": name(obj),
-                    "glottocode": code,
-                }
-            geography, _ = _object_facts(schema, obj)
-            point, _ = valid_area_point(geography.get("latitude"), geography.get("longitude"))
-            originals = observations[card.id].get(identifier, [])
-            usable = any(row[-2] == "usable" for row in originals)
-            counts.update(
-                {
-                    "units": 1,
-                    "observed_units": bool(originals),
-                    "unobserved_units": not originals,
-                    "units_with_usable_value": usable,
-                    "units_without_usable_value": not usable,
-                    "single_usable_units": len(originals) == 1 and usable,
-                    "multiple_observation_units": len(originals) > 1,
-                    "observation_records": len(originals),
-                    "missing_glottocode_units": code is None,
-                    "missing_classification_units": family is None,
-                    "missing_location_units": point is None,
-                }
-            )
-            for ordinal, sid, raw, present, raw_value, raw_code, value, status, interpreted in (
-                originals or [(None, None, None, False, None, None, None, "no_observation", None)]
-            ):
-                statuses[status] += 1
-                all_rows.append(
-                    ExplorationObservation(
-                        physical_state=interpreted.observation.physical_state
-                        if interpreted
-                        else None,
-                        semantic=interpreted.semantic if interpreted else None,
-                        support=interpreted.support if interpreted else None,
-                        semantic_reason=interpreted.reason if interpreted else None,
-                        known_information=interpreted.known_information if interpreted else None,
-                        unresolved_information=interpreted.unresolved_information
-                        if interpreted
-                        else None,
-                        society_area=areas.get(
-                            (card.database, card.reading.object_table, identifier)
-                        ),
-                        variable_id=card.id,
-                        source=card.database,
-                        source_version=card.source_version,
-                        unit=unit,
-                        object_id=identifier,
-                        object_key=original_key,
-                        name=name(obj),
-                        glottocode=code,
-                        family_root=family,
-                        family_name=family_name,
-                        classification_status=state,
-                        latitude=point[0] if point else None,
-                        longitude=point[1] if point else None,
-                        observation_id=sid,
-                        ordinal=ordinal,
-                        value_present=present,
-                        raw_value=raw_value,
-                        raw_code=raw_code,
-                        value=value,
-                        status=status,
-                        unit_observation_count=len(originals),
-                        unit_usable=None if len(originals) > 1 else usable,
-                        raw_record=raw,
-                    )
-                )
-                total += 1
-        selected_object_ids = {row.object_id for row in all_rows if row.variable_id == card.id}
-        variables.append(
-            ExplorationVariable(
-                variable_id=card.id,
-                unit=unit,
-                definition=card,
-                source_measurement={"id": card.id, "sha256": catalog.cards[card.id]["sha256"]},
-                measurement=definitions[card.id],
-                object_binding=definitions[card.id].bindings[0],
-                interpretation=shared[card.id],
-                adopted_interpretations=adopted[card.id],
-                source_code_counts=source_code_counts(
-                    [
-                        observation
-                        for observation in source_observations[card.id]
-                        if _key(observation.object_key[card.reading.object_key])
-                        in selected_object_ids
-                    ],
-                    definitions[card.id],
-                    [shared[card.id], *adopted[card.id]],
-                ),
-                recode_code_ids=list(
-                    dict.fromkeys(
-                        str(row.value)
-                        for row in all_rows
-                        if row.variable_id == card.id
-                        and row.status == "usable"
-                        and definitions[card.id].value_domain.categories
-                    )
-                ),
-                distribution_kind="continuous"
-                if numeric_definition(definitions[card.id], [shared[card.id], *adopted[card.id]])
-                else (
-                    "ordinal"
-                    if definitions[card.id].value_domain.declared_scale == "ordinal"
-                    else "nominal"
-                ),
-                collection_id=collection,
-                population_basis=population_basis,
-                coverage=ExplorationCoverage(
-                    **{
-                        field: counts[field]
-                        for field in ExplorationCoverage.model_fields
-                        if field != "status_counts"
-                    },
-                    status_counts=dict(sorted(statuses.items())),
-                ),
-            )
-        )
-    read_assets.check()
-    catalog.check()
-    variables, all_rows = _project_products(
+    population, allowed = read_population(
         read_assets,
-        variables,
-        all_rows,
+        query,
+        catalog=catalog,
+        interpretations=interpretations,
+        measurement_definitions=measurement_definitions,
+        saved_sources=uploaded_source_populations(products, derived_requested),
+    )
+    variables, rows = _project_products(
+        read_assets,
+        population.variables,
+        population.observations,
         allowed,
         derived_requested,
         source_ids,
@@ -491,33 +95,13 @@ def read_observations(
         interpretations,
         measurement_definitions,
     )
-    query = original_query
-    return ObservationPopulation(
-        read_assets_id=read_assets.id,
-        query=query,
-        scope_basis=SCOPE_BASIS,
-        variables=variables,
-        observations=all_rows,
-        topology=ExplorationClassificationTopology(
-            read_assets_id=read_assets.id,
-            glottolog_source=_identity(reports["glottolog"]) if has_classification else None,
-            glottolog_table_content_id=classification_id,
-            **classification_closure(nodes, language_objects),
-        ),
-        conditions=[
-            "This is source exploration, not a prepared analysis or fitted model sample.",
-            "Original source coverage stays separate; descriptive common samples use unique "
-            "values and fixed correspondences.",
-            "Coverage precedes pagination; status counts include no_observation for absent units.",
-            "Multiple originals stay separate; no observation is selected or averaged.",
-            "Positions come from source records without completion or model-specific adoption.",
-            "Substantive values do not establish model support, estimability or eligibility.",
-            "Without a declared society collection, only observed societies are counted; "
-            "missing coverage is unknown.",
-        ],
+    return population.model_copy(
+        update={
+            "query": original_query,
+            "variables": variables,
+            "observations": rows,
+        }
     )
-
-
 def _project_products(
     read_assets,
     variables,
@@ -532,7 +116,7 @@ def _project_products(
     if any(v in products for v in derived_requested):
         original_rows = all_rows
         original_variables = {v.variable_id: v for v in variables}
-        cards, all_rows, variables = [], [], []
+        all_rows, variables = [], []
         for identifier in derived_requested:
             source_id = source_ids[identifier][0]
             variable = original_variables[source_id]
@@ -637,7 +221,6 @@ def _project_products(
                     update={
                         "variable_id": identifier,
                         "column_id": identifier,
-                        "definition": None,
                         "measurement": definition,
                         "input_sources": {
                             item.id: InputObservationSource(
@@ -675,16 +258,15 @@ def _project_products(
                     }
                 )
             else:
-                definition, selected_rows = variable.definition, source_rows
-            cards.append(definition)
+                selected_rows = source_rows
             variables.append(variable)
             all_rows.extend(selected_rows)
     return variables, all_rows
 
 
 def explore_data(
-    read_assets: ReadAssets,
-    catalog: VariableCatalog,
+    read_assets: FoundationData,
+    catalog: FoundationCatalog,
     query: ExplorationQuery | dict,
     *,
     products=None,

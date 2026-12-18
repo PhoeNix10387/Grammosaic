@@ -125,7 +125,7 @@ def test_retained_material_owns_its_adoption_and_can_be_an_explicit_input(client
     from tests.fixtures.workspace import create
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     research_id = create(client)["id"]
     item = material()
     item.pop("source_material_id")
@@ -156,7 +156,7 @@ def test_retained_material_owns_its_adoption_and_can_be_an_explicit_input(client
         record = service.owned(session, owner, research_id)
         register_discussion_references(record, [snapshot])
         retained = next(m for m in record.payload["materials"] if m["id"] == retained_id)
-        adopted = store_for(session).adoption(research_id, retained_id)
+        adopted = store_for(session).adoption_content(research_id, ContentReference.model_validate(retained["adoption"]))
         assert retained["adoption"] == adoption_reference(adopted).model_dump(mode="json")
         assert retained["adoption"]["id"] == retained_id
         assert adopted.representation == original.representation
@@ -180,7 +180,7 @@ def test_material_task_reference_keeps_directory_and_bag_and_original_adoption(
     from tests.fixtures.workspace import create, op
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     research_id = create(client)["id"]
     root = "/api/researches/" + research_id
     item = material_for(

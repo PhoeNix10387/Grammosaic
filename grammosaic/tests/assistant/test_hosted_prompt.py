@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.hosted_prompt import HostedPrompt, hosted_conversation
+from grammosaic.assistant.workflows.runner import Decision
 from grammosaic.platform.model_requests import ModelResponseError
 from tests.fixtures.assistant.advice import driver
 
@@ -116,9 +117,107 @@ def test_hosted_tool_menu_only_promises_controls_the_thread_can_honor():
     assert "keep_readings" in tools_menu(False)["parameters"]["properties"]
 
 
+def test_compression_restores_the_selected_guide_and_its_sources_once():
+    registry = SkillRegistry()
+    frame = {"tool_discovery": "find tools", "capabilities": {"domains": ["samples"]}}
+    prompt = HostedPrompt(frame, [], registry, {}, EvidenceHandles())
+    guide = registry.load("materials", "sample-validation")
+    url = guide["method_references"][0]["url"]
+    first = prompt.messages("guidance", [guide], [])
+    assert url in str(first)
+    assert prompt.messages("guidance", [guide], []) == []
+    prompt.state["compacted"] = True
+    rebuilt = prompt.messages("guidance", [guide], [])
+    assert rebuilt[0] == {"role": "system", "content": "guidance"}
+    changes = json.loads(rebuilt[1]["content"])["research_state_changes"]
+    values = {p["path"][0]: p["value"] for p in changes}
+    assert values["capabilities"] == frame["capabilities"]
+    assert values["tool_discovery"] == "find tools"
+    active, = values["active_skills"]
+    assert active["content"] == guide["content"]
+    assert active["method_references"] == guide["method_references"]
+    assert prompt.messages("guidance", [guide], []) == []
+
+
+def _hosted_menu(agent):
+    return {tool["name"]: tool["parameters"] for tool in agent.native_surface(hosted=True)[0]}
+
+
+def test_plain_delivery_keeps_suggestions_and_opens_only_the_selected_record():
+    agent = driver()
+    agent.brief_delivery = True
+    agent.requirements.discoverable_tools.append("workspace.inquiry.save")
+    menu = _hosted_menu(agent)
+    reply = menu["finish"]
+    assert reply["required"] == ["disposition"]
+    assert set(reply["properties"]) == {"disposition", "text", "next_steps"}
+    assert not {"DiscussionUpdate", "ReplyClaim", "ActivityUpdate"} & reply["$defs"].keys()
+    assert menu["skill"]["required"] == ["name"]
+    section = menu["skill"]["properties"]["part"]
+    assert section["default"] == "entry"
+    assert "sample-validation" in section["description"] and "regression" in section["description"]
+    assert not agent.active_skills
+    names = ["finish.direction", "library catalogue"]
+    receipt = agent.apply(Decision(step={"kind": "tools", "names": names}))
+    assert set(receipt["opened_tools"]) == {"finish.direction", "literature.catalogue"}
+    decision = _hosted_menu(agent)["finish"]
+    assert "direction" in decision["properties"] and "ReplyClaim" in decision["$defs"]
+    assert "activity_update" not in decision["properties"]
+    assert "worker_output" not in str(decision) and "LiteratureSynthesis" not in decision["$defs"]
+    agent.close_stage_contracts()
+    assert _hosted_menu(agent)["finish"] == reply
+    agent.interrupted_work = {"original_task": "a"}
+    assert "interrupted_work_disposition" in _hosted_menu(agent)["finish"]["properties"]
+    agent.apply(Decision(step={"kind": "tools", "names": ["finish.report"]}))
+    assert "LiteratureSynthesis" in _hosted_menu(agent)["finish"]["$defs"]
+
+
+def test_script_table_and_full_inputs_share_the_same_executor_with_scoped_permissions():
+    agent = driver()
+    existing = dict(agent.ctx.results)
+    agent.offer_execution("script")
+    assert "code__execute" not in _hosted_menu(agent)
+    agent.requirements.discoverable_tools += ["code.execute", "code.edit", "code.workspace"]
+    agent.offer_execution("table")
+    table = _hosted_menu(agent)["code__execute"]
+    assert table["required"] == ["title"]
+    assert table["properties"]["files"]["items"] == {"$ref": "#/$defs/SourceTableInput"}
+    assert "SourceTableInput" in table["$defs"] and "PredictionStudy" not in table["$defs"]
+    agent.close_stage_contracts()
+    assert "code__execute" not in _hosted_menu(agent)
+    agent.apply(Decision(step={"kind": "tools", "names": ["code.edit", "code.execute"]}))
+    script = _hosted_menu(agent)["code__execute"]
+    required = {
+        "workspace_entry", "workspace_snapshot", "inherit_inputs_from_run_id", "science_choices"
+    }
+    assert required <= script["properties"].keys()
+    assert not {"files", "assessment"} & script["properties"].keys()
+    assert "SourceTableInput" not in script["$defs"]
+    receipt = agent.apply(Decision(step={"kind": "tools", "names": ["code execution"]}))
+    assert "code.execute" in receipt["opened_tools"]
+    full = _hosted_menu(agent)["code__execute"]
+    bindings = {"SourceTableInput", "UploadInput", "CommonSampleInput", "PredictionStudy"}
+    assert bindings <= full["$defs"].keys()
+    agent.offer_execution("script")
+    assert _hosted_menu(agent)["code__execute"] == full
+    assert agent.ctx.results == existing
+
+
+def test_reading_documentation_cannot_accept_an_unused_object_query():
+    agent = driver()
+    agent.requirements.allowed_tools = ["variables.read", "variables.source"]
+    menu = _hosted_menu(agent)
+    assert set(menu["variables__source"]["properties"]) == {"ids", "document_id", "section_id"}
+    assert menu["variables__read"]["required"] == ["ids"]
+    assert menu["variables__read"]["properties"]["for_table"]["default"] is False
+    native = {fn["name"]: fn for fn in agent.native_surface()[0]}["variables__read"]
+    assert native["strict"]
+    assert set(native["parameters"]["required"]) == {"ids", "lookup_objects", "for_table"}
+
+
 def test_evidence_addresses_retain_meaning_across_new_tasks():
     handles = EvidenceHandles()
-    evidence = lambda ref: {"result_ref": ref, "status": "ok", "data": {}, "tool": "analysis.result"}
+    evidence = lambda ref: {"result_ref": ref, "status": "ok", "data": {}, "tool": "code.artifact"}
     handles.register(evidence("result:first"))
     snapshot = handles.thread_addresses()
     new_handles = EvidenceHandles()
@@ -180,17 +279,54 @@ def test_seen_writing_source_keeps_reading_scope_without_resending_the_passage()
 
 def test_scoped_expert_revision_reaches_a_followup_without_reselecting_the_object():
     handles = EvidenceHandles()
-    def state(version, text):
-        return {"research_state": {"requirements": [
-            {"id": "rule", "version": version, "text": text, "targets": [{"id": "original chart"}]},
-        ]}}
-    first = HostedPrompt(state(1, "first interpretation"), [], None, {}, handles)
-    render(first, state(1, "first interpretation"))
-    revised = HostedPrompt(state(2, "corrected interpretation"), [], None, first.state, handles)
-    receipt = render(revised, {"research_state": {"requirements": []}}, "And now?")
-    update, = json.loads(receipt[0]["content"])["research_state_changes"]
-    assert update["upsert"] == state(2, "corrected interpretation")["research_state"]["requirements"]
+    target = {"kind": "material", "id": "original"}
+
+    def state(version, text, question, **extra):
+        return {
+            "_user_followup": True,
+            "current_request": {"source": "actual_user_message", "text": question},
+            "research_state": {"requirements": [
+                {"id": "rule", "version": version, "text": text, "targets": [target]},
+                {"id": "other", "version": 1, "text": "different material",
+                 "targets": [{"kind": "material", "id": "unrelated"}]},
+            ]},
+            **extra,
+        }
+
+    opening = state(1, "first interpretation", "What is this?",
+                    references=[{"kind": "material", "material_id": "original"}])
+    first = HostedPrompt(opening, [], SkillRegistry(), {}, handles)
+    assert "different material" not in str(first.messages("guidance", [], []))
+    follow = state(2, "corrected interpretation", "And now?", previous_subject={
+        "task_id": "previous", "generation": 1, "targets": [target], "record_ids": [],
+    })
+    revised = HostedPrompt(follow, [], SkillRegistry(), first.state, handles)
+    receipt = revised.messages("guidance", [], [])
+    changes = json.loads(receipt[0]["content"])["research_state_changes"]
+    update = next(item for item in changes if item["path"] == ["research_state", "requirements"])
+    assert update["upsert"] == follow["research_state"]["requirements"][:1]
+    assert "different material" not in str(receipt)
     assert receipt[-1] == {"role": "user", "content": "And now?"}
+
+
+def test_shared_replies_rebuild_on_compaction_and_thread_loss():
+    prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
+    prompt.messages("guidance", [], [])
+    prompt.frame["resume_original_work"] = {
+        "answered_followups": [
+            {"task_id": "same", "question": "原话", "reply": "同一会话答复",
+             "reply_read": {"tool": "research.history", "arguments": {"task_id": "same"}}},
+            {"task_id": "elsewhere", "reply": "单独交付"},
+        ],
+    }
+    prompt.shared_replies.add("same")
+    delta = str(prompt.messages("guidance", [], []))
+    assert "同一会话答复" not in delta and "单独交付" in delta and "reply_read" in delta
+    assert "同一会话答复" in str(prompt.recover([]))
+    prompt.shared_replies.add("same")
+    prompt.state["compacted"] = True
+    assert "同一会话答复" in str(prompt.messages("guidance", [], []))
+    assert prompt.messages("guidance", [], []) == []
 
 
 def test_missing_thread_restores_current_work_without_resubmitting_a_finished_operation():

@@ -175,8 +175,6 @@ def withdraw(session, store, research, source, generation):
             "user_message_event_id": None,
             "delegated_request": None,
             "withdrawn_from_generation": threshold,
-            "partial_data_overview": None,
-            "partial_delivery": None,
             "partial_search_plan": None,
             "partial_candidate_groups": [],
             "partial_sources": [],
@@ -234,7 +232,6 @@ def withdraw(session, store, research, source, generation):
             & rows.EventRow.payload["kind"].as_string().not_in(("interrupted", "stopped")),
             dependent, remove_reads=True,
         ))
-    prior_materials = research.payload.get("materials", [])
     created, retired_artifacts = restore_changes(session, research, thresholds, resumed)
     if retired_reads:
         # A later task can independently have acquired the same immutable observation.
@@ -253,55 +250,6 @@ def withdraw(session, store, research, source, generation):
             }
     dependent.update(created)
     dependent.update(delegations)
-    preparations = [
-        row
-        for row in owned(rows.PreparationRow)
-        if row.binding.get("delegation_id") in delegations or row.id in dependent
-    ]
-    dependent.update(row.id for row in preparations)
-    stored_jobs = list(owned(rows.RelationshipJobRow))
-    jobs = []
-    while True:
-        additions = [
-            row
-            for row in stored_jobs
-            if row not in jobs
-            and (
-                row.binding.get("delegation_id") in delegations
-                or row.id in dependent
-                or row.plan_id in created
-                or row.payload.get("input_job_id") in dependent
-                or row.binding.get("preparation_job_id") in dependent
-            )
-        ]
-        if not additions:
-            break
-        jobs.extend(additions)
-        dependent.update(row.id for row in additions)
-    results = list(
-        session.scalars(
-            select(rows.RelationshipResultRow).where(
-                rows.RelationshipResultRow.run_id.in_(row.id for row in jobs)
-            )
-        )
-    )
-    dependent.update(row.id for row in results)
-    for row in results:
-        session.delete(row)
-    session.flush()
-    for row in [*jobs, *preparations]:
-        session.delete(row)
-    session.flush()
-    plans = [row for row in owned(rows.RelationshipPlanRow) if row.id in created]
-    if plans:
-        session.execute(
-            delete(rows.RelationshipRevisionRow).where(
-                rows.RelationshipRevisionRow.plan_id.in_(row.id for row in plans)
-            )
-        )
-        for row in plans:
-            session.delete(row)
-
     executions = list(owned(rows.CodeRunRow))
     removals = [
         *memory,
@@ -352,9 +300,10 @@ def withdraw(session, store, research, source, generation):
             and (
                 (row.payload.get("checked_caption_changes") or {}).get("base_report_id")
                 in dependent
-                or row.payload.get("plan_id") in dependent
-                or dependent.intersection(
-                    (row.payload.get("materials") or {}).get("fulfilled_result_ids", [])
+                or any(
+                    artifact.get("run_id") in dependent
+                    or (artifact.get("run_id"), artifact.get("name")) in retired_artifacts
+                    for artifact in (row.payload.get("materials") or {}).get("code_artifacts", [])
                 )
             )
         )
@@ -363,12 +312,6 @@ def withdraw(session, store, research, source, generation):
             for row in visualizations
             if row.id not in dependent
             and dependent.intersection(row.payload.get("material_ids", []))
-        )
-        additions.update(
-            plan["id"]
-            for plan in research.payload.get("plans", [])
-            if plan["id"] not in dependent
-            and any(variable["id"] in dependent for variable in plan.get("variables", []))
         )
         if not additions:
             break
@@ -475,9 +418,6 @@ def withdraw(session, store, research, source, generation):
                 for item in analyses
             ],
         }
-    from grammosaic.research.measurement_interpretations import restore_material_adoptions
-
-    restore_material_adoptions(session, research, prior_materials)
     return withdrawn, dependent, retired_artifacts
 
 
@@ -497,7 +437,8 @@ def _replace_interruption(session, research, source, generation, link, cancelled
         and parent.generation == link["generation"] + int(parent.status == "stopped")
     )
     resumed = _consumed_reply(session, source, generation)
-    borrowed = (source.payload.get("_surrogate_thread") or {}).get("borrowed_from") == link
+    cursor = session.get(rows.TaskThreadRow, source.id)
+    borrowed = cursor and cursor.generation == generation and cursor.borrowed_from == link
     if not resolved and not (resumed or borrowed):
         return link
     # Only the explicit receipt of this answer survives a parent restart. A loan
@@ -506,21 +447,25 @@ def _replace_interruption(session, research, source, generation, link, cancelled
         return link
     if not resolved and parent.status not in {"queued", "running", "succeeded", "waiting_for_input"}:
         if resumed:
-            parent.payload = {**parent.payload, "resumed_after": None, "_surrogate_thread": None}
+            parent.payload = {**parent.payload, "resumed_after": None}
+            session.execute(delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id == parent.id))
         return link
     predecessor = {"task_id": parent.id, "generation": parent.generation}
     preserve_user_request(session, parent)
+    session.execute(delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id == parent.id))
     parent.payload = {
         **parent.payload,
         "work_resolution": None,
         "updated_at": now(),
-        "_surrogate_thread": None,
         "resumed_after": None,
     }
     if resumed:
         parent.payload = {
-            **parent.payload, "result": None, "citation_locations": {}, "citation_quantities": {},
-            "error": None, "partial_delivery": None,
+            **parent.payload,
+            "result": None,
+            "citation_locations": {},
+            "citation_quantities": {},
+            "error": None,
         }
     parent.version += 1
     # A completed wait already has its pending results bound to this generation.
@@ -571,7 +516,6 @@ def replace_message(store, owner, research_id, command):
         store.service.require_owner(session, owner, research_id)
         if value := previous(session):
             return value, set()
-        store.usage.admit(research_id, session)
 
         if latest_research_user_event(session, research_id) != command.event_id:
             raise ConflictError("只有研究中最新一条实际用户消息可以修改。")
@@ -592,7 +536,6 @@ def replace_message(store, owner, research_id, command):
         research = store.service.owned(session, owner, research_id)
         if value := previous(session):
             return value, set()
-        store.usage.admit(research_id, session)
         if latest_research_user_event(session, research_id) != command.event_id:
             raise ConflictError("只有研究中最新一条实际用户消息可以修改。")
         event = session.get(rows.EventRow, command.event_id)
@@ -653,9 +596,17 @@ def replace_message(store, owner, research_id, command):
             "recommendation_index": None,
             "parent_id": parent_id,
         }
+        # A removed attachment must not reveal an older passive canvas
+        # selection when this message is replaced.
+        prior_reading = request.pop("viewing", None)
+        if not references and (message.references or prior_reading):
+            request["reading_cleared"] = True
+        elif references:
+            request.pop("reading_cleared", None)
         interrupted = _replace_interruption(
             session, research, source, message.generation, old_payload.get("interrupted_work"), cancelled
         )
+        session.execute(delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id.in_(cancelled)))
         predecessor = session.get(rows.TaskRow, parent_id) if parent_id else None
         row = new_turn(
             session,

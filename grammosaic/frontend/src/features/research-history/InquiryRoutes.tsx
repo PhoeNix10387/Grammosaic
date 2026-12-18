@@ -1,6 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-export type Link = { from: string; to: string; label?: string; highlight?: boolean };
+export type Link = {
+  from: string;
+  to: string;
+  label?: string;
+  highlight?: boolean;
+  shared?: boolean;
+  description?: string;
+};
 type Route = Link & { d: string; x: number; y: number; a: number; b: number; h: number };
 
 // Edges occupy the spaces BETWEEN HTML rows. The ports follow the rendered
@@ -47,6 +54,19 @@ export function InquiryRoutes({ links, level }: { links: Link[]; level: "root" |
           d: ["M", a, 0, "C", a, h * 0.46, b, h * 0.54, b, h].join(" "),
         });
       }
+      // Keep dense intersections legible. The dossier also carries the complete roles.
+      for (const edge of fresh.filter((e) => e.label)) {
+        const reach = (edge.label!.length * 14 + 18) / 2;
+        if (
+          fresh.some(
+            (other) =>
+              edge !== other &&
+              Math.abs(edge.x - other.x) < reach + (other.label ? other.label.length * 7 + 9 : 6),
+          )
+        ) {
+          edge.label = undefined;
+        }
+      }
       set((old) => (JSON.stringify(old) === JSON.stringify(fresh) ? old : fresh));
     }
     measure();
@@ -62,8 +82,13 @@ export function InquiryRoutes({ links, level }: { links: Link[]; level: "root" |
         {[...routes]
           .sort((a, b) => Number(!!a.highlight) - Number(!!b.highlight))
           .map((r) => (
-            <g key={r.from + "/" + r.to} className={r.highlight ? "lit" : ""}>
-              <path d={r.d} />
+            <g
+              key={r.from + "/" + r.to}
+              className={r.highlight ? "lit" : ""}
+              data-shared={r.shared || undefined}
+            >
+              {r.description && <title>{r.description}</title>}
+              <path d={r.d} strokeDasharray={r.shared ? "4 4" : undefined} />
               <circle cx={r.a} cy={0} r={level === "root" ? 3.8 : 2.6} />
               <circle cx={r.b} cy={r.h} r={2.6} />
             </g>

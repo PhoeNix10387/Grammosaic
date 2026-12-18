@@ -160,13 +160,8 @@ def discussion_frame(session, research, task_id, entries):
         focus = next(iter(questions))
     initial = inquiry.initial_interest(session, research.id)
     reports = list(inquiry.published_reports(session, research.id, entries))
-    if not questions and not reports:
-        if not initial:
-            return {}
-        if task_id and initial.message_event_id and session.scalar(
-            select(db.EventRow.task_id).where(db.EventRow.id == initial.message_event_id)
-        ) == task_id:
-            return {}
+    if not questions and not reports and not initial:
+        return {}
     value = {
         "original_interest": initial.text if initial else None,
         "focus": focus,
@@ -183,15 +178,27 @@ def discussion_frame(session, research, task_id, entries):
     }
     if reports:
         value["reports"] = [
-            r.model_dump(include={"id", "title", "passages_to_review"})
+            r.model_dump(include={
+                "id", "title", "passages_to_review", "unresolved_passages", "revised_passages"
+            })
             for r in reports
             if r.passages_to_review
+            or r.unresolved_passages
+            or r.revised_passages
             or not focus
             or not r.judgments
             or any(j.question_id == focus for j in r.judgments)
         ]
     current = questions.get(focus)
     if current:
+        comparisons = [
+            {"id": item.id, "version": item.version, "name": item.content.name,
+             "question_version": item.compared_question_version}
+            for item in items
+            if item.content.kind == "comparison" and item.content.question_id == focus
+        ]
+        if comparisons:
+            value["comparisons"] = comparisons
         if current.content.concept_ids:
             value["concepts"] = [
                 {"name": i.content.name, "definition": i.content.definition}
@@ -213,6 +220,8 @@ def discussion_frame(session, research, task_id, entries):
         )
         if choice:
             value["adopted"] = {
+                **{k: choice["decision"][k] for k in ("analysis_id", "basis")
+                   if choice["decision"].get(k)},
                 "condition": choice["decision"]["condition"],
                 "reason": choice["reason"],
                 "by": choice["origin"]["actor"],

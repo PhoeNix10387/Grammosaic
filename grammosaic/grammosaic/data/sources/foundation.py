@@ -1,5 +1,6 @@
 """Thin, read-only application projections of the research-data 0.2 readers."""
 
+import re
 from functools import cached_property
 from pathlib import Path
 
@@ -20,6 +21,27 @@ def split_identity(identity):
     if not separator or database not in VARIABLE_DATABASES or not variable_id:
         raise NotFoundError
     return database, variable_id
+
+
+def source_coverage(details):
+    """Project publication counts, preserving the denominator of each society collection."""
+    return [
+        {
+            "collection": row["society_collection_id"],
+            "total": row["society_count"],
+            "with_value": row["nonempty_society_count"],
+            "only_missing": row["empty_only_society_count"],
+            "unrecorded": row["unrecorded_society_count"],
+        }
+        if "society_collection_id" in row
+        else {
+            "total": row["object_count"],
+            "with_value": row["nonmissing_object_count"],
+            "only_missing": row["missing_only_object_count"],
+            "unrecorded": row["unrecorded_object_count"],
+        }
+        for row in details.get("coverage", [])
+    ]
 
 
 def parameter_bibliography(database, variable):
@@ -185,10 +207,21 @@ class FoundationData:
                     },
                     "dataset": details.get("dataset"),
                     "society_collections": details.get("society_collections", []),
+                    "source_coverage": source_coverage(details),
                     "documents": discovery.documents(variable_id=variable_id),
                     "sections": discovery.sections(variable_id=variable_id),
                     "links": links,
                 }
+                if database == "dplace":
+                    # This publisher's bracketed cross-reference concerns coding only.
+                    # It does not establish a common population or interchangeable rows.
+                    note = re.search(
+                        r"\[Note, identical to ([A-Za-z0-9_]+)\]", variable.get("name") or ""
+                    )
+                    if note:
+                        result["coding_reference"] = {
+                            "variable_id": note[1], "source_note": note[0]
+                        }
                 if include_codes:
                     result["codes"] = details.get("codes", [])
                 return result

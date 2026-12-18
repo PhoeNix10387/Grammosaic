@@ -260,6 +260,8 @@
 }
 .transform-inputs {
   margin-bottom: var(--space-section);
+  padding-block-end: var(--space);
+  border-block-end: 1px solid var(--color-border);
 }
 .transform-input-heading {
   display: flex;
@@ -270,7 +272,10 @@
   font-size: var(--text-control);
   color: var(--color-text-secondary);
 }
-.transform-input-heading strong { font-weight: 500; }
+.transform-input-heading strong {
+  color: var(--color-text);
+  font: 600 var(--text-section)/1.5 var(--research-reading-title-font);
+}
 .transform-input-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
@@ -301,7 +306,7 @@
   overflow-wrap: anywhere;
 }
 .transform-input-caption strong {
-  font-size: var(--text-title);
+  font-size: var(--text-prose);
   font-weight: 500;
   text-wrap: pretty;
 }
@@ -463,6 +468,34 @@ ol.processing-category-rows { max-inline-size: 44rem; }
 }
 .processing-binary-mapping input { min-height: 0; accent-color: var(--color-primary); }
 .processing-binary-mapping label:has(:checked) { background: var(--color-selected-surface); }
+.processing-category-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.processing-category-name small {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.processing-binary-mapping output::before {
+  content: "→";
+  margin-inline-end: 7px;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+.processing-binary-preview {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--space-section);
+  margin-block-start: var(--space-inline);
+  padding-block-start: var(--space-related);
+  border-top: 1px solid var(--color-border);
+  font-variant-numeric: tabular-nums;
+}
+.processing-binary-preview span:nth-child(3) { color: var(--color-text-secondary); }
 .processing-binary-mapping output {
   font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
@@ -596,11 +629,13 @@ ol.processing-category-rows { max-inline-size: 44rem; }
   white-space: normal;
   color: var(--color-text-secondary);
   border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
   background: transparent;
   line-height: 1.6;
 }
 .transform-start button:is(:hover, :focus-visible) { background: var(--color-surface-soft); }
-.transform-start strong { font-weight: 600; }
+.transform-start strong { font-size: var(--text-reading); font-weight: 600; }
 .transform-start strong, .transform-start svg { color: var(--color-primary); }
 .transform-start small {
   display: block;

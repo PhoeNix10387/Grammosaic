@@ -9,7 +9,6 @@ from pydantic import Field
 from sqlalchemy import func, select
 
 from grammosaic.app import storage as s
-from grammosaic.app.relationships.published import published_result_binding
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
@@ -20,13 +19,9 @@ SourceKind = Literal[
     "operation",
     "material",
     "analysis",
-    "plan",
     "code",
     "visualization",
     "report",
-    "preparation",
-    "job",
-    "result",
     "record",
     "reduction",
     "file",
@@ -110,8 +105,6 @@ ROW_SOURCES = {
     "code": s.CodeRunRow,
     "visualization": s.VisualizationRow,
     "report": s.ReportRow,
-    "preparation": s.PreparationRow,
-    "job": s.RelationshipJobRow,
     "record": s.MemoryRow,
     "reduction": s.ReductionRow,
     "revision": s.RevisionRecord,
@@ -246,7 +239,7 @@ def bind_task(session, research, task, activity_id=None, references=None, source
         identity = next(
             (
                 request[key]
-                for key in ("material_id", "plan_id", "run_id", "visualization_id", "id")
+                for key in ("material_id", "run_id", "visualization_id", "id")
                 if request.get(key)
             ),
             None,
@@ -293,9 +286,8 @@ def _refs(values):
 
 
 def operation_outputs(session, record, code_owners, *, links=None):
-    """Project actual saved material/plan outputs, excluding cited inputs and targets."""
+    """Project actual saved material outputs, excluding cited inputs and targets."""
     material_ids = {item["id"] for item in record.payload.get("materials", [])}
-    plan_ids = {item["id"] for item in record.payload.get("plans", [])}
     if links is None:
         payload = s.ActivitySourceRow.payload
         rows = session.execute(
@@ -304,13 +296,14 @@ def operation_outputs(session, record, code_owners, *, links=None):
                 payload["operation"].as_string(),
                 payload["outputs"],
                 payload["targets"],
-            ).where(
+            )
+            .where(
                 s.ActivitySourceRow.research_id == record.id,
                 s.ActivitySourceRow.kind == "operation",
                 payload["outcome"].as_string() == "succeeded",
-                (func.json_array_length(payload, "$.outputs") > 0)
-                | (payload["operation"].as_string() == "analysis_configuration_saved"),
-            ).distinct()
+                func.json_array_length(payload, "$.outputs") > 0,
+            )
+            .distinct()
         )
     else:
         rows = (
@@ -334,10 +327,6 @@ def operation_outputs(session, record, code_owners, *, links=None):
             identity = output.get("id")
             if identity in material_ids:
                 results.add((task_id, "material", identity))
-        if operation == "analysis_configuration_saved":
-            for target in targets:
-                if target["kind"] == "plan" and target["id"] in plan_ids:
-                    results.add((task_id, "plan", target["id"]))
     return sorted(results)
 
 
@@ -387,14 +376,10 @@ def record_operation_sources(
         kind = item.get("kind")
         if kind in {
             "material",
-            "plan",
             "analysis",
             "code",
             "visualization",
             "report",
-            "preparation",
-            "job",
-            "result",
             "reduction",
         } and item.get("id"):
             for identity in ids or [None]:
@@ -539,11 +524,6 @@ def _source_task(model):
                          model.payload["task_context"]["task_id"].as_string())
 
 
-def _result_task(job):
-    return func.coalesce(job.payload["execution_origin"]["task_id"].as_string(),
-                         job.payload["origin"]["task_id"].as_string())
-
-
 def _stored_sources(session, record, kinds):
     from grammosaic.app.reports import visible_report
 
@@ -564,6 +544,7 @@ def _stored_sources(session, record, kinds):
                     else model.payload["status"].as_string()
                 ).label("status"),
                 _source_task(model).label("task_id"),
+                model.payload["finished_at"].as_string().label("finished_at"),
                 func.coalesce(
                     model.payload["source_task_generation"].as_integer(),
                     model.payload["task_context"]["generation"].as_integer(),
@@ -588,7 +569,8 @@ def _stored_sources(session, record, kinds):
                 created=row.created,
                 details={
                     key: value for key, value in (
-                        ("generation", row.generation), ("message_event_id", row.message_event_id)
+                        ("generation", row.generation), ("message_event_id", row.message_event_id),
+                        ("finished_at", row.finished_at if kind == "code" else None),
                     ) if value is not None
                 },
             )
@@ -609,62 +591,21 @@ def _guidance_sources(record):
         )
 
 
-def _catalog(session, record, *, links=None, messages=None, include_operations=True, work_runs=None, tasks=None):
+def _catalog(
+    session,
+    record,
+    *,
+    links=None,
+    messages=None,
+    include_operations=True,
+    work_only=False,
+    tasks=None,
+):
     """Read identity projections, not code, source rows or full task receipts."""
     values = {}
 
     def add(item):
         values[(item.ref.kind, item.ref.id)] = item
-
-    from grammosaic.research.analyses import owner_of
-
-    # Both are plan sources, but a working plan and its saved numerical
-    # specification have independent identities and readers. Never replace a
-    # frozen specification with the current editable method.
-    for plan in record.payload.get("plans", []):
-        add(
-            _summary(
-                record,
-                "plan",
-                plan["id"],
-                plan["title"],
-                created=plan.get("created_at"),
-                details={
-                    "plan_type": "working",
-                    "workspace_plan_id": plan["id"],
-                    "analysis_id": owner_of(record, "workspace_plan_ids", plan["id"]),
-                    "version": plan["version"],
-                },
-            )
-        )
-    model = s.RelationshipPlanRow
-    for row in session.execute(
-        select(
-            model.id,
-            model.revision,
-            func.coalesce(
-                model.payload["workspace_plan"]["title"].as_string(),
-                model.payload["title"].as_string(),
-            ).label("title"),
-            model.payload["created_at"].as_string().label("created"),
-            model.payload["workspace_plan"]["id"].as_string().label("workspace_plan_id"),
-        ).where(model.research_id == record.id)
-    ):
-        add(
-            _summary(
-                record,
-                "plan",
-                row.id,
-                row.title or "数值方案",
-                created=row.created,
-                details={
-                    "plan_type": "numerical",
-                    "workspace_plan_id": row.workspace_plan_id,
-                    "analysis_id": owner_of(record, "relationship_plan_ids", row.id),
-                    "revision": row.revision,
-                },
-            )
-        )
 
     for item in _task_sources(record, tasks if tasks is not None else _task_source_rows(session, record.id)):
         add(item)
@@ -700,10 +641,11 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
             )
         )
     # The work catalog needs navigable objects, their owners and judgments.
-    # A method run already supplies its job and the bound, readable result.
-    stored = ROW_SOURCES if work_runs is None else {
-        kind: ROW_SOURCES[kind] for kind in ("code", "visualization", "report", "preparation", "record")
-    }
+    stored = (
+        ROW_SOURCES
+        if not work_only
+        else {kind: ROW_SOURCES[kind] for kind in ("code", "visualization", "report", "record")}
+    )
     for item in _stored_sources(session, record, stored):
         add(item)
     for key, kind in [
@@ -712,7 +654,7 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
         ("files", "file"),
         ("literature", "literature"),
     ]:
-        if work_runs is not None and kind in {"file", "literature"}:
+        if work_only and kind in {"file", "literature"}:
             continue
         for item in record.payload.get(key, []):
             add(
@@ -725,38 +667,6 @@ def _catalog(session, record, *, links=None, messages=None, include_operations=T
             )
     for item in _guidance_sources(record):
         add(item)
-    if work_runs is not None:
-        for row in work_runs:
-            add(_summary(record, "job", row.id, row.job_title or "job", status=row.status,
-                         created=row.created_at, task_id=row.task_id))
-            if row.result_id:
-                add(_summary(record, "result", row.result_id, "分析结果", status="saved",
-                             created=row.result_created, task_id=row.result_task,
-                             details={"job_id": row.id}))
-    else:
-        for row in session.execute(
-            select(
-                s.RelationshipResultRow.id,
-                s.RelationshipResultRow.run_id,
-                s.RelationshipResultRow.payload["created_at"].as_string().label("created"),
-                _result_task(s.RelationshipJobRow).label("task_id"),
-            )
-            .select_from(s.RelationshipResultRow)
-            .join(s.RelationshipJobRow, published_result_binding())
-            .where(s.RelationshipJobRow.research_id == record.id)
-        ):
-            add(
-                _summary(
-                    record,
-                    "result",
-                    row.id,
-                    "分析结果",
-                    status="saved",
-                    created=row.created,
-                    task_id=row.task_id,
-                    details={"job_id": row.run_id},
-                )
-            )
     if links is None:
         links = _links(session, record.id)
     if include_operations:
@@ -898,8 +808,18 @@ def _has_judgments(session, research_id):
 
 
 def _overview(
-    session, record, *, activity_id=None, offset=0, limit=100, ungrouped=False,
-    messages=None, include_operations=True, turn_records_only=False, entries=None, work_runs=None,
+    session,
+    record,
+    *,
+    activity_id=None,
+    offset=0,
+    limit=100,
+    ungrouped=False,
+    messages=None,
+    include_operations=True,
+    turn_records_only=False,
+    entries=None,
+    work_only=False,
 ):
     if activity_id is not None:
         _activity(session, record.id, activity_id)
@@ -924,8 +844,13 @@ def _overview(
         activities = activity_readings(session, record.id, entries=entries)
         links = _links(session, record.id)
         values = _catalog(
-            session, record, links=links, messages=messages, include_operations=include_operations,
-            work_runs=work_runs, tasks=tasks,
+            session,
+            record,
+            links=links,
+            messages=messages,
+            include_operations=include_operations,
+            work_only=work_only,
+            tasks=tasks,
         )
     if entries is not None:
         for entry in entries:
@@ -943,10 +868,6 @@ def _overview(
             inherited, task_primary = memberships.get(item.task_id, ([], None))
             ids = list(dict.fromkeys([*ids, *inherited]))
             primary = primary or task_primary
-        if item.ref.kind == "result":
-            inherited, job_primary = _membership(by_source.get(("job", item.details["job_id"]), []))
-            ids = list(dict.fromkeys([*ids, *inherited]))
-            primary = primary or job_primary
         item.activity_ids, item.primary_activity_id = ids, primary
     ungrouped_count = sum(item.primary_activity_id is None for item in values.values())
     selected = [
@@ -1027,7 +948,7 @@ def read_source(service, owner, research_id, kind, identity):
 
         return read(service, owner, research_id, identity).model_dump(mode="json")
     with service.database.session() as session:
-        if kind in ROW_SOURCES or kind in {"task", "operation", "result"}:
+        if kind in ROW_SOURCES or kind in {"task", "operation"}:
             service.require_owner(session, owner, research_id)
         else:
             record = service.owned(session, owner, research_id)
@@ -1063,18 +984,10 @@ def read_source(service, owner, research_id, kind, identity):
             if not links:
                 raise missing
             return links[0].payload
-        if kind == "result":
-            result = s.RelationshipResultRow
-            payload = session.scalar(select(result.payload)
-                .select_from(result).join(s.RelationshipJobRow, published_result_binding())
-                .where(s.RelationshipJobRow.research_id == research_id, result.id == identity))
-            if payload is None:
-                raise missing
-            return payload
-        if kind == "plan" or kind in ROW_SOURCES:
+        if kind in ROW_SOURCES:
             from grammosaic.app.reports import visible_report
 
-            model = s.RelationshipPlanRow if kind == "plan" else ROW_SOURCES[kind]
+            model = ROW_SOURCES[kind]
             key = model.variable_id if kind == "transform" else model.id
             payload = session.scalar(select(model.payload).where(
                 model.research_id == research_id, key == identity,
@@ -1082,11 +995,6 @@ def read_source(service, owner, research_id, kind, identity):
             ))
             if payload is not None:
                 return payload
-            if kind == "plan":
-                try:
-                    return service.plan_from_record(record, identity)
-                except NotFoundError as error:
-                    raise missing from error
             raise missing
         collection = {"material": "materials", "analysis": "analyses",
                       "file": "files", "literature": "literature"}.get(kind)

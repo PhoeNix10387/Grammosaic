@@ -71,10 +71,13 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
             source_metadata = {}
             if artifact.view:
                 from grammosaic.research.code_figures import render_view_svg
-                from grammosaic.research.code_views import read_view
+                from grammosaic.research.code_views import chart_source_rows, read_view
 
                 resolved = read_view(service, owner, research_id, run.id, item.name)
-                content = render_view_svg(resolved).encode()
+                # In a report the comparison is typeset next to its claim or
+                # figure. Leave the independently downloaded chart untouched.
+                plot = resolved.model_copy(update={"resolved_key_comparisons": []})
+                content = render_view_svg(plot).encode()
                 media = "image/svg+xml"
                 chart_source = resolved.chart.source
                 source_run = read_run(service, owner, research_id, chart_source.run_id)
@@ -94,6 +97,7 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                             resolved.chart.lower,
                             resolved.chart.upper,
                             resolved.chart.point_key,
+                            *resolved.chart.denominator_columns,
                         )
                         if field
                     )
@@ -121,16 +125,17 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
                     **source_metadata,
                     "chart_data_key": source_key,
                     "chart_data_columns": fields,
+                    "chart_marks": {
+                        mark.id: chart_source_rows(resolved.chart, mark) for mark in resolved.selections
+                    },
                     "view_manifest": resolved.original_manifest(),
                     "source_sha256": artifact.sha256,
                     "chart_source_sha256": table.sha256,
                 }
-                weighted = [
-                    item.model_dump(mode="json") for item in resolved.resolved_key_comparisons
-                    if item.weighting is not None
-                ]
-                if weighted:
-                    source_metadata["weighted_comparisons"] = weighted
+                if resolved.resolved_key_comparisons:
+                    source_metadata["chart_comparisons"] = [
+                        c.model_dump(mode="json") for c in resolved.resolved_key_comparisons
+                    ]
             saved.append(
                 {
                     "run_id": run.id,
@@ -201,7 +206,7 @@ def collect_artifacts(service, owner, research_id, narrative, *, evidence=()):
     return saved
 
 
-def render_saved_artifact(item, caption="", *, chart_tables=None, rendered_chart_tables=None):
+def render_saved_artifact(item, caption="", *, anchor=None, chart_tables=None, rendered_chart_tables=None):
     media = item["media_type"]
     data = item["content_base64"]
     title = escape(caption or item["name"])
@@ -225,8 +230,9 @@ def render_saved_artifact(item, caption="", *, chart_tables=None, rendered_chart
     else:
         # Source tables and numerical draws are supporting files, not prose.
         # Embed their original bytes so the exported report remains self-contained.
+        location = f' id="{escape(anchor, quote=True)}"' if anchor else ""
         return (
-            '<p class="report-attachment"><a download="'
+            f'<p class="report-attachment"{location}><a download="'
             + escape(item["name"], quote=True)
             + '" href="data:'
             + escape(media, quote=True)
@@ -252,17 +258,23 @@ def render_saved_artifact(item, caption="", *, chart_tables=None, rendered_chart
         axes = [
             name + "：" + escape(chart[field]) for name, field in axis_fields if chart.get(field)
         ]
-        source = "<p>" + "；".join(axes) + "。</p>" if axes else ""
+        fields = chart.get("denominator_columns") or []
+        if fields:
+            axes.append("分母列为 " + "、".join(map(escape, fields)))
+        source = '<p class="plot-origin">绘图原表　' + escape(data["name"]) + "</p>"
+        description = "；".join(axes)
         if rendered_chart_tables is not None and key in rendered_chart_tables:
-            source += f'<p><a href="#{anchor}">查看本图共用的原始绘图数据与下载</a></p>'
+            source += '<details><summary>本图的读法与数据</summary>'
+            source += (f"<p>{description}</p>" if description else "")
+            source += f'<a href="#{anchor}">查看本图共用的原始绘图数据与下载</a></details>'
         else:
             if rendered_chart_tables is not None:
                 rendered_chart_tables.add(key)
-            source += render_chart_data(data, anchor)
+            source += render_chart_data(data, anchor, description)
     return "<figure>" + body + "<figcaption>" + title + "</figcaption>" + source + "</figure>"
 
 
-def render_chart_data(data, anchor):
+def render_chart_data(data, anchor, description=""):
     """Expose only selected plotted values, with exact original CSV row identities."""
     stream = StringIO(newline="")
     writer = csv.writer(stream)
@@ -276,7 +288,9 @@ def render_chart_data(data, anchor):
     encoded = base64.b64encode(stream.getvalue().encode()).decode()
     headers = ["原数据行索引（从0开始）", *data["columns"]]
     return (
-        f'<details id="{anchor}"><summary>本图实际绘图数据与下载</summary><p>原文件：'
+        f'<details id="{anchor}"><summary>本图实际绘图数据与下载</summary>'
+        + (f"<p>{description}</p>" if description else "")
+        + "<p>原文件："
         + escape(data["name"])
         + "；原运行："
         + escape(data["run_id"])
@@ -339,7 +353,7 @@ def render_weighted_sources(comparison, attachments):
         )
     return (
         "<details><summary>加权比较的原表依据</summary><p>" + escape(comparison.caption) + "</p>"
-        "<p>数据行从 0 开始，不含表头。</p><table><thead><tr>"
+        '<p>数据行从 0 开始，不含表头。</p><div class="chart-data-table"><table><thead><tr>'
         + "".join(
             "<th>" + field + "</th>" for field in ("组别", "用途", "原表", "数据行", "列名", "原值")
         )
@@ -347,7 +361,7 @@ def render_weighted_sources(comparison, attachments):
         + "".join(
             "<tr>" + "".join("<td>" + escape(v) + "</td>" for v in row) + "</tr>" for row in rows
         )
-        + "</tbody></table><p>"
+        + "</tbody></table></div><p>"
         + "，".join(links)
         + "</p></details>"
     )

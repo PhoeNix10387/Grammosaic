@@ -1,6 +1,8 @@
 """Delete one owned research inside its caller’s operation transaction."""
 
-from sqlalchemy import delete, select
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, func, select
 
 from grammosaic.app.storage import (
     ActivitySourceRow,
@@ -11,17 +13,13 @@ from grammosaic.app.storage import (
     InquiryRevisionRow,
     JudgmentChangeRow,
     MemoryRow,
-    PreparationRow,
     ProposalRecord,
     ReceiptRecord,
     ReductionRow,
-    RelationshipJobRow,
-    RelationshipPlanRow,
-    RelationshipResultRow,
-    RelationshipRevisionRow,
     ReportRow,
     ResearchActionRow,
     ResearchActivityRow,
+    ResearchDeletion,
     RevisionRecord,
     TaskRow,
     TransformRow,
@@ -34,56 +32,29 @@ def delete_research(s, owner, record, body):
     if body["expected_version"] != record.version:
         raise ConflictError("Research version changed")
     active_tasks = {"queued", "running", "waiting_for_input", "stopping"}
-    if (
-        s.scalar(
-            select(TaskRow.id)
-            .where(TaskRow.research_id == record.id, TaskRow.status.in_(active_tasks))
-            .limit(1)
+    if s.scalar(
+        select(TaskRow.id)
+        .where(TaskRow.research_id == record.id, TaskRow.status.in_(active_tasks))
+        .limit(1)
+    ) or s.scalar(
+        select(CodeRunRow.id)
+        .where(
+            CodeRunRow.research_id == record.id,
+            CodeRunRow.payload["status"].as_string().in_(("queued", "running")),
         )
-        or s.scalar(
-            select(PreparationRow.id)
-            .where(
-                PreparationRow.research_id == record.id,
-                PreparationRow.status.in_(("queued", "running")),
-            )
-            .limit(1)
-        )
-        or s.scalar(
-            select(RelationshipJobRow.id)
-            .where(
-                RelationshipJobRow.research_id == record.id,
-                RelationshipJobRow.status.in_(("queued", "running", "stopping")),
-            )
-            .limit(1)
-        )
-        or s.scalar(
-            select(CodeRunRow.id)
-            .where(
-                CodeRunRow.research_id == record.id,
-                CodeRunRow.payload["status"].as_string().in_(("queued", "running")),
-            )
-            .limit(1)
-        )
+        .limit(1)
     ):
         raise ConflictError("先停止此研究正在运行的助手任务或分析，再删除研究。")
 
+    identity = record.id
+    s.add(ResearchDeletion(research_id=identity, deleted_at=datetime.now(UTC).isoformat()))
+    erase_rows(s, record)
+    return {"id": identity, "deleted": True}
+
+
+def erase_rows(s, record):
+    """An authorized deletion also supersedes unfinished tasks in an older snapshot."""
     task_ids = select(TaskRow.id).where(TaskRow.research_id == record.id)
-    relationship_jobs = select(RelationshipJobRow.id).where(
-        RelationshipJobRow.research_id == record.id
-    )
-    relationship_plans = select(RelationshipPlanRow.id).where(
-        RelationshipPlanRow.research_id == record.id
-    )
-    s.execute(
-        delete(RelationshipResultRow).where(RelationshipResultRow.run_id.in_(relationship_jobs))
-    )
-    s.execute(delete(RelationshipJobRow).where(RelationshipJobRow.research_id == record.id))
-    s.execute(
-        delete(RelationshipRevisionRow).where(
-            RelationshipRevisionRow.plan_id.in_(relationship_plans)
-        )
-    )
-    s.execute(delete(RelationshipPlanRow).where(RelationshipPlanRow.research_id == record.id))
     for model in (ArtifactRow, AttemptRow, EventRow):
         s.execute(delete(model).where(model.task_id.in_(task_ids)))
     for model in (
@@ -96,7 +67,6 @@ def delete_research(s, owner, record, body):
         InquiryRevisionRow,
         JudgmentChangeRow,
         MemoryRow,
-        PreparationRow,
         ReportRow,
         TransformRow,
         ReductionRow,
@@ -105,23 +75,15 @@ def delete_research(s, owner, record, body):
     ):
         s.execute(delete(model).where(model.research_id == record.id))
 
-    # Receipts can retain full research or task output. Remove only those belonging
-    # to the deleted study; the delete receipt below remains minimal and retryable.
-    def references(value):
-        if isinstance(value, dict):
-            return (
-                value.get("research_id") == record.id
-                or value.get("id") == record.id
-                or any(references(part) for part in value.values())
-            )
-        return isinstance(value, list) and any(references(part) for part in value)
-
-    for receipt in s.scalars(select(ReceiptRecord).where(ReceiptRecord.owner_id == owner)):
-        scope = receipt.result.get("research_id")
-        belongs = scope == record.id if scope else references(receipt.result)
-        if belongs:
-            s.delete(receipt)
-    identity = record.id
+    # The root is either a scoped receipt or the study itself (create/delegation).
+    # References inside a different study never establish ownership.
+    scope = func.coalesce(
+        ReceiptRecord.result["research_id"].as_string(), ReceiptRecord.result["id"].as_string()
+    )
+    s.execute(
+        delete(ReceiptRecord)
+        .where(ReceiptRecord.owner_id == record.owner_id, scope == record.id)
+        .execution_options(synchronize_session=False)
+    )
     s.delete(record)
     s.flush()
-    return {"id": identity, "deleted": True}

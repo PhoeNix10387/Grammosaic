@@ -16,7 +16,7 @@ from tests.fixtures.workspace import create
 def record_path(clients, monkeypatch):
     a, _, _ = clients
     research = create(a)
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     owner = a.get("/api/auth/me").json()["id"]
     entries = []
     calls = []
@@ -164,20 +164,16 @@ def test_mid_turn_correction_removes_superseded_reason_from_active_support(recor
     assert next(node for node in before.nodes if node.id == "finding:old").status == "active"
 
 
-def test_suggested_work_and_unexecuted_plan_never_manufacture_a_work_node(record_path):
-    from grammosaic.app.storage import RelationshipJobRow, RelationshipPlanRow
-    from grammosaic.research.objects import WorkspacePlan
+def test_suggested_work_and_unexecuted_analysis_never_manufacture_a_work_node(record_path):
 
     lab = record_path
     with lab.service.database.session() as session:
         research = lab.service.owned(session, lab.owner, lab.research["id"])
         research.payload = {
             **research.payload,
-            "plans": [
-                WorkspacePlan(id="not-executed", version=1, scope=None).model_dump(mode="json")
-            ],
             "analyses": [
-                {"id": "growing-analysis", "title": "相关研究", "code_run_ids": ["first"]}
+                {"id": "not-executed", "title": "未开展的工作", "code_run_ids": []},
+                {"id": "growing-analysis", "title": "相关研究", "code_run_ids": ["first"]},
             ],
         }
         session.commit()
@@ -186,8 +182,8 @@ def test_suggested_work_and_unexecuted_plan_never_manufacture_a_work_node(record
             "pending",
             record_type="reason",
             summary="值得继续检查",
-            targets=[{"kind": "plan", "id": "not-executed"}],
-            motivates=[{"kind": "plan", "id": "not-executed"}],
+            targets=[{"kind": "analysis", "id": "not-executed"}],
+            motivates=[{"kind": "analysis", "id": "not-executed"}],
         )
     )
     lab.entries.append(
@@ -200,55 +196,24 @@ def test_suggested_work_and_unexecuted_plan_never_manufacture_a_work_node(record
     )
     graph = read(lab.service, lab.owner, lab.research["id"])
     reason = next(node for node in graph.nodes if node.record_id == "pending")
-    assert reason.target.kind == "plan" and reason.target.id == "not-executed"
-    assert not any(node.id in {"code:not-started", "plan:not-executed"} for node in graph.nodes)
+    assert reason.target.kind == "analysis" and reason.target.id == "not-executed"
+    assert not any(node.id in {"code:not-started", "code:not-executed"} for node in graph.nodes)
     assert not any(edge.kind == "motivates" for edge in graph.edges)
     assert not any(edge.target == "finding:group-note" for edge in graph.edges)
 
-    # The same mutable plan/group later acquires real work. That does not make
+    # The same mutable analysis later acquires real work. That does not make
     # an earlier content association evidence or a reason for those exact runs.
     with lab.service.database.session() as session:
         research = lab.service.owned(session, lab.owner, lab.research["id"])
-        method = {**research.payload["plans"][0], "version": 2}
         research.payload = {
             **research.payload,
-            "plans": [method],
             "analyses": [
                 {
                     **research.payload["analyses"][0],
                     "code_run_ids": ["first", "later-code"],
-                    "relationship_plan_ids": ["later-plan"],
                 }
             ],
         }
-        frozen = {
-            "id": "later-plan",
-            "research_id": research.id,
-            "revision": 2,
-            "workspace_plan": method,
-        }
-        session.add(
-            RelationshipPlanRow(
-                id="later-plan", research_id=research.id, revision=2, payload=frozen
-            )
-        )
-        session.flush()
-        for identity, kind, payload in [
-            ("later-input", "input", {"input_id": "later-data"}),
-            ("later-run", "run", {"input_id": "later-data", "input_job_id": "later-input"}),
-        ]:
-            session.add(
-                RelationshipJobRow(
-                    id=identity,
-                    research_id=research.id,
-                    plan_id="later-plan",
-                    kind=kind,
-                    status="ready" if kind == "input" else "running",
-                    generation=1,
-                    binding={"plan": frozen},
-                    payload={"revision": 2, **payload},
-                )
-            )
         session.add(
             CodeRunRow(
                 id="later-code",
@@ -265,7 +230,6 @@ def test_suggested_work_and_unexecuted_plan_never_manufacture_a_work_node(record
         )
         session.commit()
     later = read(lab.service, lab.owner, lab.research["id"])
-    assert any(node.target and node.target.id == "later-run" for node in later.nodes)
     assert any(node.id == "code:later-code" for node in later.nodes)
     assert not any(
         edge.source in {"finding:pending", "finding:group-note"}
@@ -508,6 +472,7 @@ def test_report_groups_use_exact_sources_and_keep_original_documents(record_path
                     research_id=lab.research["id"],
                     payload={
                         "title": identity,
+                        "publication": "published",
                         "created_at": identity,
                         "materials": {
                             "records": [{"id": value} for value in records],

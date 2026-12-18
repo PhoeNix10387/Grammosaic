@@ -199,17 +199,11 @@ function RecordDetail({
                 )}
                 <ResearchRecordContent entry={comparedOriginal} />
                 {renderOriginals?.(comparedOriginal)}
-                {comparedOriginal.applicability_note ||
-                comparedOriginal.review_reasons?.length ||
+                {comparedOriginal.review_reasons?.length ||
                 comparedOriginal.qualification ||
                 comparedOriginal.limitations?.length ? (
                   <details className="research-record-detail-notes">
                     <summary>原判断的适用条件与限制</summary>
-                    {comparedOriginal.applicability_note && (
-                      <MarkdownReading
-                        text={comparedOriginal.applicability_note}
-                      />
-                    )}
                     {comparedOriginal.review_reasons?.map((reason) => (
                       <p key={reason}>{reviewReasonText(reason)}</p>
                     ))}
@@ -303,10 +297,6 @@ function RecordDetail({
                   ))}
                 </section>
               )}
-              {entry.applicability === "other_scope" && (
-                <p>原判断适用于其他范围。</p>
-              )}
-              {entry.applicability === "unknown" && <p>适用范围尚不能确认。</p>}
               {!entry.question_uses?.length && entry.status === "needs_review" && (
                 <section aria-label="待核实原因">
                   {(entry.review_reasons?.length

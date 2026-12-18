@@ -17,7 +17,6 @@ def test_sample_comparison_http_uses_shared_reader_and_explicit_pairing(clients,
     )
     support = dict(
         read_assets_id="assets",
-        model_input_id=None,
         sample_variables=["m"],
         matching=None,
         counts=counts,

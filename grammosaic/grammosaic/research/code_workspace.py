@@ -1,6 +1,8 @@
 """Study-owned script files and immutable revisions."""
 
+import difflib
 import re
+from pathlib import PurePosixPath
 from uuid import uuid4
 
 from pydantic import Field, model_validator
@@ -8,12 +10,14 @@ from sqlalchemy import func, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import defer
 
-from grammosaic.app.storage import CodeFileRevisionRow, CodeRunRow
+from grammosaic.app.storage import CodeFileRevisionRow, CodeRunRow, CodeWorkingRunRow
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError, StaleVersionError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.workspace import now
 
-_SCRIPT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}\.(?:py|[Rr])")
+_SCRIPT_NAME = re.compile(
+    r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}/)?[A-Za-z0-9_][A-Za-z0-9_-]{0,95}\.(?:py|[Rr])"
+)
 _MAX_SCRIPT_LENGTH = 100_000
 
 
@@ -24,8 +28,16 @@ class WorkspaceReplacement(Model):
 
 def _language(name):
     if not _SCRIPT_NAME.fullmatch(name):
-        raise InvalidInputError("Use a flat Python (.py) or R (.R or .r) script filename.")
+        raise InvalidInputError(
+            "Use a Python (.py) or R (.R or .r) filename, optionally inside one named folder."
+        )
     return "python" if name.endswith(".py") else "r"
+
+
+def mounted_script(name):
+    """A logical folder scopes a working copy, never a path on the host."""
+    _language(name)
+    return PurePosixPath(name).name
 
 
 class WorkspaceSnapshot(Model):
@@ -36,6 +48,8 @@ class WorkspaceSnapshot(Model):
     def valid_scripts(self):
         if self.entry not in self.files:
             raise ValueError("The entry script must be included in the workspace snapshot.")
+        if len({PurePosixPath(name).name for name in self.files}) != len(self.files):
+            raise ValueError("Mount only one revision per script basename in /work/scripts.")
         for name, revision in self.files.items():
             try:
                 _language(name)
@@ -46,13 +60,33 @@ class WorkspaceSnapshot(Model):
         return self
 
 
-def _metadata(row):
+def _bindings(session, revisions):
+    """Per-entry/analysis heads, ordered by submission, independent of completion order."""
+    if not revisions:
+        return {}
+    binding = CodeWorkingRunRow
+    heads = (
+        select(func.max(binding.id))
+        .where(binding.revision.in_(revisions), binding.ready.is_(True))
+        .group_by(binding.revision, binding.analysis_id)
+    )
+    result = {}
+    for item in session.scalars(select(binding).where(binding.id.in_(heads)).order_by(binding.id)):
+        result.setdefault(item.revision, {})[item.analysis_id] = item.run_id
+    return result
+
+
+def _metadata(row, bindings=None):
     return {
         "name": row.name,
         "revision": row.id,
         "generation": row.generation,
         "language": _language(row.name),
         "source_run_id": row.source_run_id,
+        "mounted_name": mounted_script(row.name),
+        "working_runs": [
+            {"analysis_id": analysis, "run_id": run} for analysis, run in (bindings or {}).items()
+        ],
         "parent_name": row.parent_name,
         "parent_revision": row.parent_revision,
         "created_at": row.created_at,
@@ -89,7 +123,8 @@ def _require_revision(session, research_id, name, revision=None, *, metadata_onl
 def head_identity(service, owner, research_id, name):
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
-        return _metadata(_require_revision(session, research_id, name, metadata_only=True))
+        row = _require_revision(session, research_id, name, metadata_only=True)
+        return _metadata(row, _bindings(session, [row.id]).get(row.id))
 
 
 def list_files(service, owner, research_id):
@@ -109,7 +144,9 @@ def list_files(service, owner, research_id):
             .where(table.research_id == research_id)
             .order_by(table.name)
         )
-        return [_metadata(row) for row in rows]
+        entries = list(rows)
+        bindings = _bindings(session, [row.id for row in entries])
+        return [_metadata(row, bindings.get(row.id)) for row in entries]
 
 
 def read_file(service, owner, research_id, name, revision=None, start_line=1, line_count=None):
@@ -121,7 +158,7 @@ def read_file(service, owner, research_id, name, revision=None, start_line=1, li
         start = start_line - 1
         end = None if line_count is None else start + line_count
         return {
-            **_metadata(row),
+            **_metadata(row, _bindings(session, [row.id]).get(row.id)),
             "text": "".join(row.text.splitlines(keepends=True)[start:end]),
             "start_line": start_line,
         }
@@ -141,7 +178,7 @@ def search_file(service, owner, research_id, name, *, query, revision=None, star
             if number >= start_line and query in line
         ]
         return {
-            **_metadata(row),
+            **_metadata(row, _bindings(session, [row.id]).get(row.id)),
             "line_numbers": matches[:limit],
             "next_start_line": matches[limit] if len(matches) > limit else None,
         }
@@ -271,11 +308,53 @@ def save_file(
             created_at=now(),
         )
         session.add(row)
+        session.flush()
+        # Copy only links known when editing. Running an old revision later cannot
+        # change this successor. An explicit run fork starts at the chosen run.
+        bindings = {}
+        if parent is not None and from_run_id is None:
+            bindings = _bindings(session, [parent.id]).get(parent.id, {})
+            for analysis, run_id in bindings.items():
+                session.add(
+                    CodeWorkingRunRow(
+                        revision=row.id, analysis_id=analysis, run_id=run_id, ready=True
+                    )
+                )
         session.commit()
-        receipt = _metadata(row)
+        receipt = _metadata(row, bindings)
         if imported_snapshot is not None:
             receipt["workspace_snapshot"] = imported_snapshot
         return receipt
+
+
+def diff_file(
+    service, owner, research_id, name, *, revision=None, from_name=None, from_revision=None
+):
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        row = _require_revision(session, research_id, name, revision)
+        if from_name is None and from_revision is None:
+            from_name, from_revision = row.parent_name, row.parent_revision
+            if from_revision is None:
+                raise InvalidInputError("Provide a revision to compare with the first saved file.")
+        parent = _require_revision(session, research_id, from_name or name, from_revision)
+        changed = difflib.unified_diff(
+            parent.text.splitlines(keepends=True),
+            row.text.splitlines(keepends=True),
+            fromfile=parent.name,
+            tofile=row.name,
+        )
+        return {
+            "name": name,
+            "revision": row.id,
+            "from_name": parent.name,
+            "from_revision": parent.id,
+            "changed": parent.text != row.text,
+            "diff": "".join(
+                line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                for line in changed
+            ),
+        }
 
 
 def resolve_snapshot(service, owner, research_id, snapshot):

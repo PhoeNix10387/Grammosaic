@@ -1,6 +1,9 @@
+import type { ReadingCaption } from "../../shared/ResearchElement";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
+import { createPortal } from "react-dom";
 import {
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   useState,
@@ -9,7 +12,6 @@ import {
   type ReactNode,
 } from "react";
 import type { ReadingPosition } from "../sources/evidenceNavigation";
-import type { RelationshipJob } from "../../shared/api/relationships";
 import { codeApi, type ObjectSelection } from "../../shared/api/code";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import type { InterpretationTarget } from "../assistant/taskState";
@@ -24,6 +26,7 @@ import {
   type VisualizationSummary,
 } from "../../shared/api/visualizations";
 import { CodeRunsPanel } from "../code/CodeRunsPanel";
+import { CheckCalculation, FindingComparisons } from "../code/FigureCaption";
 import "./research-results.css";
 
 function FigureNotes({ findings, citations, renderItem, clearLocation }: {
@@ -35,17 +38,27 @@ function FigureNotes({ findings, citations, renderItem, clearLocation }: {
   const id = useId();
   const disclosure = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState("findings");
-  const [collapsed, setCollapsed] = useState(false);
+  const [chosen, setChosen] = useState<string>();
+  const [collapsed, setCollapsed] = useState(!findings.length);
   const groups = [
     { key: "findings", label: "图中发现", region: "对应解读", items: findings },
     { key: "citations", label: "引用此文件的判断", region: "引用此文件的判断", items: citations },
   ].filter((group) => group.items.length);
   const active = groups.find((group) => group.key === panel) ?? groups[0];
+  const index = Math.max(0, findings.findIndex(item => item.id === chosen));
+  const current = active.key === "findings" ? findings[index] : undefined;
+  const paged = active.key === "findings" && findings.length > 1;
+  const simple = groups.length === 1 && active.key === "findings" && !paged;
+  const switchFinding = (offset: number) => {
+    clearLocation?.();
+    setChosen(findings[(index + offset + findings.length) % findings.length].id);
+    setCollapsed(false);
+  };
   const toggle = collapsed ? "展开图下解读" : "收起图下解读";
   return (
-    <div className="figure-notes">
+    <div className="figure-notes" data-single={(simple && !collapsed) || undefined}>
       <div className="figure-notes-heading">
-        {groups.map((group) => (
+        {(!simple || collapsed) && groups.map((group) => (
           <h3 key={group.key} aria-label={group.label}>
             <button aria-controls={id + group.key} aria-pressed={!collapsed && group === active}
               onClick={() => {
@@ -53,11 +66,22 @@ function FigureNotes({ findings, citations, renderItem, clearLocation }: {
                 setPanel(group.key);
                 setCollapsed(false);
               }}>
-              {group.label} <span>{group.items.length}</span>
+              {group.label}{(group.key === "citations" || group !== active) && <> <span>{group.items.length}</span></>}
             </button>
           </h3>
         ))}
-        {clearLocation && (
+        {paged && (
+          <div className="finding-pager">
+            <button className="icon-button" aria-label="上一项发现" onClick={() => switchFinding(-1)}>
+              <Icon name="chevron-left" size={16}/>
+            </button>
+            <span aria-live="polite" aria-atomic="true">{index + 1} / {findings.length}</span>
+            <button className="icon-button" aria-label="下一项发现" onClick={() => switchFinding(1)}>
+              <Icon name="chevron-right" size={16}/>
+            </button>
+          </div>
+        )}
+        {clearLocation && (!simple || collapsed) && (
           <button type="button" className="figure-location-reset" onClick={() => {
             clearLocation();
             disclosure.current?.focus({ preventScroll: true });
@@ -65,15 +89,21 @@ function FigureNotes({ findings, citations, renderItem, clearLocation }: {
             <Icon name="locate" size={15} /> 结束定位
           </button>
         )}
-        <button ref={disclosure} className="icon-button" aria-expanded={!collapsed} title={toggle}
+        {!!current?.key_comparisons?.length &&
+          <CheckCalculation key={current.id} items={current.key_comparisons}>
+            {current.research_question && <p>{current.research_question}</p>}
+            <MarkdownReading text={current.summary || current.claim.text} />
+          </CheckCalculation>}
+        <button ref={disclosure} className="icon-button" aria-expanded={!collapsed} aria-controls={id + active.key} title={toggle}
           aria-label={toggle} onClick={() => setCollapsed(!collapsed)}>
           <Icon name={collapsed ? "chevron-up" : "chevron-down"} size={16} />
         </button>
       </div>
       {groups.map((group) => (
-        <section key={group.key} id={id + group.key} className="research-figure-findings"
+        <section key={group.key === "findings" ? findings[index].id : group.key}
+          id={id + group.key} className="research-figure-findings"
           hidden={collapsed || active !== group} tabIndex={0} aria-label={group.region}>
-          {group.items.map(renderItem)}
+          {group.key === "findings" ? renderItem(findings[index]) : group.items.map(renderItem)}
         </section>
       ))}
     </div>
@@ -83,6 +113,7 @@ function FigureNotes({ findings, citations, renderItem, clearLocation }: {
 export function ResearchResults({
   title,
   titleInTab,
+  toolbarHome,
   interpretationTargets,
   question,
   analysisId,
@@ -90,20 +121,15 @@ export function ResearchResults({
   visualizations,
   visualizationError,
   version,
-  view,
   domainPosition,
   requestedReading,
-  onView,
-  model,
-  hasModelResults,
-  hasSavedFit,
-  modelReference,
+  onOpenFigures,
   onReference,
   onDiscussion,
   actions,
   ...code
 }: ComponentProps<typeof CodeRunsPanel> & {
-  requestedReading?: ReadingPosition | RelationshipJob;
+  requestedReading?: ReadingPosition;
   analysisId?: string;
   visualizationIds?: string[];
   /** The workspace already reads the shared presentation inventory to follow work. */
@@ -114,19 +140,14 @@ export function ResearchResults({
   };
   title?: string;
   titleInTab?: boolean;
+  toolbarHome?: HTMLElement | null;
   interpretationTargets?: InterpretationTarget[];
   question: string;
   version: string;
-  view?: "code" | "model" | null;
-  onView: (view: "code" | "model") => void;
-  model: (active: boolean, toolbarTarget?: HTMLElement | null) => ReactNode;
-  hasModelResults: boolean;
-  hasSavedFit?: boolean;
-  modelReference?: ResearchObjectReference | null;
+  onOpenFigures?: () => void;
   onDiscussion: (taskId: string, questionId?: string) => void;
   actions?: ReactNode;
 }) {
-  const [modelToolbar, setModelToolbar] = useState<HTMLDivElement | null>(null);
   const [figureToolbar, setFigureToolbar] = useState<HTMLDivElement | null>(null);
   const notesId = useId();
   const [notesPreference, setNotesPreference] = useState<{ key: string; open: boolean }>();
@@ -147,7 +168,7 @@ export function ResearchResults({
       ),
     );
   const [codeReference, setCodeReference] =
-    useState<{scope: string; reference: ResearchObjectReference | null}>();
+    useState<{scope: string; reference: ResearchObjectReference | null; caption?: ReadingCaption}>();
   const [domainReference, setDomainReference] =
     useState<ResearchObjectReference | null>(null);
   const [objects, setObjects] = useState<ObjectSelection[]>([]);
@@ -162,15 +183,8 @@ export function ResearchResults({
   const [domainOpen, setDomainOpen] = useState<boolean | null>(null);
   const [domainVisited, setDomainVisited] = useState(false);
   const [domainError, setDomainError] = useState("");
-  const selected =
-    domainOpen === true ||
-    (domainOpen === null &&
-      domainViews.length > 0 &&
-      !code.runs.length &&
-      !hasSavedFit &&
-      !view)
-      ? "domain"
-      : (view ?? (hasSavedFit || (hasModelResults && !code.runs.length) ? "model" : "code"));
+  const selected = domainOpen === true || (domainOpen === null && domainViews.length > 0 && !code.runs.length)
+    ? "domain" : "code";
   useEffect(() => {
     setObjects([]);
     setLinkedSelection(undefined);
@@ -253,33 +267,21 @@ export function ResearchResults({
     setDomainOpen(true);
   }, [positionKey, code.active, visualizationScope, requestedReading]);
   useEffect(() => {
-    if (!requestedReading) return;
-    if (
-      [
-        "code",
-        "relationship",
-        "diagnostic",
-        "run",
-        "input",
-        "inclusion",
-      ].includes(requestedReading.kind)
-    )
-      setDomainOpen(false);
+    if (requestedReading?.kind === "code") setDomainOpen(false);
   }, [requestedReading]);
   const visibleReference =
     selected === "code"
       ? codeReference?.scope === selectionScope
         ? codeReference.reference
         : null
-      : selected === "domain"
-        ? domainReference?.kind === "visualization" &&
-          domainReference.visualization_id === domainReading
-          ? domainReference
-          : null
-        : modelReference;
-  const visibleReferenceKey = JSON.stringify([code.active, visibleReference]);
-  useEffect(() => {
-    if (code.active) onReference?.(visibleReference ?? null);
+      : domainReference?.kind === "visualization" && domainReference.visualization_id === domainReading
+        ? domainReference : null;
+  const caption = visibleReference && selected === "code" ? codeReference?.caption : undefined;
+  const visibleReferenceKey = JSON.stringify([code.active, visibleReference, caption]);
+  useLayoutEffect(() => {
+    if (!code.active) return;
+    if (caption) onReference?.(visibleReference, caption);
+    else onReference?.(visibleReference ?? null);
   }, [visibleReferenceKey]);
   const [saved, setSaved] = useState<
     Record<string, { version: string; items: ResearchFinding[] }>
@@ -290,20 +292,8 @@ export function ResearchResults({
       ? undefined
       : code.reading?.run_id;
   const artifactName = code.reading?.artifact_name;
-  const targetKind =
-    selected === "model"
-      ? "result"
-      : selected === "domain"
-        ? "visualization"
-        : "code";
-  const targetId =
-    selected === "model"
-      ? modelReference?.kind === "result"
-        ? modelReference.result_handle
-        : undefined
-      : selected === "domain"
-        ? domainReading
-        : runId;
+  const targetKind = selected === "domain" ? "visualization" : "code";
+  const targetId = selected === "domain" ? domainReading : runId;
   const analysisFindingsId = targetKind === "code" && targetId ? analysisId : undefined;
   const key = JSON.stringify([code.research, targetKind, analysisFindingsId ?? targetId]);
   const findings = saved[key]?.items ?? [];
@@ -373,19 +363,18 @@ export function ResearchResults({
     ...(selected === "code" ||
     code.runs.length ||
     code.reading ||
-    (!domainViews.length && !hasModelResults)
+    !domainViews.length
         ? [{ id: "code" as const, label: "图表与数表" }]
       : []),
     ...domainViews.map((item) => ({
       id: `domain:${item.id}`,
       label: item.title,
     })),
-    ...(hasModelResults ? [{ id: "model" as const, label: "模型结果" }] : []),
   ];
   const preparingNotes = interpretationTargets?.some(target => target.kind === targetKind && target.id === targetId &&
     (!target.artifact_name || target.artifact_name === artifactName));
   const hasNotes = Boolean(
-    (selected === "model" && figureFindings.length) || crossFigureFindings.length ||
+    crossFigureFindings.length ||
     analysisFindings.length || (targetId && findingError),
   );
   const noteKey = selected === "code" ? key : JSON.stringify([key, artifactName]);
@@ -408,8 +397,24 @@ export function ResearchResults({
   function finding(item: ResearchFinding) {
     const toggleEmphasis = () => setEmphasizedFinding(activeFinding?.id === item.id ? undefined : item.id);
     const programFact = item.claim.basis === "program_fact";
-    const formatNumbers = item.origin?.actor === "assistant";
-    const takeaway = item.summary || item.claim.text;
+    const direct = selected === "code" && figureFindings.includes(item);
+    const formatNumbers = item.origin?.actor === "assistant" && (direct ? "figure" : true);
+    const takeaway = (direct && item.title?.trim()) || item.summary || item.claim.text;
+    const explanation = direct && item.claim.text.trim() !== takeaway.trim() ? item.claim.text : undefined;
+    const separateSummary = direct && item.summary && item.summary !== takeaway && item.summary !== explanation
+      ? item.summary : undefined;
+    // A judgment spanning several comparisons has a separate synthesis. Keep it
+    // next to the limitations, with the full account available in place.
+    const synthesis = (!explanation || (item.key_comparisons?.length ?? 0) > 1) && separateSummary;
+    const originalSummary = !synthesis && separateSummary;
+    const originalQuestion = item.research_question && item.research_question !== question && (
+      <section className="finding-question" aria-label="所回答的研究问题">
+        <MarkdownReading text={item.research_question} />
+      </section>
+    );
+    const lead = direct && item.title?.trim()
+      ? <h3 className="finding-title">{formatNumbers ? formatNumberText(takeaway, true) : takeaway}</h3>
+      : <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />;
     const qualification = item.claim.qualification?.trim();
     const comparisons = item.key_comparisons?.map((comparison, index) => (
       <p className="finding-comparison" key={index}>{comparison.caption}</p>
@@ -417,34 +422,28 @@ export function ResearchResults({
     const limits = [...new Set((item.limitations ?? []).map(text => text.trim()))]
       .filter(text => text && text !== qualification && text !== takeaway.trim());
     return (
-      <article key={item.id} className="research-finding">
-        {item.research_question && item.research_question !== question && (
-          <section className="finding-question" aria-label="所回答的研究问题">
-            <MarkdownReading text={item.research_question} />
-          </section>
-        )}
-          {item.status === "needs_review" ? (
-            <span className="research-finding-pending">待核实</span>
-          ) : null}
-        {selected === "code" && figureFindings.includes(item) && markIds(item).length > 0 ? (
+      <article key={item.id} className="research-finding" data-figure-reading={direct || undefined}>
+        {!direct && originalQuestion}
+        {item.status === "needs_review" && <span className="research-finding-pending">待核实</span>}
+        {direct && markIds(item).length > 0 ? (
           <div className="finding-locator" onClick={event => {
             if (!(event.target as Element).closest("a, button") && !window.getSelection()?.toString())
               toggleEmphasis();
           }}>
-            <button type="button" aria-label={`在图中定位：${takeaway}`} title="在图中定位"
+            <button type="button" aria-label={`在图中定位：${takeaway}`} title={activeFinding?.id === item.id ? "结束定位" : "在图中定位"}
               aria-pressed={activeFinding?.id === item.id}
               onClick={toggleEmphasis}>
               <Icon name="locate" size={16} />
             </button>
-            <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />
+            {lead}
           </div>
-        ) : <MarkdownReading text={takeaway} formatNumbers={formatNumbers} />}
-        {selected === "code" && item.summary && comparisons?.length ? (
+        ) : lead}
+        {!direct && (selected === "code" && item.summary && comparisons?.length ? (
           <details className="finding-comparisons">
-            <summary>比较明细{comparisons.length > 1 && ` · ${comparisons.length} 项`}</summary>
+            <summary>比较明细{comparisons.length > 1 && `（${comparisons.length} 项）`}</summary>
             {comparisons}
           </details>
-        ) : comparisons}
+        ) : comparisons)}
         {!!item.pending_impacts?.length && <p>{pendingImpactText}</p>}
         {item.status === "needs_review" &&
           !!item.pending_impacts?.length &&
@@ -465,11 +464,18 @@ export function ResearchResults({
           <ul className="research-finding-limit">
             {limits.map((text, index) => (
               <li key={index}>
-                {formatNumbers ? formatNumberText(text) : text}
+                {formatNumbers ? formatNumberText(text, direct) : text}
               </li>
             ))}
           </ul>
         )}
+        {synthesis && <MarkdownReading text={synthesis} formatNumbers={formatNumbers} />}
+        {explanation && (synthesis && item.status === "active" ? (
+          <details className="finding-explanation">
+            <summary>详细解读</summary>
+            <MarkdownReading text={explanation} formatNumbers={formatNumbers} />
+          </details>
+        ) : <MarkdownReading text={explanation} formatNumbers={formatNumbers} />)}
         {!!item.linked_guidance?.length && (
           <section className="research-finding-guidance" aria-label="专业意见">
             <h4>专业意见</h4>
@@ -491,6 +497,13 @@ export function ResearchResults({
           reconsiderWhen={item.reconsider_when}
         />
         <div className="research-finding-meta">
+          {direct && !comparisons?.length && (originalQuestion || originalSummary) && (
+            <details className="finding-comparisons">
+              <summary>判断记录</summary>
+              {originalQuestion}
+              {originalSummary && <MarkdownReading text={originalSummary} />}
+            </details>
+          )}
           {item.corrected && (
             <span>
               {item.origin?.actor === "user"
@@ -551,12 +564,12 @@ export function ResearchResults({
       {actions}
     </div>
   );
-  return (
-    <section className="research-results" aria-label="研究发现">
+  const heading = <h2 className={titleInTab ? "sr-only" : undefined} title={title || question || undefined}>
+    {title || question || "研究产物"}
+  </h2>;
+  const toolbar = (
       <header className="research-results-heading">
-        <h2 className={titleInTab ? "sr-only" : undefined} title={title || question || undefined}>
-          {title || question || "研究产物"}
-        </h2>
+        {!titleInTab && heading}
         {readings.length > 1 && (
           <select
             className="research-results-picker"
@@ -564,9 +577,9 @@ export function ResearchResults({
             value={selected === "domain" ? `domain:${domainReading}` : selected}
             onChange={(event) => {
               const target = event.target.value;
-              if (target === "code" || target === "model") {
+              if (target === "code") {
                 setDomainOpen(false);
-                onView(target);
+                onOpenFigures?.();
               } else {
                 setDomainReading(target.slice("domain:".length));
                 setDomainOpen(true);
@@ -580,14 +593,14 @@ export function ResearchResults({
             ))}
           </select>
         )}
-        <div
-          ref={setModelToolbar}
-          className="research-results-model-toolbar"
-          hidden={selected !== "model"}
-        />
         <div ref={setFigureToolbar} className="research-figure-toolbar" hidden={selected !== "code"} />
         {headerActions}
       </header>
+  );
+  return (
+    <section className="research-results" aria-label="研究发现">
+      {titleInTab && heading}
+      {toolbarHome && titleInTab && code.active ? createPortal(toolbar, toolbarHome) : toolbar}
       <div
         ref={bodyElement}
         className={`research-results-body${hasNotes && notesOpen ? " has-notes" : ""}`}
@@ -601,6 +614,7 @@ export function ResearchResults({
             className="research-results-figures"
             hidden={selected !== "code"}
           >
+            <FindingComparisons.Provider value={figureFindings.length === 1 ? figureFindings[0].key_comparisons ?? [] : []}>
             <CodeRunsPanel
               {...code}
               figureToolbar={selected === "code" ? figureToolbar : null}
@@ -623,8 +637,9 @@ export function ResearchResults({
                   : undefined
               }
               onObjects={setObjects}
-              onReference={reference => setCodeReference({scope: selectionScope, reference})}
+              onReference={(reference, caption) => setCodeReference({scope: selectionScope, reference, caption})}
             />
+            </FindingComparisons.Provider>
           </div>
           {!!(domainViews.length || domainReading) && (
             <section
@@ -637,6 +652,8 @@ export function ResearchResults({
                   key={`${domainReading}:${domainOpening}`}
                   research={code.research}
                   id={domainReading}
+                  initialScope={domainPosition?.visualization_id === domainReading
+                    ? domainPosition.missing_scope : undefined}
                   initialPattern={
                     domainPosition?.visualization_id === domainReading
                       ? domainPosition.missing_pattern
@@ -685,18 +702,6 @@ export function ResearchResults({
               {selected === "domain" && inlineFindings}
             </section>
           )}
-          {hasModelResults && (
-            <section
-              hidden={selected !== "model"}
-              className="research-results-model"
-              aria-label="模型结果"
-            >
-              {model(
-                (code.active ?? true) && selected === "model",
-                modelToolbar,
-              )}
-            </section>
-          )}
         </div>
         {hasNotes && (
           <div
@@ -742,12 +747,6 @@ export function ResearchResults({
             className="research-results-notes"
             aria-label="研究解读"
           >
-            {selected === "model" && !!figureFindings.length && (
-              <section aria-label="对应解读">
-                <h3>结果解读</h3>
-                {figureFindings.map(finding)}
-              </section>
-            )}
             {!!crossFigureFindings.length && (
               <section aria-label="跨图综合">
                 <h3>跨图综合</h3>

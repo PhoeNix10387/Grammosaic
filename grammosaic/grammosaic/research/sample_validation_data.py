@@ -1,15 +1,15 @@
 """Read research-owned, frozen inputs for descriptive sensitivity and masking."""
 
 import json
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 
-from grammosaic.data.samples.readable_utils import key
+from grammosaic.data.exploration.sampling import contribution_weights
+from grammosaic.data.observation_units import LANGUAGE
+from grammosaic.data.samples.identity import key
 from grammosaic.errors import InvalidInputError
-from grammosaic.research.common_samples import language_source_keys, materialize
-from grammosaic.research.pairing_scenarios import _selection_rows, read_scenario
-
-LANGUAGE = "original_language_record"
+from grammosaic.research.common_samples import formation_rows, language_source_keys, materialize
+from grammosaic.research.pairing_scenarios import read_scenario
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ def _frozen_records(service, study, sample):
     if not sample.get("formation"):
         return records, by_object
     for column, definition in sample["columns"].items():
-        for row in _selection_rows(service, study, sample, "source_records", column):
+        for row in formation_rows(service, study, sample, "source_records", column):
             record_key = row["object_key"], row["observation_id"]
             bucket = records[column]
             if record_key not in bucket:
@@ -59,7 +59,7 @@ def _frozen_records(service, study, sample):
             elif bucket[record_key] != row:
                 bucket[record_key] = None
             by_object[definition["unit"]].setdefault(row["object_key"], []).append(row)
-        for row in _selection_rows(service, study, sample, "applicable_population", column):
+        for row in formation_rows(service, study, sample, "enumerated_population", column):
             by_object[definition["unit"]].setdefault(row["object_key"], []).append(row)
     return records, by_object
 
@@ -95,10 +95,7 @@ def _observation_key(row, measurement_id):
 
 
 def _project_members(sample, members, weighting, observation_index):
-    languages = Counter(row["language_key"] for row in members)
-    if weighting == "equal_language" and None in languages:
-        raise InvalidInputError("Language weights require identified language members.")
-    for member in members:
+    for member, weight in zip(members, contribution_weights(members, weighting), strict=True):
         language, society = member["language_key"], member["society_key"]
         projected = dict(
             unit_key=society or language,
@@ -106,7 +103,7 @@ def _project_members(sample, members, weighting, observation_index):
             society_id=society,
             object_keys=member["object_keys"],
             values=member["values"],
-            weight=1 / languages[language] if weighting == "equal_language" else 1,
+            weight=weight,
         )
         if observation_index is None:
             yield projected

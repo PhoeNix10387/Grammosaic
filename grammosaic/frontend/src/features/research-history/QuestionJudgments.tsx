@@ -1,10 +1,11 @@
+import { sampleTitle } from "../samples/sampleReadings";
 import { useRef, useState } from "react";
 import { operationId, request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { useRelationshipRead } from "../analysis/useRelationships";
-import { TraceButton, type Location } from "../evidence/EvidenceReader";
+import { useObjectRead } from "../../shared/useObjectRead";
+import { describe, TraceButton, type Location } from "../evidence/EvidenceReader";
 import "./judgments.css";
 
 type S = components["schemas"];
@@ -16,6 +17,7 @@ const verbs = {
   apply: "用于这个问题",
   adopt: "采用条件",
   correct_fact: "事实纠正",
+  pairing: "配对决定",
   challenge: "提出异议",
   retain: "保留判断",
   narrow: "限定适用范围",
@@ -35,10 +37,10 @@ function Evidence({ research, targets }: { research: string; targets?: Location[
           : item.selection_ids?.length
             ? "图中选区（" + item.selection_ids.length + " 项）"
             : item.kind === "common_sample"
-              ? "查看样本"
+              ? "查看" + sampleTitle(item.sample_reading, "样本")
               : item.artifact_name?.endsWith(".view.json")
-                ? "查看图表依据"
-                : item.artifact_name || "查看依据";
+                ? "图表依据"
+                : describe(item) || "查看依据";
         return (
           <TraceButton
             key={JSON.stringify(item)}
@@ -219,7 +221,7 @@ function Current({
 }) {
   const pending = answer.status === "pending";
   return (
-    <article className="judgment-statement" data-status={answer.status}>
+    <article className="judgment-statement" data-status={answer.status} data-finding={answer.record_id}>
       <div className="judgment-heading">
         <strong>{answer.title === answer.statement ? "这项判断" : answer.title}</strong>
         <span>
@@ -311,7 +313,7 @@ function History({
     return (
       <>
         <div className="judgment-when">
-          <strong>{verbs[d.kind]}</strong>
+          <strong>{d.kind === "pairing" ? ({adopt:"采用配对方案",reject:"不采用配对方案",defer:"暂不决定配对",compare:"仅作配对比较"})[d.disposition] : verbs[d.kind]}</strong>
           {origin.actor === "user" ? "研究者" : "助手"}
           <time dateTime={change.created_at}>
             {new Date(change.created_at).toLocaleString("zh-CN", {
@@ -468,6 +470,7 @@ export function QuestionJudgments({
   initialMode,
   onMode,
   question,
+  record,
   research,
   version,
   onSaved,
@@ -475,6 +478,7 @@ export function QuestionJudgments({
   initialMode?: keyof typeof modes;
   onMode?: (mode: keyof typeof modes) => void;
   question: string;
+  record?: string;
   research: string;
   version?: string;
   onSaved?: () => void;
@@ -487,9 +491,20 @@ export function QuestionJudgments({
     encodeURIComponent(question) +
     "/judgments?mode=" +
     mode;
-  const read = useRelationshipRead(url, (signal) => request<Reading>(url, { signal }), version);
+  const read = useObjectRead(url, (signal) => request<Reading>(url, { signal }), version);
   const view = read.value;
   const condition = view?.adoption?.decision;
+  const selected = record && view?.answers.find(a => a.record_id === record && a.question_id === question);
+  const others = view?.answers.filter(a => a !== selected) ?? [];
+  const pending = others.filter(a => a.status === "pending").length;
+  const statement = (answer: Answer) => (
+    <Current
+      key={answer.record_id}
+      research={research}
+      answer={answer}
+      refresh={onSaved ?? read.retry}
+    />
+  );
   return (
     <section className="judgment-panel" aria-label="本问题的判断">
       <div className="judgment-tools">
@@ -515,23 +530,24 @@ export function QuestionJudgments({
         )}
       </div>
       {!view && <ReadFeedback label="判断" {...read} />}
-      {view &&
-        mode === "current" &&
-        (view.answers.length ? (
-          view.answers.map((a) => (
-            <Current
-              key={a.record_id}
-              research={research}
-              answer={a}
-              refresh={() => {
-                if (onSaved) onSaved();
-                else read.retry();
-              }}
-            />
-          ))
-        ) : (
-          <p>这个问题目前没有采用的判断。可在历史记录中查看之前的取舍。</p>
-        ))}
+      {view && mode === "current" && (record ? (
+        <>
+          {selected ? statement(selected) : (
+            <p role="status">当前判断中找不到所选记录。可在历史记录中核对它的变化。</p>
+          )}
+          {others.length > 0 && (
+            <details className="judgment-other" data-finding="other-judgments">
+              <summary>
+                {selected ? "同一问题的其他判断" : "查看当前判断"}（{others.length} 条）
+                {pending > 0 && <span>{pending} 条需复核</span>}
+              </summary>
+              {others.map(statement)}
+            </details>
+          )}
+        </>
+      ) : view.answers.length ? view.answers.map(statement) : (
+        <p>这个问题目前没有采用的判断。可在历史记录中查看之前的取舍。</p>
+      ))}
       {view && mode !== "current" && (
         <History research={research} reading={view} comparison={mode === "changes"} />
       )}

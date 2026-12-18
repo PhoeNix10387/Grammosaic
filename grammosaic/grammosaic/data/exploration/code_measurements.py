@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from grammosaic.data.exploration.code_origins import ValueOrigins, ValueSource
 from grammosaic.data.exploration.types import (
     CodeInputProvenance,
     CodeMeasurementAnchor,
@@ -21,7 +22,6 @@ from grammosaic.data.measurements.derived import (
     derived_definition,
     derived_interpretation,
     derived_observation,
-    direct_input_record,
 )
 from grammosaic.data.measurements.models import Category, ValueDomain
 from grammosaic.data.measurements.store import content_reference
@@ -38,6 +38,7 @@ class CodeMeasurementValue(Model):
     object_key: str = Field(min_length=1, strict=True)
     value: float | str | None
     reason: str | None = None
+    sources: list[ValueSource] = Field(default_factory=list)
 
     @field_validator("value", mode="before")
     @classmethod
@@ -278,6 +279,7 @@ def build_code_measurement(
         research_id=research_id,
     )
     outputs = []
+    origins = ValueOrigins(declaration, groups)
     for value in declaration.values:
         row = anchor_rows[value.object_key][0].model_copy(deep=True)
         row.variable_id = variable_id
@@ -291,20 +293,7 @@ def build_code_measurement(
         row.transform_reason = value.reason
         row.unit_observation_count = 1
         row.unit_usable = value.value is not None
-        records = {}
-        for source in declaration.inputs:
-            for vid in source.variable_ids:
-                matching = groups[source.file][vid].get(value.object_key, [])
-                if vid not in records:
-                    records[vid] = list(matching)
-                else:
-                    records[vid].extend(record for record in matching if record not in records[vid])
-        row.raw_record = {
-            "inputs": {
-                vid: [direct_input_record(record) for record in matching]
-                for vid, matching in records.items()
-            }
-        }
+        row.raw_record = origins.resolve(value)
         outputs.append(
             derived_observation(row, categorical=declaration.declared_type != "continuous")
         )
@@ -392,7 +381,7 @@ def external_population(
         SourceIdentity,
     )
     from grammosaic.data.measurements.semantics import code_key, default_interpretation
-    from grammosaic.data.sources.record_files import delimited_rows, read_record_json
+    from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
 
     try:
         selected_sheet = None
@@ -401,7 +390,11 @@ def external_population(
         if file_format in {"csv", "tsv"}:
             reader = delimited_rows(data, file_format)
             headers = next(reader, [])
-            if not headers or len(headers) != len(set(headers)):
+            if (
+                not headers
+                or not all(value.strip() for value in headers)
+                or len(headers) != len(set(headers))
+            ):
                 raise ValueError("Delimited input requires unique field names")
             records = []
             for row in reader:
@@ -434,6 +427,8 @@ def external_population(
         else:
             raise ValueError("External measurement inputs require CSV, TSV, XLSX or JSON records")
         file_provenance = {**(file_provenance or {}), "format": file_format}
+        if file_format in {"csv", "tsv"}:
+            file_provenance["encoding"] = text_encoding(data)
         if selected_sheet is not None:
             file_provenance["sheet"] = selected_sheet
         original_file = {}
@@ -497,6 +492,7 @@ def external_population(
                         "Object mapping must name existing objects of the declared kind"
                     )
         nodes = {node["glottocode"]: node for node in classification_nodes}
+        key_mapping = {key: mapped for key, mapped in mapping.items() if key != mapped}
         observations, variables, identifiers = [], [], []
         for field in source.fields:
             identifier = (
@@ -506,9 +502,13 @@ def external_population(
                 + hashlib.sha256(
                     json.dumps(
                         {
-                            "file": source.file,
-                            "binding": source.model_dump(mode="json"),
-                            "field": field.field,
+                            "original": original_file,
+                            "format": file_format,
+                            "sheet": selected_sheet,
+                            "key": source.object_key,
+                            "kind": object_kind,
+                            "mapping": key_mapping,
+                            "field": field.model_dump(mode="json"),
                         },
                         sort_keys=True,
                     ).encode()
@@ -521,6 +521,7 @@ def external_population(
                 unit=field.unit,
                 categories=field.categories,
                 category_order=field.category_order,
+                missing_markers=field.missing_markers,
             )
             if field.declared_type == "continuous" and field.categories:
                 raise ValueError("Continuous input fields cannot declare categories")
@@ -529,7 +530,7 @@ def external_population(
             definition = MeasurementDefinition(
                 id=identifier,
                 name=field.field,
-                definition="Explicit frozen external file field",
+                definition=field.definition or "Explicit frozen external file field",
                 object_kind=object_kind,
                 observation_unit={
                     "language": "original_language_record",
@@ -550,6 +551,11 @@ def external_population(
             )
             reading = default_interpretation(definition)
             categories = {code_key(rule.code): rule for rule in reading.category_rules}
+            markers = {code_key(marker) for marker in field.missing_markers}
+            if categories.keys() & markers:
+                raise ValueError(
+                    "Declare a special code either in categories or in missing_markers, not both"
+                )
             field_rows = []
             for ordinal, (record, raw_key) in enumerate(zip(records, raw_keys, strict=True), 1):
                 raw = record[field.field]
@@ -560,6 +566,10 @@ def external_population(
                     value = None
                     semantic = "source_missing"
                     reason = "Empty external field"
+                elif markers and code_key(raw) in markers:
+                    value = None
+                    semantic = "source_missing"
+                    reason = "Declared missing marker in this version of the uploaded field"
                 elif field.declared_type == "continuous":
                     if isinstance(raw, bool):
                         raise ValueError("Boolean values are not continuous measurements")

@@ -1,0 +1,156 @@
+from collections import Counter
+
+import pytest
+
+from research_methods.auxiliary_support import (
+    Auxiliary,
+    eligible_auxiliaries,
+    profile_support,
+    training_similarity,
+)
+from research_methods.holdouts import Holdout, split_records
+
+
+def split(rows, **kw):
+    return split_records(
+        rows,
+        unit="id",
+        target="y",
+        design=Holdout(name="test", **kw),
+        audit=["language", "family", "area"],
+        seed=9,
+    )
+
+
+def rows():
+    return [
+        dict(id=i, y=i % 2, language=i // 2, family=i // 4, area=i % 4, x=int(i % 3 > 0), z=2 * i)
+        for i in range(32)
+    ]
+
+
+def test_different_prediction_targets_imply_different_train_support():
+    f = rows()
+    for options in [
+        dict(within=["language"], folds=2),
+        dict(within=["family"], folds=5),
+        dict(blocks=["family"]),
+        dict(blocks=["language"], folds=4),
+        dict(blocks=["area"]),
+        dict(blocks=["area", "family"]),
+    ]:
+        trial = split(f, **options)
+        assert Counter(i for p in trial.partitions for i in p.test) == Counter(range(32))
+        for p in trial.partitions:
+            assert set(p.train).isdisjoint(p.test)
+            assert set(p.train).isdisjoint(p.purged)
+            assert all(not p.shared[k] for k in options.get("blocks", []))
+            assert all(p.shared[k] == p.test for k in options.get("within", []))
+            if options.get("blocks") == ["area"]:
+                assert p.shared["language"] == p.test
+    strict = split(f, blocks=["area", "language"])
+    assert all(len(p.purged) == 8 and len(p.train) == 16 for p in strict.partitions)
+
+    def ids(table):
+        return sorted(
+            sorted(table[i]["id"] for i in p.test)
+            for p in split(table, blocks=["area"], folds=3).partitions
+        )
+
+    assert ids(f) == ids([dict(r, y=1 - r["y"]) for r in reversed(f)])
+
+
+def test_unknown_group_and_singletons_never_masquerade_as_peers():
+    f = rows()
+    f[0]["y"] = None
+    f[2]["language"] = None
+    s = split(f, within=["language"])
+    assert s.ineligible == {
+        0: "target_unobserved",
+        1: "no_training_peer",
+        2: "unresolved_group:language",
+        3: "no_training_peer",
+    }
+    with pytest.raises(ValueError, match="one row"):
+        split(f + [f[0]], blocks=["area"])
+    with pytest.raises(ValueError, match="partition"):
+        split(f, blocks=["y"])
+    with pytest.raises(ValueError, match="different"):
+        split(f, blocks=["family"], within=["family"])
+
+
+def test_provenance_does_not_need_target_values_and_can_follow_indirect_recoding():
+    def field(**kw):
+        return Auxiliary(
+            **(
+                dict(
+                    kind="categorical",
+                    rationale="Defined before elicitation",
+                    available="at_prediction",
+                    relation="distinct",
+                )
+                | kw
+            )
+        )
+
+    names = {
+        "a": field(),
+        "b": field(sources=["a", "c"]),
+        "c": field(sources=["y"]),
+        "d": field(relation="same_record"),
+        "u": field(relation="near_copy"),
+        "f": field(available="later"),
+        "g": field(relation="different_level"),
+        "j": field(available="unknown"),
+        "h": field(sources=["i"]),
+        "i": field(sources=["h"]),
+        "k": field(sources=["f"]),
+    }
+    x, bad = eligible_auxiliaries(names, "y")
+    assert list(x) == ["a"] and bad["b"] == bad["c"] == ["target_lineage"]
+    assert bad["h"] == ["circular_lineage"] and bad["k"] == ["unresolved_upstream"]
+    assert len(bad) == 10
+
+
+def test_distances_report_what_an_observed_only_auxiliary_cannot_do():
+    f = [
+        dict(id=i, y=i if i < 3 else None, x=x, z=z, only=y)
+        for i, (x, z, y) in enumerate(
+            [
+                ("a", 0, 1),
+                ("a", 10, 1),
+                ("a", 0, 1),
+                ("b", 30, None),
+                ("a", 0, None),
+                ("c", None, None),
+            ]
+        )
+    ]
+    support = profile_support(f, unit="id", target="y", kinds={"x": "categorical", "z": "numeric"})
+    assert support["observed"]["exact_joint_match"] == 2
+    assert support["missing"]["exact_joint_match"] == 1
+    assert support["missing"]["complete"] == 2 and support["missing"]["outside_any"] == 2
+    assert support["units"][3]["nearest"] == 1.5
+    assert support["units"][3]["outside"] == ["x", "z"]
+    assert support["units"][5]["nearest"] is None
+    partial = profile_support(f, unit="id", target="y", kinds={"only": "categorical"})
+    assert partial["missing"]["complete"] == 0 and partial["observed"]["complete"] == 3
+    assert (
+        profile_support([dict(id=1, y=None, x=0)], unit="id", target="y", kinds={"x": "numeric"})[
+            "missing"
+        ]["comparable"]
+        == 0
+    )
+
+
+def test_similarity_is_computed_on_training_with_repeated_support():
+    train = [dict(y=i % 2, exact=1 - i % 2, near=1 - i % 2 if i else 0, name=i) for i in range(20)]
+    result = training_similarity(
+        train,
+        target="y",
+        kind="categorical",
+        kinds=dict.fromkeys(["exact", "name", "near"], "categorical"),
+    )
+    assert result["exact"]["minimum_recode_errors"] == 0
+    assert result["near"]["minimum_recode_errors"] == 1
+    assert result["name"]["repeated_rows"] == 0

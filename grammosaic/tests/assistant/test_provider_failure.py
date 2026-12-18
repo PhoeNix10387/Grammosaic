@@ -17,7 +17,8 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
         ("provider_empty_response", "助手未返回可读答复，可重试。"),
         ("provider_access_denied", "模型授权"),
         ("provider_authentication", "更新凭据"),
-        ("model_input_too_large", "出现预期外异常情况，请联系管理员"),
+        ("provider_usage_limit", "额度恢复后重试"),
+        ("provider_rate_limit", "稍后重试"),
     ],
 )
 def test_first_message_preserves_request_and_reports_provider_remedy(

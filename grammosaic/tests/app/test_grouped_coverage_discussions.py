@@ -13,7 +13,6 @@ from grammosaic.data.exploration import explore_data
 from grammosaic.data.exploration.types import CoverageDimension
 from grammosaic.errors import ConflictError
 from tests.fixtures.data.exploration import exploration as exploration  # noqa: F401
-from tests.fixtures.data.preparation import sources as sources  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 
 
@@ -159,7 +158,7 @@ def test_exploration_freeze_uses_exact_cell_and_empty_members(data, clients, mon
 
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     value, first, _ = data
     with service.database.session() as session:
         from grammosaic.research.materials import material_for
@@ -269,9 +268,9 @@ def test_saved_observation_returns_to_same_material_and_rejects_foreign_selectio
     request = VisualizationReference(
         visualization_id=view.id, reading="phylogeny", observation_material_id="saved-material"
     )
-    snapshot = freeze_reference(app.relationships.research, owner, research["id"], request)
+    snapshot = freeze_reference(app.research, owner, research["id"], request)
     with app.database.session() as session:
-        position, _ = app.navigation._target(
+        position = app.navigation._target(
             session,
             owner,
             research["id"],

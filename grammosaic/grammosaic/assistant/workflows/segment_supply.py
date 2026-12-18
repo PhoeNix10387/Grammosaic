@@ -1,7 +1,6 @@
 """Reuse identical evidence already supplied in the current reading segment."""
 
 import json
-from difflib import SequenceMatcher
 
 from .analysis_evidence import evidence_read
 from .sample_feedback import exploration_column
@@ -319,34 +318,6 @@ def retained_receipt(receipt):
                 {k: item[k] for k in ("name", "kind", "source_table", "assignment_read", "mount_again", "preview_read") if k in item}
                 for item in value["resolved_files"]
             ]
-    elif (
-        name == "analysis.job"
-        and value.get("status") == "ready"
-        and not any(
-            value.get(k) for k in ("error", "analysis_error", "overview_error", "public_issues")
-        )
-    ):
-        kept = {
-            k: v
-            for k, v in value.items()
-            if k
-            not in {
-                "input",
-                "created_at",
-                "updated_at",
-                "research_id",
-                "population_id",
-                "matching_id",
-                "catalog_context_id",
-            }
-        }
-        # Preserve the actual frozen binding, identity and executable input reference.
-    elif (
-        name in {"workspace.plan.read", "workspace.plan.save"}
-        and value.get("id")
-        and "variables" in value
-    ):
-        kept = {k: v for k, v in value.items() if k != "read"}
     else:
         return None
     projected = {
@@ -377,111 +348,3 @@ def retained_receipt(receipt):
         < len(json.dumps(receipt, ensure_ascii=False))
         else None
     )
-
-
-# Paths whose immutable, displayed fields can be shared with a previously seen
-# receipt of the same tool. Keep the original receipt's own identity and scope.
-_SHARED_FIELDS = {
-    "data.wide_schema": {
-        ("data", "value", "value"): ("sources", "column_sources"),
-        ("data", "value", "value", "measurement_readings"): None,
-        ("data", "value", "value", "execution_input", "parameters"): None,
-    },
-    "workspace.plan.read": {
-        ("data",): ("analysis", "method_readiness"),
-        ("data", "value"): ("choice_reasons", "outputs"),
-        ("data", "value", "definition"): ("y_codes", "intercept_prior", "parameters"),
-    },
-}
-_SHARED_COLUMNS = {
-    "columns": "name",
-    "stored_columns": "name",
-    "variables": "id",
-}
-
-
-def share_retained_fields(receipt, anchors):
-    """Leave distinct values inline; reuse only literal fields in this segment."""
-    tool = receipt.get("tool")
-    if tool not in _SHARED_FIELDS or receipt.get("status") != "ok":
-        return receipt
-    reference = receipt.get("result_ref")
-    if not reference:
-        return receipt
-    available = anchors.setdefault(tool, {})
-    projected = dict(receipt)
-
-    def copy_at(path):
-        source = receipt
-        for key in path:
-            source = source.get(key)
-            if not isinstance(source, dict):
-                return None
-        # Copy on each path so the saved observation and earlier packets are immutable.
-        target = projected
-        for key in path:
-            target[key] = dict(target[key])
-            target = target[key]
-        return target
-
-    def canonical(value):
-        return json.dumps(value, sort_keys=True, ensure_ascii=False)
-
-    additions = {}
-    for path, fields in _SHARED_FIELDS[tool].items():
-        group = copy_at(path)
-        if group is None or "exact_fields_from" in group:
-            continue
-        reused = {}
-        for field in fields if fields is not None else list(group):
-            if field not in group:
-                continue
-            field_path = (*path, field)
-            pointer = "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in field_path)
-            location = reference + "#" + pointer
-            serialized = canonical(group[field])
-            key = (field_path, serialized)
-            prior = available.get(key)
-            if prior and prior != location and len(serialized) > len(canonical(prior)) + 10:
-                reused[field] = prior
-                del group[field]
-            else:
-                additions[key] = location
-        if reused:
-            group["exact_fields_from"] = reused
-
-    if tool == "data.wide_schema":
-        group = copy_at(("data", "value", "value"))
-        for field, identity in _SHARED_COLUMNS.items():
-            rows = (group or {}).get(field)
-            if not isinstance(rows, list) or not rows or not all(
-                isinstance(row, dict) and isinstance(row.get(identity), str) for row in rows
-            ):
-                continue
-            serialized = [canonical(row) for row in rows]
-            path = ("data", "value", "value", field)
-            previous = available.get(path)
-            if previous is None:
-                available[path] = (reference, serialized)
-                continue
-            prior, earlier = previous
-            if prior == reference:
-                continue
-            shown, start = [], 0
-            for first, second, count in SequenceMatcher(
-                None, earlier, serialized, autojunk=False
-            ).get_matching_blocks():
-                shown.extend(rows[start:second])
-                if count:
-                    link = {
-                        "exact_rows_from": prior + "#/data/value/value/" + field,
-                        "offset": first,
-                        "count": count,
-                    }
-                    shared = rows[second:second + count]
-                    shown.extend([link] if len(canonical(link)) < len(canonical(shared)) else shared)
-                start = second + count
-            group[field] = shown
-
-    available.update(additions)
-    return projected

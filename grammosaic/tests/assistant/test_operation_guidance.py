@@ -12,9 +12,6 @@ from grammosaic.assistant.tools.handlers.materials import (
     TransformMaterials,
 )
 from grammosaic.assistant.tools.handlers.workspace import (
-    PlanPrepare,
-    PlanSave,
-    PlanStart,
     RequirementRead,
     WorkspaceTools,
 )
@@ -46,19 +43,6 @@ BASIS = {
             "material_reduction_select",
             {"calculation_id": "fit", "components": [1]},
             "select_material_reduction_components",
-        ),
-        (PlanSave, "workspace_save_plan", {"title": "Restricted method"}, "save_plan"),
-        (
-            PlanPrepare,
-            "workspace_prepare_plan",
-            {"plan_id": "method", "expected_version": 2},
-            "prepare_plan",
-        ),
-        (
-            PlanStart,
-            "workspace_start_plan",
-            {"plan_id": "method", "expected_version": 2},
-            "start_plan",
         ),
     ],
 )
@@ -209,40 +193,5 @@ def test_code_receipt_defers_frozen_guidance_but_preserves_original(name):
     assert "resolved_operation_basis" not in shown["data"]["value"]
     assert shown["detail_reads"]["resolved_operation_basis"]["arguments"]["result_ref"] == (
         "result:code#/data/value/resolved_operation_basis"
-    )
-    assert original == before
-
-
-def test_preparation_summary_defers_full_basis_to_original_input():
-    from copy import deepcopy
-
-    from grammosaic.assistant.workflows.tool_feedback import compact
-
-    original = {
-        "result_ref": "result:prepare",
-        "tool": "workspace.plan.prepare",
-        "status": "ok",
-        "data": {
-            "value": {
-                "id": "preparation",
-                "status": "queued",
-                "input": {
-                    "execution_input": {"materials": []},
-                    "operation_basis": {
-                        "reason": "Restricted population",
-                        "guidance": [{"content": "Full frozen text"}],
-                    },
-                },
-            }
-        },
-    }
-    before = deepcopy(original)
-    shown = compact(original)
-    basis = shown["data"]["value"]["input"]["operation_basis"]
-    assert basis["reason"] == "Restricted population"
-    assert "guidance" not in basis
-    assert (
-        basis["read"]["arguments"]["result_ref"]
-        == "result:prepare#/data/value/input/operation_basis"
     )
     assert original == before

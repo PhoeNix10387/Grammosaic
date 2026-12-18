@@ -45,14 +45,14 @@ def test_superseded_directory_retains_original_object_and_detail_reader():
         limitations=["Original uncertainty"],
         status="superseded",
         superseded_by="new",
-        bindings=[{"analysis_result": "original-result", "analysis_input_id": "original-input"}],
-        targets=[{"kind": "result", "id": "original-result"}],
+        evidence_objects=[{"kind": "code", "id": "original-run", "artifact_name": "values.csv"}],
+        targets=[{"kind": "analysis", "id": "analysis"}],
     )
     original = deepcopy(entry)
     projected = directory([entry], include_superseded_content=False)[0]
     assert projected["id"] == entry.id and projected["status"] == "superseded"
     assert projected["superseded_by"] == "new"
-    assert projected["bindings"] == [b.model_dump(mode="json") for b in entry.bindings]
+    assert projected["evidence_objects"] == [obj.model_dump(mode="json") for obj in entry.evidence_objects]
     assert projected["targets"] == [t.model_dump(mode="json") for t in entry.targets]
     assert projected["read"] == {
         "tool": "research.record.read",

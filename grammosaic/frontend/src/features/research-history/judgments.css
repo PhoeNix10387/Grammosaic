@@ -54,6 +54,20 @@
 .judgment-statement {
   padding: 14px 0 0;
 }
+.judgment-other {
+  margin-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+.judgment-other > summary {
+  padding-top: 12px;
+  color: var(--leaf);
+  cursor: pointer;
+  font-size: 15px;
+}
+.judgment-other > summary span {
+  color: #995114;
+  margin-left: 12px;
+}
 .judgment-statement + .judgment-statement,
 .judgment-revisions article + article {
   border-top: 1px solid #ebe7dc;

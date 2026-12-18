@@ -2,17 +2,12 @@
 
 from typing import Literal
 
-from pydantic import Field
-
-from grammosaic.data.samples.analysis_wide_reader import WideQuery
-from grammosaic.data.samples.frozen_review_types import FrozenBinding, ReviewModel
-from grammosaic.data.samples.preparation_types import SourceIdentity
-from grammosaic.data.samples.readable_utils import key
+from grammosaic.platform.contracts import Model
 
 VERSION = "glottolog-classification-topology-v1"
 
 
-class ClassificationNode(ReviewModel):
+class ClassificationNode(Model):
     id: str
     glottocode: str
     parent_id: str | None
@@ -21,12 +16,12 @@ class ClassificationNode(ReviewModel):
     ancestor_only: bool
 
 
-class ClassificationEdge(ReviewModel):
+class ClassificationEdge(Model):
     parent_id: str
     child_id: str
 
 
-class ClassificationLanguage(ReviewModel):
+class ClassificationLanguage(Model):
     language_id: str
     object_key: str
     name: str | None
@@ -36,70 +31,8 @@ class ClassificationLanguage(ReviewModel):
     missing_node_ids: list[str]
 
 
-class ClassificationTopology(ReviewModel):
-    version: Literal["glottolog-classification-topology-v1"] = VERSION
-    binding: FrozenBinding
-    glottolog_source: SourceIdentity
-    glottolog_table_content_id: str
-    query: WideQuery
-    language_ids: list[str] | None
-    reference_languages: int = Field(ge=0)
-    language_count: int = Field(ge=0)
-    unknown_language_count: int = Field(ge=0)
-    nodes: list[ClassificationNode]
-    edges: list[ClassificationEdge]
-    display_root_ids: list[str]
-    missing_node_ids: list[str]
-    languages: list[ClassificationLanguage]
-
-
 def _id(code):
     return "glottolog:" + code
-
-
-def read_classification_topology(
-    reader, query=None, *, language_ids=None
-) -> ClassificationTopology:
-    """Return only current wide languages and their actual ancestor closure.
-
-    language_ids is an optional read-only intersection, not a change to the
-    analysis sample. None keeps the full view, [] keeps no languages.
-    """
-    if not getattr(reader, "is_analysis_wide", False):
-        raise ValueError("Classification topology requires the single-wide reader")
-    binding = reader.binding()
-    if binding.state != "verified" or reader.catalog is None:
-        raise ValueError("Verified original catalog binding required")
-    query, _, rows = reader.selected_rows(query)
-    available = {row["language_id"] for row in reader.table.rows}
-    if language_ids is not None:
-        if (
-            not isinstance(language_ids, list)
-            or any(not isinstance(lid, str) or lid not in available for lid in language_ids)
-            or len(language_ids) != len(set(language_ids))
-        ):
-            raise ValueError("Unique original wide language IDs required")
-        language_ids = sorted(language_ids)
-    selected = {row["language_id"] for row in rows}
-    if language_ids is not None:
-        selected.intersection_update(language_ids)
-    catalog = reader.catalog.header
-    nodes = {n["glottocode"]: n for n in catalog["classification_nodes"]}
-    contexts = reader.catalog_contexts()
-    language_keys = {o.object_id: o.object_key for o in reader.source.population.languages}
-    closure = classification_closure(nodes, {lid: contexts[language_keys[lid]] for lid in selected})
-    reader.check()
-    return ClassificationTopology(
-        binding=binding,
-        glottolog_source=SourceIdentity.model_validate(catalog["sources"]["glottolog"]),
-        glottolog_table_content_id=key(
-            "foundation-classification", catalog["classification_nodes"]
-        ),
-        query=query,
-        language_ids=language_ids,
-        reference_languages=reader.header.language_count,
-        **closure,
-    )
 
 
 def classification_closure(nodes, language_objects):

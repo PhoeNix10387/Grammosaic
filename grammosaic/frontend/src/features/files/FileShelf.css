@@ -18,16 +18,16 @@
 .file-upload-form strong {
   overflow-wrap: anywhere;
 }
-.file-shelf-list {
+.file-shelf-list, .file-batch > ul {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.file-shelf-list li {
+.file-shelf-list > li {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 10px 0;
+  padding: 0;
   border-bottom: 1px solid var(--color-border);
 }
 .file-shelf-list button {
@@ -92,7 +92,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.file-table-scroll th {
+.file-table-scroll thead th {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
@@ -111,6 +111,54 @@
   z-index: 3;
   background: var(--color-surface-soft);
 }
+.file-table-scroll .file-line {
+  width: 5em;
+  text-align: right;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  border-inline-end: 1px solid var(--color-border);
+}
+.file-table-scroll tr[aria-current="location"] > :is(th.file-line, td) {
+  background: var(--color-emphasis-surface);
+}
+.file-table-scroll tr[aria-current="location"] > th.file-line {
+  color: var(--color-emphasis-ink);
+  font-weight: 650;
+  box-shadow: inset 3px 0 var(--color-emphasis);
+}
+.file-row-locator, .file-row-locator label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.file-row-locator {
+  flex-wrap: wrap;
+  font-size: var(--text-small);
+  margin-bottom: 12px;
+}
+.file-row-locator input {
+  inline-size: 7em;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.file-row-locator span { color: var(--color-text-secondary); }
+.file-row-locator [role="status"] { color: var(--color-attention); }
+.file-table-scroll .file-compare-cell {
+  display: block; width: 100%; padding: 0; min-height: 0;
+  text-align: inherit; border: none; background: transparent; color: inherit;
+  font: inherit; overflow-wrap: anywhere;
+}
+.file-compare-cell:hover { text-decoration: underline; text-underline-offset: .16em; }
+.matching-rows { margin: 0 0 .8rem; color: var(--color-text); }
+.matching-rows > div:first-child { display: flex; align-items: baseline; gap: .65rem; }
+.matching-rows .matching-list {
+  max-height: 19vh; overflow: auto; overscroll-behavior: contain;
+  background: var(--color-surface-soft); border-block: 1px solid var(--color-border);
+}
+.matching-list table { border-spacing: 0; text-align: left; }
+.matching-list th, .matching-list td { padding: .25rem 1.2rem .25rem .75rem; vertical-align: top; }
+.matching-list thead th { font-weight: 500; color: var(--color-text-secondary); }
+.matching-list td { max-width: 42ch; overflow-wrap: anywhere; white-space: pre-wrap; }
 .file-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -142,9 +190,6 @@
   background: var(--color-surface-soft);
   border-radius: 8px;
 }
-.file-shelf-list li {
-  padding: 0;
-}
 .file-shelf-list button {
   width: 100%;
   display: grid;
@@ -172,3 +217,46 @@
 .file-shelf-text strong {
   font-weight: 550;
 }
+
+.file-upload-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.file-upload-heading small, .file-upload-form small, .file-archive-path {
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}
+.file-upload-heading .file-shelf-upload { flex: none; }
+.file-upload-notice, .file-upload-skipped, .file-archive-path {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  line-height: 1.6;
+}
+.file-upload-skipped summary { cursor: pointer; }
+.file-upload-skipped ul { max-height: 12rem; overflow: auto; padding-inline-start: 18px; }
+.file-shelf-search { width: 100%; min-width: 0; }
+.file-archive-path { display: block; }
+.file-shelf-list .file-batch-title {
+  grid-template-columns: 1rem minmax(0, 1fr);
+  gap: 8px;
+  font-size: var(--text-body);
+}
+.file-batch-title span { display: grid; gap: 5px; }
+.file-batch-title strong { font-weight: 600; }
+.file-batch > ul {
+  margin: 0 0 .5rem .8rem;
+  padding-left: .55rem;
+  border-left: 1px solid var(--color-border);
+}
+.file-batch .file-upload-skipped { margin: -.22rem 0 .65rem 1.9rem; }
+.file-batch .file-upload-skipped summary { color: var(--color-text-secondary); }
+.file-batch .file-upload-skipped summary:hover { text-decoration: underline; }
+.file-shelf .file-attention { display: inline; color: var(--color-warning, #945320); }
+.file-upload-form summary { cursor: pointer; font-size: .875rem; }
+.file-upload-form .upload-privacy { color: inherit; }
+.file-shelf .bag-empty { font-size: .9rem; line-height: 1.65; }
+.file-entry > button { min-width: 0; }

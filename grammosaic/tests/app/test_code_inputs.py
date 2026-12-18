@@ -1,20 +1,11 @@
 """Saved file inputs and code execution validation, independent of live source assets."""
 
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
-from grammosaic.app.storage import PreparationRow, ResearchRecord
-from grammosaic.assistant.tasks.context import model_research_state
-from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from grammosaic.assistant.tools.native_schema import function_parameters, model_parameters
-from grammosaic.assistant.workflows.tool_feedback import compact
-from grammosaic.data.samples.analysis_wide import VERSION, key, wide_identity_payload
-from grammosaic.data.samples.analysis_wide_reader import AnalysisWideReader
-from grammosaic.data.samples.frozen_review import FrozenPreparationReader
 from grammosaic.research import code
 from grammosaic.research.code_inputs import (
     file_layout,
@@ -23,11 +14,8 @@ from grammosaic.research.code_inputs import (
     read_examples,
     value_manifest,
 )
-from grammosaic.research.objects import WorkspacePlan
-from tests.fixtures.assistant.frozen_reviews import frozen as frozen
-from tests.fixtures.assistant.frozen_reviews import save_plan, specification
 from tests.fixtures.workspace import clients as clients
-from tests.fixtures.workspace import create, op
+from tests.fixtures.workspace import create
 
 
 def command(script="pass", **kwargs):
@@ -121,7 +109,7 @@ def test_nonfinite_inline_inputs_are_rejected_before_creating_a_run(clients, num
     client, _, config = clients
     rid = create(client)["id"]
     owner = client.get("/api/auth/me").json()["id"]
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     endpoint = f"/api/researches/{rid}/code-runs"
     value = '{"nested": [' + number + "]}"
     request = command().model_dump_json(exclude={"inputs"})
@@ -150,173 +138,6 @@ def test_nonfinite_inline_inputs_are_rejected_before_creating_a_run(clients, num
     assert client.get(endpoint).json() == []
 
 
-def test_owned_preparation_export_uses_complete_csv(frozen):
-    f = frozen
-    service = f.a.app.state.relationships.research
-    request = command(
-        files=[
-            {
-                "kind": "preparation",
-                "name": "data.csv",
-                "preparation_id": f.payload["id"],
-                "query": {"variable_ids": [], "scope": None},
-            }
-        ]
-    )
-    result = code.execute(service, f.owner, f.research["id"], request)
-    assert result.status == "succeeded", result.error
-    actual = f.config.runtime_root / "code-runs" / result.id / "files" / "data.csv"
-    assert actual.read_text() == f.reader.export_csv({"variable_ids": []}).replace("\r\n", "\n")
-    assert result.resolved_files[0].rows == len(f.reader.table.rows)
-    other = create(f.a)
-    rejected = code.execute(service, f.owner, other["id"], command(files=request.files))
-    assert rejected.status == "failed" and "NotFoundError" in rejected.error
-
-
-def test_four_plan_references_mount_original_frozen_rows(frozen, monkeypatch):
-    f = frozen
-    service = f.a.app.state.relationships.research
-    readers = {f.reader.header.id: f.reader}
-    jobs = [f.payload]
-    for number in range(2, 5):
-        identity = f"original-preparation-{number}"
-        header = f.reader.header.model_copy(deep=True)
-        header.execution_input.execution_id = identity
-        table = f.reader.table.model_copy(deep=True)
-        languages = sorted({row["language_id"] for row in table.rows})[:-number]
-        table.rows = [row for row in table.rows if row["language_id"] in languages]
-        header.language_count = len(languages)
-        digest = header.id = key(VERSION, wide_identity_payload(header), table.rows)
-        reader = AnalysisWideReader(header, table, list(header.measurements.values()), f.catalog)
-        binding = reader.binding()
-        jobs.append(
-            {
-                **f.payload,
-                "id": identity,
-                "source_preparation_id": digest,
-                "preparation_id": digest,
-                "frozen_binding": binding.model_dump(mode="json"),
-            }
-        )
-        readers[digest] = reader
-    plans = [
-        WorkspacePlan(
-            id=f"workspace-plan-{index}", version=1, scope=None, preparation_job_id=job["id"]
-        ).model_dump(mode="json")
-        for index, job in enumerate(jobs)
-    ]
-    with service.database.session() as session:
-        for job in jobs[1:]:
-            session.add(
-                PreparationRow(
-                    id=job["id"],
-                    owner_id=f.owner,
-                    research_id=f.research["id"],
-                    status="ready",
-                    generation=1,
-                    payload=job,
-                    binding=f.paths,
-                )
-            )
-        record = session.get(ResearchRecord, f.research["id"])
-        record.payload = {**record.payload, "plans": plans}
-        session.commit()
-    monkeypatch.setattr(
-        FrozenPreparationReader,
-        "open",
-        lambda *_, expected_preparation_id, **__: readers[expected_preparation_id],
-    )
-
-    tools = ResearchTools(service, f.config)
-    try:
-        ctx = tools.begin(f.owner, f.research["id"])
-        references = []
-        for index, job in enumerate(jobs):
-            reader = readers[job["source_preparation_id"]]
-            fixture_view = SimpleNamespace(
-                **{**vars(f), "payload": job, "reader": reader, "source": reader.source}
-            )
-            plan = save_plan(
-                fixture_view, specification(job["source_preparation_id"]), plan_id=f"plan-{index}"
-            )
-            result = tools.call(ctx, "workspace.plan.read", {"plan_id": plans[index]["id"]})
-            assert result.status == "ok", result.error
-            preparation = compact(result.model_dump())["data"]["value"]["preparation"]
-            compiled = tools.call(ctx, "analysis.plan", {"plan_id": plan["id"]})
-            assert compiled.status == "ok", compiled.error
-            assert (
-                compact(compiled.model_dump())["data"]["preparation"]["code_input"]
-                == preparation["code_input"]
-            )
-            assert preparation["preparation_job_id"] == job["id"]
-            assert preparation["content_digest"] == job["source_preparation_id"]
-            references.append(preparation["code_input"])
-
-        opening = model_research_state(service, f.owner, f.research["id"], ctx.research)
-        assert [plan["preparation"]["code_input"] for plan in opening["plans"]] == references
-
-        task = TaskStore(service, f.config).command(
-            f.owner,
-            f.research["id"],
-            "start",
-            StartTask(
-                **op(expected_version=f.research["version"], question="Read the frozen tables")
-            ),
-        )
-        job_context = tools.begin(f.owner, f.research["id"])
-        job_context.task_id, job_context.task_generation = task["id"], task["generation"]
-        for job, reference in zip(jobs, references, strict=True):
-            read = tools.call(job_context, "analysis.job", {"job_id": job["id"]})
-            assert read.status == "ok", read.error
-            assert read.data["value"]["code_input"] == reference
-            assert compact(read.model_dump())["data"]["value"]["code_input"] == reference
-
-        parameters = function_parameters(model_parameters(tools.tools["code.execute"].input))
-        preparation_schema = parameters["$defs"]["PreparationInput"]
-        assert "preparation_job_id" in preparation_schema["properties"]
-        assert "preparation_id" not in preparation_schema["properties"]
-        assert all(
-            set(reference) == set(preparation_schema["required"]) for reference in references
-        )
-
-        result = tools.call(
-            ctx,
-            "code.execute",
-            dict(
-                title="Read four original preparations",
-                language="python",
-                code="pass",
-                files=references,
-            ),
-        )
-        assert result.status == "ok", result.error
-        run = result.data["value"]
-        assert run["status"] == "succeeded", run["error"]
-        assert len({reference["name"] for reference in references}) == len(references)
-        files = f.config.runtime_root / "code-runs" / run["id"] / "files"
-        for job, reference, file in zip(jobs, references, run["resolved_files"], strict=True):
-            reader = readers[job["source_preparation_id"]]
-            assert file["provenance"]["preparation_job_id"] == job["id"]
-            assert file["provenance"]["content_digest"] == job["source_preparation_id"]
-            assert file["rows"] == len(reader.table.rows)
-            assert (files / reference["name"]).read_text() == reader.export_csv().replace(
-                "\r\n", "\n"
-            )
-
-        mistaken_ref = {**references[0], "preparation_job_id": references[0]["content_digest"]}
-        rejected = code.execute(service, f.owner, f.research["id"], command(files=[mistaken_ref]))
-        assert rejected.status == "failed"
-        assert mistaken_ref["name"] in rejected.error
-        assert "no owned preparation job found" in rejected.error
-
-        bad_query = {**references[0], "query": {"scope": {"family_roots": ["unknown"]}}}
-        rejected = code.execute(service, f.owner, f.research["id"], command(files=[bad_query]))
-        assert rejected.status == "failed"
-        assert "frozen_query (invalid_frozen_query)" in rejected.error
-    finally:
-        tools.close()
-
-
 @pytest.mark.parametrize("name", ["../x", "/tmp/x", ".", "x/y", ""])
 def test_input_paths_rejected(name):
     with pytest.raises(ValidationError):
@@ -333,7 +154,7 @@ def test_value_manifest_reads_original_named_object_without_globals(clients, lan
     a, _, _ = clients
     rid = create(a)["id"]
     owner = a.get("/api/auth/me").json()["id"]
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     name = 'posterior "summary"\\原值'
     original = {"probabilities": [{"mean": 0.314159}], "missing": None}
     manifest = value_manifest({name: original})
@@ -377,7 +198,7 @@ def test_upload_reader_examples_preserve_original_identifiers_and_codes(clients,
         example + "\n" + assertion,
         files=[{"kind": "upload", "name": "table", "file_id": file_id}],
     ).model_copy(update={"language": language})
-    result = code.execute(client.app.state.relationships.research, owner, rid, request)
+    result = code.execute(client.app.state.research, owner, rid, request)
     assert result.status == "succeeded", (result.error, result.stderr)
     mounted, = result.resolved_files
     assert mounted.read_examples[language] == example
@@ -390,7 +211,7 @@ def test_manifest_uses_actual_format_for_extensionless_artifact(clients, languag
     a, _, config = clients
     rid = create(a)["id"]
     owner = a.get("/api/auth/me").json()["id"]
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     original = code.execute(
         service,
         owner,
@@ -434,7 +255,7 @@ def test_artifact_reuse_and_cross_research_rejection(clients):
     a, b, config = clients
     rid = create(a)["id"]
     owner = a.get("/api/auth/me").json()["id"]
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     original = code.execute(
         service,
         owner,
@@ -467,7 +288,15 @@ def test_artifact_reuse_and_cross_research_rejection(clients):
     assert rejected.status == "failed" and "NotFoundError" in rejected.error
     rejected = code.execute(service, owner, other, command(files=[frozen]))
     assert rejected.status == "failed" and "NotFoundError" in rejected.error
-    path = config.runtime_root / "code-runs" / original.id / "work" / "outputs" / "data.bin"
+    path = (
+        config.runtime_root
+        / "code-runs"
+        / original.research_id
+        / original.id
+        / "work"
+        / "outputs"
+        / "data.bin"
+    )
     path.unlink()
     path.symlink_to("/usr/bin/python3")
     rejected = code.execute(service, owner, rid, command(files=request.files))

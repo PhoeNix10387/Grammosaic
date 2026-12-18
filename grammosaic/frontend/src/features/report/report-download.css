@@ -1,0 +1,98 @@
+dialog.report-download-window {
+  width: min(640px, 95vw);
+  max-height: min(780px, 92vh);
+}
+.report-download-body {
+  padding: 4px 12px 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+.report-download-body p {
+  margin: 10px 0;
+}
+.report-download-body .edition-date,
+.report-download-body small {
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
+}
+.report-download-body h3 {
+  font: 600 21px/1.55 var(--research-reading-title-font);
+  margin: 0 0 14px;
+}
+.report-download-body fieldset {
+  margin: 18px 0 10px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  gap: 10px;
+}
+.report-download-body legend {
+  font-size: var(--text-control);
+  margin-bottom: 8px;
+}
+.report-download-body label {
+  padding: 13px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+.report-download-body input {
+  accent-color: var(--color-primary);
+  margin: 6px 0 0;
+}
+.report-download-body label:has(:checked) {
+  background: var(--color-selected-surface);
+  border-color: var(--color-primary);
+}
+.report-download-body label:has(:focus-visible) {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.report-download-body strong,
+.report-download-body small {
+  display: block;
+}
+.report-download-body small {
+  line-height: 1.55;
+  margin-top: 4px;
+}
+.report-file-contents {
+  font-size: var(--text-control);
+}
+.download-inventory {
+  overflow: auto;
+  margin: 14px 0;
+}
+.download-inventory table {
+  font-size: var(--text-control);
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.download-inventory :is(th, td) {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+}
+.download-inventory th {
+  background: var(--color-surface-soft);
+}
+.download-inventory td:first-child {
+  max-width: 14em;
+  overflow-wrap: anywhere;
+}
+.download-inventory tr > :last-child {
+  white-space: nowrap;
+}
+.download-responsibility {
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}

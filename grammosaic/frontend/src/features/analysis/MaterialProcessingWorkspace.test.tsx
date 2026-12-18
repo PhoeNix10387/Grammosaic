@@ -91,7 +91,7 @@ it("waits for new harmonized materials before requesting a joint sample preview"
   expect(workspaceApi.explore).not.toHaveBeenCalled();
   expect(
     screen.getByText(
-      "待按草稿范围保存 · 语言 A（grambank:A · 全部来源）、语言 A（grambank:A · Family A）",
+      "待按草稿范围保存 · 语言 A（Grambank A，全部来源）、语言 A（Grambank A，Family A）",
     ),
   ).toBeTruthy();
   expect(props.onDraftChange).toHaveBeenLastCalledWith({
@@ -215,12 +215,13 @@ it("preserves the input group and draft through failure, then shows the saved co
     ],
   });
   const onOpenMaterials = vi.fn();
-  render(
+  const onDraftChange = vi.fn();
+  const view = render(
     <MaterialProcessingWorkspace
       study={study}
       materials={[society, language]}
       mode="transform"
-      onDraftChange={vi.fn()}
+      onDraftChange={onDraftChange}
       onOpenMaterials={onOpenMaterials}
     />,
   );
@@ -255,7 +256,7 @@ it("preserves the input group and draft through failure, then shows the saved co
     language.id,
   );
   fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
-  expect(await screen.findByText(/已存入材料架 · 1 项/)).toBeTruthy();
+  expect(await screen.findByText("已存入材料架")).toBeTruthy();
   expect(transform.mock.calls[1][1]).toEqual(transform.mock.calls[0][1]);
   expect(await screen.findByLabelText("原对象加工前后配对图")).toBeTruthy();
   expect(screen.getByRole("region", { name: "加工前后变化" })).toBeTruthy();
@@ -274,6 +275,43 @@ it("preserves the input group and draft through failure, then shows the saved co
   expect(onOpenMaterials).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole("button", { name: "观察产物" }));
   expect(onOpenMaterials).toHaveBeenCalledWith(["returned-id"]);
+  const completed = onDraftChange.mock.calls.at(-1)![0];
+  expect(completed.output_material_id).toBe(result.id);
+  expect(completed.editor).toContain("x1 + x2");
+  view.unmount();
+  vi.mocked(workspaceApi.explore).mockClear();
+  const response = await transform.mock.results[1].value;
+  const refreshed = {
+    ...study,
+    server: {
+      ...study.server,
+      materials: [society, language, result],
+      products: [response.product],
+    },
+  };
+  const reopen = (snapshot: MaterialProcessingDraft) => (
+    <MaterialProcessingWorkspace
+      study={refreshed}
+      materials={[society, language]}
+      mode="transform"
+      draft={snapshot}
+      onDraftChange={onDraftChange}
+      onOpenMaterials={onOpenMaterials}
+    />
+  );
+  const reopened = render(reopen(completed));
+  expect(await screen.findByLabelText("原对象加工前后配对图")).toBeTruthy();
+  expect(workspaceApi.explore).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("加工公式")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "调整加工" }));
+  const editing = onDraftChange.mock.calls.at(-1)![0];
+  expect(editing.output_material_id).toBeNull();
+  reopened.rerender(reopen(editing));
+  expect(await screen.findByLabelText("加工公式")).toHaveProperty(
+    "value",
+    "x1 + x2",
+  );
+  expect(transform).toHaveBeenCalledTimes(2);
 });
 
 it("reports a saved calculation before any component save, and retries the original component request", async () => {

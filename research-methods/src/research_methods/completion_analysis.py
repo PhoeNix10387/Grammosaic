@@ -1,0 +1,490 @@
+"""Analyze a fixed set of contributions under alternative missing-outcome assumptions."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+from math import exp, isfinite
+from statistics import mean, variance
+
+import numpy as np
+from scipy.optimize import root
+from scipy.special import expit
+from scipy.stats import t
+
+from .completion import Scenario
+from .imputation import _category, _finite
+from .method_references import method_references
+from .missing import pool_scalar_estimates
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """A complete-data scalar on the analysis scale and its sampling variance."""
+
+    point: float
+    variance: float | None
+    df: float | None = None
+    counts: list[dict] = field(default_factory=list)
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class Analysis:
+    scenario: Scenario
+    estimand: str
+    design: dict
+    members: tuple[dict, ...]
+    included: tuple[int, ...]
+    sets: tuple[Estimate | str, ...]
+    summary: dict
+    references: list[dict]
+
+    @property
+    def included_keys(self):
+        return tuple(dict.fromkeys(self.members[i]["unit_id"] for i in self.included))
+
+    @property
+    def full_frame(self):
+        # IPW represents missing units through the responses. Report actual respondents too.
+        if self.scenario.method == "weighted":
+            return not self.scenario.unsupported and bool(self.scenario.population.values)
+        return bool(self.included) and len(self.included_keys) == len(
+            self.scenario.population.values
+        )
+
+
+def _members(frame, rows):
+    if rows is None:
+        return tuple(dict(frame.row(k), unit_id=k, member_id=k) for k in frame.values)
+    members = tuple(dict(row) for row in rows)
+    if set(r["unit_id"] for r in members) != set(frame.values):
+        raise ValueError(
+            "Every eligible original needs representation. Declare a new frame to narrow the target"
+        )
+    keys = [r.get("member_id") for r in members]
+    if not all(isinstance(k, str) and k.strip() for k in keys) or len(keys) != len(set(keys)):
+        raise ValueError("Expand keyed observations to distinct member_id values")
+    return members
+
+
+def _positive(value):
+    x = _finite(value, "contribution weight")
+    if x <= 0:
+        raise ValueError("Supply positive contribution weights for the intended population")
+    return x
+
+
+def _standard(values):
+    weights = np.array(values, dtype=float)
+    weights /= weights.max()
+    if not np.all(weights > 0):
+        raise ValueError("Contribution weights exceed numerical precision")
+    return weights / weights.sum()
+
+
+def _groups(rows, difference, strata, standard):
+    levels = {}
+    for i, r in enumerate(rows):
+        key = r.get(strata) if strata else None
+        if strata and key is None:
+            raise ValueError("Missing standardization group")
+        side = r.get(difference[0]) if difference else None
+        if difference and _category(side) not in set(map(_category, difference[1:])):
+            raise ValueError("A contrast needs exactly the two declared sides")
+        levels.setdefault(key, defaultdict(list))[_category(side)].append(i)
+    if not levels:
+        raise ValueError("No contributing observations")
+    if strata and (not standard or set(levels) != set(standard)):
+        raise ValueError("Use a fixed positive standard for every stratum with support")
+    mix = _standard([_positive(standard[g]) for g in levels]) if strata else [1.0]
+    return levels, mix
+
+
+def _quantity(y, w, rows, design):
+    difference = design["difference"]
+    levels, mix = _groups(rows, difference, design["strata"], design["standard"])
+    estimates = []
+    cells = []
+    influence = np.zeros(len(y))
+    for (key, sides), portion in zip(levels.items(), mix, strict=True):
+        for sign, side in [(1, difference[1]), (-1, difference[2])] if difference else [(1, None)]:
+            at = sides.get(_category(side), [])
+            if not at:
+                raise ValueError("Interpreting this difference requires both sides in each stratum")
+            rel = _standard(w[at])
+            value = float(rel @ y[at])
+            estimates.append(sign * portion * value)
+            influence[at] = sign * portion * rel * (y[at] - value)
+            cells.append(
+                dict(
+                    stratum=key,
+                    stratum_share=float(portion),
+                    level=side,
+                    sign=sign,
+                    contributions=len(at),
+                    units=len({rows[j]["unit_id"] for j in at}),
+                    numerator=float(y[at].sum()),
+                    denominator=len(at),
+                    weighted_numerator=float(w[at] @ y[at]),
+                    weighted_denominator=float(w[at].sum()),
+                    estimate=value,
+                )
+            )
+    return float(sum(estimates)), influence, cells
+
+
+def _coefficient(y, w, rows, design):
+    terms = design["terms"]
+    x = np.array([[1.0, *(_finite(row.get(k), k) for k in terms)] for row in rows])
+    c = np.array([design["contrast"].get(k, 0) for k in ("intercept", *terms)], float)
+    weights = _standard(w) * len(y)
+    if np.linalg.matrix_rank(x) != len(c):
+        raise ValueError("Unidentified regression design")
+    if design["link"] == "logit":
+        if _separation(x, y):
+            raise ValueError("Logistic separation prevents a finite estimate")
+
+        # Solve the score equations directly. A likelihood line search can stall
+        # when two objective values round to the same number near the optimum.
+        def equations(theta):
+            eta = x @ theta
+            residual = np.where(y == 1, -expit(-eta), expit(eta))
+            info = x.T @ ((weights * expit(eta) * expit(-eta))[:, None] * x)
+            return x.T @ (weights * residual), info
+
+        opt = root(equations, np.zeros(len(c)), jac=True, options={"xtol": 1e-10})
+        beta = opt.x
+        gradient, info = equations(beta)
+        step = np.linalg.solve(info, gradient)
+        if not np.isfinite(step).all() or np.max(abs(x @ step)) > 1e-8:
+            raise ValueError("Logistic fit did not converge")
+        eta = x @ beta
+        residual = np.where(y == 1, expit(-eta), -expit(eta))
+        h = expit(eta) * expit(-eta)
+    else:
+        sqrt_w = np.sqrt(weights)
+        beta = np.linalg.lstsq(x * sqrt_w[:, None], y * sqrt_w, rcond=None)[0]
+        residual = y - x @ beta
+        h = 1.0
+    bread = x.T @ ((weights * h)[:, None] * x)
+    score = (x @ np.linalg.solve(bread, c)) * weights * residual
+    return float(c @ beta), score, []
+
+
+def _separation(x, y):
+    """Check for a non-decreasing direction with strict improvement in at least one row."""
+    from scipy.optimize import linprog
+
+    signed = x * (2 * y - 1)[:, None]
+    result = linprog(
+        np.zeros(x.shape[1]),
+        A_ub=-np.vstack([signed, signed.sum(axis=0)]),
+        b_ub=[*np.zeros(len(y)), -1],
+        bounds=(None, None),
+        method="highs",
+    )
+    if not result.success and result.status != 2:
+        raise ValueError("Logistic separation could not be resolved")
+    return result.success
+
+
+def _variance(scenario, members, indices, score, cluster):
+    # First aggregate repeated contributions of one original. With estimated
+    # response rates include the linearization term for all members of each cell.
+    total = defaultdict(float)
+    for i, s in zip(indices, score, strict=True):
+        total[members[i]["unit_id"]] += s
+    if scenario.cells:
+        sums = defaultdict(float)
+        sizes = defaultdict(int)
+        for k, v in total.items():
+            sums[scenario.cells[k]] += v
+            sizes[scenario.cells[k]] += 1
+        for k, g in scenario.cells.items():
+            if sizes[g]:
+                response = float(k in total)
+                total[k] -= (response - scenario.chances[k]) * sums[g] / sizes[g]
+    if cluster is not None:
+        labels = {}
+        for row in members:
+            k = row["unit_id"]
+            if k not in total:
+                continue
+            label = row.get(cluster)
+            if label is None or not str(label).strip() or labels.setdefault(k, label) != label:
+                return None, None, "missing_or_crossed_cluster"
+        scores = defaultdict(float)
+        for k, value in total.items():
+            scores[labels[k]] += value
+    else:
+        scores = total
+    n = len(scores)
+    if n < 2:
+        return None, None, "insufficient_groups"
+    # Summing within saturated cells can leave only roundoff. Compare to the
+    # unaggregated score scale, so a change of measurement units is immaterial.
+    if sum(map(abs, scores.values())) <= 32 * np.finfo(float).eps * np.abs(score).sum():
+        return None, n - 1, "invalid_sampling_variance"
+    u = float(n / (n - 1) * sum(v * v for v in scores.values()))
+    if not isfinite(u) or u <= 0:
+        return None, n - 1, "invalid_sampling_variance"
+    return u, n - 1, None
+
+
+def _summary(fits, estimand, mass):
+    failed = sum(isinstance(fit, str) for fit in fits)
+    out = dict(
+        estimate=None,
+        interval=None,
+        interval_mass=mass,
+        failed=failed,
+        repetitions=len(fits),
+        within_variance=None,
+        between_variance=None,
+    )
+    if failed or not fits:
+        return dict(out, status="failed" if failed else "unavailable")
+    q = [r.point for r in fits]
+    out.update(estimate=mean(q), between_variance=variance(q) if len(q) > 1 else None)
+    if any(r.variance is None or r.problem for r in fits):
+        return dict(out, status="point_only")
+    u = [r.variance for r in fits]
+    degrees = [r.df if r.df is not None else float("inf") for r in fits]
+    if len(q) == 1:
+        d = degrees[0]
+        margin = float(t.ppf((1 + mass) / 2, d)) * u[0] ** 0.5
+        return dict(
+            out,
+            within_variance=u[0],
+            total_variance=u[0],
+            interval=[q[0] - margin, q[0] + margin],
+            interval_kind="single_t",
+            degrees_of_freedom=None if d == float("inf") else d,
+            status="estimated",
+        )
+    pooled = pool_scalar_estimates(q, u, estimand=estimand, complete_df=min(degrees), mass=mass)
+    return {
+        **out,
+        **pooled,
+        "mcse_point": (pooled["between_variance"] / len(fits)) ** 0.5,
+        "status": "estimated",
+        "complete_df_varies": len(set(degrees)) > 1,
+    }
+
+
+def analyze(
+    scenario: Scenario,
+    *,
+    estimand: str,
+    event=None,
+    difference=None,
+    strata=None,
+    standard=None,
+    terms=(),
+    contrast=None,
+    link="identity",
+    exponentiate=False,
+    members=None,
+    weight=None,
+    cluster=None,
+    allow_partial=False,
+    mass=0.95,
+    fit=None,
+):
+    """Analyze repeated completions on a common scale, then transform the pooled contrast.
+
+    difference=(column,positive,reference). standard fixes the stratum masses.
+    contrast maps numeric terms to coefficient multipliers. fit(rows) receives
+    analysis_value and analysis_weight and returns Estimate for the entire set.
+    """
+    frame = scenario.population
+    if not estimand.strip() or not 0 < mass < 1:
+        raise ValueError("Name the estimand and choose an interval mass strictly between 0 and 1")
+    if frame.levels and (
+        event is None or _category(event) not in set(map(_category, frame.levels))
+    ):
+        raise ValueError("Choose an original event code for a discrete target")
+    if not frame.levels and (event is not None or link == "logit"):
+        raise ValueError("Numeric outcomes use their observed scale")
+    if difference and (
+        len(difference) != 3 or _category(difference[1]) == _category(difference[2])
+    ):
+        raise ValueError("Supply the grouping column and two distinct levels")
+    if (strata is None) != (standard is None):
+        raise ValueError("Name the stratum field and its fixed standard together")
+    if terms or contrast:
+        if (
+            not contrast
+            or "intercept" in terms
+            or len(set(terms)) != len(terms)
+            or set(contrast) - {"intercept", *terms}
+            or not any(contrast.values())
+            or link not in ("logit", "identity")
+            or difference
+            or strata
+        ):
+            raise ValueError("Specify an identified regression contrast on one analysis scale")
+    elif link != "identity":
+        raise ValueError("State the regression contrast for a nonidentity link")
+    if fit and (difference or strata or cluster or terms or contrast or scenario.cells):
+        raise ValueError("A custom fit must specify its own contrast, groups and sampling variance")
+    if exponentiate and not fit and link != "logit":
+        raise ValueError("Exponentiate only a declared log-scale quantity")
+    all_rows = _members(frame, members)
+    selected = set(frame.observed) | set(scenario.completed_keys)
+    if scenario.method == "weighted":
+        selected &= scenario.chances.keys()
+    indices = tuple(i for i, row in enumerate(all_rows) if row["unit_id"] in selected)
+    rows = [all_rows[i] for i in indices]
+    design = dict(
+        event=event,
+        difference=difference,
+        strata=strata,
+        standard=standard,
+        terms=tuple(terms),
+        contrast=contrast,
+        link=link,
+        exponentiate=exponentiate,
+        weight=weight,
+        cluster=cluster,
+        allow_partial=allow_partial,
+        custom=bool(fit),
+    )
+    refs = list(scenario.references)
+    if not fit:
+        refs.append("cluster-variance")
+        if contrast:
+            refs.append("glm-link")
+    w = np.array(
+        [
+            (_positive(r.get(weight)) if weight else 1.0) / scenario.chances.get(r["unit_id"], 1.0)
+            for r in rows
+        ]
+    )
+    sets = []
+    incomplete = scenario.unsupported and not allow_partial
+    if indices and not incomplete:
+        for i in range(len(scenario.repetitions) or 1):
+            try:
+                values = scenario.original_values(i)
+                y = np.array(
+                    [
+                        values[r["unit_id"]]
+                        if event is None
+                        else float(_category(values[r["unit_id"]]) == _category(event))
+                        for r in rows
+                    ],
+                    dtype=float,
+                )
+                if fit:
+                    data = [
+                        dict(
+                            r,
+                            analysis_value=float(y[j]),
+                            analysis_weight=float(w[j]),
+                            completed_target=values[r["unit_id"]],
+                        )
+                        for j, r in enumerate(rows)
+                    ]
+                    result = fit(data)
+                    if not isinstance(result, Estimate):
+                        raise TypeError("A custom fit must return Estimate")
+                else:
+                    point, score, counts = (_coefficient if contrast else _quantity)(
+                        y, w, rows, design
+                    )
+                    u, df, problem = _variance(scenario, all_rows, indices, score, cluster)
+                    result = Estimate(point, u, df, counts, problem)
+                if not isfinite(result.point):
+                    raise ValueError("Nonfinite estimate")
+                if result.variance is not None and (
+                    not isfinite(result.variance) or result.variance <= 0
+                ):
+                    result = replace(result, variance=None, problem="invalid_sampling_variance")
+                if result.df is not None and (not isfinite(result.df) or result.df <= 0):
+                    result = replace(result, df=None, problem="invalid_degrees_of_freedom")
+                sets.append(result)
+            except (ValueError, ArithmeticError, RuntimeError, np.linalg.LinAlgError) as exc:
+                sets.append(str(exc) or type(exc).__name__)
+    summary = _summary(sets, estimand, mass)
+    summary["restricted_support"] = bool(scenario.unsupported and allow_partial)
+    if incomplete:
+        summary["status"] = "unsupported"
+    if len(sets) > 1 and summary["interval"] is not None:
+        refs += ["rubin-pooling", "finite-mi-df"]
+    if exponentiate and summary["estimate"] is not None:
+        summary["transformed_estimate"] = exp(summary["estimate"])
+        summary["transformed_interval"] = (
+            [exp(x) for x in summary["interval"]] if summary["interval"] else None
+        )
+    return Analysis(
+        scenario,
+        estimand,
+        design,
+        all_rows,
+        indices,
+        tuple(sets),
+        summary,
+        method_references(*refs),
+    )
+
+
+def attainable(analysis: Analysis, *, assumptions, limits=None):
+    """Bounds over the eligible frame using the declared, fixed target contributions.
+
+    Inverse response factors and imputed values are deliberately not part of the target.
+    For a discrete outcome a missing record may contribute either zero or one.
+    For a numeric mean the caller supplies scientifically justified value limits.
+    """
+    from fractions import Fraction
+
+    from .identification import Interval, linear_bounds
+
+    design = analysis.design
+    if design["custom"] or design["contrast"]:
+        raise ValueError("Specify a separate bound for regression or custom estimands")
+    event = design["event"]
+    if event is None and limits is None:
+        raise ValueError("State the admissible outcome interval for a numeric target")
+    if event is not None and limits is not None:
+        raise ValueError("The range of an event indicator is fixed")
+    frame = analysis.scenario.population
+    rows = analysis.members
+    difference = design["difference"]
+    levels, _ = _groups(rows, difference, design["strata"], design["standard"])
+    masses = {
+        key: Fraction(design["standard"][key]) if design["strata"] else Fraction(1)
+        for key in levels
+    }
+    coefficients = defaultdict(Fraction)
+    for key, sides in levels.items():
+        for sign, level in [(1, difference[1]), (-1, difference[2])] if difference else [(1, None)]:
+            side = sides.get(_category(level), [])
+            if not side:
+                raise ValueError("Both sides of a difference must be represented")
+            weights = [
+                Fraction(_positive(rows[i].get(design["weight"])))
+                if design["weight"]
+                else Fraction(1)
+                for i in side
+            ]
+            factor = sign * masses[key] / sum(masses.values()) / sum(weights)
+            for i, w in zip(side, weights, strict=True):
+                coefficients[rows[i]["unit_id"]] += factor * w
+    constant = Fraction()
+    terms = []
+    for k, c in coefficients.items():
+        value = frame.values[k]
+        if value is None:
+            lo, hi = limits if event is None else (0, 1)
+            terms.append(
+                (Interval(k, lo, hi, (frame.positions[k],), str(frame.row(k).get("label") or k)), c)
+            )
+        elif event is not None:
+            constant += c * int(_category(value) == _category(event))
+        else:
+            constant += c * Fraction(value)
+    return linear_bounds(
+        terms, target=analysis.estimand, assumptions=assumptions, constant=constant
+    )

@@ -16,6 +16,7 @@ import {
 } from "./explorationMap";
 import type { RecordMapPoint } from "./FrozenRecordMap";
 import { availabilityLabel, sampleReason } from "./sampleReasons";
+import { inside, n, patternDimensions, type MissingScope } from "./patternComparison";
 
 type Observation = VisualizationPlotData["observations"][number];
 type PointColor = Pick<RecordMapPoint, "state" | "stateLabel"> & {
@@ -26,9 +27,14 @@ export function selectedCoverageSites(
   data: VisualizationPlotData,
   pattern?: Record<string, string> | null,
   coverage?: import("./GroupCoverageView").GroupCoverageSelection | null,
+  selectedInGroup?: string[],
 ) {
   const sites = data.descriptive.sample_sites ?? [];
-  if (pattern != null) return new Set(sites.filter(site => matchesPattern(site, pattern)));
+  if (pattern != null) {
+    const member = selectedInGroup && new Set(selectedInGroup);
+    return new Set(sites.filter(site => matchesPattern(site, pattern) &&
+      (!member || site.object_keys.some(key => member.has(key)))));
+  }
   if (!coverage) return undefined;
   const row = data.descriptive.grouped_coverage?.find(group => group.dimension === coverage.dimension)
     ?.rows.find(item => item.key === coverage.group_key);
@@ -40,6 +46,22 @@ export function selectedCoverageSites(
                                   ...(cell.excluded_by_selection_site_indices ?? [])] :
     cell[`${status}_site_indices`] ?? [];
   return new Set(indices.map(index => sites[index]));
+}
+
+/** Project exact visual candidates. Reusing only endpoint IDs would admit sibling societies. */
+export function selectedSampleReading(
+  data: VisualizationPlotData,
+  pattern?: Record<string, string> | null,
+  coverage?: import("./GroupCoverageView").GroupCoverageSelection | null,
+  selectedInGroup?: string[],
+) {
+  const selection = selectedCoverageSites(data, pattern, coverage, selectedInGroup);
+  const sites = data.descriptive.sample_sites ?? [];
+  return {
+    weighting: "members" as const,
+    audit: {base:"candidates" as const, complement:false,
+      ...(selection && {site_indices: sites.flatMap((site,index)=>selection.has(site)?[index]:[])})},
+  };
 }
 
 function fixedPairLanguage(site: ExplorationSampleSite) {
@@ -113,6 +135,7 @@ export function spatialOverview(
   selectedObjects: string[],
   usableOnly = false,
   exactSites?: Set<ExplorationSampleSite>,
+  scope?: MissingScope | null,
 ) {
   const { descriptive, topology } = data;
   const paired = descriptive.basis === "language_equal_paired";
@@ -345,9 +368,23 @@ export function spatialOverview(
   }
 
   let visibleTopology = topology;
-  if (usableOnly) {
-    points = points.filter(point => point.state === "usable");
-    const languages = topology.languages.filter(language => languageColorSegments.has(language.language_id));
+  let referenceKeys: Set<string> | undefined;
+  let outside = false;
+  if (scope && !paired && (scope.group || scope.base !== "all")) {
+    const group = scope.group;
+    const columns = descriptive.sample_column_ids?.length ? descriptive.sample_column_ids : descriptive.sample_variables;
+    const population = group ? patternDimensions(descriptive, data.observations)
+      .find(d => d.key === group.dimension)?.groups.find(g => g.key === group.key)?.sites ?? [] : sites;
+    const keys = new Set(population.flatMap(site => inside(site.reasons ?? {}, columns, scope) ? site.object_keys : []));
+    outside = selectedObjects.some(key => !keys.has(key));
+    if (!outside) referenceKeys = keys;
+  }
+  if (usableOnly || referenceKeys) {
+    points = points.filter(point => (!usableOnly || point.state === "usable") &&
+      (!referenceKeys || pointObjects.get(point.key)?.some(key => referenceKeys.has(key))));
+    const languages = topology.languages.filter(language =>
+      (!usableOnly || languageColorSegments.has(language.language_id)) &&
+      (!referenceKeys || referenceKeys.has(language.object_key)));
     const parents = new Map(topology.edges.map(edge => [edge.child_id, edge.parent_id]));
     const ancestors = new Set<string>();
     for (const language of languages) {
@@ -366,8 +403,18 @@ export function spatialOverview(
       missing_node_ids: [...new Set(languages.flatMap(language => language.missing_node_ids))],
     };
   }
+  const mapped = visibleTopology.languages.filter(row => row.state === "mapped");
+  const selectedKeys = new Set(selectedObjects);
+  const scopeLabel = !scope || paired ? undefined : [
+    ...(outside ? ["原选区在参照外，按全部候选定位"] : []),
+    "选中 / 可定位",
+    "地图 " + n(points.filter(p => p.selected).length) + " / " + n(points.length),
+    ...(topology.languages.length
+      ? ["谱系 " + n(mapped.filter(l => selectedKeys.has(l.object_key)).length) + " / " + n(mapped.length)]
+      : []),
+  ].join("　");
   return {
-    points,
+    scopeLabel, points,
     topology: visibleTopology,
     pointObjects,
     languageColorSegments,

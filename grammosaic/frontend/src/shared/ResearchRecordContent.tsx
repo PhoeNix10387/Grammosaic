@@ -127,6 +127,7 @@ export function ResearchRecordContent({ entry }: { entry: MemoryEntry }) {
         <h4>各问题下的适用情况</h4>
         {entry.question_uses.map(use=><div key={use.question_id}>
           <p><strong>{use.question}</strong>　{use.status==="history"?"仅作历史记录":use.status==="pending"?"需复核":"仍可沿用"}</p>
+{use.scope_limit && use.scope_limit!==use.reason && <p>适用范围　{use.scope_limit}</p>}
           {use.causes?.map(c=><p key={c.id}>{c.reason}</p>)}
           {use.status!=="pending" && <p>{use.reason}</p>}
         </div>)}

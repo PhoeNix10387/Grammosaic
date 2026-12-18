@@ -23,7 +23,6 @@ def research_content(research):
             "delegations",
             "exploration",
             "analyses",
-            "plans",
             "trial",
             "products",
             "reductions",
@@ -46,8 +45,27 @@ def backend_research(research):
     from grammosaic.app.research.contracts.views import ViewState
 
     result = dict(research)
-    result["view"] = ViewState(evidence=research.get("evidence")).model_dump(mode="json")
+    result["view"] = ViewState().model_dump(mode="json")
     return result
+
+
+def _upload_directory(files):
+    """Show one reader per import. Only an actual member can be bound as a file."""
+    entries, imports = [], {}
+    for item in files:
+        origin = item.get("archive")
+        if not origin:
+            entries.append(item)
+            continue
+        key = origin["id"]
+        if key not in imports:
+            imports[key] = {
+                "id": key, "kind": "zip_import", "filename": origin["filename"],
+                "count": 0, "read": {"tool": "research.files", "archive_id": key},
+            }
+            entries.append(imports[key])
+        imports[key]["count"] += 1
+    return entries
 
 
 def model_research_state(service, owner, research_id, research):
@@ -57,20 +75,12 @@ def model_research_state(service, owner, research_id, research):
 
     overview = {
         **research_overview(service, owner, research_id, research),
-        "files": research.get("files", []),
+        "files": _upload_directory(research.get("files", [])),
         "updated_at": research.get("updated_at"),
     }
     overview["measurement_readings"] = adopted_context(
         service, research_id, research.get("materials", [])
     )
-    for plan, saved_plan in zip(overview["plans"], research.get("plans", []), strict=True):
-        materials = {item["id"]: item for item in saved_plan["variables"]}
-        for variable in plan["variables"]:
-            material = materials[variable["material_id"]]
-            variable["adoption"] = material.get("adoption")
-            variable["included_codes"] = material.get("included_codes")
-            if variable["role"] == "y":
-                variable["event_codes"] = saved_plan["definition"].get("y_codes", {})
     meanings = {}
     if research.get("products"):
         from grammosaic.research.reading import product_meanings
@@ -92,64 +102,6 @@ def model_object_overview(overview, product_readings=None):
     from copy import deepcopy
 
     result = deepcopy(overview)
-    meanings = {}
-    adoptions = {}
-    models = {}
-    model_fields = {}
-    for index, plan in enumerate(result.get("plans", [])):
-        for position, variable in enumerate(plan["variables"]):
-            # Role belongs to this plan. Material, exact measurement, range and
-            # actual adoption must all agree before sharing category meanings.
-            identity = json.dumps(
-                {
-                    key: variable.get(key)
-                    for key in (
-                        "material_id",
-                        "measurement",
-                        "scope",
-                        "adoption",
-                        "included_codes",
-                        "event_codes",
-                        "categories",
-                    )
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-            )
-            if variable.get("categories") and identity in meanings:
-                variable.pop("categories")
-                variable["categories_ref"] = meanings[identity]
-            else:
-                meanings[identity] = f"#/plans/{index}/variables/{position}/categories"
-            if variable.get("adoption"):
-                identity = json.dumps(variable["adoption"], sort_keys=True, ensure_ascii=False)
-                if identity in adoptions:
-                    variable.pop("adoption")
-                    variable["adoption_ref"] = adoptions[identity]
-                else:
-                    adoptions[identity] = f"#/plans/{index}/variables/{position}/adoption"
-        model = plan.get("model")
-        if model is not None:
-            identity = json.dumps(model, sort_keys=True, ensure_ascii=False)
-            if identity in models:
-                plan.pop("model")
-                plan["model_ref"] = models[identity]
-            else:
-                models[identity] = f"#/plans/{index}/model"
-                for field, value in list(model.items()):
-                    if not isinstance(value, (dict, list)) or not value:
-                        continue
-                    content = (field, json.dumps(value, sort_keys=True, ensure_ascii=False))
-                    if content in model_fields:
-                        model.pop(field)
-                        model[field + "_ref"] = model_fields[content]
-                    else:
-                        model_fields[content] = f"#/plans/{index}/model/{field}"
-        # Reasons are author records, available on the saved plan, rather than
-        # another scientific definition of its current adopted method.
-        if plan.get("choice_reasons"):
-            plan["choice_reasons_read"] = plan["read"]["definition"]
-        plan.pop("choice_reasons", None)
     for product in result.get("products", []):
         method = product.get("method") or {}
         if method.get("kind") == "code":
@@ -162,7 +114,6 @@ def model_object_overview(overview, product_readings=None):
             ]
         saved = (product_readings or {}).get(product["measurement"]["id"])
         if saved is None:
-            # A saved opening directory may predate scientific meaning fields.
             # Do not infer meaning or missingness from a name or code manifest.
             continue
         definition = saved["definition"]
@@ -253,113 +204,24 @@ def model_object_overview(overview, product_readings=None):
     return result
 
 
-def operation_jobs(job_reads):
-    return {
-        value["data"]["value"]["id"]: value["data"]["value"]
-        for value in job_reads
-        if value.get("tool") == "analysis.job" and value.get("status") == "ok"
-    }
-
-
 def read_assistant_operations(tools, ctx):
     return tools.service.actions.assistant_operations(
         ctx.owner, ctx.research_id, tools.action_context(ctx),
-        observed_jobs=operation_jobs(ctx.results.values()),
     )
 
 
-def operation_context(state, task_id=None, job_reads=()):
-    """Separate current operations from published suggestions and historical receipts."""
-    state = state or {}
-    preparations = {value["id"]: value for value in state.get("preparations", [])}
-    current_jobs = operation_jobs(job_reads)
-
-    def unfinished(value):
-        return value is not None and (
-            value.get("status") in {"queued", "running"}
-            or (
-                value.get("status") == "ready"
-                and value.get("analysis_requested")
-                and not value.get("analysis_stopped")
-                and not value.get("analysis_input_job_id")
-                and not value.get("analysis_error")
-            )
-        )
-
-    def operation(value):
-        if value is None:
-            return None
-        return {
-            key: value.get(key)
-            for key in (
-                "id",
-                "status",
-                "phase",
-                "generation",
-                "analysis_requested",
-                "analysis_stopped",
-                "analysis_plan_id",
-                "analysis_input_job_id",
-                "analysis_error",
-                "error",
-            )
-            if key in value
-        }
-
-    result = {
-        "preparations": [
-            operation(value) for value in state.get("preparations", []) if unfinished(value)
-        ],
-        "submitted_operations": [
-            {
-                "id": receipt["id"],
-                "action": receipt["action"],
-                "job": operation(
-                    current_jobs.get((receipt.get("job") or {}).get("id")) or receipt.get("job")
-                ),
-                "preparation": operation(
-                    preparations.get((receipt.get("preparation") or {}).get("id"))
-                    or receipt.get("preparation")
-                ),
-                "started_from": {
-                    "task_id": receipt.get("origin", {}).get("task_id"),
-                    "generation": receipt.get("origin", {}).get("generation"),
-                    "user_message_event_id": receipt["user_message_event_id"],
-                }
-                if receipt.get("action") == "start" and receipt.get("user_message_event_id")
-                else None,
-            }
-            for receipt in state.get("receipts", [])
-            if unfinished(current_jobs.get((receipt.get("job") or {}).get("id")))
-            or unfinished(preparations.get((receipt.get("preparation") or {}).get("id")))
-            or (
-                task_id is not None
-                and (
-                    receipt.get("continuation_task_id") == task_id
-                    or receipt.get("origin", {}).get("task_id") == task_id
-                )
-            )
-        ],
-        "receipt_note": "Receipt status is historical; analysis.job reads current status. "
-        "Cite started_from.evidence_ref for the original start. Reply briefly about the "
-        "requested operation; keep IDs, flags and unrelated history in structured citations. "
-        "A saved draft already used to start does not need another adoption step.",
+def cited_operations(ctx, state):
+    """Expose the current request's linked researcher choices. Run state is independent."""
+    return {
         "linked_user_choices": [
             {
                 key: choice.get(key)
                 for key in ("id", "question_id", "outcome", "selected", "continuation_task_id")
             }
-            for choice in state.get("choices", [])
-            if choice.get("continuation_task_id") == task_id
+            for choice in (state or {}).get("choices", [])
+            if choice.get("continuation_task_id") == ctx.task_id
         ],
     }
-    if "plans_saved_this_generation" in state:
-        result["plans_saved_this_generation"] = state["plans_saved_this_generation"]
-    if not result["preparations"] and not result["submitted_operations"]:
-        result.pop("receipt_note")
-    return result
-
-
 def reader_report(value):
     """The published document, without the author's separate working records."""
     return {
@@ -461,31 +323,6 @@ def bounded_worker_context(ctx, row, requested_reads=()):
     }
 
 
-def cited_operations(ctx, state):
-    operations = operation_context(state, ctx.task_id, ctx.results.values())
-    for operation in operations["submitted_operations"]:
-        started = operation["started_from"]
-        if started is None:
-            continue
-        for ref, result in reversed(list(ctx.results.items())):
-            if result.get("status") != "ok" or result.get("tool") not in {
-                "research.actions", "analysis.start"
-            }:
-                continue
-            value = (result.get("data") or {}).get("value") or {}
-            if value.get("id") == operation["id"] and value.get("action") == "start":
-                started["evidence_ref"] = ref + "#/data/value"
-                break
-            receipts = value.get("receipts", [])
-            match = next(
-                (i for i, receipt in enumerate(receipts) if receipt["id"] == operation["id"]), None
-            )
-            if match is not None:
-                started["evidence_ref"] = ref + f"#/data/value/receipts/{match}"
-                break
-    return operations
-
-
 def worker_context(ctx, row, request_text, user_request, state, requested_reads):
     if row.get("worker") is not None:
         return bounded_worker_context(ctx, row, requested_reads)
@@ -517,16 +354,7 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
         ),
         None,
     )
-    # A selected chart already supplies the exact clicked contrast. Keep the full
-    # reader in the journal for citations and expose its focused reading on demand.
-    attached_results = {
-        ref["request"]["result_handle"] for ref in ctx.references if ref["kind"] == "result"
-    } if user_request and not any(ref["kind"] == "comparison" for ref in ctx.references) else set()
-    opening_reads = [
-        compact(read, candidate_read=True) for read in requested_reads
-        if not (read["tool"] == "analysis.result" and
-                (read.get("input") or {}).get("result_id") in attached_results)
-    ]
+    opening_reads = [compact(read, candidate_read=True) for read in requested_reads]
     current_content = research_content(ctx.research)
     selected = (row.get("session_context") or {}).get("selected_recommendation")
     source = (row.get("session_context") or {}).get("source", "host_continuation")
@@ -554,15 +382,19 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
             **({"screen_focus_at_send": row["screen_focus_at_send"]}
                if row.get("screen_focus_at_send") else {}),
         },
+        **({"previous_subject": row["session_context"]["previous_subject"]}
+           if (row.get("session_context") or {}).get("previous_subject") else {}),
         **({"selected_recommendation": selected} if selected is not None else {}),
         "activity_context_note": (
             "Use inquiry.focus for the discussion subject, not for authorization. An edited "
-            "message controls over the original suggestion. Keep proposed directions in next_steps."
+            "message controls over the original suggestion."
         ),
         "memory_refresh_note": (
             "Each record's status, scope and revision links determine its current use. "
             "A current hypothesis remains a hypothesis; a pending or historical judgment "
             "needs checking before reuse. A closure applies to its stated scope. "
+            "This view shows applicable guidance. Leaving the view does not revoke a rule. "
+            "Check other objects via research.memory(targets) when changing scope. "
             "A linked requirement carries its expert's words; the applied change is a separate "
             "operation. Read source evidence when its meaning is disputed. Read the full "
             "record by ID through research.record.read."
@@ -589,7 +421,6 @@ def worker_context(ctx, row, request_text, user_request, state, requested_reads)
                     "reductions",
                     "exclusions",
                     "exploration",
-                    "plans",
                     "trial",
                 ),
             )

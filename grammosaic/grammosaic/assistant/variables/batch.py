@@ -42,6 +42,14 @@ class CandidatePick(Model):
         ge=1, description="Host-issued candidate number; never a copied source ID."
     )
     correspondence: Literal["direct", "adjacent"]
+    applicability: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Optional judgment for this concept. State what can be distinguished and the relevant limitation. "
+            "Leave unset if suitability was not evaluated. Does not adopt the measurement."
+        ),
+    )
 
 
 class CandidatePicks(Model):
@@ -96,12 +104,13 @@ def retrieval_ranking(response, limit):
     return ranked
 
 
-def source_description(identity, items, correspondence="direct"):
+def source_description(identity, items, correspondence="direct", applicability=None):
     item = items[identity]
     definition = item.get("definition") or item.get("card", {})
     return CandidateDescription(
         measurement_id=identity,
         correspondence=correspondence,
+        applicability=applicability,
         source_summary=definition.get("definition") or definition.get("name") or identity,
     )
 
@@ -206,17 +215,25 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10, for_deli
         key = ("variables.semantic", query.natural_language, query.keywords, query.concept)
         availability = getattr(tools, "known_unavailable", None)
         skip_reason = (availability(ctx) or {}).get("variables.semantic") if callable(availability) else None
-        if not skip_reason and key not in cache:
+        lexical_only = getattr(getattr(tools, "retrieval", None), "lexical_only", False) is True
+        if not lexical_only and not skip_reason and key not in cache:
             cache[key] = checked_read(tools, ctx, "variables.semantic", args, partial=True)
-        response = cache.get(key)
+        response = None if lexical_only else cache.get(key)
         lanes = [response] if response is not None else []
         errors = []
         if response is None or response.status not in {"ok", "no_matches"}:
             if response is None:
-                errors.append({"tool": "variables.semantic", "code": "service_unavailable", "message": skip_reason})
+                if not lexical_only:
+                    errors.append(
+                        {
+                            "tool": "variables.semantic",
+                            "code": "service_unavailable",
+                            "message": skip_reason,
+                        }
+                    )
             elif response.error.code != "service_unavailable":
                 raise ToolFailure(response.error.code, response.error.user_message)
-            # This explicitly partial path is exposed through errors and candidate gaps.
+            # A planned keyword search is complete on its own. Preserve an unexpected outage.
             fallback_key = ("variables.keyword", query.keywords)
             if fallback_key not in cache:
                 cache[fallback_key] = checked_read(
@@ -233,11 +250,11 @@ def recall_candidates(tools, ctx, question, queries, emit, *, limit=10, for_deli
                 "group": list(branches).index(query.concept) + 1,
                 "natural_language": query.natural_language,
                 "keywords": query.keywords,
+                "retrieval_method": response.tool,
                 "ranking": retrieval_ranking(response, limit),
                 "source_refs": [lane.result_ref for lane in lanes],
-                "errors": errors + [
-                    {"tool": lane.tool, **lane.error.model_dump()} for lane in lanes if lane.error
-                ],
+                "errors": errors
+                + [{"tool": lane.tool, **lane.error.model_dump()} for lane in lanes if lane.error],
             }
         )
         if for_delivery:
@@ -343,6 +360,7 @@ def retrieval_feedback_paths(paths, numbers):
             "natural_language": path["natural_language"],
             "keywords": path["keywords"],
             "errors": path["errors"],
+            "retrieval_method": path["retrieval_method"],
             "ranking": [
                 {"candidate": numbers[hit["id"]], "ranks": hit["ranks"]} for hit in path["ranking"]
             ],
@@ -411,7 +429,9 @@ def publish_screening(tools, ctx, screening, emit):
                     "Read the selected measurement with variables.read "
                     "before publishing a direct match"
                 )
-            descriptions.append(source_description(identity, items, pick.correspondence))
+            descriptions.append(
+                source_description(identity, items, pick.correspondence, pick.applicability)
+            )
         reviews.append(CandidateReview(concept=concept, candidates=descriptions))
     groups = review_groups(
         reviews,
@@ -445,7 +465,11 @@ def publish_screening(tools, ctx, screening, emit):
                 id=group.branch.id,
                 description=group.branch.concept,
                 state="missing" if group.gaps else "fulfilled",
-                evidence_refs=[ref for c in group.candidates for ref in c.evidence_refs],
+                evidence_refs=[
+                    ref
+                    for c in [*group.candidates, *group.adjacent_candidates]
+                    for ref in c.evidence_refs
+                ],
             )
             for group in groups
         ],
@@ -471,7 +495,16 @@ def publish_screening(tools, ctx, screening, emit):
                 "gaps": group["gaps"],
                 **{
                     lane: [
-                        {key: card[key] for key in ("measurement", "name", "evidence_refs")}
+                        {
+                            key: card[key]
+                            for key in (
+                                "measurement",
+                                "name",
+                                "definition_status",
+                                "applicability",
+                                "evidence_refs",
+                            )
+                        }
                         for card in group[lane]
                     ]
                     for lane in ("candidates", "adjacent_candidates")

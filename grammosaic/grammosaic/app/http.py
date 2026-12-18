@@ -1,8 +1,7 @@
 """P1 local HTTP boundary. Importing this module does not initialize storage or models."""
 
 import re
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -19,7 +18,8 @@ FINGERPRINTED_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+")
 
 
 def create_app(
-    config=None, *, allowed_origins=None, assistant_client_factory=None, prewarm_retrieval=False
+    config=None, *, allowed_origins=None, assistant_client_factory=None, prewarm_retrieval=False,
+    release_id=None,
 ):
     config = config or ResourceConfig()
     database = Database(config.database_url)
@@ -32,46 +32,39 @@ def create_app(
     from grammosaic.assistant.tasks.runtime import AssistantRuntime
 
     runtime = AssistantRuntime(researches, config, assistant_client_factory)
-    numerical_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="numerical")
-    researches.numerical_executor = numerical_pool
-    from grammosaic.app.preparations.assets import DataAssets
-    from grammosaic.app.preparations.service import PreparationService
+    from grammosaic.app.assets import DataAssets
 
-    preparations = PreparationService(researches, config, DataAssets(config))
-    from grammosaic.app.relationships.service import RelationshipService
-
-    relationships = RelationshipService(researches, config, preparations, numerical_pool)
-    researches.relationships = relationships
-    from grammosaic.app.relationships.inclusion import InclusionService
-
-    inclusions = InclusionService(relationships)
-    relationships.inclusions = inclusions
-    researches.inclusions = inclusions
-    from grammosaic.app.preparations.review import FrozenReviewService
-
-    frozen_reviews = FrozenReviewService(preparations, relationships)
-    researches.frozen_reviews = frozen_reviews
+    assets = DataAssets(evidence.foundation)
+    researches.assets = assets
     from grammosaic.app.evidence.navigation import NavigationService
     from grammosaic.app.research.continuity import ContinuityService
 
-    navigation = NavigationService(researches, runtime.store, relationships, config)
-    continuity = ContinuityService(researches, relationships, navigation)
+    navigation = NavigationService(researches, runtime.store, config)
+    continuity = ContinuityService(researches, navigation)
     researches.navigation = navigation
     researches.continuity = continuity
-    researches.preparations = preparations
-    runtime.preparations = preparations
     from grammosaic.app.research.actions import ResearchActionService
 
-    actions = ResearchActionService(researches, relationships, runtime)
+    actions = ResearchActionService(researches, runtime)
     researches.actions = actions
-    origins = set(
-        allowed_origins
-        if allowed_origins is not None
-        else ("http://127.0.0.1:9019", "http://localhost:9019", *config.extra_browser_origins)
-    )
+    origins = set(allowed_origins if allowed_origins is not None else config.extra_browser_origins)
+    if allowed_origins is None and not release_id:
+        origins.update(("http://127.0.0.1:9019", "http://localhost:9019"))
 
     @asynccontextmanager
     async def lifespan(app):
+        # Also release partially started services on a failed warmup or recovery.
+        with ExitStack() as cleanup:
+            cleanup.callback(database.dispose)
+            cleanup.callback(assets.close)
+            cleanup.callback(researches.numerical_executor.shutdown)
+            cleanup.callback(researches.upload_preparation.close)
+            cleanup.callback(runtime.close)
+            async with running(cleanup):
+                yield
+
+    @asynccontextmanager
+    async def running(cleanup):
         database.check()
         from sqlalchemy import select
 
@@ -82,24 +75,21 @@ def create_app(
                 session.execute(select(table).limit(0))
         from grammosaic.assistant.tasks.code_continuation import recover_notices
         from grammosaic.research import code
+        from grammosaic.research.privacy import before_recovery, retry_during_service
 
+        before_recovery(database, config.runtime_root)
         code.recover(researches)
+        cleanup.callback(code.recover, researches, shutting_down=True)
         recover_notices(runtime)
-        runtime.store.recover()
+        deliveries = runtime.store.recover()
         researches.upload_preparation.recover(researches)
-        preparations.recover()
-        relationships.recover()
-        preparations.assets.warmup()
+        assets.warmup()
         if prewarm_retrieval:
             runtime.start_retrieval_warmup()
-        yield
-        code.recover(researches)
-        runtime.close()
-        researches.upload_preparation.close()
-        relationships.recover()
-        numerical_pool.shutdown(wait=True, cancel_futures=True)
-        preparations.close()
-        database.dispose()
+        for owner, research_id, task_id in deliveries:
+            runtime.submit(owner, research_id, runtime.store.get(owner, research_id, task_id))
+        async with retry_during_service(database, config.runtime_root):
+            yield
 
     from starlette.middleware.gzip import GZipMiddleware
 
@@ -107,10 +97,8 @@ def create_app(
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     app.state.database = database
     app.state.assistant = runtime
-    app.state.preparations = preparations
-    app.state.relationships = relationships
-    app.state.inclusions = inclusions
-    app.state.frozen_reviews = frozen_reviews
+    app.state.research = researches
+    app.state.assets = assets
     app.state.navigation = navigation
     app.state.continuity = continuity
     app.state.actions = actions
@@ -131,6 +119,8 @@ def create_app(
             return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
         response = await call_next(request)
         path = request.url.path
+        if release_id and path == "/openapi.json":
+            response.headers["X-Grammosaic-Release"] = release_id
         fingerprinted_asset = path.startswith("/assets/") and FINGERPRINTED_ASSET.fullmatch(path[8:])
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable"
@@ -156,22 +146,9 @@ def create_app(
 
     install_routes(app, runtime, user, config)
 
-    from grammosaic.app.preparations.http import install_routes as install_preparations
+    from grammosaic.app.assets import install_routes as install_assets
 
-    install_preparations(app, preparations, user)
-
-    from grammosaic.app.relationships.http import install_routes as install_relationships
-
-    install_relationships(app, relationships, user)
-
-    from grammosaic.app.preparations.review_http import install_routes as install_frozen_reviews
-
-    install_frozen_reviews(app, frozen_reviews, user)
-    from grammosaic.app.preparations.wide import install_routes as install_wide
-    from grammosaic.app.relationships.inclusion_http import install_routes as install_inclusions
-
-    install_wide(app, frozen_reviews, user)
-    install_inclusions(app, inclusions, user)
+    install_assets(app, assets, user)
 
     from grammosaic.app.evidence.http import install_navigation_routes
     from grammosaic.app.research.continuity_http import install_routes as install_continuity
@@ -180,7 +157,7 @@ def create_app(
     install_continuity(app, continuity, user)
     from grammosaic.app.report_routes import install_routes as install_reports
 
-    install_reports(app, researches, relationships, user)
+    install_reports(app, researches, user)
 
     from grammosaic.app.research.action_http import install_routes as install_actions
 
@@ -202,5 +179,10 @@ def create_app(
     from grammosaic.research.http import install_routes as install_workspace
 
     install_workspace(app, researches, user)
+
+    if release_id:
+        from grammosaic.platform.handover import PublishedRequests
+
+        app.add_middleware(PublishedRequests, root=config.runtime_root)
 
     return app

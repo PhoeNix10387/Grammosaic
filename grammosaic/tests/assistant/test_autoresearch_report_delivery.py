@@ -1,16 +1,13 @@
 """Report composition preserves evidence without creating scientific judgments."""
 
-import json
 from copy import deepcopy
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
-
 from grammosaic.app import reports
-from grammosaic.app.report_narrative import ReportDraft, ReportFigure, ReportFinding
+from grammosaic.app.report_narrative import ReportCodeArtifact, ReportDraft, ReportFinding
 from grammosaic.app.storage import MemoryRow, ResearchRecord, TaskRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.execution import DurableTools
@@ -18,15 +15,12 @@ from grammosaic.assistant.tasks.memory import snapshot
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
 from grammosaic.assistant.tools.handlers.workspace import ReportGenerate, WorkspaceTools
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
-from grammosaic.errors import ConflictError, InvalidInputError
-from grammosaic.modeling.methods.additive_contracts import ResultView
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research import delegations
 from grammosaic.research.claims import Claim
 from grammosaic.research.objects import Operation
 from grammosaic.research.records import SaveResearchRecord, save
-from tests.fixtures.assistant.frozen_reviews import frozen as frozen  # noqa: F401
-from tests.fixtures.autoresearch import outstanding as outstanding  # noqa: F401
-from tests.fixtures.data.preparation import sources as sources  # noqa: F401
+from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import op
 
@@ -35,9 +29,9 @@ pytestmark = pytest.mark.usefixtures("archived_multi_agent")
 
 class Host(WorkspaceTools, EvidenceTools):
     def workspace_generate_report(self, ctx, args):
-        # Evidence-focused legacy cases use the real two-step delivery protocol.
+        # Evidence-focused cases use the real two-step delivery protocol.
         if args.complete and args.report is not None:
-            # Final-closure validation is a separate pre-save step in these legacy cases.
+            # Final-closure validation is a separate pre-save step in these cases.
             from grammosaic.research.records import read_records
 
             with self.service.database.session() as session:
@@ -138,38 +132,19 @@ def finish_review_with_report_reads(ctx, runtime, child):
 
 
 @pytest.fixture
-def delivery(outstanding, monkeypatch):
-    f, actions, plan, _, _ = outstanding
-    with actions.database.session() as session:
-        record = session.get(ResearchRecord, f.research["id"])
-        record.payload = {**record.payload, "delegations": []}
-        session.commit()
-    monkeypatch.setattr(actions.runtime, "submit", lambda *args: None)
+def delivery(action_lab, monkeypatch):
+    f, actions = action_lab, action_lab.actions
     response = f.a.post(
         f"/api/researches/{f.research['id']}/delegations",
         json=op(
-            targets=[{"kind": "plan", "id": plan["id"]}],
             request="Explain the available relationship and limitations.",
         ),
     )
     assert response.status_code == 200, response.text
-    delegation = next(d for d in response.json()["delegations"] if d["deliverable"] == "research")
+    delegation = response.json()["delegations"][0]
     with actions.database.session() as session:
         session.get(TaskRow, delegation["task_id"]).status = "running"
-        from grammosaic.research.autoresearch import plan_saved
-
-        plan_saved(
-            session.get(ResearchRecord, f.research["id"]),
-            session.get(TaskRow, delegation["task_id"]),
-            plan,
-        )
-        delegation = next(
-            d
-            for d in session.get(ResearchRecord, f.research["id"]).payload["delegations"]
-            if d["id"] == delegation["id"]
-        )
         session.commit()
-    monkeypatch.setattr("grammosaic.assistant.tasks.autoresearch.current", lambda *a: delegation)
     host = Host()
     host.service = actions.research
     ctx = Invocation(
@@ -191,7 +166,6 @@ def finding(reference="read#/data/value"):
         text="Available evidence cannot yet resolve the research relationship.",
         basis="inference",
         evidence_refs=[reference],
-        analysis_fact_refs=[],
         qualification="No fitted estimate is claimed; this is a partial delivery.",
     )
 
@@ -406,7 +380,7 @@ def test_interim_prose_gets_document_review_without_creating_scientific_records(
         assert retained.source_task == source_task_id
         assert retained.content == entry.content
         assert retained.qualification == entry.qualification
-        assert retained.bindings == entry.bindings == []
+        assert retained.evidence_refs == entry.evidence_refs
     assert identities() == before_reuse
     original_report = report.model_dump(mode="json")
     corrected = save(
@@ -474,521 +448,6 @@ def test_stop_or_render_failure_leaves_no_findings_or_completion(delivery, monke
     assert stored(delivery)[1]["status"] != "completed"
 
 
-def test_foreign_result_binding_cannot_complete_report(delivery):
-    f, host, ctx, _ = delivery
-    ctx.results["foreign"] = {
-        "status": "ok",
-        "tool": "analysis.result",
-        "data": {"binding": {"analysis_plan": "outside-plan", "analysis_result": "outside-result"}},
-    }
-    with pytest.raises(ConflictError, match="本次研究之外的结果"):
-        host.workspace_generate_report(
-            ctx, final_report(delivery, report=draft(finding("foreign#/data/binding")))
-        )
-    assert reports.list_reports(host.service, f.owner, ctx.research_id) == []
-    assert_no_findings(delivery)
-
-
-def save_frozen_input(session, research_id, plan, job_id, input_id):
-    from grammosaic.app.relationships.contracts import JobOut
-    from grammosaic.app.storage import RelationshipJobRow
-
-    frozen = JobOut(
-        id=job_id, research_id=research_id, plan_id=plan["id"], revision=plan["revision"],
-        kind="input", status="ready", generation=1, created_at="synthetic",
-        updated_at="synthetic", input_id=input_id,
-    )
-    session.add(RelationshipJobRow(
-        id=job_id, research_id=research_id, plan_id=plan["id"], kind="input", status="ready",
-        generation=1, binding={"plan": plan}, payload=frozen.model_dump(mode="json"),
-    ))
-
-
-@pytest.mark.parametrize("same_delegation", [True, False])
-def test_selected_plan_can_reuse_its_original_result_from_an_earlier_delegation(
-    delivery, monkeypatch, same_delegation
-):
-    from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow, ResearchRecord
-    from tests.fixtures.assistant.frozen_reviews import save_plan, specification
-
-    f, host, ctx, delegation = delivery
-    plan = save_plan(f, specification())
-    with host.service.database.session() as session:
-        record = session.get(ResearchRecord, ctx.research_id)
-        workspace_plan = record.payload["plans"][0]
-        save_frozen_input(session, ctx.research_id, plan, "synthetic-input-job", "synthetic-input")
-        host.service.replace_plan(record, {**workspace_plan, "analysis_plan_id": plan["id"]})
-        session.add(
-            RelationshipJobRow(
-                id="synthetic-run",
-                research_id=ctx.research_id,
-                plan_id=plan["id"],
-                kind="run",
-                status="succeeded",
-                generation=1,
-                payload={
-                    "id": "synthetic-run",
-                    "research_id": ctx.research_id,
-                    "plan_id": plan["id"],
-                    "revision": 1,
-                    "kind": "run",
-                    "status": "succeeded",
-                    "generation": 1,
-                    "created_at": "synthetic",
-                    "updated_at": "synthetic",
-                    "input_job_id": "synthetic-input-job",
-                    "input_id": "synthetic-input",
-                    "result_handle": "synthetic-result",
-                    "content_result_id": "synthetic-content",
-                },
-                binding={
-                    "delegation_id": delegation["id"] if same_delegation else "other",
-                    "plan": plan,
-                },
-            )
-        )
-        session.flush()
-        session.add(
-            RelationshipResultRow(
-                id="synthetic-result",
-                run_id="synthetic-run",
-                payload={
-                    "input_job_id": "synthetic-input-job",
-                    "input_id": "synthetic-input",
-                    "content_result_id": "synthetic-content",
-                    "generation": 1,
-                },
-            )
-        )
-        session.commit()
-    binding = dict(
-        analysis_contract=plan["specification"]["version"],
-        analysis_plan=plan["id"],
-        analysis_revision=1,
-        analysis_input_job="synthetic-input-job",
-        analysis_input_id="synthetic-input",
-        analysis_result="synthetic-result",
-        analysis_content_result_id="synthetic-content",
-    )
-    ctx.results["result"] = {
-        "status": "ok",
-        "tool": "analysis.result",
-        "data": {"binding": binding},
-    }
-
-    # Rendering is a synthetic substitute: this test checks persistence and scope,
-    # never opens or fabricates a numerical model artifact.
-    def render(materials, relationships, owner, *, plan_id, report_id):
-        return reports.ProgressReport(
-            id=report_id,
-            research_id=ctx.research_id,
-            plan_id=None,
-            title="Synthetic report",
-            html="synthetic",
-            created_at="synthetic",
-            materials=materials,
-        )
-
-    monkeypatch.setattr(reports, "render_report", render)
-    command = final_report(delivery, report=draft(finding("result#/data/binding")))
-    receipt = host.workspace_generate_report(ctx, command)
-    report = reports.read_report(host.service, f.owner, ctx.research_id, receipt["value"]["id"])
-    assert report.materials.evidence[0].binding == binding
-    assert receipt["value"]["fulfilled_result_ids"] == ["synthetic-result"]
-    assert_no_findings(delivery)
-    assert stored(delivery)[1]["status"] == "completed"
-
-
-def test_comparison_finding_retains_both_original_result_bindings(delivery, monkeypatch):
-    f, host, ctx, _ = delivery
-    selections = [dict(result_id=side) for side in ("left-result", "right-result")]
-    from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow
-    from tests.fixtures.assistant.frozen_reviews import save_plan, specification
-
-    plan = save_plan(f, specification())
-    with host.service.database.session() as session:
-        for selection in selections:
-            identity = selection["result_id"]
-            save_frozen_input(session, ctx.research_id, plan, f"{identity}-input-job", f"{identity}-input")
-            session.add(
-                RelationshipJobRow(
-                    id=f"{identity}-run",
-                    research_id=ctx.research_id,
-                    plan_id=plan["id"],
-                    kind="run",
-                    status="succeeded",
-                    generation=1,
-                    payload={
-                        "input_id": f"{identity}-input",
-                        "content_result_id": f"{identity}-content",
-                        "input_job_id": f"{identity}-input-job",
-                        "result_handle": identity,
-                    },
-                    binding={"plan": plan},
-                )
-            )
-            session.flush()
-            session.add(
-                RelationshipResultRow(
-                    id=identity,
-                    run_id=f"{identity}-run",
-                    payload={
-                        "input_id": f"{identity}-input",
-                        "content_result_id": f"{identity}-content",
-                        "input_job_id": f"{identity}-input-job",
-                        "generation": 1,
-                    },
-                )
-            )
-        session.commit()
-    ctx.results["comparison"] = {
-        "status": "ok",
-        "tool": "analysis.model_comparison",
-        "input": dict(left=selections[0], right=selections[1]),
-        "data": {
-            "value": dict(left=selections[0], right=selections[1], value={"comparable": True})
-        },
-    }
-
-    def no_scientific_reread(*args, **kwargs):
-        pytest.fail("Report binding must use saved identity envelopes")
-
-    monkeypatch.setattr(host.service.relationships, "result", no_scientific_reread)
-    monkeypatch.setattr(host.service.relationships, "input", no_scientific_reread)
-    captured = {}
-
-    def generate(*args, **kwargs):
-        captured.update(kwargs)
-        return SimpleNamespace(materials=SimpleNamespace(evidence=kwargs["evidence"]),
-                               model_dump=lambda **kwargs: {"id": "synthetic"})
-
-    monkeypatch.setattr(reports, "generate_report", generate)
-    receipt = host.workspace_generate_report(
-        ctx, final_report(delivery, report=draft(finding("comparison#/data/value/value")))
-    )
-    assert receipt["value"]["fulfilled_result_ids"] == ["left-result", "right-result"]
-    assert [(b.analysis_result, b.analysis_input_job, b.analysis_input_id)
-            for b in captured["cited_bindings"]] == [
-        (side, f"{side}-input-job", f"{side}-input") for side in ("left-result", "right-result")
-    ]
-
-
-@pytest.mark.parametrize(
-    ("reader", "defect"),
-    [
-        ("result", None),
-        ("result", "binding"),
-        ("result", "material"),
-        ("result", "missing_input"),
-        ("result", "wrong_input"),
-        ("record", None),
-        ("record", "binding"),
-        ("record", "material"),
-        ("record", "foreign_record"),
-        ("record", "forged_record"),
-        ("record", "forged_qualification"),
-        ("record", "forged_source"),
-        ("record", "stale_record"),
-    ],
-)
-def test_report_reuses_cited_prior_analysis_without_granting_plan_write_scope(
-    delivery, monkeypatch, reader, defect
-):
-    from grammosaic.app.storage import ArtifactRow, RelationshipJobRow, RelationshipResultRow
-    from tests.fixtures.assistant.frozen_reviews import save_plan, specification
-
-    f, host, ctx, delegation = delivery
-    saved = save_plan(f, specification())
-    original = deepcopy(delegation["plan"])
-    original.update(id="prior-workspace-plan", title="Prior analysis")
-    if defect == "material":
-        original["variables"][0]["name"] = "Different saved material"
-    saved["workspace_plan"] = original
-    value = json.loads(Path("tests/fixtures/modeling/additive-contract-examples.json").read_text())[
-        "result_view"
-    ]
-    value = ResultView.model_validate(value).model_dump(mode="json")
-    input_id, content_id = value["input"]["input_id"], value["result_id"]
-    binding = dict(
-        analysis_contract=saved["specification"]["version"],
-        analysis_plan=saved["id"],
-        analysis_revision=1,
-        analysis_input_job="prior-input",
-        analysis_input_id=input_id,
-        analysis_result="prior-result",
-        analysis_content_result_id=content_id,
-    )
-    payload = dict(
-        id="prior-run",
-        research_id=ctx.research_id,
-        plan_id=saved["id"],
-        revision=1,
-        kind="run",
-        status="succeeded",
-        generation=1,
-        created_at="synthetic",
-        updated_at="synthetic",
-        input_job_id="prior-input",
-        input_id=input_id,
-        result_handle="prior-result",
-        content_result_id=content_id,
-    )
-    with host.service.database.session() as session:
-        if defect != "missing_input":
-            save_frozen_input(session, ctx.research_id, saved, "prior-input",
-                              "another-input" if defect == "wrong_input" else input_id)
-        session.add(
-            RelationshipJobRow(
-                id="prior-run",
-                research_id=ctx.research_id,
-                plan_id=saved["id"],
-                kind="run",
-                status="succeeded",
-                generation=1,
-                payload=payload,
-                binding={"plan": saved},
-            )
-        )
-        session.flush()
-        session.add(
-            RelationshipResultRow(
-                id="prior-result",
-                run_id="prior-run",
-                payload={
-                    "input_job_id": "prior-input",
-                    "input_id": input_id,
-                    "content_result_id": "changed" if defect == "binding" else content_id,
-                    "generation": 1,
-                },
-            )
-        )
-        session.commit()
-    prior_read = {
-        "tool": "analysis.result",
-        "status": "ok",
-        "research_id": ctx.research_id,
-        "result_ref": "prior-read",
-        "data": {"binding": binding},
-    }
-    if reader == "result":
-        with host.service.database.session() as session:
-            parent = session.get(TaskRow, ctx.task_id)
-            earlier = TaskRow(
-                id="prior-evidence-task",
-                research_id=ctx.research_id,
-                kind=parent.kind,
-                status="succeeded",
-                version=1,
-                generation=1,
-                payload={**parent.payload, "id": "prior-evidence-task"},
-            )
-            session.add(earlier)
-            session.flush()
-            session.add(ArtifactRow(task_id=earlier.id, ref="prior-read", payload=prior_read))
-            session.commit()
-    else:
-        ctx.results["prior-read"] = prior_read
-    # Only the scientific saved readers are substituted; collect/render/save are real.
-    monkeypatch.setattr(
-        host.service.relationships,
-        "result",
-        lambda *a: {
-            "id": "prior-result",
-            "input_job_id": "prior-input",
-            "plan": saved,
-            "value": value,
-            "current_specification_matches": True,
-        },
-    )
-    monkeypatch.setattr(
-        host.service.relationships,
-        "predictive_review",
-        lambda *a, **kwargs: SimpleNamespace(
-            kind=a[4],
-            status="not_performed",
-            value=None,
-        ),
-    )
-    claim = finding("prior-read#/data/binding")
-    if reader == "record":
-        from grammosaic.assistant.tools.handlers.records import RecordTools, ResearchRecordRead
-        from grammosaic.research.delegations import put
-
-        input_binding = {**binding, "analysis_result": None, "analysis_content_result_id": None}
-        ctx.results["prior-input-read"] = {
-            "tool": "analysis.input",
-            "status": "ok",
-            "data": {"binding": input_binding},
-        }
-        original_refs = ["prior-input-read#/data/binding", "prior-read#/data/binding"]
-        with host.service.database.session() as session:
-            for ref in ("prior-input-read", "prior-read"):
-                session.add(ArtifactRow(task_id=ctx.task_id, ref=ref, payload=ctx.results[ref]))
-            session.commit()
-        entry = save(
-            host.service,
-            ctx.owner,
-            ctx.research_id,
-            SaveResearchRecord(
-                **op(
-                    record_type="finding",
-                    title="Original saved finding",
-                    summary="The original saved result supports a bounded relationship.",
-                    content="The saved original result supports only a bounded relationship.",
-                    basis="inference",
-                    evidence_refs=original_refs,
-                )
-            ),
-            task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
-        )
-        assert [b.model_dump() for b in entry.bindings] == [input_binding, binding]
-        closure = save_closure(
-            delivery, related_record_ids=[entry.id], evidence_refs=[original_refs[-1]]
-        )
-        assert [b.model_dump() for b in closure.bindings] == [binding]
-        with host.service.database.session() as session:
-            parent = session.get(TaskRow, ctx.task_id)
-            parent.status = "succeeded"
-            continuation = TaskRow(
-                id="report-continuation",
-                research_id=ctx.research_id,
-                kind=parent.kind,
-                status="running",
-                version=1,
-                generation=1,
-                payload={**parent.payload, "id": "report-continuation", "parent_id": parent.id},
-            )
-            session.add(continuation)
-            delegation.update(task_id=continuation.id)
-            put(session.get(ResearchRecord, ctx.research_id), delegation)
-            session.commit()
-        ctx.task_id = continuation.id
-        ctx.results = {
-            "shared-read": {
-                "status": "ok",
-                "tool": "research.record.read",
-                "input": {"record_id": entry.id},
-                "data": RecordTools.research_record_read(
-                    host, ctx, ResearchRecordRead(record_id=entry.id)
-                ),
-            }
-        }
-        if defect == "foreign_record":
-            from tests.fixtures.workspace import create
-
-            foreign = create(f.b)
-            with host.service.database.session() as session:
-                session.get(MemoryRow, entry.id).research_id = foreign["id"]
-                session.commit()
-        elif defect == "forged_record":
-            ctx.results["shared-read"]["data"]["value"]["bindings"][1]["analysis_input_id"] = (
-                "fabricated-input"
-            )
-        elif defect == "forged_qualification":
-            ctx.results["shared-read"]["data"]["value"]["qualification"] = "Different population."
-        elif defect == "forged_source":
-            ctx.results["shared-read"]["data"]["value"]["source_task"] = ctx.task_id
-        elif defect == "stale_record":
-            with host.service.database.session() as session:
-                row = session.get(MemoryRow, entry.id)
-                changed = deepcopy(row.payload)
-                changed["bindings"][1]["analysis_input_id"] = "changed-input"
-                row.payload = changed
-                session.commit()
-        claim = finding("shared-read#/data/value/content")
-    narrative = ReportDraft(
-        title="Read-only revision",
-        answer=claim,
-        findings=[
-            ReportFinding(
-                title="Prior relationship",
-                claim=claim,
-                figures=[
-                    ReportFigure(
-                        result_handle="prior-result", variable_id="X1", kind="relationship"
-                    )
-                ],
-            )
-        ],
-    )
-    command = (
-        ReportGenerate(complete=True, closure_record_id=closure.id, report=narrative)
-        if reader == "record"
-        else final_report(delivery, report=narrative)
-    )
-    if defect in {
-        "foreign_record",
-        "forged_record",
-        "forged_qualification",
-        "forged_source",
-        "stale_record",
-    }:
-        with pytest.raises(ToolFailure, match="Original research record identity changed"):
-            host.workspace_generate_report(ctx, command)
-        assert reports.list_reports(host.service, f.owner, ctx.research_id) == []
-        return
-    if defect in {"binding", "missing_input", "wrong_input"}:
-        with pytest.raises(ConflictError):
-            host.workspace_generate_report(ctx, command)
-        assert reports.list_reports(host.service, f.owner, ctx.research_id) == []
-        return
-    receipt = host.workspace_generate_report(ctx, command)
-    report = reports.read_report(host.service, f.owner, ctx.research_id, receipt["value"]["id"])
-    assert "<svg" in report.html
-    assert [r.result_handle for r in report.materials.results] == ["prior-result"]
-    assert report.materials.analyses[0].plan.workspace_plan.id == "prior-workspace-plan"
-    assert [v.model_dump(mode="json") for v in report.materials.result_views] == [value]
-    if reader == "result":
-        assert ctx.loaded_evidence_refs == {"prior-read"}
-        assert ctx.results["prior-read"] == prior_read
-    if reader == "record":
-        assert receipt["value"]["fulfilled_result_ids"] == ["prior-result"]
-        retained = next(item for item in report.materials.records if item.id == entry.id)
-        assert retained.bindings == entry.bindings
-        assert retained.source_task == entry.source_task != ctx.task_id
-        assert retained.content == entry.content
-        assert len([item for item in report.materials.records if item.id == entry.id]) == 1
-        assert report.materials.closure_record_id == closure.id
-    _, work = stored(delivery)
-    assert [t["id"] for t in work["targets"] if t["kind"] == "plan"] == [
-        t["id"] for t in delegation["targets"] if t["kind"] == "plan"
-    ]
-    assert "prior-workspace-plan" not in [t["id"] for t in work["targets"] if t["kind"] == "plan"]
-
-
-def test_failed_job_is_operational_evidence_for_a_report_without_results(delivery):
-    f, host, ctx, _ = delivery
-    ctx.results["failed-job"] = {
-        "status": "ok",
-        "tool": "analysis.job",
-        "input": {"job_id": "failed-run"},
-        "data": {
-            "value": {
-                "id": "failed-run",
-                "status": "failed",
-                "error": "Synthetic calculation failed",
-            }
-        },
-    }
-    claim = Claim(
-        text="The calculation failed; no fitted relationship can be reported.",
-        basis="program_fact",
-        evidence_refs=["failed-job#/data/value/status", "failed-job#/data/value/error"],
-        analysis_fact_refs=[],
-        qualification="The failure is an execution limitation, not a scientific result.",
-    )
-    receipt = host.workspace_generate_report(ctx, final_report(delivery, report=draft(claim)))
-    report = reports.read_report(host.service, f.owner, ctx.research_id, receipt["value"]["id"])
-    saved_claim = report.materials.narrative["answer"]
-    assert {k: v for k, v in saved_claim.items() if k in Claim.model_fields} == {
-        **claim.model_dump(mode="json"), "citation_status": "resolved",
-    }
-    assert claim.text in report.html
-    assert_no_findings(delivery)
-    _, work = stored(delivery)
-    assert work["status"] == "completed"
-
-
 def test_all_narrative_claims_retain_evidence_and_original_saved_report(delivery, monkeypatch):
     from html.parser import HTMLParser
 
@@ -1045,8 +504,8 @@ def test_all_narrative_claims_retain_evidence_and_original_saved_report(delivery
     def forbidden(*args, **kwargs):
         pytest.fail("Reading/exporting a saved report must not read current scientific results")
 
-    monkeypatch.setattr(host.service.relationships, "result", forbidden)
-    monkeypatch.setattr(host.service.relationships, "input", forbidden)
+    monkeypatch.setattr("grammosaic.research.code_results.read_results", forbidden)
+    monkeypatch.setattr("grammosaic.research.code_environment.describe", forbidden)
     ctx.results["read"]["data"]["value"] = "changed after report delivery"
     reread = reports.read_report(host.service, f.owner, ctx.research_id, saved.id)
     assert reread == saved
@@ -1082,19 +541,12 @@ def test_figure_without_a_saved_result_cannot_leave_a_delivery(delivery):
             ReportFinding(
                 title="Cannot invent a result",
                 claim=finding(),
-                figures=[
-                    ReportFigure(
-                        result_handle="nonexistent-result",
-                        variable_id="dplace:X1",
-                        kind="relationship",
-                    )
-                ],
+                artifacts=[ReportCodeArtifact(run_id="missing", name="absent.view.json")],
             )
         ],
     )
-    with pytest.raises(ToolFailure) as failure:
+    with pytest.raises(NotFoundError):
         host.workspace_generate_report(ctx, final_report(delivery, report=narrative))
-    assert failure.value.code == "invalid_input"
     assert reports.list_reports(host.service, f.owner, ctx.research_id) == []
     assert_no_findings(delivery)
     assert stored(delivery)[1]["status"] != "completed"
@@ -1106,7 +558,6 @@ def test_default_authored_report_receipt_does_not_complete_mandate(delivery):
     value = receipt["value"]
     assert value["report_id"] == value["id"]
     assert value["complete"] is False
-    assert value["fulfilled_result_ids"] == []
     assert stored(delivery)[1]["status"] != "completed"
     final = host.workspace_generate_report(ctx, final_report(delivery, report=draft(finding())))
     assert final["value"]["complete"] is True

@@ -27,12 +27,6 @@ def foundation_app(tmp_path_factory):
     initialize_accounts(app.state.database)
     Base.metadata.create_all(app.state.database.engine, tables=TABLES)
     service = app.state.assistant.store.service
-    patch = pytest.MonkeyPatch()
-
-    def no_prepared_assets(*args, **kwargs):
-        raise AssertionError("Source definitions and material adoption must not load preparations")
-
-    patch.setattr(service.preparations.assets, "ready", no_prepared_assets)
     # No lifespan: no recovery, warmup, workers, model calls or public-data builds.
     client = TestClient(app, headers={"Origin": "http://localhost:9019"})
     registration = client.post(
@@ -48,11 +42,10 @@ def foundation_app(tmp_path_factory):
         yield client, service
     finally:
         client.close()
-        patch.undo()
         app.state.assistant.close()
-        service.numerical_executor.shutdown(wait=True, cancel_futures=True)
-        app.state.preparations.close()
-        app.state.preparations.assets.close()
+        service.numerical_executor.shutdown()
+        service.upload_preparation.close()
+        app.state.assets.close()
         app.state.database.dispose()
 
 

@@ -3,12 +3,12 @@
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import StaleVersionError
 
-RESEARCH_ONLY = frozenset({"workspace.plan.start", "workspace.delegation.materials"})
+RESEARCH_ONLY = frozenset({"workspace.delegation.materials"})
 
 
 def permitted(tools, delegation):
-    names = set(tools) - {"analysis.start", "variables.keyword", "variables.semantic"}
-    if delegation and delegation.get("deliverable") == "research":
+    names = set(tools) - {"variables.keyword", "variables.semantic"}
+    if delegation:
         return names
     return names - RESEARCH_ONLY
 
@@ -31,9 +31,7 @@ def background_report_request(service, ctx):
             task is None
             or task.research_id != ctx.research_id
             or task.generation != ctx.task_generation
-            or not (
-                task.payload.get("background_delivery") or task.payload.get("preparation_overview")
-            )
+            or not task.payload.get("background_delivery")
             or task.payload.get("worker")
         ):
             return None
@@ -67,54 +65,11 @@ def current(tools, ctx, required=True):
         return value
 
 
-def frame(delegation, research=None, *, service=None, owner=None, research_id=None):
-    """Describe saved results using their immutable run/input plans, never mandate state."""
-    analyses = []
-    if service is not None:
-        from sqlalchemy import select
-
-        from grammosaic.app.relationships.published import published_result_binding
-        from grammosaic.app.storage import RelationshipJobRow, RelationshipResultRow
-
-        with service.database.session() as session:
-            service.owned(session, owner, research_id)
-            rows = session.execute(
-                select(RelationshipResultRow, RelationshipJobRow)
-                .join(RelationshipJobRow, published_result_binding())
-                .where(RelationshipJobRow.research_id == research_id)
-                .order_by(RelationshipJobRow.id, RelationshipResultRow.id)
-            )
-            for result, run in rows:
-                source = session.get(RelationshipJobRow, result.payload["input_job_id"])
-                if (
-                    source is None
-                    or source.research_id != research_id
-                    or source.kind != "input"
-                    or source.plan_id != run.plan_id
-                    or source.payload.get("input_id") != result.payload["input_id"]
-                    or source.binding.get("plan") != run.binding.get("plan")
-                ):
-                    continue
-                plan = (run.binding.get("plan") or {}).get("workspace_plan")
-                if plan is None:
-                    continue
-                analyses.append({
-                    "plan_id": plan["id"],
-                    "objective": plan.get("objective"),
-                    "result_binding": {
-                        "kind": "result",
-                        "result_handle": result.id,
-                        "input_id": result.payload["input_id"],
-                        "content_result_id": result.payload["content_result_id"],
-                    },
-                    "read": {
-                        "tool": "analysis.result",
-                        "arguments": {"result_id": result.id},
-                    },
-                })
+def frame(delegation):
+    """A mandate owns its terms. Analyses and actual runs are shared study objects."""
     shelf_delivery = delegation.get("shelf_delivery")
     return {
         "delegation_id": delegation["id"],
-        "existing_analyses": analyses,
+        "runs": {"tool": "code.list", "arguments": {}},
         **({"shelf_delivery": shelf_delivery} if shelf_delivery else {}),
     }

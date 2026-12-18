@@ -121,8 +121,26 @@
   margin: 4px 0;
   padding-inline-start: 1.5em;
 }
+.bag-removal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--color-primary);
+  background: var(--color-surface-soft);
+  font-size: var(--text-control);
+  overflow: auto;
+  max-height: 26vh;
+}
+.bag-removal > div { flex-basis: 100%; }
+.bag-removal p { margin: 0 0 3px; overflow-wrap: anywhere; }
+.bag-removal small { display: block; color: var(--color-text-secondary); }
+.bag-removal button { min-height: 26px; font-size: var(--text-control); }
+.bag-removal .icon-button { margin-inline-start: auto; }
 .bag-next {
   display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
   gap: var(--space-inline);
 }
 .bag-next:empty { display: none; }
@@ -131,7 +149,9 @@
   min-height: var(--control-height);
   font-size: var(--text-control);
 }
-.bag-next .primary { flex-grow: 1.6; }
+.bag-next .primary { flex: 1.6 0 auto; }
+.bag-next .cite-selection { align-items: stretch; gap: 3px; }
+.bag-next .cite-selection:has(.text-button) { flex-basis: 100%; }
 .bag-list-pane {
   flex: 1;
   min-height: 0;
@@ -206,15 +226,11 @@
   flex: 0 0 auto;
   color: var(--color-text-secondary);
 }
-.bag-item-source,
-.bag-item-meta code {
+.bag-item-source {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.bag-item-meta code {
-  font-size: inherit;
 }
 .bag-row-actions {
   grid-column: 3;

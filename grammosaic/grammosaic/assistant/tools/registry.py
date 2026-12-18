@@ -12,14 +12,19 @@ def register_tools(self):
         from grammosaic.assistant.tools.handlers import public_text
 
         self.tools["web.fetch"] = Tool(
-            "web.fetch", "Save untrusted original wording from a public HTML page or text PDF when needed for precise verification. Use a public URL only, never private data. Reuses saved text. Open pages or ranges with evidence.find_passages.",
-            public_text.Fetch, c.ObjectOutput, lambda ctx, args: public_text.acquire(args.url.strip()),
+            "web.fetch", "Save untrusted wording from a public HTML page or text PDF. "
+            "Use a public URL only, never private data. Reuses saved text. "
+            "Pair with independent local work in one batch. If a calculation needs this "
+            "source, inspect the saved text first. Read passages with evidence.find_passages.",
+            public_text.Fetch, c.ObjectOutput,
+            lambda ctx, args: public_text.acquire(args.url.strip(), cancelled=ctx.cancelled),
             discovery_summary="Read a specific public page without a prior search.",
         )
 
     self.tools["research.files"] = Tool(
         "research.files",
-        "List this research's saved user-uploaded files when file_id is null. With an exact "
+        "List this research's saved user-uploaded files with offset/limit when file_id is null. "
+        "For one ZIP import pass archive_id, distinguish archive.path and use the member id. With an exact "
         "file_id, read a preview: offset/limit select rows for tables or lines for text; page "
         "selects a PDF page; sheet selects an Excel sheet by its returned name. "
         "For this research's private literature PDFs, view='status' checks preparation and metadata, "
@@ -60,9 +65,17 @@ def register_tools(self):
     from grammosaic.research.common_samples import CommonSampleRead, read_sample
     from grammosaic.research.data_connections import ConnectionQuery, read_connections
     from grammosaic.research.imputation import ImputationRequest, imputation
-    from grammosaic.research.sample_validation import MaskingRequest, SensitivityRequest, masked_prediction, sensitivity
     from grammosaic.research.pairing_review import PairingReview, read_pairing
     from grammosaic.research.pairing_scenarios import PairingScenarioEvaluate, evaluate_scenario
+    from grammosaic.research.sample_design import SampleDesign, form_sample
+    from grammosaic.research.sample_diagnosis import diagnose_sample
+    from grammosaic.research.sample_filters import AuditQuery
+    from grammosaic.research.sample_validation import (
+        MaskingRequest,
+        SensitivityRequest,
+        masked_prediction,
+        sensitivity,
+    )
 
     self.tools["data.connections"] = Tool(
         "data.connections",
@@ -72,9 +85,8 @@ def register_tools(self):
         "decisions, candidate explanations, per-object Glottolog ISO 639-3 and source disagreements, geography/Area and numerical references, "
         "Glottolog classification, direct published EDGE leaves, and numerical reference paths. "
         "Use kind=edge_matches with the exact glottocode for original EDGE leaves in the "
-        "installed source. An empty list means no direct published match. Use data.wide_summary "
-        "on an original prepared table for coverage under its adopted references, which may "
-        "include parent references, grafts and separate tree-external effects. Use objects for exact "
+        "installed source. An empty list means no direct published match. Check the actual "
+        "numerical references for grafts or parent assignments. Use objects for exact "
         "source_id, name, glottocode or ISO lookup. glottolog_iso639_3 matches direct Glottolog "
         "assignments; iso639_3 matches any source candidate, including Glottolog. "
         "Use object_features with one canonical object ID for its recorded public measurements, "
@@ -87,16 +99,20 @@ def register_tools(self):
         "classification_view=attributes with a glottocode for its full public node record. "
         "Matching returns the selection rule and a named saved example with its actual reason; "
         "filter object_ids for a particular decision. "
-        "Variable IDs identify measurements; "
-        "use variables.read for their definitions. Matching object_ids can name either endpoint; "
+        "Use measurement.id from variable search or variables.read for measurement_ids. "
+        "Use variables.read for their definitions. Matching object_ids can name either endpoint; "
         "candidates object_ids name societies. Lists are paginated with total and next_offset. To aggregate a population, mount its matching or attributes file in code. "
         "Full matching and attribute files are available as code.execute files; phylogeny "
-        "exports take explicit reference_ids from the installed object attributes or original "
-        "data.wide_page rows. Source eligibility is not a research sample filter, "
+        "exports take explicit reference_ids from the installed object attributes. "
+        "Source eligibility is not a research sample filter, "
         "and language and society locations remain separate. Never rematch after filtering values.",
         ConnectionQuery,
         c.ObjectOutput,
-        lambda ctx, args: {"value": read_connections(self.service, args, owner=ctx.owner, research_id=ctx.research_id)},
+        lambda ctx, args: {
+            "value": read_connections(
+                self.service, args, owner=ctx.owner, research_id=ctx.research_id
+            )
+        },
         discovery_summary=(
             "Inspect source objects and public measurement coverage (observations, usable keys and evaluated overlap). "
             "Profiles list language_source and society_collection_id; matching explains a saved pair for those selectors. "
@@ -358,7 +374,8 @@ def register_tools(self):
             "For substantive calculations supply science_choices describing the actual estimand, "
             "sample_selection, weighting and method. When known, calculation_inputs links each used "
             "mount to its output. Reusing a mount alone does not establish use. "
-            "use chart.save to create a first workbench figure from a saved CSV or revise an existing figure. Missing declarations "
+            "For masked validation, materials/validation describes prediction_frame and assessment. "
+            "Use chart.save to create a first workbench figure from a saved CSV or revise an existing figure. Missing declarations "
             "do not establish that scientific choices have been reviewed. "
             "For a reusable external pairing, materials/data describes *.pairing.csv and its saved sample counts. "
             "files=observations takes public measurement_ids "
@@ -385,20 +402,18 @@ def register_tools(self):
             "(complete observations under the selected saved adoption), matching "
             "(installed full language-source/collection "
             "assignments), context (original/adopted attributes for materials), sample "
-            "(candidate availability and complete members for materials), preparation (copy a saved "
-            "code_input from workspace.plan.read, analysis.plan, or analysis.job into files; "
-            "preparation_job_id identifies the owned job and content_digest pins the frozen data; "
-            "omitting query uses all rows in the saved range), artifact (prior run file), "
-            "model_input (original sealed model "
-            "input and basis files by input_job_id), or posterior (saved joint draws and axes "
-            "by result_id) into read-only /work/files/. These file reads never fit or resample. "
+            "(candidate availability and complete members for materials), common_sample "
+            "(a saved sample_ref or a selected code_file, with full members and original weights; "
+            "numerator_indices and denominator_indices select members for a proportion), "
+            "run_input (one exact file from an existing run), artifact (prior run output, "
+            "including exported draws), phylogeny (shared tree) or pairing_scenario "
+            "(a saved alternative alignment) into read-only /work/files/. "
             "Materials/context/sample use exact saved material_ids and their material scopes, "
             "including derived materials. source_table exposes literal database fields. "
             "matching uses language_source and "
             "society_collection_id from installed data. Current foundation files expose matches "
             "and both endpoint populations. Join observations[].object_key to "
             "matches[].language_object_id or society_object_id; object_id alone is source-local. "
-            "No plan is needed. "
             "analysis_id continues an exact saved analysis from workspace.read; null creates "
             "one for this work. Use the same ID for related methods, code and views; never "
             "infer ownership from the currently open page, titles or recency. "
@@ -433,13 +448,14 @@ def register_tools(self):
         ),
         (
             "code.workspace",
-            "List, read, search, create, or fork reusable Python/R source files.",
+            "List, read, search, diff, create or fork Python/R scripts with working input bindings.",
             "Use action=list to find workspace files, then action=read with a name to read the "
             "current source. Specify a revision for historical source or start_line/line_count to "
             "read a section. Use action=search "
             "with name, revision and a case-sensitive literal query to return matching line "
             "numbers. Follow next_search for more matches or set read_match's start_line to a "
-            "chosen line number. Create a file "
+            "chosen line number. Use diff to compare with the parent or specify from_name and "
+            "from_revision. Use separate folders for independent working copies. Create a file "
             "with name and text. Use code.edit to change it. "
             "Fork a saved run's entry with name and from_run_id. "
             "Fork an existing workspace "
@@ -490,8 +506,10 @@ def register_tools(self):
         ),
         (
             "code.artifact",
-            "Read saved artifact content, selected CSV rows, or chart mark IDs and plotted values.",
+            "Read saved results, estimates and diagnostics, CSV rows, JSON parts or chart marks.",
             "Read a saved product by run and filename. Large CSVs open with their columns and row count; select rows or mount the complete artifact in code. "
+            "A .science.json result set lists named items. Use result_keys for original quantities, "
+            "support and member locations, or compare_with for item changes. "
             "For native charts set mark_query to a label or ID substring (empty for all) "
             "to read mark identities and plotted values; selection_ids retrieves source detail. "
             "For a CSV selection use row_indices from the original attached reference "
@@ -541,9 +559,9 @@ def register_tools(self):
             "and the declared output object source. "
             "Inputs may include public observations, saved materials, uploads or saved artifacts "
             "with explicit field and object declarations. Use returned material.id "
-            "for exploration or plan selection. If fulfilling a known derived shelf delivery "
+            "for exploration or calculation. If fulfilling a known derived shelf delivery "
             "item, supply shelf_item (its exact ID and current version) to select and read back "
-            "the saved adoption in the same operation. Does not change a plan or perform a fit.",
+            "the saved adoption in the same operation.",
             code.CodeMeasurementSave,
             self.code_save_measurement,
             "workspace_write",
@@ -587,11 +605,9 @@ def register_tools(self):
         ),
         (
             "workspace.report.progress",
-            "Save a factual progress snapshot from existing research or plan outputs.",
-            "Save a factual current progress report for the research or one saved plan, using "
-            "existing outputs without fitting or authored narrative. "
-            "For delegated research narrative use workspace.report.generate.",
-            workspace.ReportProgress,
+            "Save a factual snapshot from existing research outputs.",
+            "Save a progress snapshot of the study. For authored reports use workspace.report.generate.",
+            workspace.Operation,
             self.workspace_report_progress,
             "workspace_write",
         ),
@@ -660,22 +676,22 @@ def register_tools(self):
         ),
         (
             "workspace.inquiry.save",
-            "Record a question and its uses of shared analyses, or a concept and its measurements.",
+            "Link a question to analyses, a concept to measurements, or a comparison to checks and actual runs.",
             "Use workspace.read(part='inquiry') for the current questions, concepts, analyses, "
             "original table addresses and exact measurement versions. Create with no subject_id. "
             "To revise, send the existing subject_id and expected_version with that subject's "
             "complete updated content. Preserve unrelated links. A question can use the same "
             "analysis as another for a different purpose. Linking a table does not transfer "
             "ownership or select a primary analysis. A concept can stand without a measurement. "
-            "Keep the researcher's meaning distinct from what a measurement can establish.",
+            "Keep the researcher's meaning distinct from what a measurement can establish. "
+            "A comparison connects a question and optional finding to a reference and alternatives. "
+            "Preserve attempts, separate changes of target and attach actual sources as they become available.",
             workspace.SaveInquiry,
             self.workspace_inquiry_save,
         ),
         (
             "workspace.analysis.save",
-            (
-                "Rename an analysis or describe its scope. Methods, runs and views stay attached."
-            ),
+            ("Rename an analysis or describe its scope. Methods, runs and views stay attached."),
             "Supply title and question for the exact saved analysis_id from workspace.read "
             "or an original work receipt. The question field describes this work. Use "
             "workspace.inquiry.save for a study question and its uses of one or more analyses.",
@@ -720,14 +736,10 @@ def register_tools(self):
         ),
         (
             "workspace.proposal.create",
-            (
-                "Propose measurement adoption or specific plan changes without adopting or "
-                "executing them."
-            ),
-            "Save a pending proposal with explicit target.kind=measurements (exact measurement "
-            "references) or plan (named saved plan/version and specific field updates). "
-            "Does not adopt, prepare or run; both use the shared research proposals.",
-            workspace.ProposalCreate,
+            "Suggest specific measurements for researcher consideration.",
+            "Save pending measurements by exact reference, with rationale and evidence. "
+            "This does not adopt any of them.",
+            workspace.ProposeMeasurements,
             self.workspace_proposal_create,
         ),
         (
@@ -761,25 +773,13 @@ def register_tools(self):
         "read",
         discovery_summary="Read exact expert guidance, withdrawal status and revision history.",
     )
-    self.tools["workspace.plan.start"] = Tool(
-        "workspace.plan.start",
-        "Execute an own saved binary language-event/social-measurement relationship plan "
-        "under the current persistent research delegation. Receipts retain bindings, scope "
-        "rules and status; compiled classification membership has exact on-demand reads.",
-        workspace.PlanStart,
-        c.ObjectOutput,
-        self.workspace_start_plan,
-        "workspace_write",
-        discovery_summary=(
-            "Execute a saved binary relationship plan within an active research delegation."
-        ),
-    )
     self.tools["workspace.report.generate"] = Tool(
         "workspace.report.generate",
         "Deliver a standalone report for a typologist new to the study: frame the question and "
         "motivation, cite source definitions and prior work, then present comparisons, "
         "findings and conclusion; "
-        "cite observed evidence and select saved figures, never supply invented chart numbers. "
+        "use result_refs for exact code.artifact item readings in prose and captions, and cite "
+        "an observed source for each comparison. Use saved figures with their original values. "
         "complete=false saves a private draft. Use the receipt's body_read to check that edition "
         "before publishing, or verify its returned checked_caption_changes when these cover "
         "the revision. For local wording or caption "
@@ -790,8 +790,7 @@ def register_tools(self):
         "checked report_id without report prose. To also conclude a whole-study mandate, pass "
         "its current scientific closure_record_id after pending work completes. Supported and evidence-limited "
         "answers can conclude research; interrupted or blocked work remains incomplete. "
-        "A saved report's cited results also fulfil the corresponding turn delivery; "
-        "finish can refer to it without repeating the report's claims.",
+        "The final response can point to the report without repeating its claims.",
         workspace.ReportGenerate,
         c.ObjectOutput,
         self.workspace_generate_report,
@@ -832,7 +831,7 @@ def register_tools(self):
             "workspace.read",
             (
                 "Read study objects and progress. Use part='inquiry' for questions, concepts "
-                "and uses of shared analyses. Use part='evidence' for inputs and citation tracking."
+                "and comparisons across analyses. Use part='evidence' for inputs and citation tracking."
             ),
             "Part 'judgments' uses a question_id to read current answers and review causes; "
             "mode history includes older interpretations and changes compares decisions. "
@@ -840,32 +839,12 @@ def register_tools(self):
             "structurally linked. Declared inputs are attributed to the author. Available files "
             "alone and discussion subjects do not establish use. "
             "Part 'inquiry' returns only the original interest, current questions, concepts, "
-            "measurement versions, analyses and table addresses. The default overview returns "
+            "measurement versions, comparisons, run states, analyses and table addresses. The default overview returns "
             "the named current research objects and their relationships, progress and "
-            "detail readers; includes literature bibliography, bag, products, plans, "
-            "any stored processing draft, "
-            "analyses, reports and saved domain visualizations. For saved fits, use "
-            "data.saved_results[].read to open the findings directly. Each result identifies its frozen run and revision.",
+            "detail readers, literature, materials, analyses, reports and saved views. "
+            "Use code.list for a run directory and code.artifact for the scientific results.",
             workspace.WorkspaceRead,
             self.workspace_read,
-            "read",
-        ),
-        (
-            "workspace.plan.read",
-            (
-                "Read an editable workspace plan, its actual scientific settings and current "
-                "progress."
-            ),
-            "Use the exact editable workspace plan ID from context, an operation receipt, "
-            "or workspace.read plans[].id. Overview gives adopted variables/scope and progress; "
-            "method for its actual settings and scientific meanings; definition for the "
-            "complete editable record before revising it. A ready single-plan wide preparation "
-            "provides preparation.reads for frozen column and source meanings, coverage, and "
-            "original rows, plus preparation.code_input for code.execute.files. "
-            "For a compiled revision, analysis.support accepts its exact original preparation "
-            "identities and generation. Read only missing bindings from the original readers.",
-            workspace.PlanRead,
-            self.workspace_plan,
             "read",
         ),
         (
@@ -937,101 +916,6 @@ def register_tools(self):
             "workspace_write",
         ),
         (
-            "workspace.plan.save",
-            (
-                "Create or revise a binary language-event/social-measurement relationship plan "
-                "without running it."
-            ),
-            "Save or revise settings for the binary language-event/social-measurement method.\n\n"
-            "Create or update its relationship "
-            "plan at its expected version; "
-            "saves without running. Reuse the current plan version and definition when "
-            "already supplied; read missing settings before revising. Preserve unchanged "
-            "choices and use original variable code IDs. "
-            "analysis_id places a new method in that exact saved analysis (including comparisons); "
-            "null forms an analysis automatically. An analysis can contain multiple methods, "
-            "code runs and views. Use analysis.binary_defaults when you need starting settings "
-            "for a new design. A plan using society predictors or society SPDE needs the "
-            "actual society_collection_id from data.assets to become executable. A draft may leave it null.",
-            workspace.PlanSave,
-            self.workspace_save_plan,
-            "workspace_write",
-        ),
-        (
-            "workspace.plan.update_dependence",
-            "Revise selected dependence blocks on one saved binary plan without fitting.",
-            "Use the saved plan ID and current version. Send only the dependence blocks to "
-            "replace. A null value clears that block. A family focal variable uses the "
-            "measurement ID of an existing X in the plan. Use workspace.plan.read when you "
-            "need missing method or definition details. The receipt gives actual changes, current "
-            "version and previous frozen binding. The previous frozen artifacts remain "
-            "readable by their original IDs. Supply a rationale with saved evidence when "
-            "available, or null.",
-            workspace.UpdateWorkspacePlanDependence,
-            self.workspace_update_plan_dependence,
-            "workspace_write",
-        ),
-        (
-            "workspace.plan.freeze_observations",
-            "Prepare saved binary plans for different outcomes on identical observations and weights without fitting.",
-            "For a comparison spanning different outcomes, send one plans list with the IDs "
-            "and current versions of all saved plans. "
-            "Each member retains its own Y coding and complete model design. "
-            "The inputs share exact language observations or language–society contributions "
-            "and weights. Plans must use the same observation unit and compatible source materials. "
-            "Prepares numerical inputs without fitting. Use workspace.plan.frozen_observations "
-            "with the returned preparation.id (a group job) to read member status and saved input IDs. "
-            "Across-Y predictive scores cannot rank the models against one another.",
-            workspace.FreezeObservations,
-            self.workspace_freeze_observations,
-            "workspace_write",
-        ),
-        (
-            "workspace.plan.frozen_observations",
-            "Read progress and member input identities from a fixed-observation group.",
-            "Pass preparation.id returned by workspace.plan.freeze_observations. A single-plan "
-            "preparation job has its own workspace.plan.read preparation.reads for "
-            "data.wide_schema, data.wide_summary and data.wide_page. Use a ready group member’s "
-            "input job ID and input ID to inspect the sealed model input and its contributions. "
-            "Only run a member with separate authorization.",
-            workspace.FixedObservationRead,
-            self.workspace_frozen_observations,
-            "read",
-        ),
-        (
-            "workspace.plan.compare_start",
-            "Fit a baseline and all requested alternatives together on one frozen common sample for the same binary event.",
-            "Fit all requested alternatives against one baseline for the same binary event on "
-            "a single common sample. Send one ordered plans list with each saved plan ID and current version. "
-            "Put the baseline first, including a saved plan with no predictors if requested. "
-            "Include every alternative in the same call so all use the same response, "
-            "eligible societies and recalculated language weights. Each plan runs once. "
-            "Original results remain available. "
-            "Requires an active research delegation permitting execution, or an exact excerpt "
-            "of the current user's request. "
-            "Never call merely to read or rank saved results.",
-            workspace.CommonSampleStart,
-            self.workspace_start_common_sample,
-            "workspace_write",
-        ),
-        (
-            "workspace.plan.prepare",
-            (
-                "Prepare data from a saved binary relationship plan without fitting or "
-                "requiring complete model settings."
-            ),
-            "Prepare original data through the binary relationship plan implementation "
-            "using its explicit saved definition; "
-            "Use when the researcher requests preparation. Requires no event coding, "
-            "predictor representation, priors or complete model design; never fits. "
-            "Returns the actual queued preparation; a background overview follows when ready. "
-            "Compiled classification membership is counted with exact detail reads; "
-            "it is not the observed sample size.",
-            workspace.PlanPrepare,
-            self.workspace_prepare_plan,
-            "workspace_write",
-        ),
-        (
             "workspace.transform.read",
             (
                 "Read a saved transformation's original inputs, fixed parameters, coverage and "
@@ -1079,22 +963,27 @@ def register_tools(self):
             "Audit pair quality, inspect candidate evidence or trace a change into saved analyses.",
             "Use a paired sample_ref and view=quality to locate societies and uncertainty groups; "
             "view=evidence checks a society's fixed decision, alternatives, geography, level and dates. "
-            "With a scenario_ref, read overview, members, changes or groups. impacts checks frozen "
-            "model inputs and results; code_impacts checks saved code mounts.",
+            "view=alternatives lists saved comparisons and researcher decisions by question. "
+            "With a scenario_ref, read overview, members, changes or groups. impacts checks saved "
+            "runs against their actual calculation inputs, pairing selections and weights.",
             PairingReview,
-            lambda ctx, args: {"value": read_pairing(self.service, ctx.owner, ctx.research_id, args)},
+            lambda ctx, args: {
+                "value": read_pairing(self.service, ctx.owner, ctx.research_id, args)
+            },
             "read",
         ),
         (
             "exploration.pairing_compare",
-            "Compare alternative or researcher-corrected pairings on the same frozen population.",
+            "Try alternative pairings on the same frozen population, independently of adoption.",
             "Use the original sample_ref, either exact_only or explicit society assignments "
             "with reasons. Omit a language via language_key=null to withhold a pairing. "
-            "An expert correction cites the actual researcher's decision verbatim. Alternatives "
-            "stay hypotheses. The saved comparison can be mounted as a pairing_scenario code file. "
+            "Only a researcher can adopt an alternative for a question in the workbench. "
+            "The saved comparison can be mounted as a pairing_scenario code file. "
             "Original matches and fitted results retain their identities.",
             PairingScenarioEvaluate,
-            lambda ctx, args: {"value": evaluate_scenario(self.service, ctx.owner, ctx.research_id, args)},
+            lambda ctx, args: {
+                "value": evaluate_scenario(self.service, ctx.owner, ctx.research_id, args)
+            },
             "read",
         ),
         (
@@ -1102,16 +991,19 @@ def register_tools(self):
             "Compare the same mean, category share or group difference under alternative samples, pairings and weights.",
             "Choose a frozen sample or saved pairing scenario for each named choice. Hold the target meaning "
             "and optional comparison groups fixed. Returns scenario estimates, language-cluster intervals and "
-            "an ordered breakdown of membership, assignment and weight changes. Read member IDs on demand.",
+            "both orders for replacing values/groups and weights on shared members. Read member IDs on demand.",
             SensitivityRequest,
-            lambda ctx, args: {"value": sensitivity(self.service, ctx.owner, ctx.research_id, args)},
+            lambda ctx, args: {
+                "value": sensitivity(self.service, ctx.owner, ctx.research_id, args)
+            },
             "read",
         ),
         (
             "exploration.imputation",
-            "Check auxiliary coverage in observed and missing units or estimate a mean or share with multiple imputation.",
+            "Check auxiliary coverage. Multiple imputation is available for society targets only.",
             "Use a frozen sample containing the target and nominated auxiliaries. Coverage shows both denominators "
-            "before intersection. Analyze returns observed and supported-population estimates, unresolved missingness, "
+            "before intersection. Language targets stay observed-only, including in code. Analyze returns "
+            "observed and supported-society estimates, unresolved missingness, "
             "uncertainty, optional alternative missingness and training-only masked donor checks within/across groups. "
             "Read individual scenarios, donor records or calibration on demand.",
             ImputationRequest,
@@ -1124,9 +1016,41 @@ def register_tools(self):
             "Select target and plausible predictor columns from one frozen common sample or pairing scenario. "
             "Compares a training-only naive baseline and a mixed-type nearest-neighbor prediction on the same "
             "scorable units. Returns support and held-out scores with fold and original-unit evidence on demand. "
-            "Tests observed records; creates no imputed data.",
+            "Tests known outcomes. For held-out languages, joint blocks or selection inside training, "
+            "use code.execute with assessment and materials/validation.",
             MaskingRequest,
-            lambda ctx, args: {"value": masked_prediction(self.service, ctx.owner, ctx.research_id, args)},
+            lambda ctx, args: {
+                "value": masked_prediction(self.service, ctx.owner, ctx.research_id, args)
+            },
+            "read",
+        ),
+        (
+            "exploration.diagnose",
+            "Locate sample gaps, overlapping exclusions, repeated contributions and support within groups.",
+            "Use a frozen sample_ref. Audit candidates including unlinked endpoints, corresponding units "
+            "before joint filtering, or joint members. Patterns separate absent endpoints from unavailable "
+            "values. Reuse the exact pattern, group or condition_state to select, or invert within that base. "
+            "Set by and contrast for two categories within groups. Condition compares an explicit proxy with "
+            "observations without changing eligibility. Views groups, members, points and records have pages. "
+            "Use a common_sample code input with the same audit to read all selected rows[].original.",
+            AuditQuery,
+            lambda ctx, args: {
+                "value": diagnose_sample(self.service, ctx.owner, ctx.research_id, args)
+            },
+            "read",
+        ),
+        (
+            "exploration.form",
+            "Preview or freeze the available members of each analysis and their joint support, without fitting.",
+            "Use saved materials. Provide one use per analysis, including a baseline if relevant. "
+            "Outcomes may differ or be omitted. Joint membership requires the same observations or "
+            "language–society pairs across all uses. Equal_language splits one vote per language "
+            "over its retained pairs. Freeze directly, or bind a preview_id. Reopen with mode=read "
+            "and design_ref. Each frozen scope provides its own code mount and sample_ref.",
+            SampleDesign,
+            lambda ctx, args: {
+                "value": form_sample(self.service, ctx.owner, ctx.research_id, args)
+            },
             "read",
         ),
         (
@@ -1137,16 +1061,19 @@ def register_tools(self):
             "its column_id, if present, pages original members and exclusion reasons. "
             "Members pages expose original identities, "
             "values and weights; levels reads one column_id’s frozen category codes and labels; table counts two categorical columns. Exact-only selects fixed exact matches. "
-            "Use the returned sample_ref as a code.execute file of kind common_sample.",
+            "A cell with metric fixes the rate. For its complete denominator use view=members, member_scope=denominator. "
+            "The same sample_ref, column_ids, cell, metric and weighting work as a common_sample code file.",
             CommonSampleRead,
-            lambda ctx, args: {"value": read_sample(self.service, ctx.owner, ctx.research_id, args)},
+            lambda ctx, args: {
+                "value": read_sample(self.service, ctx.owner, ctx.research_id, args)
+            },
             "read",
         ),
         (
             "exploration.read",
             (
                 "Explore original material observations, missingness and single or joint "
-                "distributions without a model plan."
+                "distributions."
             ),
             "Read original observations and single/joint descriptive distributions "
             "for selected materials.\n\n"
@@ -1167,7 +1094,7 @@ def register_tools(self):
             "matching_language_source selects the frozen pairing anchor for mixed language "
             "sources; the default is stable Grambank before WALS, independent of variable order. "
             "Read descriptive.matching for the actual profile and population. "
-            "Requires no Y or analysis plan. descriptive.sample_variables, basis and counts "
+            "descriptive.sample_variables, basis and counts "
             "identify the descriptive sample; pair.cells provides weighted category numerators "
             "and proportions; common-sample family/Area composition and overall missingness "
             "are shown. descriptive.common_language_categories counts original language "
@@ -1238,66 +1165,36 @@ def register_tools(self):
             inp,
             c.WorkspaceOutput
             if name == "workspace.read"
-            else c.PlanOutput
-            if name in {"workspace.plan.read", "workspace.plan.save"}
             else c.ObjectOutput,
             handler,
             effect,
             discovery_summary=discovery_summary,
         )
+    from grammosaic.app.assets import DataAssetStatus
     from grammosaic.assistant.tools.handlers import actions
-    from grammosaic.assistant.tools.handlers import frozen_reviews as reviews
-    from grammosaic.assistant.tools.handlers import wide_inclusion as current
-    from grammosaic.assistant.tools.handlers.preparations import AssetStatusOutput
+    from grammosaic.platform.contracts import Model
+
+    class AssetStatusOutput(Model):
+        value: DataAssetStatus
+
+    self.tools["data.assets"] = Tool(
+        "data.assets",
+        "Check installed sources and list original society collections.",
+        c.Empty,
+        AssetStatusOutput,
+        lambda ctx, _: {"value": self.service.assets.status()},
+        discovery_summary="Check source availability and society collections.",
+    )
 
     for name, discovery_summary, description, inp, out, handler in (
         (
-            "data.assets",
-            "Read installed source readiness and available society collections before preparation.",
-            "Read current installed source readiness and original society collection IDs/names; "
-            "available before preparation; does not adopt, prepare or fit",
-            c.Empty,
-            AssetStatusOutput,
-            self.data_assets,
-        ),
-        (
-            "analysis.start",
-            "Execute a saved compiled plan after host recognition of an actual user request.",
-            "Start the original saved plan only after host recognition of a real user request; "
-            "target and original message are host injected, with no second confirmation",
-            actions.StartInput,
-            actions.ReceiptOutput,
-            self.start_analysis,
-        ),
-        (
             "research.actions",
-            (
-                "Read current user choices, operation receipts and preparation or job state "
-                "without replaying operations."
-            ),
-            "The operations and current_work context already carries current-task links and "
-            "background status. Read here when you need the full current state, a status "
-            "refresh, or the original receipt for a specific operation_id.",
+            "Read user choices and research questions.",
+            "Read an original receipt for a research question or choice by operation_id, "
+            "or inspect current outstanding questions and actual user choices. This never replays a write.",
             actions.ActionsInput,
             actions.ActionsOutput,
             self.actions,
-        ),
-        (
-            "analysis.binary_defaults",
-            (
-                "For a chosen binary language event, inspect starting priors and dependence "
-                "settings before designing its relationship model."
-            ),
-            "Read the binary language-event/social-measurement relationship method's "
-            "scientific meaning and starting prior/dependence "
-            "settings for a new design. For an existing plan's actual choices, use "
-            "workspace.plan.read part=method; starting values are not saved choices. "
-            "Read analysis/entry for question/estimand/input limitations and "
-            "analysis/binary-design for this method; "
-            "code.execute supports other suitable analyses.",
-            c.Empty,
-            actions.DesignDefaultsOutput,
-            self.design_defaults,
         ),
         (
             "research.ask",
@@ -1323,29 +1220,6 @@ def register_tools(self):
             actions.AskInput,
             actions.QuestionOutput,
             self.ask,
-        ),
-        (
-            "analysis.job",
-            (
-                "Read current preparation, input or run status, retained execution bindings "
-                "and errors."
-            ),
-            "Read current owned preparation/input/run status by exact job ID. Use the ID from "
-            "context, the original receipt or research.actions; a receipt may be older. Retains execution bindings, scope rules "
-            "and errors; compiled classification membership stays at exact detail reads. "
-            "A ready frozen wide preparation supplies a code_input for code.execute.files.",
-            actions.JobInput,
-            actions.JobOutput,
-            self.job,
-        ),
-        (
-            "analysis.stop_job",
-            "Stop an owned preparation, input or run at its actual saved generation.",
-            "Stop an owned preparation/input/run at its actual generation; "
-            "never stop a guessed job",
-            actions.StopInput,
-            actions.JobOutput,
-            self.stop_job,
         ),
     ):
         self.tools[name] = Tool(
@@ -1476,46 +1350,27 @@ def register_tools(self):
         self.tools[name] = Tool(
             name, description, inp, out, handler, discovery_summary=discovery_summary
         )
-    for name, discovery_summary, description, inp, handler in (
-        (
-            "analysis.support",
-            "Read saved model support for an original plan revision without authorizing execution.",
-            "Read model support for an already compiled numerical plan/revision; no input "
-            "or authorization. If workspace.plan.read shows analysis_plan_id=null, read the "
-            "original prepared table using preparation.reads; this precheck requires compilation. "
-            "preparation_job_id is the saved preparation work ID, while source_preparation_id "
-            "and preparation_id are its content identities. Copy the identities from "
-            "the supplied original preparation binding and expected_generation from the saved "
-            "preparation state. Use analysis.plan and analysis.job for missing fields. Use null only when the saved preparation_id is null.",
-            reviews.SupportInput,
-            self.review_support,
-        ),
-    ):
-        self.tools[name] = Tool(
-            name, description, inp, c.ObjectOutput, handler, discovery_summary=discovery_summary
-        )
     from grammosaic.assistant.workflows.contracts import VariableRead
 
     self.tools["variables.read"] = Tool(
         "variables.read",
         "Read measurement definitions by exact database:feature "
-        "IDs from the public catalogue; a prior search hit is not required. For a lookup "
-        "of recorded values or a saved table, set for_table=true to get the source layout "
-        "and table tools in this same step. Use lookup_objects for named entities and identifiers. "
-        "The host binds the fixed source versions; no "
+        "IDs from the public catalogue. Use lookup_objects to get direct original observation "
+        "reads for named entities and identifiers. Request for_table only for computation or "
+        "export. The host binds the fixed source versions; no "
         "model-authored checksum is needed. Includes definitions, original category descriptions "
         "and default/shared interpretations as candidate meanings; their presence does not mean "
         "they were applied to an observations export or adopted material. "
         "Use measurement.read for an exact saved adoption. Use variables.source for full "
         "source chapters and "
         "dataset documentation when needed. For definitions "
-        "actually used by a saved model, use analysis.measurement on its frozen input instead.",
+        "used in a completed calculation, read its saved inputs via code.read.",
         VariableRead,
         c.VariableReadOutput,
         self.read_variables,
         discovery_summary=(
-            "Read public measurement definitions, original codes and candidate interpretations "
-            "before adoption."
+            "Read public definitions, original codes and candidate meanings before adoption. "
+            "Locate named objects for direct observation reads or a saved table."
         ),
     )
     from grammosaic.assistant.tools.handlers.variables import VariableSourceRead
@@ -1562,7 +1417,7 @@ def register_tools(self):
         "reads; full reasoning is available through research.record.read. "
         "Reuse applicable qualified judgments; read further for new questions or challenges. "
         "Superseded records require include_superseded=true. "
-        "Current questions/jobs are in research.actions; calls and candidates are in "
+        "Current questions are in research.actions and runs in code.list. Calls and candidates are in "
         "research.history. Memory is not execution authorization.",
         MemoryRead,
         c.ObjectOutput,
@@ -1587,311 +1442,6 @@ def register_tools(self):
             "when requested."
         ),
     )
-    from grammosaic.assistant.tools.handlers.analysis import (
-        AnalysisEvidence,
-        ContributionsInput,
-        FamilyComparisonReference,
-        FamilyOptionsReference,
-        FrozenInput,
-        LocationInput,
-        MeasurementInput,
-        PlanReference,
-        PredictiveInput,
-        PredictiveOutput,
-        PredictiveRetry,
-        ResultEvidence,
-        ResultReading,
-        family_evidence,
-        plan_evidence,
-        result_evidence,
-    )
-
-    self.tools["analysis.predictive.retry"] = Tool(
-        "analysis.predictive.retry",
-        "Run an optional prior check by explicit request, or retry a failed/stopped check on the original successful run. "
-        "A failed check may be retried within the active research execution delegation; "
-        "a stopped check requires a current explicit user request. Use the original job ID; "
-        "the host supplies its read generation. "
-        "Reuses the original fit and settings; never refits.",
-        PredictiveRetry,
-        c.ObjectOutput,
-        self.analysis_predictive_retry,
-        "research_action",
-        discovery_summary=(
-            "Start an explicitly requested prior check or retry a failed/stopped check using the "
-            "original fit and settings."
-        ),
-    )
-    self.tools["analysis.plan"] = Tool(
-        "analysis.plan",
-        "Read an owned saved compiled numerical specification at the selected revision "
-        "(latest when omitted); reading does not check sample support or authorize execution. "
-        "Use the non-null analysis_plan_id from workspace.read plans[] or "
-        "workspace.plan.read overview, not the editable workspace plan's id. "
-        "A null analysis_plan_id means no compiled plan is available for this reader.",
-        PlanReference,
-        AnalysisEvidence,
-        lambda ctx, a: plan_evidence(self.service, self.config, ctx, a),
-        discovery_summary=(
-            "Read a compiled numerical plan at a saved revision, distinct from an editable "
-            "workspace plan."
-        ),
-    )
-    self.tools["analysis.result"] = Tool(
-        "analysis.result",
-        "Read a saved binary relationship fit. For its category event-probability chart, "
-        "reading=category_probability gives the modeled event, category estimates, intervals, and what was averaged. "
-        "For an overview of the whole fit use reading=findings. It returns the adopted "
-        "measurements, sample, plotted probabilities and joint uncertainty in one read. "
-        "Use reading=detail for original evidence, technical audit or a specific contrast. "
-        "input.sample gives final counts, overlapping exclusion reasons and multi-society "
-        "counts; input.outcome/terms give event and covariates, specification gives scope "
-        "and prior settings. Category probabilities and continuous endpoint contrasts are "
-        "visible; directed category differences have a complete index and exact reads. "
-        "source_reads locates "
-        "the original input, frozen measurement/category definitions, final sample coverage "
-        "and local predictive checks. method_read explains observation units, society "
-        "aggregation, model probabilities and intervals; detail_reads locates complete frozen "
-        "specification, contrasts and numerical support.",
-        ResultReading,
-        ResultEvidence,
-        lambda ctx, a: result_evidence(self.service, ctx, a),
-        discovery_summary=(
-            "Interpret a saved binary relationship fit or its event-probability chart at the "
-            "original sample and design; read estimates and uncertainty."
-        ),
-    )
-    from grammosaic.assistant.tools.handlers.analysis import (
-        ModelComparisonInput,
-        model_comparison_evidence,
-    )
-
-    self.tools["analysis.model_comparison"] = Tool(
-        "analysis.model_comparison",
-        "Compare two saved owned results on verified identical observations and contributions; "
-        "B/right minus A/left ELPD with paired SE, original relationships and Pareto diagnostics. "
-        "No fitting, intersection of existing scores or automatic winner.",
-        ModelComparisonInput,
-        c.ObjectOutput,
-        lambda ctx, a: {"value": model_comparison_evidence(self.service, ctx, a)},
-        discovery_summary=(
-            "Compare predictive performance for the same event in two saved fits on identical "
-            "observations and contributions, without refitting."
-        ),
-    )
-    self.tools["analysis.family_options"] = Tool(
-        "analysis.family_options",
-        "Read owned frozen family support and eligible families for a selected contrast; no fit",
-        FamilyOptionsReference,
-        c.ObjectOutput,
-        lambda ctx, a: family_evidence(self.service, ctx, a),
-        discovery_summary=(
-            "Read frozen family support and eligible families for a selected model contrast."
-        ),
-    )
-    self.tools["analysis.family_comparison"] = Tool(
-        "analysis.family_comparison",
-        "Derive one selected family contrast or eligible between-family difference from the "
-        "same saved joint draws; direction is comparison family minus family; no fit or sampling",
-        FamilyComparisonReference,
-        c.ObjectOutput,
-        lambda ctx, a: family_evidence(self.service, ctx, a, comparison=True),
-        discovery_summary=(
-            "Derive family contrasts or between-family differences from the same saved joint draws."
-        ),
-    )
-    self.tools["analysis.input"] = Tool(
-        "analysis.input",
-        "Read the complete frozen owned ready input; readiness is not support acceptance "
-        "or execution authorization. data.value.sample records final languages, societies, "
-        "contributions, multi-society counts and overlapping exclusion reasons. "
-        "source_reads locates frozen measurement definitions, final model coverage and the "
-        "original preparation's population/availability summary; final sample formation must "
-        "be read with adopted covariates and scope, not inferred from wide table row counts.",
-        FrozenInput,
-        c.ObjectOutput,
-        self.analysis_input,
-        discovery_summary=(
-            "Read complete frozen model inputs, final sample formation and linked source evidence."
-        ),
-    )
-    for name, discovery_summary, description, inp, handler in (
-        (
-            "analysis.measurement",
-            (
-                "Read measurement definitions and interpretations actually frozen into a "
-                "relationship input."
-            ),
-            "Read the MeasurementDefinition and interpretations actually frozen into a "
-            "relationship input. data.value.variable contains name, definition, value_domain "
-            "(original categories/labels/descriptions, declared scale, units and missing markers), "
-            "source evidence/bindings and derivation. interpretations and their content references "
-            "retain the meanings used by this input. numeric states supported numeric "
-            "representation. "
-            "No current source or research-material substitution. Labels alone do not establish "
-            "operational definitions; explain uncertainty from the original frozen evidence.",
-            MeasurementInput,
-            self.analysis_measurement,
-        ),
-        (
-            "analysis.contributions",
-            "Trace frozen model inclusion by stage, or read weighted likelihood contributions.",
-            "Read final frozen model sample coverage and page original likelihood contributions. "
-            "data.value.coverage summarizes ALL matching frozen rows before pagination, by "
-            "family and society Area: distinct languages/societies, contributions and original "
-            "weight totals; across-Area language counts may overlap. rows give original "
-            "language/society identities, values, n_societies, weights and source locators. "
-            "Viewing filters never change model scope or renormalize weights. "
-            "Pass stage without scope to read members and exclusion reasons for wide_rows, candidates or included.",
-            ContributionsInput,
-            self.analysis_contributions,
-        ),
-        (
-            "analysis.location",
-            "Read a scientific locator inside a frozen relationship input or result.",
-            "Read a scientific locator within the frozen owned relationship input/result; "
-            "no paths or authorization",
-            LocationInput,
-            self.analysis_location,
-        ),
-    ):
-        self.tools[name] = Tool(
-            name, description, inp, c.ObjectOutput, handler, discovery_summary=discovery_summary
-        )
-    self.tools["analysis.predictive"] = Tool(
-        "analysis.predictive",
-        "Read saved prior/posterior predictive checks for the frozen input/result; "
-        "Use input_job_id; posterior also needs its owned result_id, prior leaves it null. "
-        "data.value.groups retains overall fractions and intervals; checks lists every "
-        "check with its kind/status and exact detail_read. check_overview counts kinds, "
-        "states and observations outside saved intervals. Highlights include these "
-        "observations and group dispersion; they are reading aids, not pass/fail judgments. "
-        "check_detail_read reads all check summaries; selected checks retain definitions, "
-        "units, support, original medians/intervals and draw readers. Read local evidence "
-        "before claiming local fit improvement; a global summary alone cannot show it. "
-        "not_performed is unexecuted, not a passed check; never generates or fits.",
-        PredictiveInput,
-        PredictiveOutput,
-        self.analysis_predictive,
-        discovery_summary=(
-            "Read saved prior or posterior predictive checks and local evidence without "
-            "generating new checks."
-        ),
-    )
-    for name, discovery_summary, description, inp, handler in (
-        (
-            "data.wide_schema",
-            (
-                "Read saved wide-table columns and original source, population and matching "
-                "provenance."
-            ),
-            "Read saved single-wide columns and original header provenance: sources, "
-            "population_id, matching_id, society_collection_id and y_rule; host binds original "
-            "preparation. column_sources explains adopted reference IDs and match kinds. "
-            "Read data.wide_page for actual reference IDs and data.wide_summary for counts. "
-            "Verify those original IDs against any installed matching profile "
-            "before using its rules, candidates or source metadata for this saved input.",
-            current.WideInput,
-            self.wide_schema,
-        ),
-        (
-            "data.wide_measurement",
-            (
-                "Read a measurement's complete definition and interpretations frozen into the "
-                "original preparation."
-            ),
-            "Read one measurement's complete definition, actual adopted interpretations, "
-            "content references and numeric representation support from the original frozen "
-            "preparation. Select variable_id from data.wide_schema.measurement_readings. "
-            "No current source or material replacement; no observations or calculation.",
-            current.WideMeasurementInput,
-            self.wide_measurement,
-        ),
-        (
-            "data.wide_summary",
-            (
-                "Read preparation population availability, pairing and joint counts, distinct "
-                "from a final model sample."
-            ),
-            "Population counts: available/undetermined values per variable, pairing, "
-            "joint availability and denominators for the frozen effective-Y table. "
-            "In phylogeny_coverage, by_reference_kind, by_match_kind and tree_languages "
-            "count distinct prepared languages, including languages sharing a reference. "
-            "distinct_reference_ids_by_kind counts distinct adopted IDs. For raw direct "
-            "matches to installed EDGE leaves, use data.connections kind=edge_matches.",
-            current.WideInput,
-            self.wide_summary,
-        ),
-        (
-            "data.wide_page",
-            "Page original wide-table cells with availability labels; rows may share a language.",
-            "Page wide cells with issued availability labels; rows are not independent languages",
-            current.WidePageInput,
-            self.wide_page,
-        ),
-        (
-            "data.availability",
-            (
-                "Read original code and member availability labels and reasons for the saved "
-                "preparation."
-            ),
-            "Code and member availability labels/reasons. "
-            "For population counts use data.wide_summary; "
-            "not an inclusion fit or estimation approval",
-            current.WideInput,
-            self.value_availability,
-        ),
-        (
-            "inclusion.list",
-            "List saved inclusion jobs across owned research plans without calculation.",
-            "Owned inclusion jobs across saved research plans; no calculation",
-            c.Empty,
-            self.inclusion_list,
-        ),
-        (
-            "inclusion.result",
-            (
-                "Read an independent language-inclusion result, distinct from the relationship "
-                "model result."
-            ),
-            "Read the independent language-inclusion result by exact attached or read job ID. "
-            "Use inclusion.list when the job is not already identified. Its OR concerns inclusion.",
-            current.InclusionInput,
-            self.inclusion_result,
-        ),
-        (
-            "inclusion.members",
-            (
-                "Page original effective-outcome language members with inclusion probabilities "
-                "and sources."
-            ),
-            "Page original effective-Y language members, probabilities and sources by an exact "
-            "attached or read inclusion job ID.",
-            current.InclusionMembersInput,
-            self.inclusion_members,
-        ),
-        (
-            "inclusion.source",
-            "Read an issued inclusion or language-Area source at its original saved location.",
-            "Read issued inclusion/language-Area source; host binds original job and location",
-            current.InclusionSourceInput,
-            self.inclusion_location,
-        ),
-        (
-            "inclusion.predictive",
-            (
-                "Read saved inclusion-model prior and posterior checks without fitting or "
-                "supplying ESS."
-            ),
-            "Read saved prior/posterior inclusion-S checks by exact attached or read inclusion "
-            "job ID. The status distinguishes an available check from one never performed.",
-            current.InclusionPredictiveInput,
-            self.inclusion_predictive,
-        ),
-    ):
-        self.tools[name] = Tool(
-            name, description, inp, c.ObjectOutput, handler, discovery_summary=discovery_summary
-        )
     self.tools["evidence.sources"] = Tool(
         "evidence.sources",
         "Recover saved readings and exact passages across turns, including offline. "
@@ -1905,10 +1455,11 @@ def register_tools(self):
     )
     self.tools["evidence.find_passages"] = Tool(
         "evidence.find_passages",
-        "Find wording or read a range within a saved web.fetch, library search, literature.contents, original reading "
+        "Find wording within saved variables.source text, web.fetch, library search, literature.contents, original reading "
         "or uploaded PDF receipt. Supply text, physical page, section or start_line/end_line. "
         "Set include_text for exact wording and before/after for context. Follow next_offset. "
-        "Use returned references for citations, evidence.result or script inputs. "
+        "Use source_ref as a Markdown link target in an answer, or for a citation, "
+        "evidence.result or script input. "
         "No match applies only to this reading.",
         c.PassageLookup,
         c.ObjectOutput,

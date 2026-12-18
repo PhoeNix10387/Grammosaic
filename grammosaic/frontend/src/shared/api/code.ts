@@ -10,7 +10,25 @@ const root = (research: string) =>
   `/researches/${encodeURIComponent(research)}/code-runs`;
 export type NativeView = components["schemas"]["ResolvedCodeView"];
 export type ObjectSelection = { visualization_id: string; keys: string[] };
+export type ExecutionRecord = components["schemas"]["ExecutionRecord"];
+export type ScientificReading = components["schemas"]["ScientificReading"];
+export type ResultSource = components["schemas"]["ResultSource"];
 export const codeApi = {
+  fileUrl: (research: string, run: string, name: string) =>
+    "/api" + root(research) + "/" + encodeURIComponent(run) + "/files/" +
+    name.split("/").map(encodeURIComponent).join("/"),
+  results: (research: string, id: string, name: string, signal?: AbortSignal) =>
+    request<ScientificReading>(
+      `${root(research)}/${encodeURIComponent(id)}/results/${name.split("/").map(encodeURIComponent).join("/")}`, { signal },
+    ),
+  part: (research: string, id: string, name: string, pointer: string, signal?: AbortSignal) =>
+    request<{ value: unknown }>(
+      `${root(research)}/${encodeURIComponent(id)}/part/${name.split("/").map(encodeURIComponent).join("/")}?pointer=${encodeURIComponent(pointer)}`, { signal },
+    ),
+  execution: (research: string, id: string, signal?: AbortSignal) =>
+    request<ExecutionRecord>(
+      `${root(research)}/${encodeURIComponent(id)}/execution`, { signal },
+    ),
   saveChart: (
     research: string,
     id: string,

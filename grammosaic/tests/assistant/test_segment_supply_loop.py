@@ -135,7 +135,6 @@ def loop_agent(tools, monkeypatch):
             tool=name,
             status="ok",
             research_id=ctx.research_id,
-            evidence=None,
             result_ref="result:synthetic:" + name,
             input=arguments,
             data={"value": deepcopy(values[name])},
@@ -325,9 +324,12 @@ def test_memory_context_reference_survives_stage_boundary_and_expert_update(
         "qualification": "Assess their influence separately",
     }
     state = {"entries": directory([entry])}
-    monkeypatch.setattr(
-        "grammosaic.assistant.tasks.memory.current_memory", lambda *args, **kwargs: deepcopy(state)
-    )
+
+    def read_memory(*args, scope, **kwargs):
+        assert scope is not None
+        return {**deepcopy(state), "requirements": []}
+
+    monkeypatch.setattr("grammosaic.assistant.tasks.memory.current_memory", read_memory)
 
     class Client:
         count = 0
@@ -374,74 +376,3 @@ def test_memory_context_reference_survives_stage_boundary_and_expert_update(
         asyncio.run(loop_agent.run(Client(), {"memory_reader": "research.memory"}))["text"]
         == "Checked."
     )
-
-
-def test_retained_frozen_schemas_keep_scope_and_differences_after_native_decision():
-    from types import SimpleNamespace
-
-    from grammosaic.assistant.tasks.session import SessionPrompt
-
-    shared_columns = [{"name": f"source_field_{i}", "datatype": "string"} for i in range(8)]
-    source_note = "Independent frozen provenance for input columns. " * 5
-
-    def schema(identity, scope, columns):
-        return {
-            "tool": "data.wide_schema",
-            "status": "ok",
-            "result_ref": identity,
-            "input": {"query": {"scope": scope}},
-            "data": {"value": {
-                "preparation_job_id": identity,
-                "generation": 1,
-                "read_only": True,
-                "execution_authorized": False,
-                "value": {
-                    "columns": columns,
-                    "column_sources": {"coordinates": source_note},
-                    "scope_exclusions": scope,
-                },
-            }},
-        }
-
-    first = schema("E1", {"family_roots": ["other"]}, shared_columns)
-    changed_columns = shared_columns[:4] + [
-        {"name": "source_field_4", "datatype": "number"},
-    ] + shared_columns[5:]
-    second = schema("E2", {"family_roots": ["one"]}, changed_columns)
-    registry = SimpleNamespace(catalogue=lambda: [])
-    surface = SessionPrompt({}, [], registry)
-
-    def packet():
-        return surface.messages([], [], [])
-
-    opening = packet()
-    surface.extend([native("first", "data.wide_schema"), native("second", "data.wide_schema")])
-    surface.append_output("first", first)
-    surface.append_output("second", second)
-    before = packet()
-    assert outputs(before) == {"first": first, "second": second}
-    surface.extend([finish("stage")])
-    surface.append_output("stage", {"status": "ok"})
-    retained = outputs(packet())
-    assert retained["first"] == first
-    assert retained["second"]["input"] == second["input"]
-    schema_value = retained["second"]["data"]["value"]["value"]
-    assert schema_value["scope_exclusions"] == {"family_roots": ["one"]}
-    assert schema_value["columns"] == [
-        {"exact_rows_from": "E1#/data/value/value/columns", "offset": 0, "count": 4},
-        changed_columns[4],
-        {"exact_rows_from": "E1#/data/value/value/columns", "offset": 5, "count": 3},
-    ]
-    assert schema_value["exact_fields_from"] == {
-        "column_sources": "E1#/data/value/value/column_sources",
-    }
-    assert outputs(before)["second"] == second
-    assert outputs(opening) == {}
-
-    surface.handoff(len(surface.exchanges) - 2, [], "task", 1)
-    assert set(outputs(packet())) == {"stage"}
-    surface.extend([native("reopened", "data.wide_schema")])
-    surface.append_output("reopened", second)
-    surface.extend([{"type": "message"}])
-    assert outputs(packet())["reopened"] == second
-    assert outputs(packet())["reopened"]["data"]["value"]["value"]["columns"] == changed_columns

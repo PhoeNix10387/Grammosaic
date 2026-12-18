@@ -1,24 +1,29 @@
 """Ordinary interest-to-report research through native tools and one scripted assistant."""
 
 # ruff: noqa: F401,F811
+from threading import Event
 from types import SimpleNamespace
 
 from grammosaic.assistant.tools.dispatcher import ResearchTools
-from grammosaic.research import delegations
 from tests.fixtures.assistant.actions import artifact, step
 from tests.fixtures.autoresearch import run_observed
 from tests.fixtures.data.code_foundation import code_foundation
-from tests.fixtures.data.derived_preparation import derived_preparation
-from tests.fixtures.data.preparation import sources
-from tests.fixtures.research_journey import native_journey as journey
-from tests.fixtures.workspace import clients, op
+from tests.fixtures.research_journey import journey
+from tests.fixtures.workspace import ManualExecutor, op
 
 
 def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(journey, monkeypatch):
     f = journey
     f.runtime = f.a.app.state.assistant
     submitted = []
-    monkeypatch.setattr(f.runtime, "submit", lambda *args: submitted.append(args[-1]))
+    notified = Event()
+
+    def submit(owner, study, task):
+        submitted.append(task)
+        if len(submitted) > 1:
+            notified.set()
+
+    monkeypatch.setattr(f.runtime, "submit", submit)
     pointer = f.config.data_root / "databases/search/current.json"
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.write_text('{"manifest_sha256": "synthetic-search"}')
@@ -27,7 +32,7 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
         ResearchTools,
         "retrieval_service",
         lambda self: SimpleNamespace(
-            lexical=lambda *args: cards,
+            lexical=lambda *args: [{"card": card, "score": 1.0} for card in cards],
             semantic=lambda *args, keywords=None, rerank_query=None: [
                 {"card": card, "score": 1.0} for card in cards
             ],
@@ -40,21 +45,20 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
     response = f.a.post(f.root + "/delegations", json=op(request=interest))
     assert response.status_code == 200, response.text
     state = response.json()
-    assert state["materials"] == [] and state["plans"] == []
+    assert state["materials"] == []
     identity = state["delegations"][0]["id"]
 
     def current():
         return next(
             d
-            for d in f.service.research.get(f.owner, f.research["id"])["delegations"]
+            for d in f.service.get(f.owner, f.research["id"])["delegations"]
             if d["id"] == identity
         )
 
-    def plan():
-        return f.service.research.plans(f.owner, f.research["id"])[0]
+    f.service.numerical_executor = queue = ManualExecutor()
 
     def materials():
-        return f.service.research.get(f.owner, f.research["id"])["materials"]
+        return f.service.get(f.owner, f.research["id"])["materials"]
 
     def drive(row, decisions):
         result, frames, _ = run_observed(f, row, decisions, automatic=False)
@@ -66,11 +70,11 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
             if event["kind"] == "tool_completed" and event["data"].get("status") == "error"
         ]
         assert current()["request"] == interest
-        assert current()["deliverable"] == "research"
+        assert current()["id"] == identity
         return frames
 
     initial = submitted[0]
-    assert current()["plan"] is None
+    assert current()["status"] != "completed"
     drive(
         initial,
         [
@@ -111,74 +115,39 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
             ),
             lambda: {"step": {"kind": "skill", "name": "materials", "part": "entry"}},
             lambda: step("exploration.read", query={"variables": [m["id"] for m in materials()]}),
-            lambda: {"step": {"kind": "skill", "name": "analysis", "part": "binary-design"}},
-            lambda: step("analysis.binary_defaults"),
             lambda: step(
-                "workspace.plan.save",
-                title="Discovered relationship",
-                question=interest,
-                variables=[material["id"] for material in materials()],
-                definition={
-                    "y_id": "grambank:Y1",
-                    "y_codes": [{"code_id": "Y1-0", "value": 0}, {"code_id": "Y1-1", "value": 1}],
-                    "parameters": artifact(f, initial, "analysis.binary_defaults")["data"]["value"][
-                        "parameters"
-                    ],
-                    "terms": [
-                        {
-                            "variable_id": "dplace:X1",
-                            "kind": "continuous",
-                            "representation_reason": "Synthetic continuous measurement",
-                            "unit": "units",
-                            "scale": {"kind": "language_weighted_sd"},
-                        }
-                    ],
-                },
-                outputs={"ess": False, "prior_predictive": False, "posterior_predictive": False},
+                "exploration.form",
+                uses=[{"label": "Paired records", "material_ids": [m["id"] for m in materials()]}],
+                mode="freeze",
             ),
             lambda: step(
-                "workspace.plan.prepare", plan_id=plan()["id"], expected_version=plan()["version"]
+                "code.execute",
+                language="python",
+                background=True,
+                title="Paired coverage",
+                files=[artifact(f, initial, "exploration.form")["data"]["value"]["joint"]["mount"]],
+                code=(
+                    "import json\nfrom pathlib import Path\n"
+                    "files = json.loads(Path('files.json').read_text())\n"
+                    "sample = json.loads(Path(files[0]['path']).read_text())\n"
+                    "n = len(sample['members'])\n"
+                    "Path('outputs/pairs.csv').write_text('scope,pairs\\nobserved,'+str(n)+'\\n')\n"
+                ),
             ),
             lambda: {
                 "step": {
                     "kind": "finish",
                     "disposition": "wait_background",
-                    "report": {"text": "The discovered materials are being prepared."},
+                    "report": {"text": "Computing the size of the paired sample."},
                 }
             },
         ],
     )
-    assert artifact(f, initial, "exploration.read")["status"] == "ok"
-    assert current()["status"] == "waiting"
-    preparation_id = plan()["preparation_job_id"]
-    f.service.research.preparations._execute(preparation_id, 1, f.assets)
-    after_preparation = next(row for row in reversed(submitted) if not row.get("worker"))
-    assert after_preparation["delegation_id"] == identity
-    drive(
-        after_preparation,
-        [
-            lambda: step(
-                "workspace.plan.start", plan_id=plan()["id"], expected_version=plan()["version"]
-            ),
-            lambda: {
-                "step": {
-                    "kind": "finish",
-                    "disposition": "wait_background",
-                    "report": {"text": "The analysis is running."},
-                }
-            },
-        ],
-    )
-    prepared = f.a.get(f.root + "/preparations/" + preparation_id).json()
-    assert not prepared["analysis_error"], prepared
-    input_id = prepared["analysis_input_job_id"]
-    f.service.work(input_id, 1)
-    input_job = f.a.get(f.root + "/relationships/jobs/" + input_id).json()
-    assert input_job["status"] == "ready", input_job
-    f.service.work(input_job["run_job_id"], 1)
-    run = f.a.get(f.root + "/relationships/jobs/" + input_job["run_job_id"]).json()
-    assert run["status"] == "succeeded", run
-    final = next(row for row in reversed(submitted) if not row.get("worker"))
+    assert len(submitted) == 1 and len(queue.jobs) == 1
+    run = queue.run()
+    assert run.status == "succeeded", run
+    assert notified.wait(5) and len(submitted) == 2
+    final = submitted[-1]
     correction = f.a.post(
         f.root + "/requirements",
         json=op(
@@ -198,40 +167,38 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
         return {
             "text": text,
             "basis": "inference",
-            "evidence_refs": [artifact(f, final, "analysis.result")["result_ref"]],
+            "evidence_refs": [
+                artifact(f, final, "code.artifact")["result_ref"] + "#/data/value/content"
+            ],
             "qualification": "Synthetic execution; no scientific conclusion.",
         }
 
     drive(
         final,
         [
-            lambda: {"step": {"kind": "skill", "name": "analysis", "part": "binary-results"}},
-            lambda: step(
-                "analysis.result",
-                result_id=run["result_handle"],
-            ),
-            lambda: step("analysis.input", input_job_id=input_id),
+            lambda: step("code.artifact", run_id=run.id, name="pairs.csv"),
             lambda: step(
                 "research.record.save",
                 record_type="reason",
                 title="Bounded scientific closure",
                 summary=(
-                    "A limited association can be reported; causal "
-                    "interpretation remains unavailable."
+                    "A pair count can be reported; causal interpretation remains unavailable."
                 ),
                 content=(
                     "The saved input and result were checked. "
-                    "Repeating the same synthetic fit would not "
+                    "Repeating the same synthetic count would not "
                     "resolve measurement validity."
                 ),
                 basis="inference",
-                evidence_refs=[artifact(f, final, "analysis.result")["result_ref"]],
+                evidence_refs=[
+                    artifact(f, final, "code.artifact")["result_ref"] + "#/data/value/content"
+                ],
                 reconsider_when=(
                     "New original measurement evidence or expert guidance changes interpretation."
                 ),
                 closure_review={
                     "outcome": "evidence_limited",
-                    "answer": "Only a synthetic association in the observed sample is available.",
+                    "answer": "Only a synthetic pair count in the observed sample is available.",
                     "stop_reason": (
                         "Additional identical fits cannot resolve the "
                         "unavailable measurement evidence."
@@ -248,24 +215,16 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
                 report={
                     "title": "Discovered relationship report",
                     "process": [
-                        claim("Discovered and explored the original materials before fitting.")
+                        claim("Discovered and explored the original materials before counting.")
                     ],
                     "findings": [
                         {
                             "title": "Saved relationship",
                             "claim": claim("The saved relationship is shown below."),
-                            "figures": [
-                                {
-                                    "result_handle": run["result_handle"],
-                                    "variable_id": "dplace:X1",
-                                    "kind": "relationship",
-                                }
-                            ],
+                            "artifacts": [{"run_id": run.id, "name": "pairs.csv"}],
                         }
                     ],
-                    "limitations": [
-                        claim("The numerical backend and model decisions were synthetic.")
-                    ],
+                    "limitations": [claim("The study data are synthetic.")],
                     "answer": {
                         **claim(
                             "The bounded question has a saved result; "
@@ -292,34 +251,34 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
         ],
     )
     assert current()["status"] == "completed"
-    receipt = artifact(f, final, "workspace.report.generate")["data"]["value"]
+    receipt = next(
+        a["data"]["value"]
+        for a in f.runtime.store.artifacts(f.owner, f.research["id"], final["id"]).values()
+        if a["tool"] == "workspace.report.generate" and a["data"]["value"]["complete"]
+    )
     preview = f.a.get(f.root + "/reports/" + receipt["id"]).json()
     assert "materials" not in preview
     from grammosaic.app.reports import read_report
 
-    report = read_report(f.service.research, f.owner, f.research["id"], receipt["id"]).model_dump(
+    report = read_report(f.service, f.owner, f.research["id"], receipt["id"]).model_dump(
         mode="json"
     )
     assert preview == {key: value for key, value in report.items() if key != "materials"}
     assert len(f.a.get(f.root).json()["delegations"]) == 1
     assert report["materials"]["delegations"][0]["id"] == identity
     assert report["materials"]["delegations"][0]["request"] == interest
-    assert {p["id"] for p in report["materials"]["plans"]} == {plan()["id"]}
-    assert run["content_result_id"] in {
-        r["content_result_id"] for r in report["materials"]["results"]
-    }
-    original_binding = artifact(f, final, "analysis.result")["data"]["binding"]
-    assert original_binding["analysis_input_id"] == run["input_id"]
-    assert "<svg" in report["html"] and "Saved relationship" in report["html"]
-
+    count = artifact(f, initial, "exploration.form")["data"]["value"]["joint"]["members"]
+    assert count > 0
+    assert f"observed,{count}" in artifact(f, final, "code.artifact")["data"]["value"]["content"]
+    assert "observed" in report["html"] and "Saved relationship" in report["html"]
+    assert report["materials"]["narrative"]["findings"][0]["artifacts"][0]["run_id"] == run.id
     assert (
         report["materials"]["closure_record_id"]
         == artifact(f, final, "research.record.save")["data"]["value"]["id"]
     )
     assert "Measurement validity and causality remain unknown." in report["html"]
     assert report["materials"]["narrative"]["findings"][0]["claim"]["evidence_refs"]
-    assert "Discovered and explored the original materials before fitting." in report["html"]
-    delegations.feedback(f.service.research, "run", run["id"], run["generation"])
+    assert "Discovered and explored the original materials before counting." in report["html"]
     assert correction.json()["requirements"][0]["origin"]["actor"] == "user"
     assert all(not row.get("worker") for row in submitted)
     assert [item["id"] for item in f.a.get(f.root + "/reports").json()] == [receipt["id"]]

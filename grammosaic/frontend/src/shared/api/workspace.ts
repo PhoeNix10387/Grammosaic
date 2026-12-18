@@ -11,7 +11,6 @@ export type Measurement = S["Measurement"];
 export type Material = S["Material"];
 export type LiteratureMaterial = S["LiteratureMaterial"];
 export type AddLiterature = S["AddLiterature"];
-export type WorkspacePlan = S["WorkspacePlan"];
 export type ResearchAnalysis = S["ResearchAnalysis"];
 export type InquiryOverview = S["InquiryOverview"];
 export type InquiryItem = S["InquiryItem"];
@@ -42,10 +41,6 @@ export type ExplorationResult = S["ExplorationResult"];
 export type ResearchObjectReference = NonNullable<
   S["StartTask"]["references"]
 >[number];
-export type DiscussionRequest = Extract<
-  ResearchObjectReference,
-  { kind: "wide" | "inclusion" | "result" | "predictive" | "input" }
->;
 
 const root = (research: string) =>
   `/researches/${encodeURIComponent(research)}`;
@@ -90,11 +85,6 @@ export const workspaceApi = {
         method: id ? "PATCH" : "POST",
         body: JSON.stringify(body),
       },
-    ),
-  startCommonSample: (research: string, body: S["StartCommonSample"]) =>
-    post<S["CommonSampleStartOut"]>(
-      `${root(research)}/plans/common-sample/start`,
-      body,
     ),
   scopeMaterials: (research: string, body: S["ScopeMaterials"]) =>
     post<S["ScopedMaterialsOut"]>(`${root(research)}/materials/scope`, body),
@@ -214,26 +204,4 @@ export const workspaceApi = {
       method: "PUT",
       body: JSON.stringify({ query }),
     }),
-  prepare: (research: string, id: string, body: S["PrepareWorkspacePlan"]) =>
-    post<S["PreparationOut"]>(
-      `${root(research)}/plans/${encodeURIComponent(id)}/prepare`,
-      body,
-    ),
-  start: (research: string, id: string, body: S["StartWorkspacePlan"]) =>
-    post<S["WorkspacePlanStartOut"]>(
-      `${root(research)}/plans/${encodeURIComponent(id)}/start`,
-      body,
-    ),
-  compile: (research: string, id: string, body: S["CompileWorkspacePlan"]) =>
-    post<S["RelationshipPlanOut"]>(
-      `${root(research)}/plans/${encodeURIComponent(id)}/compile`,
-      body,
-    ),
-  create: (research: string, body: S["SaveWorkspacePlan"]) =>
-    post<WorkspacePlan>(`${root(research)}/plans`, body),
-  update: (research: string, id: string, body: S["SaveWorkspacePlan"]) =>
-    request<WorkspacePlan>(
-      `${root(research)}/plans/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify(body) },
-    ),
 };

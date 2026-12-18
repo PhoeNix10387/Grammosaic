@@ -31,6 +31,7 @@ it("adds, removes and drops actual materials independently of their shared measu
     ...first,
     id: "scoped",
     name: "限定范围材料",
+    included_codes: [0, 1],
     scope: {
       kind: "language" as const,
       family_roots: ["fami1234"],
@@ -100,6 +101,14 @@ it("adds, removes and drops actual materials independently of their shared measu
   expect(screen.getByRole("alert").textContent).toBe("请取用当前研究的材料。");
   expect(onChange).not.toHaveBeenCalled();
   writeResearchElementsDrag(dataTransfer, "study", [
+    { kind: "material", material_id: first.id },
+  ]);
+  fireEvent.drop(screen.getByLabelText("当前观察材料"), { dataTransfer });
+  // Dropping the same object does not clear the map selection or the common sample.
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(toolbar.getByText("Grambank GB001")).toBeTruthy();
+  writeResearchElementsDrag(dataTransfer, "study", [
     { kind: "material", material_id: second.id },
   ]);
   fireEvent.drop(screen.getByLabelText("当前观察材料"), { dataTransfer });
@@ -108,6 +117,7 @@ it("adds, removes and drops actual materials independently of their shared measu
       query: expect.objectContaining({ variables: [first.id, second.id] }),
     }),
   );
+  expect(toolbar.getByText("Grambank GB001，已限定范围，仅纳入 2 类")).toBeTruthy();
   fireEvent.click(
     toolbar.getByRole("button", { name: "从当前观察移出 限定范围材料" }),
   );
@@ -165,6 +175,7 @@ it("preserves pinned material copies when adding and removing current materials"
   }
   render(<View />);
   expect(screen.getByText("保存时名称")).toBeTruthy();
+  expect(screen.getByText("Grambank GB001")).toBeTruthy();
   expect(screen.queryByText("当前名称")).toBeNull();
   const data = new Map<string, string>();
   const dataTransfer = {

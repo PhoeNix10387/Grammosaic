@@ -6,11 +6,6 @@ import { reportApi } from "../../shared/api/report";
 vi.mock("../../shared/api/report", () => ({
   reportApi: { read: vi.fn() },
 }));
-vi.mock("../results/ModelComparison", () => ({
-  ModelComparisonValue: ({ value }: { value: { marker: string } }) => (
-    <p>{value.marker}</p>
-  ),
-}));
 vi.mock("../analysis/ReductionResult", () => ({
   ReductionResult: ({
     fit,
@@ -36,18 +31,17 @@ const reportSnapshot: Extract<ReferenceSnapshot, { kind: "report" }> = {
   value: {
     id: "saved",
     research_id: "study",
-    plan_id: null,
+publication:"published",
     title: "Original report",
     created_at: "2026-11-03T00:00:00Z",
     narrative: null,
-    results: [],
     records: [],
   },
 };
 const savedReport = {
   id: "saved",
   research_id: "study",
-  plan_id: null,
+publication:"published" as const,
   title: "Original report",
   created_at: "2026-11-03T00:00:00Z",
   html: "<html><head></head><body>Saved text</body></html>",
@@ -87,20 +81,8 @@ it("rejects a different report identity and retries the same original report", a
     expect.any(AbortSignal),
   );
 });
-it("presents the frozen comparison and explicit reduction axis", () => {
-  const { rerender } = render(
-    <ReferenceReading
-      research="study"
-      snapshot={
-        {
-          kind: "comparison",
-          value: { marker: "Original comparison" },
-        } as unknown as ReferenceSnapshot
-      }
-    />,
-  );
-  expect(screen.getByText("Original comparison")).toBeTruthy();
-  rerender(
+it("presents the exact saved reduction axis",()=>{
+ render(
     <ReferenceReading
       research="study"
       snapshot={
@@ -140,6 +122,7 @@ it("reads a frozen code execution and its explicitly referenced original artifac
           title: "原分析",
           language: "python",
           code: "print(2)",
+          fresh_inputs: false,
           timeout_seconds: 30,
           background: false,
           status: "succeeded",

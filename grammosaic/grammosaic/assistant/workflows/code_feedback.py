@@ -6,7 +6,6 @@ from grammosaic.research.code_inputs import matching_input_read
 
 from .analysis_evidence import evidence_read
 
-
 _FILE_DETAILS = ("provenance", "layout", "read_examples")
 _FILE_READ_NOTE = (
     "file_read opens the frozen descriptor; detail_refs locate its individual fields."
@@ -28,6 +27,7 @@ def workspace_failure(value, snapshot):
     entry_lines = (value.get("code") or "").splitlines()
     for match in _WORKSPACE_LOCATION.finditer(stderr):
         name = match["python"] or match["r"]
+        name = next((key for key in snapshot["files"] if key.rsplit("/", 1)[-1] == name), name)
         if name in snapshot["files"]:
             line = int(match["py_line"] or match["r_line"])
             source_window = {
@@ -146,6 +146,12 @@ def code_run_feedback(result, name, data, value):
         if name == "code.execute" or value.get("status") == "succeeded" or value.get("workspace_snapshot")
         else ("inputs", "input_manifest", "stdout", "resolved_operation_basis")
     )
+    if assessment := view.pop("assessment", None):
+        view["assessment_summary"] = {
+            key: assessment[key] for key in ("target", "kind", "unit", "strategy", "origin", "designs")
+        }
+        view["assessment_summary"]["nominated"] = len(assessment["auxiliaries"])
+        details["assessment"] = evidence_read(result["result_ref"] + "#/data/value/assessment")
     for field in deferred_fields:
         if field not in view:
             continue
@@ -202,6 +208,10 @@ def code_run_feedback(result, name, data, value):
                 "required": "name",
             }
     if value.get("id") and name == "code.read":
+        if (value.get("environment") or {}).get("runtime_sha256"):
+            view["environment_read"] = {
+                "tool": "code.read", "arguments": {"run_id": value["id"], "environment": True},
+            }
         view["other_saved_runs"] = {"tool": "code.list", "arguments": {"view": "runs"}}
         view["text_reads"] = {
             field: {
@@ -270,8 +280,8 @@ def code_run_feedback(result, name, data, value):
                     if value.get("id") and item.get("name") and item.get("sha256")
                     else {}
                 ),
-                **({"sample_ref": item["provenance"]["sample_ref"],
-                    "weighting": item["provenance"]["weighting"]}
+                **({key: item["provenance"][key]
+                    for key in ("sample_ref", "weighting", "sample_reading") if key in item["provenance"]}
                    if item.get("kind") == "common_sample" else {}),
                 **({"scenario_read": {"tool": "exploration.pairing", "arguments": {
                     "scenario_ref": item["provenance"]["scenario_ref"], "view": "overview"
@@ -330,9 +340,12 @@ def code_run_feedback(result, name, data, value):
     }
 
 
-def chart_selection_reading(selection, root=None, *, run_id=None, artifact_name=None):
+def chart_selection_reading(
+    selection, root=None, *, run_id=None, artifact_name=None, member_focus=None
+):
     """The same plotted values for a selected screen object and its saved citation."""
-    from grammosaic.modeling.methods.result_semantics import fields
+    def fields(value, *keys):
+        return {key: value[key] for key in keys if key in value}
 
     if not selection:
         return selection
@@ -361,6 +374,8 @@ def chart_selection_reading(selection, root=None, *, run_id=None, artifact_name=
                 axes = list(dict.fromkeys(
                     field for field in (
                         *(encoding.get(k) for k in ("x", "y", "group", "lower", "upper")),
+                        *((encoding.get("measure") or {}).get(k) for k in
+                          ("fit_count_column", "average_count_column")),
                         *encoding.get("denominator_columns", []),
                     ) if field in columns
                 ))
@@ -378,7 +393,14 @@ def chart_selection_reading(selection, root=None, *, run_id=None, artifact_name=
                     out["distinct_identified_languages"] = len(codes)
                 out.update(
                     sample_members=True,
-                    **fields(source, "member_unit", "member_group", "member_role", "glottocode_column"),
+                    **fields(
+                        source,
+                        "member_unit",
+                        "member_group",
+                        "member_role",
+                        "glottocode_column",
+                        "language_key_column",
+                    ),
                     **({"exact_reference": evidence_read(pointer + "/reference")} if root else {}),
                 )
                 key = (ref["run_id"], ref["artifact_name"], source.get("member_unit"), language_column)
@@ -406,7 +428,33 @@ def chart_selection_reading(selection, root=None, *, run_id=None, artifact_name=
                       **({"member_tables": member_tables} if member_tables else {})})
     reading = {**selection, "items": items}
     bound = [item["id"] for item in items if item.get("member_tables")]
-    if run_id and artifact_name and bound:
+    if member_focus is not None:
+        indices = member_focus["row_indices"]
+        table = member_focus["artifact_name"]
+        run = member_focus["run_id"]
+        reading["focus"] = {
+            "role": member_focus["role"],
+            "records": len(indices),
+            "run_id": run,
+            "artifact_name": table,
+            "mark_order": [item["id"] for item in items],
+        }
+        if comparison := member_focus.get("reference_rows"):
+            reading["focus"]["denominator"] = {
+                "records": len(comparison),
+                "read": {"tool":"code.artifact", "arguments":{
+                    "name":table, "run_id":run, "row_indices":comparison,
+                }},
+            }
+        if indices:
+            reading["focus"]["read"] = {"tool":"code.artifact", "arguments":{
+                "name":table, "run_id":run, "row_indices":indices,
+            }}
+            reading["member_input"] = {
+                "kind": "artifact", "name": "members.csv", "run_id": run,
+                "artifact_name": table, "row_indices": indices,
+            }
+    elif run_id and artifact_name and bound:
         reading["member_input"] = {
             "kind": "chart_members", "name": "members.json", "run_id": run_id,
             "artifact_name": artifact_name, "selection_ids": bound,

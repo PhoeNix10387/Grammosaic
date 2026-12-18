@@ -2,7 +2,13 @@ import json
 import sqlite3
 import zlib
 
-from scripts.check.assistant_cost import canonical_request, read_tasks, request_carryover
+from scripts.check.assistant_cost import (
+    canonical_json,
+    canonical_request,
+    read_tasks,
+    request_carryover,
+    saved_request,
+)
 
 
 def test_cost_distinguishes_failed_sent_and_blocked_requests_and_mixed_decisions():
@@ -28,7 +34,9 @@ def test_cost_distinguishes_failed_sent_and_blocked_requests_and_mixed_decisions
         ("model_started", {"call_id": "b"}),
         ("model_failed", {"metrics": {"queue_ms": 0, "latency_ms": 220}}),
         ("model_failed", {"outcome": "not_sent"}),
-        ("tool_completed", {"duration_ms": 14, "status": "error"}),
+        ("tool_completed", {"duration_ms": 14, "status": "error", "retrieval_ms": 5,
+                            "retrieval_wait_ms": 7}),
+        ("evidence_reused", {"duration_ms": 3, "status": "ok"}),
         ("result", {}),
     ]
     for i, (kind, data) in enumerate(events):
@@ -42,6 +50,9 @@ def test_cost_distinguishes_failed_sent_and_blocked_requests_and_mixed_decisions
     assert data["cache_miss_tokens"] == 20 and data["input_tokens_observations"] == 1
     assert data["latency_ms"] == 220 and data["only_contract_or_skill"] == 0
     assert data["tool_errors"] == 1 and data["tool_ms"] == 14
+    assert data["retrievals_timed"] == 1 and data["retrieval_ms"] == 5
+    assert data["retrieval_wait_ms"] == 7
+    assert data["evidence_reused"] == 1 and data["reuse_ms"] == 3
     assert data["message_to_result_ms"] == (len(events) - 1) * 1000
     db.close()
 
@@ -200,3 +211,126 @@ def test_wire_separates_unordered_reuse_from_prefix_when_tools_reorder():
     assert prefix["retained_characters"] == len('{"tools":[{"name":"')
     assert prefix["comparable_characters"] == len(canonical_request(requests[-1]))
     db.close()
+
+
+def test_wire_counts_cli_tool_changes_without_replaying_restored_definitions():
+    db = request_archive()
+    source = {"type": "function", "name": "source", "description": "读取原件"}
+    sample = {"type": "function", "name": "sample"}
+    requests = [
+        {"input": [], "tools": [source]},
+        {"input": [], "tools": {"upsert": [sample], "remove": ["source"]}},
+        {"input": [], "tools": {"upsert": [], "remove": [], "restore": ["source"]}},
+        {"input": [], "tools": None},
+    ]
+    for event_id, request in enumerate(requests, 1):
+        event = {"kind": "model_started"}
+        if event_id == 2:
+            db.execute(
+                "INSERT INTO workspace_model_requests VALUES (?,?)",
+                (event_id, zlib.compress(json.dumps(request).encode())),
+            )
+        else:
+            event["data"] = request
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES ('t',1,?,?)", (event_id, json.dumps(event))
+        )
+    report = request_carryover(db, [])
+    db.close()
+    assert report["available"] == 4
+    assert report["comparable_pairs"] == 3
+    assert report["canonical_forward_prefix"]["characters"] == sum(
+        len(canonical_request(request)) for request in requests
+    )
+    components = report["components"]
+    assert components["tool_contract"] == {
+        "characters": len(canonical_json(source)) + len(canonical_json(sample)),
+        "comparable_characters": len(canonical_json(sample)),
+        "carried_characters": 0,
+    }
+    assert components["tool_remove"]["characters"] == len('"source"')
+    assert components["tool_restore"]["characters"] == len('"source"')
+    assert report["component_totals"]["carried_characters"] == 0
+
+
+def test_wire_rejects_unreadable_tool_changes_instead_of_counting_object_keys():
+    for invalid in [
+        {"upsert": [], "remove": [], "restore": "source"},
+        {"upsert": ["source"], "remove": []},
+        {"upsert": [], "remove": [{}]},
+        {"other": []},
+    ]:
+        assert saved_request(None, json.dumps({"input": [], "tools": invalid})) is None
+
+
+def test_confirmed_interval_goes_to_research_once_without_guessing_per_task_cost(tmp_path, capsys):
+    from scripts.check.assistant_cost import main
+
+    db = request_archive()
+    db.execute("INSERT INTO workspace_tasks VALUES ('followup', 'r')")
+
+    def save(seq, task, snapshot=None, **extra):
+        metrics = {"codex_thread_id": "thread", "codex_resumed": seq != 1, **extra}
+        if snapshot is not None:
+            metrics["codex_thread_usage"] = dict(
+                zip(("input_tokens", "cached_input_tokens", "output_tokens"), snapshot, strict=True)
+            )
+        event = {"kind": "model_completed", "data": {"call_id": str(seq), "metrics": metrics}}
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES (?,1,?,?)",
+            (task, seq, json.dumps(event)),
+        )
+
+    save(1, "t", (100, 60, 10))
+    save(2, "t", (151, 90, 14), codex_usage_incomplete=True)
+    save(3, "followup", (300, 210, 30))
+    save(4, "followup", (320, 220, 40))
+    save(5, "followup", codex_not_sent=True)
+    db.commit()
+    target = tmp_path / "cost.sqlite"
+    with sqlite3.connect(target) as output:
+        db.backup(output)
+    output.close()
+    db.close()
+
+    main([str(target), "--researches", "--tasks", "--codex-steps"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["researches"] == {"r": data["totals"]}
+    assert data["totals"]["codex_input_tokens"] == 320
+    assert data["totals"]["codex_cache_hit_tokens"] == 220
+    assert data["totals"]["codex_cache_miss_tokens"] == 100
+    assert data["totals"]["codex_output_tokens"] == 40
+    assert data["totals"]["codex_weighted_tokens"] == 260
+    assert data["totals"]["not_sent"] == 1
+    assert data["tasks"]["t/1"]["codex_weighted_tokens"] == 80
+    assert data["tasks"]["followup/1"]["codex_weighted_tokens"] == 50
+    assert data["unattributed_by_research"]["r"]["codex_weighted_tokens"] == 130
+    assert [step["weighted_tokens"] for step in data["codex_steps"]] == [80, None, None, 50]
+
+
+def test_research_totals_keep_users_and_repeated_thread_names_separate():
+    db = request_archive()
+    db.executescript("""
+        INSERT INTO users VALUES ('v','Other');
+        INSERT INTO workspace_researches VALUES ('other','v');
+        INSERT INTO workspace_tasks VALUES ('second','other');
+    """)
+    for index, task in enumerate(("t", "second"), 1):
+        metrics = {
+            "codex_thread_id": "test-thread",
+            "codex_resumed": False,
+            "codex_thread_usage": {
+                "input_tokens": index * 100, "cached_input_tokens": 50, "output_tokens": 1,
+            },
+        }
+        event = {"kind": "model_completed", "data": {"metrics": metrics}}
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES (?,1,?,?)", (task, index, json.dumps(event))
+        )
+    all_studies, selected = {}, {}
+    read_tasks(db, [], researches=all_studies)
+    read_tasks(db, ["Reader"], researches=selected)
+    db.close()
+    usage = {k: v["codex_weighted_tokens"] for k, v in all_studies.items()}
+    assert usage == {"r": 54, "other": 154}
+    assert selected == {"r": all_studies["r"]}

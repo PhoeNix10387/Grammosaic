@@ -1,0 +1,272 @@
+"""Freeze an edition from precise original readings, indexed by their actual uses."""
+
+import re
+from collections import defaultdict
+from html import escape
+
+from pydantic import Field, JsonValue
+
+from grammosaic.platform.contracts import Model
+from grammosaic.research.bibliography import web_source
+from grammosaic.research.code_results import SUFFIX, ReadingIssue, ScientificItem, read_results
+from grammosaic.research.objects import RecordTarget
+
+
+class ReportedItem(Model):
+    manifest: str
+    run_id: str
+    item: ScientificItem
+    uses: list[str]
+
+
+class ReportCalculation(Model):
+    run_id: str
+    title: str
+    language: str
+    script_sha256: str
+    scripts: dict[str, str]
+    environment: dict[str, JsonValue]
+    inputs: list[dict[str, JsonValue]]
+    artifacts: dict[str, str]
+    unassigned: list[ReadingIssue] = Field(default_factory=list)
+
+
+class ReportScience(Model):
+    results: list[ReportedItem]
+    calculations: list[ReportCalculation]
+
+
+def _calculation(ctx, identity, cited):
+    from grammosaic.research.code import read_run_fields
+    from grammosaic.research.code_environment import describe
+
+    run = read_run_fields(*ctx, identity, "title", "language", "resolved_files", "artifacts")
+    execution = describe(*ctx, identity)
+    invocation = execution["invocation"]
+    inputs = [
+        {k: f[k] for k in ("name", "sha256", "format", "kind", "rows") if k in f}
+        for f in run["resolved_files"]
+    ]
+    inputs.extend(
+        {"name": name, "kind": "value", "sha256": digest}
+        for name, digest in invocation["values"].items()
+    )
+    return ReportCalculation(
+        run_id=identity,
+        title=run["title"],
+        language=run["language"],
+        script_sha256=invocation["entry_sha256"],
+        scripts=invocation["helpers"],
+        environment={
+            "entry": invocation["entry"],
+            "version": execution["runtime"]["version"],
+            "runtime_sha256": execution["environment"]["runtime_sha256"],
+            "invocation_sha256": execution["environment"]["invocation_sha256"],
+        },
+        inputs=inputs,
+        artifacts={a["name"]: a["sha256"] for a in run["artifacts"] if a["name"] in cited},
+    )
+
+
+def collect(service, owner, study, draft, materials):
+    """No text matching. A reference to the whole run never selects all its estimates."""
+    from grammosaic.app.report_narrative import ReportContentError
+
+    ctx = service, owner, study
+    evidence = {e.reference: e for e in materials.evidence}
+    records = {r.id: r for r in materials.records}
+    uses = defaultdict(lambda: defaultdict(list))
+    runs = defaultdict(set)
+    for path, part in draft.located_parts():
+        refs = [
+            *part.result_refs,
+            *getattr(part, "evidence_refs", ()),
+        ]
+        targets = []
+        for ref in dict.fromkeys(refs):
+            selected = evidence[ref].workbench_objects if ref in evidence else []
+            if ref in part.result_refs and not any(_item(t) for t in selected):
+                raise ReportContentError(
+                    f"{path}: result_refs requires a named code.artifact reading. Select the "
+                    "result_keys you used or cite the specific results/items entry."
+                )
+            targets.extend(selected)
+        for use in part.judgment_uses:
+            if record := records.get(use.record_id):
+                targets.extend(record.evidence_objects)
+        for target in targets:
+            if target.kind != "code":
+                continue
+            runs[target.id].add(target.artifact_name)
+            if match := _item(target):
+                locations = uses[target.id, target.artifact_name][int(match[1])]
+                if path not in locations:
+                    locations.append(path)
+        if getattr(part, "run_id", None):
+            runs[part.run_id].add(part.name)
+
+    results = []
+    cautions = defaultdict(list)
+    for (run, name), positions in uses.items():
+        reading = read_results(*ctx, run, name)
+        by_position = {i.position: i for i in reading.items}
+        for position, paths in positions.items():
+            if position not in by_position:
+                raise ReportContentError(
+                    f"{paths[0]}: the selected quantity cannot be read from {name}. "
+                    "Inspect code.artifact and its unreadable items."
+                )
+            item = by_position[position]
+            results.append(ReportedItem(manifest=name, run_id=run, item=item, uses=paths))
+            for source in [
+                item.source,
+                *item.relations,
+                *(d.source for d in item.diagnostics if d.source),
+            ]:
+                runs[source.run_id].add(source.artifact_name)
+        cautions[run].extend(reading.unassigned)
+
+    calculations = []
+    for run, names in runs.items():
+        entry = _calculation(ctx, run, names)
+        entry.unassigned = cautions[run]
+        calculations.append(entry)
+    return ReportScience(results=results, calculations=calculations)
+
+
+def _item(target):
+    if target.kind == "code" and (target.artifact_name or "").endswith(SUFFIX):
+        return re.fullmatch(r"/items/(0|[1-9][0-9]*)", target.pointer or "")
+
+
+_FIELDS = {
+    "point": "估计值",
+    "lower": "区间下限",
+    "upper": "区间上限",
+    "se": "标准误",
+    "unit_count": "计入数量",
+    "numerator": "分子",
+    "denominator": "分母",
+    "count": "数量",
+    "weight": "权重",
+    "rate": "比例",
+    "p_value": "p 值",
+}
+_EFFECTS = {
+    "interval": "区间",
+    "point": "点估计",
+    "prediction": "预测",
+    "calculation": "计算",
+    "membership": "样本",
+    "unknown": "影响范围待核对",
+}
+_UNAVAILABLE = {
+    "no_finite_estimate": "没有有限估计值",
+    "not_converged": "估计未收敛",
+    "not_estimable": "无法估计",
+    "unknown": "状态未确定",
+    "unsupported": "所用方法不提供区间",
+    "unavailable": "区间无法取得",
+}
+
+
+def _issues(item):
+    for label, state in (("点估计", item.point_status), ("区间", item.interval_status)):
+        if state in _UNAVAILABLE:
+            yield f"{label}　{_UNAVAILABLE[state]}"
+    for issue in item.diagnostics:
+        yield _EFFECTS[issue.affects] + "　" + issue.message
+
+
+def _location(part):
+    return RecordTarget(
+        kind="code",
+        id=part.run_id,
+        artifact_name=part.artifact_name,
+        row_indices=part.row_indices,
+        pointer=part.pointer or None,
+    )
+
+
+def reading_text(item):
+    """Preserve recorded strings and floating point round trips, including signed zeros."""
+    values = "，".join(
+        f"{(item.labels or {}).get(field, _FIELDS.get(field, field))} {value}"
+        for field, value in item.values.items()
+        if value is not None and value != ""
+    )
+    return "。".join(
+        dict.fromkeys(
+            s.rstrip("。")
+            for s in (
+                item.label,
+                item.target,
+                item.contrast,
+                values,
+                item.unit,
+                item.scope,
+                item.method,
+                item.interval_method,
+            )
+            if s
+        )
+    )
+
+
+def at_use(science, path, link):
+    if not science:
+        return ""
+    parts = []
+    for result in science.results:
+        if path not in result.uses:
+            continue
+        item = result.item
+        target = RecordTarget(
+            kind="code",
+            id=result.run_id,
+            artifact_name=result.manifest,
+            pointer=f"/items/{item.position}",
+        )
+        links = link(target, "查看估计与诊断") + link(_location(item.source), "查看计算原件")
+        lines = [f"<p>{escape(reading_text(item))}{links}</p>"]
+        lines += [f'<p class="qualification">{escape(note)}</p>' for note in _issues(item)]
+        for source in item.references:
+            url = source.url
+            anchor = escape(source.citation)
+            if web_source(url, None):
+                anchor = f'<a href="{escape(url, quote=True)}">{anchor}</a>'
+            lines.append(
+                f'<p class="evidence-links">方法依据　{anchor}　{escape(source.supports)}</p>'
+            )
+        parts.append('<aside class="result-reading">' + "".join(lines) + "</aside>")
+    return "".join(parts)
+
+
+def calculation_list(science, link):
+    if not science or not science.calculations:
+        return ""
+    parts = [
+        '<section id="calculation-sources"><h2>计算与材料清单</h2>',
+        "<p>文件按当次运行记录。可用 SHA-256 核对版本。列出输入表示当时可用，"
+        "不代表每项都参加了计算。原件及脚本须在有权限的工作台中查看。</p>",
+    ]
+    for run in science.calculations:
+        target = RecordTarget(kind="code", id=run.run_id)
+        parts.append(f"<h3>{escape(run.title)}{link(target, '查看脚本和输入')}</h3>")
+        for note in run.unassigned:
+            parts.append(
+                f'<p class="qualification">尚未定位到单项的诊断　{escape(note.message)}</p>'
+            )
+        entries = [
+            ("入口脚本", run.environment["entry"] or run.language, run.script_sha256),
+            ("执行环境", run.environment["version"], run.environment["runtime_sha256"]),
+            ("运行记录", run.language, run.environment["invocation_sha256"]),
+        ]
+        entries.extend(("脚本版本", key, revision) for key, revision in run.scripts.items())
+        entries.extend(("输入", item["name"], item["sha256"]) for item in run.inputs)
+        entries.extend(("产出", key, sha) for key, sha in run.artifacts.items())
+        parts.append("<details><summary>核对脚本、输入及产出</summary><dl>")
+        for label, name, ref in entries:
+            parts.append(f"<dt>{label}　{escape(name)}</dt><dd><code>{escape(ref)}</code></dd>")
+        parts.append("</dl></details>")
+    return "".join(parts) + "</section>"

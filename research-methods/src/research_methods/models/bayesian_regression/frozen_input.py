@@ -5,9 +5,9 @@ import math
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, StrictInt, TypeAdapter, model_validator
 
 from ...dependence.phylogeny import foundation_bm_branch_basis
 from .predictors import build_predictors
@@ -18,7 +18,7 @@ class BernoulliLogit(ScientificModel):
     family: Literal["bernoulli"] = "bernoulli"
     link: Literal["logit"] = "logit"
     variable_id: str
-    codes: dict[str, Literal[0, 1]]
+    codes: dict[str, StrictInt]
 
     @model_validator(mode="after")
     def both_classes(self):
@@ -48,6 +48,29 @@ class OrdinalLogit(ScientificModel):
 
 
 Outcome = Annotated[BernoulliLogit | GaussianIdentity | OrdinalLogit, Field(discriminator="family")]
+
+
+class DeviationScale(ScientificModel):
+    """Fixed SD, or PC prior P(SD > sigma) = tail."""
+
+    sigma: float = Field(gt=0)
+    tail: float | None = Field(default=None, gt=0, lt=1)
+
+
+class FamilyEffects(ScientificModel):
+    """Independent varying intercept and/or varying effects of one observed term."""
+
+    intercept: DeviationScale | None = None
+    slope_variable: str | None = None
+    slope: DeviationScale | None = None
+
+    @model_validator(mode="after")
+    def declared(self) -> Self:
+        if (self.slope is None) != (self.slope_variable is None):
+            raise ValueError("Specify both the slope and its predictor")
+        if self.slope is None and self.intercept is None:
+            raise ValueError("Choose at least one varying effect")
+        return self
 
 
 class SpatialSettings(ScientificModel):
@@ -102,6 +125,8 @@ def freeze_regression_input(
     coordinates=None,
     bm_hyper=None,
     likelihood_hyper=None,
+    contribution_weights=None,
+    family_effects=None,
 ):
     """Write a new JSON snapshot. Outcomes and optional references are keyed by language.
     Coordinates are keyed by (language, society) for society points or language for language
@@ -122,6 +147,7 @@ def freeze_regression_input(
     result = build_predictors(
         terms,
         kept,
+        contribution_weights=contribution_weights,
         intercept_prior=intercept_prior,
         decomposition=decomposition,
         family_roots=family_roots,
@@ -136,11 +162,24 @@ def freeze_regression_input(
     result.update(
         version="bayesian-regression-input-v1",
         **freeze_language_outcome(outcome, outcomes, languages),
+        aggregation="joint_exposure",
+        weight_rule="equal_within_language"
+        if contribution_weights is None
+        else "relative_within_language",
         bm_hyper=bm_hyper,
         likelihood_hyper=likelihood_hyper,
         excluded_missing_outcome=[k for k in candidates if k not in available],
         family_roots=[family_roots[k] for k in languages] if family_roots is not None else None,
     )
+    if family_effects is not None:
+        settings = FamilyEffects.model_validate(family_effects)
+        if not family_roots or not all(family_roots.get(k) for k in languages):
+            raise ValueError("Classify the language rows before varying effects by family")
+        if settings.slope_variable is not None and settings.slope_variable not in {
+            term["variable_id"] for term in result["model_terms"]
+        }:
+            raise ValueError("The varying effect requires a declared predictor")
+        result["family_effects"] = settings.model_dump(exclude_none=True)
     if (phylogeny is None) != (language_references is None):
         raise ValueError("Supply both the phylogeny and its language reference mapping")
     if phylogeny is not None:

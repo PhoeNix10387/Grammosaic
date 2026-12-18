@@ -50,7 +50,7 @@ def saved_comparison(clients, monkeypatch):
     research = create(a)
     other = create(a)
     rid = research["id"]
-    service = a.app.state.preparations.research
+    service = a.app.state.research
     parent = product("derived:saved_parent", research_id=rid)
     parent.definition.name = "Saved parent measurement"
     parent.definition.value_domain.unit = "saved parent unit"
@@ -101,7 +101,7 @@ def saved_comparison(clients, monkeypatch):
     monkeypatch.setattr("grammosaic.data.exploration.reader.read_observations", forbidden)
     monkeypatch.setattr("grammosaic.data.exploration.transforms.execute_transform", forbidden)
     # Every immediate input is saved: even requesting asset metadata would be wrong.
-    monkeypatch.setattr(service.preparations.assets, "ready", forbidden)
+    monkeypatch.setattr(service, "exploration_assets", forbidden)
     return a, b, service, owner, rid, other["id"], child, before
 
 

@@ -24,6 +24,7 @@ from grammosaic.assistant.workflows.tool_feedback import (
     compact,
     evidence_reading,
 )
+from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create
 
@@ -58,7 +59,7 @@ def test_dispatcher_lists_uploaded_files_then_reads_exact_preview_with_owned_sco
     client, other_client, config = clients
     research_id = create(client)["id"]
     owner = client.get("/api/auth/me").json()["id"]
-    host = ResearchTools(client.app.state.relationships.research, config)
+    host = ResearchTools(client.app.state.research, config)
     ctx = host.begin(owner, research_id)
     selectors = {"file_id": None, "offset": 0, "limit": 30, "page": 1, "sheet": None}
     empty = host.call(ctx, "research.files", selectors)
@@ -83,6 +84,16 @@ def test_dispatcher_lists_uploaded_files_then_reads_exact_preview_with_owned_sco
     assert preview.data["value"]["file"] == original
     assert preview.data["value"]["columns"] == ["id", "value"]
     assert preview.data["value"]["rows"] == [["002", "second"]]
+    url = f"/api/researches/{research_id}/files/{original['id']}/download"
+    assert preview.data["value"]["source"]["row_citation"] == {
+        "header_row": 1, "first_row": 3, "last_row": 3, "url": url + "#row=3",
+    }
+    full = host.call(ctx, "research.files", {**selectors, "file_id": original["id"]})
+    assert full.data["value"]["source"]["row_citation"] == {
+        "header_row": 1, "first_row": 2, "last_row": 3, "url_template": url + "#row=N",
+    }
+    end = host.call(ctx, "research.files", {**selectors, "file_id": original["id"], "offset": 2})
+    assert "row_citation" not in end.data["value"]["source"]
     assert preview.data["value"]["total_rows"] == 2
     assert "files" not in preview.data["value"]
 
@@ -113,7 +124,7 @@ def test_private_pdf_search_passage_and_inline_original_share_scope(clients):
     research_id = create(client)["id"]
     other_research = create(client)["id"]
     owner = client.get("/api/auth/me").json()["id"]
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     service.upload_preparation = None
     with pymupdf.open() as pdf:
         pdf.new_page().insert_text((50, 50), "Terminology")
@@ -142,15 +153,27 @@ def test_private_pdf_search_passage_and_inline_original_share_scope(clients):
 
     host = ResearchTools(service, config)
     ctx = host.begin(owner, research_id)
-    result = host.call(ctx, "research.files", {
-        "file_id": file_id, "view": "search", "query": "verified distinction",
-    })
+    result = host.call(
+        ctx,
+        "research.files",
+        {
+            "file_id": file_id,
+            "view": "search",
+            "query": "verified distinction",
+        },
+    )
     assert result.status == "ok", result
-    item, = result.data["value"]["items"]
+    (item,) = result.data["value"]["items"]
     assert item["page"] == 2
-    passage = host.call(ctx, "research.files", {
-        "file_id": file_id, "view": "passage", "passage_id": item["passage_id"],
-    })
+    passage = host.call(
+        ctx,
+        "research.files",
+        {
+            "file_id": file_id,
+            "view": "passage",
+            "passage_id": item["passage_id"],
+        },
+    )
     assert passage.status == "ok", passage
     value = passage.data["value"]
     assert value["source"]["url"] == path + "/original#page=2"
@@ -331,3 +354,83 @@ def test_report_citation_recovers_upload_through_saved_evidence_wrapper():
     assert item.value["source"]["sha256"] == "immutable-hash"
     assert item.value["location"] == {"page_start": 3, "page_end": 3}
     assert "Original passage" not in str(item.value)
+
+
+def test_zip_directory_is_one_reader_and_exact_member_is_a_script_input(clients):
+    client, _, config = clients
+    rid = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    host = ResearchTools(client.app.state.research, config)
+    ctx = host.begin(owner, rid)
+    batch = packed(("one/table.csv", b"id\nFirst\n"), ("two/table.csv", b"id\nSecond\n"))
+    files = send(client, rid, batch).json()["files"]
+    origin = files[0]["archive"]
+    send(client, rid, packed(("three/table.csv", b"id\nThird\n")))
+    study = client.get(f"/api/researches/{rid}").json()
+    state = model_research_state(host.service, owner, rid, study)
+    assert len(state["files"]) == 2
+    first = state["files"][0]
+    assert first["count"] == 2 and first["kind"] == "zip_import"
+    assert first["read"] == {"tool": "research.files", "archive_id": origin["id"]}
+    query = {"archive_id": origin["id"], "limit": 1}
+    page = host.call(ctx, "research.files", query).data["value"]
+    assert page["files"] == files[:1] and page["total"] == 2
+    query["offset"] = page["next_offset"]
+    page = host.call(ctx, "research.files", query).data["value"]
+    assert page["next_offset"] is None
+    (file,) = page["files"]
+    assert file["archive"]["path"] == "two/table.csv"
+    original = host.call(ctx, "research.files", {"file_id": file["id"]}).data["value"]
+    assert original["rows"] == [["Second"]]
+    assert original["source"]["archive"]["path"] == "two/table.csv"
+    run = client.post(
+        f"/api/researches/{rid}/code-runs",
+        json={
+            "operation_id": uuid4().hex,
+            "title": "Read nested member",
+            "language": "python",
+            "files": [{"kind": "upload", "name": "nested.csv", "file_id": file["id"]}],
+            "code": "print(open('files/nested.csv').read().splitlines()[1])",
+        },
+    )
+    run.raise_for_status()
+    assert run.json()["stdout"].strip() == "Second"
+
+
+def test_attachment_reads_only_the_selected_owned_version_of_a_named_file(clients):
+    from grammosaic.app.research.discussion_contracts import UploadReference
+    from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.assistant.tasks.object_readings import object_readings
+    from grammosaic.research.code_inputs import UploadInput
+
+    client, other, config = clients
+    rid = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    service = client.app.state.research
+    host = ResearchTools(service, config)
+
+    def upload(value):
+        return client.post(
+            f"/api/researches/{rid}/files",
+            params={"filename": "例子.csv", "purpose": "data", "operation_id": uuid4().hex},
+            content=f"语言,有无\n甲,无\n乙,{value}\n".encode(),
+            headers={"Content-Type": "application/octet-stream"},
+        ).json()
+
+    first, second = upload(""), upload("无")
+    ref = UploadReference(file_id=first["id"], sha256=first["sha256"])
+    path = f"/api/researches/{rid}/references/read"
+    assert other.post(path, json=ref.model_dump()).status_code == 404
+    assert (
+        client.post(path, json={**ref.model_dump(), "sha256": second["sha256"]}).status_code == 409
+    )
+    snapshot = freeze_reference(service, owner, rid, ref)
+    assert snapshot["value"]["filename"] == "例子.csv" and "rows" not in snapshot["value"]
+    ctx = host.begin(owner, rid)
+    ctx.references = [snapshot]
+    reading, = object_readings(service, ctx, None)
+    assert UploadInput.model_validate(reading["code_file"]).file_id == first["id"]
+    tool = reading["read"]
+    rows = host.call(ctx, tool["tool"], tool["arguments"]).data["value"]
+    assert rows["rows"] == [["甲", "无"], ["乙", ""]]
+    assert rows["source"]["sha256"] == first["sha256"]

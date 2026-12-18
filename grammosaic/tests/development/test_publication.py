@@ -3,20 +3,19 @@
 import hashlib
 import json
 import os
-import socket
-import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
-from contextlib import nullcontext
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import httpx
+import pytest
 
 from grammosaic.config import ResourceConfig
 from scripts.ops import codex_surrogate, publish_internal
@@ -77,9 +76,33 @@ def publication(tmp_path, monkeypatch):
         raising=False,
     )
     commands = []
+    states = {}
 
     def run(command, **kwargs):
         commands.append(command)
+        stdout = ""
+        if command[-1] == "--check":
+            stdout = json.dumps({
+                "cli": {}, "cli_proxy_configured": True,
+                "cuda_visible_devices": kwargs["env"]["CUDA_VISIBLE_DEVICES"],
+            })
+        if command[:2] == ["pm2", "jlist"]:
+            stdout = json.dumps([
+                {"name": name, "pm2_env": {
+                    "status": state, "pm_cwd": str(config.runtime_root / "current-release")
+                }}
+                for name, state in states.items()
+            ])
+        if command[:2] == ["pm2", "stop"]:
+            states[command[-1]] = "stopped"
+        if command[:2] == ["pm2", "delete"]:
+            states.pop(command[-1], None)
+        if command[:2] == ["pm2", "start"]:
+            entry = next(
+                app for app in json.loads(Path(command[2]).read_bytes())["apps"]
+                if app["name"] == command[-1]
+            )
+            states[command[-1]] = "online" if entry.get("autostart", True) else "stopped"
         if command == ["npm", "run", "build"]:
             assert (kwargs["cwd"].parent / style).is_file()
             (kwargs["cwd"] / "node_modules").mkdir()
@@ -87,17 +110,14 @@ def publication(tmp_path, monkeypatch):
             output.mkdir()
             (output / "world-reference.topo.json").write_text("synthetic map bytes")
             (output / "index.html").write_text("<main>Current UI</main>")
-        return SimpleNamespace(returncode=1 if command[:2] == ["pm2", "describe"] else 0)
+        return SimpleNamespace(returncode=0, stdout=stdout)
 
     monkeypatch.setattr(publish_internal.subprocess, "run", run)
-    monkeypatch.setattr(
-        publish_internal.urllib.request,
-        "urlopen",
-        lambda *args, **kwargs: nullcontext(SimpleNamespace(status=200)),
-    )
+    monkeypatch.setattr(publish_internal, "check_endpoints", lambda *a, **kw: None)
 
     return SimpleNamespace(
-        config=config, commands=commands, database=database, asset_pointer=asset_pointer
+        config=config, commands=commands, database=database, asset_pointer=asset_pointer,
+        states=states,
     )
 
 
@@ -142,6 +162,7 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
         b"installed asset owned by the data installer"
     )
     service = json.loads((config.runtime_root / "internal-service.json").read_text())
+    assert service["apps"][0]["kill_timeout"] == publish_internal.STOP_SECONDS * 1000
     assert service["apps"][0]["env"] == {
         "CUDA_VISIBLE_DEVICES": "0", "CODEX_HOME": str(config.runtime_root / "cli-state/production"),
     }
@@ -187,7 +208,9 @@ def test_release_freezes_foundation_code_resources_and_imports(publication, pack
             Path("validation.R"),
             Path("predictive.py"),
             Path("dependence/components.R"),
-            Path("models/binary/r/loo_runner.R"),
+            Path("models/bayesian_regression/regression_input.R"),
+            Path("models/bayesian_regression/prior.R"),
+            Path("method_references.json"),
         } <= source_files
     for relative in source_files:
         frozen = snapshot / relative
@@ -212,9 +235,13 @@ for name in [package.__name__, *[
     module = importlib.import_module(name)
     assert pathlib.Path(module.__file__).resolve().is_relative_to(root), module.__file__
 if PACKAGE == 'research_methods':
-    from research_methods.models.binary.execution import R_FILES
-    assert root / "models/binary/r/additive_runner.R" in R_FILES
-    assert all(path.is_file() and path.is_relative_to(root) for path in R_FILES)
+    from research_methods.method_references import method_references
+    assert method_references("predictive-check")[0]["url"]
+    for path in ("validation.R", "models/bayesian_regression/regression_input.R",
+                 "models/bayesian_regression/prior.R"):
+        resource = importlib.resources.files("research_methods").joinpath(path)
+        assert resource.is_file() and pathlib.Path(resource).resolve().is_relative_to(root)
+        assert resource.read_text()
 if PACKAGE == 'research_literature':
     from research_literature.search.qwen import QwenEncoder
     assert QwenEncoder.__module__ == 'research_literature.search.qwen'
@@ -249,17 +276,15 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     current = root / "current-release"
     current.symlink_to(old_release, target_is_directory=True)
     definition = root / "internal-service.json"
-    original_definition = b'{"apps": [{"name": "original", "env": {"GPU": "original"}}]}'
+    original_definition = json.dumps({"apps": [
+        {"name": publish_internal.NAME}, {"name": publish_internal.FRONTEND}
+    ]}).encode()
     definition.write_bytes(original_definition)
-    run = publish_internal.subprocess.run
-
-    def existing(command, **kwargs):
-        result = run(command, **kwargs)
-        if command[:2] == ["pm2", "describe"]:
-            result.returncode = int(command[-1] != publish_internal.NAME)
-        return result
-
-    monkeypatch.setattr(publish_internal.subprocess, "run", existing)
+    previous = {publish_internal.NAME: "online", publish_internal.FRONTEND: "stopped"}
+    publication.states.update(previous)
+    with sqlite3.connect(publication.database) as connection:
+        connection.execute("CREATE TABLE workspace_tasks(status TEXT)")
+        connection.execute("CREATE TABLE workspace_code_runs(payload JSON)")
 
     def fail(*args, **kwargs):
         raise OSError("synthetic publication failure")
@@ -281,19 +306,21 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     elif failure == "initialize":
         monkeypatch.setattr(initialization, "initialize_accounts", fail)
     else:
-        monkeypatch.setattr(publish_internal.urllib.request, "urlopen", fail)
-        monkeypatch.setattr(publish_internal.time, "sleep", lambda _: None)
+        monkeypatch.setattr(publish_internal, "check_endpoints", fail)
 
     with pytest.raises((OSError, RuntimeError), match="synthetic publication failure|healthy"):
         publish_internal.main()
     assert current.resolve() == old_release
     assert definition.read_bytes() == original_definition
-    if failure in {"backup", "manifest"}:
+    assert publication.states == previous
+    assert not (root / "next-release").exists()
+    if failure in {"backup", "manifest", "definition"}:
         assert ["pm2", "stop", publish_internal.NAME] not in publication.commands
         return
-    assert publication.commands[-1] == [
+    assert [
         "pm2", "start", str(definition), "--only", publish_internal.NAME
-    ]
+    ] in publication.commands
+    assert ["pm2", "stop", publish_internal.FRONTEND] not in publication.commands
 
 
 def test_publication_backs_up_the_same_file_it_pins_with_connection_options(publication, monkeypatch):
@@ -344,6 +371,28 @@ def test_publication_resolves_external_foundation_paths(publication, monkeypatch
     assert not (release / "research_literature/search/query_encoder.py").exists()
 
 
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_failed_launcher_check_does_not_print_environment_or_stop_service(
+    publication, monkeypatch, timed_out,
+):
+    run = publish_internal.subprocess.run
+
+    def broken(cmd, **kwargs):
+        if cmd[-1] == "--check":
+            if timed_out:
+                raise subprocess.TimeoutExpired(cmd, 75, stderr="local-secret")
+            raise subprocess.CalledProcessError(1, cmd, stderr="local-secret")
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(publish_internal.subprocess, "run", broken)
+    reason = "超时" if timed_out else "失败"
+    with pytest.raises(RuntimeError, match=f"启动检查{reason}") as error:
+        publish_internal.main()
+    assert "local-secret" not in str(error.value)
+    assert not any(cmd[0] == "pm2" for cmd in publication.commands)
+    assert not (publication.config.runtime_root / "current-release").exists()
+
+
 def test_publication_preserves_gpu_but_isolates_cli_from_shell_and_previous_release(publication, monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
     monkeypatch.setenv("CODEX_HOME", "/desktop/codex")
@@ -362,20 +411,26 @@ def test_publication_preserves_gpu_but_isolates_cli_from_shell_and_previous_rele
     assert json.loads((release / "deployment.json").read_text())["cli_scope"] == "production"
 
 
-def test_idle_release_waits_for_preparation_and_independent_checks(tmp_path):
+@pytest.mark.parametrize("stage", ["queued", "running", "stopping"])
+def test_idle_release_waits_for_assistant_calculations_and_uploads(tmp_path, stage):
     path = tmp_path / "test.sqlite3"
     uploads = tmp_path / "uploads"
     with sqlite3.connect(path) as db:
-        for name in ("tasks", "preparations", "relationship_jobs", "code_runs"):
-            db.execute(f"CREATE TABLE workspace_{name}(status TEXT, payload JSON)")
-        db.execute("INSERT INTO workspace_preparations VALUES ('running','{}')")
-        db.execute("INSERT INTO workspace_relationship_jobs VALUES ('succeeded',?)",
-                   (json.dumps({"predictive": {"posterior": "running"}}),))
-    with pytest.raises(SystemExit, match="preparation, model or diagnostic"):
+        db.execute("CREATE TABLE workspace_tasks(status TEXT)")
+        db.execute("CREATE TABLE workspace_code_runs(payload JSON)")
+        db.execute("INSERT INTO workspace_tasks VALUES (?)", (stage,))
+        db.execute(
+            "INSERT INTO workspace_code_runs VALUES (?)",
+            (json.dumps({"status": "queued" if stage == "queued" else "running"}),),
+        )
+    with pytest.raises(SystemExit, match="assistant, code"):
         publish_internal.require_idle(path, uploads)
     with sqlite3.connect(path) as db:
-        db.execute("UPDATE workspace_preparations SET status='ready'")
-        db.execute("UPDATE workspace_relationship_jobs SET payload='{}'")
+        db.execute("UPDATE workspace_tasks SET status='succeeded'")
+    with pytest.raises(SystemExit, match="active code"):
+        publish_internal.require_idle(path, uploads)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE workspace_code_runs SET payload=?", (json.dumps({"status": "failed"}),))
     directory = uploads / "study" / "paper"
     directory.mkdir(parents=True)
     (directory / "prepare").touch()
@@ -402,6 +457,88 @@ def test_unpublished_build_is_discarded(publication, monkeypatch, failure):
     assert list((publication.config.runtime_root / "releases").iterdir()) == []
     assert not (publication.config.runtime_root / "current-release").is_symlink()
     assert ["pm2", "stop", publish_internal.NAME] not in publication.commands
+
+
+@pytest.mark.parametrize("point", ["backup", "shutdown"])
+def test_commit_after_admission_closes_never_disappears(publication, monkeypatch, point):
+    root = publication.config.runtime_root
+    original = (
+        publish_internal.save_release if point == "backup" else publish_internal.Services.stop
+    )
+
+    def late_commit(*args, **kwargs):
+        original(*args, **kwargs)
+        with sqlite3.connect(publication.database) as db:
+            db.execute("INSERT INTO preserved_research VALUES ('late-confirmation')")
+
+    if point == "backup":
+        monkeypatch.setattr(publish_internal, "save_release", late_commit)
+    else:
+        monkeypatch.setattr(publish_internal.Services, "stop", late_commit)
+    with pytest.raises(SystemExit, match="database changed"):
+        publish_internal.main()
+    assert not (root / "current-release").exists()
+    assert not (root / "internal-service.json").exists()
+    assert not publication.states
+    with sqlite3.connect(publication.database) as db:
+        assert db.execute("SELECT * FROM preserved_research").fetchall() == [
+            ("original-input",), ("late-confirmation",)
+        ]
+    assert not list((root / "releases").iterdir())
+
+
+def test_publication_inherits_omitted_policy_but_honours_explicit_revocation(
+    publication, monkeypatch,
+):
+    config = publication.config
+    old = config.runtime_root / "previous"
+    old.mkdir()
+    (old / "deployment.json").write_text(json.dumps({
+        "extra_browser_origins": ["https://study.example"], "calculation_slots": 1,
+        "web_provider": "disabled", "environment": "production", "session_lifetime_hours": 12,
+    }))
+    for key in ("EXTRA_BROWSER_ORIGINS", "WEB_PROVIDER", "CALCULATION_SLOTS", "ENVIRONMENT"):
+        monkeypatch.delenv(f"GRAMMOSAIC_{key}", raising=False)
+    current = ResourceConfig(runtime_root=config.runtime_root, _env_file=None)
+    retained = publish_internal.installed_settings(current, old)
+    assert retained.environment == "production"
+    assert retained.session_lifetime_hours == 12
+    assert retained.extra_browser_origins == ("https://study.example",)
+    assert retained.calculation_slots == 1 and retained.web_provider == "disabled"
+    revised = current.model_copy(update={"extra_browser_origins": (), "calculation_slots": 2})
+    changed = publish_internal.installed_settings(revised, old)
+    assert not changed.extra_browser_origins and changed.calculation_slots == 2
+
+
+def test_new_release_cannot_redirect_an_existing_store(publication):
+    config = publication.config
+    old = config.runtime_root / "previous"
+    old.mkdir()
+    (old / "deployment.json").write_text(json.dumps({"runtime_root": str(config.runtime_root)}))
+    redirected = config.model_copy(update={"database_url_override": "sqlite:///another.db"})
+    with pytest.raises(RuntimeError, match="active research database"):
+        publish_internal.installed_settings(redirected, old)
+
+
+def test_lost_proxy_blocks_promotion_before_shutdown(publication, monkeypatch):
+    root = publication.config.runtime_root
+    original = root / "previous"
+    original.mkdir()
+    (root / "current-release").symlink_to(original)
+    (original / "manifest.json").write_text(json.dumps({"service": {"cli_proxy_configured": True}}))
+    run = publish_internal.subprocess.run
+
+    def disabled(cmd, **kwargs):
+        result = run(cmd, **kwargs)
+        if cmd[-1] == "--check":
+            result.stdout = json.dumps({**json.loads(result.stdout), "cli_proxy_configured": False})
+        return result
+
+    monkeypatch.setattr(publish_internal.subprocess, "run", disabled)
+    with pytest.raises(RuntimeError, match="proxy is missing"):
+        publish_internal.main()
+    assert (root / "current-release").resolve() == original
+    assert not any(command[0] == "pm2" for command in publication.commands)
 
 
 def test_build_only_preserves_offline_baseline_until_promotion(publication, monkeypatch):

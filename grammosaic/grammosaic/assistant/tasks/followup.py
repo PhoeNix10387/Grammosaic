@@ -1,5 +1,7 @@
 """Build an ordinary user turn around the message, its referent and the preceding exchange."""
 
+import json
+
 
 def ordinary_turn(frame):
     return (frame.get("current_request") or {}).get("source") == "actual_user_message" and not any(
@@ -8,10 +10,7 @@ def ordinary_turn(frame):
             "delegation",
             "delegated_request",
             "autoresearch",
-            "comparison_delivery",
-            "preparation_overview",
             "background_delivery_scope",
-            "fit_explanation",
             "saved_report_draft",
             "report_review_resume",
             "worker_task",
@@ -89,6 +88,20 @@ def _last_event(turn):
     )
 
 
+def _sample_key(sample):
+    """A membership may be read in several directions within a single exchange."""
+    focus = sample.get("sample_reading") or {}
+    return (
+        sample["sample_ref"],
+        tuple(focus.get("axes") or ()),
+        tuple(focus.get("cell") or ()),
+        focus.get("metric"),
+        focus.get("member_index"),
+        focus.get("weighting", "members"),
+        json.dumps(focus.get("audit"), sort_keys=True),
+    )
+
+
 def _focused_samples(by_turn, latest, adjacent, parent_id, references):
     # Only identical frozen memberships can share readings. For a branch, use
     # knowledge available by the end of its parent exchange.
@@ -112,12 +125,19 @@ def _focused_samples(by_turn, latest, adjacent, parent_id, references):
                 last = max(prior, key=lambda key: _last_event(by_turn[key]))
                 selected = {s["sample_ref"] for s in observed[last]}
 
+    focused = {
+        _sample_key(r)
+        for r in references
+        if r.get("kind") == "common_sample" and r.get("sample_reading")
+    }
     samples = {}
     last_seen = {}
     for key, readings in observed.items():
         for sample in readings:
-            ref = sample["sample_ref"]
-            if ref not in selected:
+            if sample["sample_ref"] not in selected:
+                continue
+            ref = _sample_key(sample)
+            if focused and sample.get("sample_reading") and ref not in focused:
                 continue
             current = samples.setdefault(ref, {})
             current.update({k: v for k, v in sample.items() if k != "tables"})
@@ -277,14 +297,10 @@ def focus_ids(refs):
             "sample_ref",
             "source_ref",
             "material_id",
+            "analysis_id",
             "variable_id",
-            "plan_id",
             "run_id",
             "visualization_id",
-            "result_handle",
-            "content_result_id",
-            "input_id",
-            "input_job_id",
             "report_id",
             "activity_id",
             "calculation_id",
@@ -296,9 +312,7 @@ def focus_ids(refs):
         for side in ("left", "right", "source"):
             obj = ref.get(side) or {}
             if isinstance(obj, dict):
-                identities.update(
-                    obj[k] for k in ("id", "result_id") if isinstance(obj.get(k), str)
-                )
+                identities.update(obj[k] for k in ("id", "run_id") if isinstance(obj.get(k), str))
         if isinstance(ref.get("measurement"), dict) and ref["measurement"].get("id"):
             identities.add(ref["measurement"]["id"])
         identities.update(m for m in (ref.get("measurement_ids") or []) if isinstance(m, str))
@@ -348,10 +362,7 @@ def relevant_memory(entries, identities, record_ids, task_ids, scoped_requiremen
     for row in entries:
         rid = row["id"]
         targets = row.get("targets", [])
-        bindings = {
-            v for binding in row.get("bindings", []) for v in binding.values() if isinstance(v, str)
-        }
-        bindings.update(
+        adoptions = set(
             dep["adoption"]["id"]
             for dep in row.get("material_dependencies", [])
             if dep.get("adoption", {}).get("id")
@@ -364,8 +375,12 @@ def relevant_memory(entries, identities, record_ids, task_ids, scoped_requiremen
         nearby = row.get("source_task") in task_ids and relation != "different_part" and not separate_operation
         cites_focus = any(_matches_focus(obj, identities, requested, evidence=True)
                          for obj in row.get("evidence_objects", []))
-        if global_guidance or relation == "matches" or cites_focus or bindings & identities or (
-            nearby and rid not in scoped_requirements
+        if (
+            global_guidance
+            or relation == "matches"
+            or cites_focus
+            or adoptions & identities
+            or (nearby and rid not in scoped_requirements)
         ):
             anchors.add(rid)
         # Replacement versions belong to the same judgment. Review triggers may
@@ -414,9 +429,10 @@ def _current_sample_readings(frame):
             yield reading
 
 
-def object_ids(frame, *, include_frozen=False):
+def object_ids(frame):
     references = [item.get("request", item) for item in frame.get("references", [])]
-    screen = frame["current_request"].get("screen_focus_at_send")
+    request = frame.get("current_request") or {}
+    screen = request.get("screen_focus_at_send")
     if not references and screen:
         references = [screen]
     identities = focus_ids(references)
@@ -424,27 +440,23 @@ def object_ids(frame, *, include_frozen=False):
     for sample in [*samples, *_current_sample_readings(frame)]:
         identities.add(sample["sample_ref"])
         identities.update(sample.get("column_ids", []))
-    trial = (frame["current_request"].get("original_message") or {}).get("trial_focus") or {}
+    trial = (request.get("original_message") or {}).get("trial_focus") or {}
     if trial:
         identities.update(focus_ids([{"query": trial["read_query"]}]))
     identities.update(frame.get("current_measurements", []))
-    contexts = list(frame.get("object_readings", []))
+    # A chart can be built from a table on another run. Keep that source in scope.
+    for reading in frame.get("object_readings", []):
+        if reading.get("kind") != "code":
+            continue
+        source = (reading.get("encoding") or {}).get("source") or {}
+        identities.update(focus_ids([reading, source]))
     for receipt in frame.get("requested_reads", []):
         value = (receipt.get("data") or {}).get("value")
-        if isinstance(value, dict) and value.get("kind") == "result" and value.get("selection"):
-            selection = value["selection"]
-            contexts.append(selection)
-            if include_frozen:
-                identities.update(item["variable_id"] for item in
-                                  (selection.get("outcome") or {}, selection.get("predictor") or {})
-                                  if item.get("variable_id"))
-    for context in contexts:
-        if include_frozen:
-            identities.update(context.get("frozen_measurements", []))
-        if plan_id := context.get("plan_id"):
-            identities.add(plan_id)
-        if input_read := context.get("frozen_input_read"):
-            identities.add(input_read["arguments"]["input_job_id"])
+        if isinstance(value, dict) and value.get("kind") == "code":
+            for item in (value.get("visual_selection") or {}).get("items", []):
+                identities.update(
+                    focus_ids([s.get("reference", s) for s in item.get("sources", [])])
+                )
     return identities
 
 
@@ -457,6 +469,16 @@ def study_counts(state):
     }
 
 
+def applicable_requirements(requirements, identities, requested):
+    """An attached example is a source. Only declared targets limit applicability."""
+    return [
+        req for req in requirements
+        if not req.get("targets") or any(
+            _matches_focus(target, identities, requested) for target in req["targets"]
+        )
+    ]
+
+
 def scoped_state(state, identities, requested=()):
     scoped = {
         k: state[k] for k in ("question", "requirements", "goal_origin", "version") if k in state
@@ -464,14 +486,9 @@ def scoped_state(state, identities, requested=()):
     if counts := study_counts(state):
         scoped["study_counts"] = counts
     if "requirements" in scoped:
-        # Attachments locate the original discussion. Declared targets govern
-        # which views get the rule, including its wording and source selection.
-        scoped["requirements"] = [
-            req for req in state["requirements"]
-            if not req.get("targets") or any(
-                _matches_focus(target, identities, requested) for target in req["targets"]
-            )
-        ]
+        scoped["requirements"] = applicable_requirements(
+            state["requirements"], identities, requested
+        )
     materials = [
         m
         for m in (state.get("materials") or [])
@@ -489,7 +506,7 @@ def scoped_state(state, identities, requested=()):
     ]
     if exclusions:
         scoped["exclusions"] = exclusions
-    for key in ("plans", "files", "products", "reductions", "literature", "analyses"):
+    for key in ("files", "products", "reductions", "literature", "analyses"):
         selected = [
             x
             for x in (state.get(key) or [])
@@ -498,34 +515,36 @@ def scoped_state(state, identities, requested=()):
             or (x.get("measurement") or {}).get("id") in identities
         ]
         if selected:
-            scoped[key] = (
-                [
-                    {k: x[k] for k in ("id", "title", "question", "read", "version") if k in x}
-                    for x in selected
-                ]
-                if key == "plans"
-                else selected
-            )
+            scoped[key] = selected
     return scoped
 
 
-def followup_frame(frame, history, parent_id=None):
+def followup_frame(frame, history, parent_id=None, *, scope=None):
     """Only the model-facing view changes. All readers retain their normal owned scope."""
     frame = dict(frame)
     references = frame.get("references") or []
     if not references and frame["current_request"].get("screen_focus_at_send"):
         references = [frame["current_request"]["screen_focus_at_send"]]
-    dialogue, turns, latest = conversation_index(
-        history, parent_id, [r.get("request", r) for r in references]
+    from grammosaic.assistant.tasks.discussion_scope import DiscussionScope
+
+    if scope is None:
+        scope = DiscussionScope.resolve(frame, frame.get("research_state") or {})
+        scope.include_question(frame.get("inquiry") or {})
+        frame["research_state"] = scoped_state(
+            frame.get("research_state") or {}, scope.identities, scope.targets
+        )
+    dialogue, turns, latest = (
+        conversation_index(history, parent_id, [r.get("request", r) for r in references])
+        if history else ([], [], None)
     )
     # Keep the attachment as the observation actually sent. Put only additional
     # historical facts (e.g. per-source coverage) alongside their original turn.
-    current_by_ref = {s["sample_ref"]: s for s in _current_sample_readings(frame)}
+    current_by_ref = {_sample_key(s): s for s in _current_sample_readings(frame)}
     if current_by_ref:
         for turn in turns:
             readings = []
             for sample in turn.pop("common_samples", []):
-                known = current_by_ref.get(sample["sample_ref"], {})
+                known = current_by_ref.get(_sample_key(sample), {})
                 extra = {k: v for k, v in sample.items() if k != "sample_ref" and known.get(k) != v}
                 if extra:
                     readings.append({"sample_ref": sample["sample_ref"], **extra})
@@ -542,21 +561,13 @@ def followup_frame(frame, history, parent_id=None):
         "Other study objects: workspace.read. Each saved_evidence result_ref reopens its "
         "original observation with evidence.result; append #/input for its full arguments."
     )
-    from grammosaic.assistant.tasks.memory import discussion_targets
-
-    targets, explicit_records = discussion_targets(
-        references, object_readings=frame.get("object_readings", []), requested_reads=frame.get("requested_reads", [])
-    )
-    identities = object_ids(frame)
-    all_requirements = (frame.get("research_state") or {}).get("requirements", [])
+    targets = scope.targets
+    identities = scope.identities
     scoped_requirements = {
-        req["record_id"]: {"targets": req["targets"]}
-        for req in all_requirements
-        if req.get("record_id") and req.get("targets")
+        item["id"]: {"targets": item["targets"]}
+        for item in (frame.get("research_memory") or {}).get("entries", [])
+        if item.get("record_type") == "expert_guidance" and item.get("targets")
     }
-    frame["research_state"] = scoped_state(
-        frame.get("research_state") or {}, object_ids(frame, include_frozen=True), targets
-    )
     activities = frame.get("research_activities") or {}
     current = set(activities.get("current_activity_ids", []))
     current.add(activities.get("primary_activity_id"))
@@ -583,7 +594,7 @@ def followup_frame(frame, history, parent_id=None):
 
     memory = frame.get("research_memory") or {}
     action_ids = {r["id"] for r in memory.get("entries", []) if routine_operation(r)} if targets else set()
-    records.update(explicit_records)
+    records.update(scope.record_ids)
     records.update(
         link["id"]
         for item in dialogue
@@ -596,9 +607,13 @@ def followup_frame(frame, history, parent_id=None):
         tasks = {(frame["current_request"].get("original_message") or {}).get("task_id")} - {None}
         if latest:
             tasks.add(latest[0])
+        elif parent_id and not frame.get("inquiry", {}).get("focus"):
+            # On a continuous thread there is no transcript to scan for the
+            # last task. Its actual author link can still lead to a correction.
+            tasks.add(parent_id)
         selected = relevant_memory(
             memory["entries"],
-            object_ids(frame, include_frozen=True) | {t.id for t in targets},
+            identities,
             records,
             tasks,
             scoped_requirements,
@@ -700,8 +715,6 @@ def followup_frame(frame, history, parent_id=None):
             # Artifact and study IDs are stable. Compare literal identities, never
             # infer that two results belong together from a shared label.
             owners = focus_ids([args, entry.get("artifact") or {}, source, entry.get("common_sample") or {}])
-            if isinstance(args.get("result_id"), str):
-                owners.add(args["result_id"])
             root = entry["result_ref"].partition("#")[0]
             directly_cited = root in cited_roots
             if not (owners & identities or directly_cited or entry.get("status") == "error"):
@@ -719,15 +732,12 @@ def followup_frame(frame, history, parent_id=None):
                         "citation",
                         "artifact",
                         "supplied_in_call",
-                        "current_overview",
                     )
                     if k in entry
                 }
                 locator = {
                     k: args[k]
                     for k in (
-                        "result_id",
-                        "input_job_id",
                         "run_id",
                         "variable_id",
                         "work_id",

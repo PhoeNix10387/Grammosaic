@@ -1,7 +1,6 @@
 """Current shared direction and guidance survive frozen tasks and local follow-ups."""
 
 import json
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -84,9 +83,8 @@ def test_explicit_initial_request_binds_its_real_source_only_after_the_start_too
         current = started.data["value"]
         delegation = current["delegations"][0]
         assert delegation["request"] == request
-        assert delegation["plan"] is None
+        assert "plan" not in delegation
         assert delegation["origin"] == "user_action"
-        assert delegation["deliverable"] == "research"
         assert delegation["source_task_id"] == task["id"]
         assert delegation["task_id"] == task["id"]
         with runtime.store.database.session() as session:
@@ -204,7 +202,6 @@ def test_assistant_writes_and_history_read_use_shared_state(tools):
         assert history.status == "ok", history
         assert history.data["value"]["status"] == "withdrawn"
         assert history.data["value"]["history"][0]["text"] == "先检查定义"
-        tools.service.relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
         assert tools.call(ctx, "workspace.read", {}).data["value"]["requirements"] == []
     finally:
         runtime.close()
@@ -365,10 +362,10 @@ def test_worker_and_next_native_round_read_current_direction(tools):
         runtime.close()
 
 
-def test_local_followup_and_normal_answer_keep_original_unplanned_delegation(tools, monkeypatch):
+def test_local_followup_and_normal_answer_keep_original_delegation(tools, monkeypatch):
     request = "请自行寻找材料并推进研究，完成后交付研究报告。"
     research, runtime, task, ctx = setup_task(tools, question=request)
-    tools.service.actions = ResearchActionService(tools.service, None, runtime)
+    tools.service.actions = ResearchActionService(tools.service, runtime)
     monkeypatch.setattr(runtime, "submit", lambda *args: None)
     runtime.store.write(task["id"], 1, "progress", {"text": "开始研究"}, status="running")
     try:
@@ -380,7 +377,7 @@ def test_local_followup_and_normal_answer_keep_original_unplanned_delegation(too
         assert started.status == "ok", started
         delegation = started.data["value"]["delegations"][0]
         assert delegation["request"] == request
-        assert delegation["plan"] is None
+        assert "plan" not in delegation
         task = runtime.store.get("alice", research["id"], task["id"])
         client = Client(
             [
@@ -448,7 +445,7 @@ def test_local_followup_and_normal_answer_keep_original_unplanned_delegation(too
         assert final["id"] == delegation["id"]
         assert final["request"] == delegation["request"]
         assert final["status"] == "active"
-        assert final["plan"] is None
+        assert "plan" not in final
         frame = current_frame(client.calls[-1]["input"])
         assert frame["delegation"]["id"] == delegation["id"]
     finally:

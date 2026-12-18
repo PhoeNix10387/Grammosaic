@@ -19,10 +19,9 @@ from grammosaic.data.measurements.semantics import compile_interpretation, defau
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.data.samples.classification_topology import classification_closure
 from grammosaic.data.samples.coordinates import valid_area_point
-from grammosaic.data.samples.preparation_types import SourceIdentity
-from grammosaic.data.samples.readable_utils import key
+from grammosaic.data.samples.identity import SourceIdentity, key
 from grammosaic.data.sources.foundation import source_version, split_identity
-from grammosaic.errors import InvalidInputError
+from grammosaic.errors import InvalidInputError, NotFoundError
 
 
 def observation_column_sources(units):
@@ -72,7 +71,9 @@ def read_population(
     nodes = {n["glottocode"]: n for n in native_nodes}
     known = set(nodes) | {"__unknown__"}
     if (set(query.family_roots or []) | set(query.excluded_family_roots or [])) - known:
-        raise InvalidInputError("Unknown node in installed Glottolog classification")
+        raise InvalidInputError(
+            "Unknown node in installed Glottolog classification. Use Glottocodes in query.family_roots and query.excluded_family_roots."
+        )
     known_areas = {r["Area"] for r in connections.areas()} | {"__unknown__"}
     if (set(query.society_areas or []) | set(query.excluded_society_areas or [])) - known_areas:
         raise InvalidInputError("Unknown Area in installed catalog")
@@ -84,6 +85,7 @@ def read_population(
             archive_sha256=metadata.get("archive_sha256"),
         )
     attributes = {}
+    published_groups = {}
     rows, variables, allowed, language_objects = [], [], {}, {}
     for identity in dict.fromkeys([*query.variables, *(query.sample_variables or [])]):
         if identity in (saved_sources or {}):
@@ -147,39 +149,58 @@ def read_population(
                     if measurement.value_domain.declared_scale == "ordinal"
                     else "nominal",
                     collection_id=next(iter(collections)) if len(collections) == 1 else None,
+                    source_collections=tuple(
+                        sorted({row.object_key.split(":", 2)[1] for row in saved["rows"]})
+                    )
+                    if society
+                    else (),
                     population_basis="frozen external field records used by the saved measurement",
                     coverage=coverage(selected_rows),
                 )
             )
             continue
-        database, variable_id = split_identity(identity)
+        try:
+            database, variable_id = split_identity(identity)
+        except NotFoundError as error:
+            raise InvalidInputError(
+                f"unsupported variable source for exploration: {identity}"
+            ) from error
         if database not in attributes:
             attributes[database] = connections.objects(source=database)
         with data.open(database) as reader:
+            if database == "wals" and database not in published_groups:
+                published_groups[database] = {
+                    item["language_id"]: {
+                        f"{database}.languages.{field}": item[field]
+                        for field in ("family", "macroarea", "genus")
+                        if item.get(field)
+                    }
+                    for item in reader.table("languages", raw=True)
+                }
             source = FoundationMeasurementSource(reader)
-            details = source.describe(variable_id)
-            measurement = (measurement_definitions or {}).get(identity) or source.definition(
-                variable_id,
-                measurement_id=identity,
-            )
+            try:
+                measurement = (measurement_definitions or {}).get(identity) or source.definition(
+                    variable_id, measurement_id=identity
+                )
+            except KeyError as error:
+                raise InvalidInputError(f"Unknown exploration variable: {identity}") from error
             shared = default_interpretation(measurement)
             adopted = list((interpretations or {}).get(identity, []))
             readings = [shared, *adopted]
             interpret = compile_interpretation(measurement, readings)
-            originals = list(source.observations(measurement))
+            originals = []
             by_object = defaultdict(list)
-            raw = {
-                r["_source_row"]: r
-                for r in reader.table(
-                    "observations",
-                    filters=measurement.bindings[0].selector,
-                    raw=True,
-                )
-            }
-            for observation in originals:
+            raw = {}
+            for observation, cells in source.observation_records(measurement):
+                originals.append(observation)
+                raw[observation.location.ordinal] = cells
                 by_object[observation.conditions["object_id"]].append(observation)
             society = database == "dplace"
-            collections = list(details.get("society_collections", []))
+            collections = (
+                sorted({o.conditions["society_collection_id"] for o in originals})
+                if society
+                else []
+            )
             collection = collections[0] if len(collections) == 1 else None
             if society and query.society_collection_id is not None:
                 if query.society_collection_id not in collections:
@@ -255,6 +276,9 @@ def read_population(
                             object_key=object_id,
                             name=obj.get("name"),
                             glottocode=code,
+                            source_groups=published_groups.get(database, {}).get(
+                                obj["source_id"], {}
+                            ),
                             family_root=root,
                             family_name=nodes[root].get("name") if root else None,
                             classification_status="available" if root else "not_matched",
@@ -319,6 +343,7 @@ def read_population(
                     if measurement.value_domain.declared_scale == "ordinal"
                     else "nominal",
                     collection_id=collection,
+                    source_collections=tuple(collections),
                     population_basis="original society records in declared source collections"
                     if society
                     else "original source language records",

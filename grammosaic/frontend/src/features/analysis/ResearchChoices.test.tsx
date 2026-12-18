@@ -24,16 +24,13 @@ const origin = { actor: "assistant", task_id: "task", message_event_id: 1 };
 const proposal = {
   id: "suggestion",
   research_id: "r",
-  kind: "plan",
+kind:"measurements",
   status: "pending",
   rationale: "范围覆盖目标语言",
   evidence_refs: ["source-1"],
-  measurements: [] as { id: string; sha256: string }[],
-  plan_id: "p",
-  updates: [{ field: "question", value: "新问题" }],
+ measurements:[{id:"GB030",sha256:"original-sha"}],
   based_on: [],
   origin,
-  adopted_plan_version: null,
 };
 function setup(proposals = [proposal], onAdopted = vi.fn()) {
   const calls: { path: string; body: Record<string, unknown> }[] = [];
@@ -58,7 +55,7 @@ function setup(proposals = [proposal], onAdopted = vi.fn()) {
       materials: [{ id: "m", name: "亲属材料" }],
       trial: { id: "trial" },
       updated_at: "2026-10-17T01:00:00Z",
-      plans: [{ id: "p", title: "我的方案" }],
+analyses:[{id:"p",title:"共同样本比较"}],
       requirements: [
         {
           id: "requirement",
@@ -97,7 +94,7 @@ afterEach(() => {
 it("shows targeted changes and flushes the editor before adoption without executing analyses", async () => {
   const { calls, order, study } = setup();
   await screen.findByText("范围覆盖目标语言");
-  expect(screen.getByText(/问题：新问题/)).toBeTruthy();
+expect(screen.getByText("GB030")).toBeTruthy();
   fireEvent.click(screen.getByText("采用建议"));
   await waitFor(() => expect(study.refresh).toHaveBeenCalled());
   expect(order).toEqual(["editor-save", "research-save", "resolve", "refresh"]);
@@ -135,7 +132,7 @@ it("saves and removes current requirements using their own versions", async () =
   expect(calls[1].body).toMatchObject({ expected_version: 2 });
 });
 
-it("saves the shared research goal without requiring plan adoption", async () => {
+it("saves the shared research goal without requiring measurement adoption", async () => {
   const { calls, beforeAdopt } = setup([]);
   expect(screen.getByText("亲属与语言是否有关")).toBeTruthy();
   expect(screen.getByText("用户原话")).toBeTruthy();
@@ -185,7 +182,7 @@ it("saves specific guidance targets and preserves both text and targets after a 
     "指导适用对象",
   )[0] as HTMLSelectElement;
   for (const option of picker.options)
-    option.selected = ["material:m", "plan:p"].includes(option.value);
+    option.selected = ["material:m", "analysis:p"].includes(option.value);
   fireEvent.change(picker);
   fireEvent.change(screen.getByLabelText("专业指导"), {
     target: { value: "本地专业判断" },
@@ -196,7 +193,7 @@ it("saves specific guidance targets and preserves both text and targets after a 
     text: "本地专业判断",
     targets: [
       { kind: "material", id: "m" },
-      { kind: "plan", id: "p" },
+      { kind: "analysis", id: "p" },
     ],
   });
   const requirement = study.server.requirements![0];
@@ -239,7 +236,7 @@ it("saves specific guidance targets and preserves both text and targets after a 
       (screen.getAllByLabelText("指导适用对象")[0] as HTMLSelectElement)
         .selectedOptions,
     ).map((item) => item.value),
-  ).toEqual(["material:m", "plan:p"]);
+  ).toEqual(["material:m", "analysis:p"]);
   expect(screen.getByText(/此指导已有更新/)).toBeTruthy();
   expect(screen.getByText("保持源定义").closest("details")?.open).toBe(false);
   fireEvent.click(screen.getByText("载入已保存指导"));
@@ -457,26 +454,26 @@ it("keeps pending suggestions open and reports adoption only after refreshed stu
   expect(onAdopted).not.toHaveBeenCalled();
   release();
   await waitFor(() => expect(onAdopted).toHaveBeenCalledWith(proposal));
-  expect(screen.getByText(/已采用建议 · 我的方案/)).toBeTruthy();
+ expect(screen.getByText(/已加入变量背包.*GB030/)).toBeTruthy();
 });
-it("keeps old suggestions collapsed and opens associated plan", async () => {
+it("keeps outdated suggestions collapsed and opens the original measurement",async()=>{
   const { study, view, beforeAdopt } = setup([
     { ...proposal, status: "outdated" },
   ]);
-  const onInspectPlan = vi.fn();
+  const onInspectVariable = vi.fn();
   view.rerender(
     <ResearchChoices
       study={study}
       beforeAdopt={beforeAdopt}
-      onInspectPlan={onInspectPlan}
+      onInspectVariable={onInspectVariable}
     />,
   );
   const reason = await screen.findByText("范围覆盖目标语言");
   expect(reason.closest("details")?.open).toBe(false);
   fireEvent.click(
-    screen.getByRole("button", { name: /我的方案/, hidden: true }),
+    screen.getByRole("button", { name:/GB030/, hidden: true }),
   );
-  expect(onInspectPlan).toHaveBeenCalledWith("p");
+  expect(onInspectVariable).toHaveBeenCalledWith("GB030");
 });
 it("does not report adoption when refreshing the study fails", async () => {
   const { study, onAdopted } = setup();
@@ -485,7 +482,7 @@ it("does not report adoption when refreshing the study fails", async () => {
   fireEvent.click(screen.getByText("采用建议"));
   await screen.findByText(/refresh failed/);
   expect(onAdopted).not.toHaveBeenCalled();
-  expect(screen.queryByText(/已采用建议/)).toBeNull();
+  expect(screen.queryByText(/已加入变量背包/)).toBeNull();
 });
 
 it("shows named original variable objects with inspect and drag identity", async () => {

@@ -3,8 +3,8 @@
 from grammosaic.data.exploration import explore_data
 from grammosaic.data.exploration.descriptive import describe
 from tests.fixtures.data.exploration import exploration as exploration
+from tests.fixtures.data.exploration import with_pairs
 from tests.fixtures.data.material_columns import _columns
-from tests.fixtures.data.preparation import sources as sources
 
 
 def test_same_measurement_readings_keep_distinct_series_and_original_weight(exploration):
@@ -40,7 +40,9 @@ def test_material_scope_exclusion_differs_from_missing_observation(exploration):
     assert any(p.reasons.get("reading:b") == "no_observation" for p in summary.missing_patterns)
 
 
-def test_duplicate_language_and_society_columns_do_not_multiply_fixed_links(exploration):
+def test_duplicate_language_and_society_columns_do_not_multiply_fixed_links(
+    exploration, monkeypatch
+):
     from types import SimpleNamespace
 
     from grammosaic.data.exploration.formation import build_sample_formation
@@ -49,24 +51,13 @@ def test_duplicate_language_and_society_columns_do_not_multiply_fixed_links(expl
     population = explore_data(*exploration, {"variables": ["grambank:Y1", "dplace:X1"]})
 
     assets = exploration[0]
-    population_binding, matching = assets.matching_profile("grambank", "sample")
+    fixed = assets
     language = next(o.object_key for o in population.observations if o.object_id == "l1")
-    fixed = SimpleNamespace(
-        check=assets.check,
-        manifest=assets.manifest,
-        metadata=assets.metadata,
-        dependency_digest=assets.dependency_digest,
-        matching_profile=lambda *_: (
-            population_binding,
-            matching.model_copy(
-                update={
-                    "societies": tuple(
-                        m.model_copy(update={"language_object_key": language, "state": "matched"})
-                        for m in matching.societies
-                    )
-                }
-            ),
-        ),
+    with_pairs(
+        monkeypatch,
+        fixed,
+        language,
+        {o.object_key for o in population.observations if o.source == "dplace"},
     )
     originals = [
         o.model_copy(update={"unit_usable": True, "status": "usable", "value": 30.0})
@@ -105,12 +96,13 @@ def test_duplicate_language_and_society_columns_do_not_multiply_fixed_links(expl
         SimpleNamespace(
             variables=columns,
             observations=rows,
+            topology=SimpleNamespace(nodes=[], languages=[]),
             formation_source_rows={},
         ),
         sample,
     )
     matches = ledger["actual_correspondence"]
-    assert len(matches) == len(matching.societies) == 3
+    assert len(matches) == len(fixed.connections.decisions("grambank", "sample")["matches"]) == 3
     assert len({row["id"] for row in matches}) == len(matches)
     assert len({row["society_key"] for row in matches}) == len(matches)
     assert {row["language_key"] for row in matches} == {language}
@@ -197,6 +189,7 @@ def test_formation_retains_source_scope_placeholders_and_overlapping_exclusions(
     population = SimpleNamespace(
         variables=columns,
         observations=rows,
+        topology=SimpleNamespace(nodes=[], languages=[]),
         formation_source_rows=source,
     )
 
@@ -217,7 +210,7 @@ def test_formation_retains_source_scope_placeholders_and_overlapping_exclusions(
     assert all(row["observation_id"] is not None for row in ledger["source_records"])
     assert not any(
         row["column_id"] == ids[1] and row["object_key"] == usable.object_key
-        for row in ledger["applicable_population"]
+        for row in ledger["enumerated_population"]
     )
     candidate = next(
         row for row in ledger["candidate_pairs"] if row["language_key"] == usable.object_key
@@ -315,10 +308,10 @@ def test_single_material_freezes_formation_without_reading_the_same_scope_twice(
         summary, ledger = build_sample_formation(population, sample)
         assert [stage["stage"] for stage in summary["stages"]] == [
             "source_records",
-            "applicable_population",
+            "enumerated_population",
             "joint_usable",
         ]
-        assert set(ledger) == {"source_records", "applicable_population", "joint_usable"}
+        assert set(ledger) == {"source_records", "enumerated_population", "joint_usable"}
         assert summary["stages"][-1]["count"] == sample["counts"]["common_units"]
         assert population.formation_source_rows[material["id"]]
         return "sample:test"

@@ -1,0 +1,38 @@
+.report-claim .report-note-call {
+  display: inline-block;
+  margin-inline-start: .15em;
+  color: #865032;
+  font: 600 .78em/1.1 Georgia, serif;
+  white-space: nowrap;
+  vertical-align: super;
+  text-decoration: none;
+}
+.report-note-call:is(:hover, :focus-visible) { text-decoration: underline; }
+.report-note-call:target { background: #fff0d8; }
+#report-notes li:target {
+  background: linear-gradient(90deg, #fff8ef, transparent);
+  outline: none;
+  box-shadow: inset 3px 0 #dc8d33;
+}
+.report-fold > summary { color: #60513f; cursor: pointer; font-size: .91em; }
+.report-fold > summary:is(:hover, :focus-visible) { text-decoration: underline; }
+#report-notes ol { padding-inline-start: 1.9em; }
+#report-notes li { font-size: .92em; padding: .9em 1em; border-top: 1px solid #e4ddd2; }
+#report-notes li::marker { color: #865032; }
+#report-notes li > a { margin-left: .85em; font-size: .88em; }
+#report-notes .qualification {
+  font-size: 1em;
+  margin-block: .32em;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+}
+#report-notes .evidence-links { display: flex; flex-wrap: wrap; gap: .3em .8em; margin-block: .55em; }
+#report-notes .report-attachment { margin-block: .65em 0; font-size: 1em; overflow-wrap: anywhere; }
+#report-notes a[download] { display: block; width: fit-content; max-width: 100%; margin-block-start: .4em; font-size: .94em; }
+#research-sources .report-fold { margin-block: .3em .65em; }
+@media print {
+  .report-fold > summary { display: none; }
+  .report-fold::details-content { content-visibility: visible; display: block; }
+}

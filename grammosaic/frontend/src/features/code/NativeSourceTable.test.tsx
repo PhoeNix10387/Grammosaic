@@ -95,6 +95,87 @@ it("opens the selected members from their source table and preserves their origi
   expect(screen.getAllByRole("row")).toHaveLength(2);
 });
 
+it("keeps the group's comparison columns while only showing and citing the requested part", async () => {
+  vi.spyOn(codeApi, "read").mockResolvedValue({
+    artifacts: [{ name: "members.csv", url: "/members.csv" }],
+  } as Awaited<ReturnType<typeof codeApi.read>>);
+  vi.spyOn(codeApi, "text").mockResolvedValue([
+    "language,region,order,marking",
+    "Alpha,west,SVO,optional", "Beta,west,SOV,required",
+    "Gamma,west,SOV,absent", "Delta,east,SVO,required",
+  ].join("\n"));
+  const scopes = [
+    {key:"numerator", label:"这一档", rows:[0,1]},
+    {key:"remainder", label:"组内其余", rows:[2]},
+    {key:"denominator", label:"整组", rows:[0,1,2]},
+  ];
+  const onReference = vi.fn();
+  const table = (scope: typeof scopes[number]) => (
+    <NativeSourceTable researchId="study" runId="chart" name="plot.csv" rowIndices={[0]} expanded
+      member={{runId:"survey", name:"members.csv", key:scope.key, rows:scope.rows, activeScope:scope.key, scopes}}
+      onReference={onReference} />
+  );
+  const { rerender } = render(table(scopes[0]));
+  await screen.findByText("Alpha");
+  for (const scope of scopes) {
+    rerender(table(scope));
+    expect(screen.getAllByRole("columnheader").slice(1,4).map(col => col.textContent))
+      .toEqual(["语言","order","marking"]);
+    expect(screen.getAllByRole("row")).toHaveLength(scope.rows.length + 1);
+    expect(onReference.mock.lastCall?.[0]).toMatchObject({artifact_name:"members.csv",row_indices:scope.rows});
+    expect(screen.queryByText("Delta")).toBeNull();
+  }
+});
+
+it("distinguishes the selected denominator, the figure population and other records on the very same source", async () => {
+  const read = vi.spyOn(codeApi, "read").mockResolvedValue({
+    artifacts:[{name:"sample.csv",url:"/sample.csv"}],
+  } as Awaited<ReturnType<typeof codeApi.read>>);
+  vi.spyOn(codeApi, "text").mockResolvedValue(
+    "language_id,language_name,group,value,note\na,Alpha,x,1,\nb,Beta,x,,not observed\nc,Gamma,x,0,\nd,Delta,y,1,");
+  const onReference = vi.fn();
+  const props = {researchId:"study",runId:"chart",name:"plot.csv",rowIndices:[3],expanded:true,onReference};
+  const member = {key:"A",runId:"survey",name:"sample.csv",rows:[0,2],figureDenominators:[0,2,3],scopeLabel:"完整分母"};
+  const {rerender} = render(<NativeSourceTable {...props} member={member} />);
+  const selector = screen.getByLabelText("核对的数表");
+  await screen.findByText("Gamma");
+  expect(screen.getByRole("columnheader",{name:"value"})).toBeTruthy();
+  expect(screen.queryByText("Beta")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"图中分母外 1 条"}));
+  expect(screen.getByText("not observed")).toBeTruthy();
+  expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+  expect(onReference).toHaveBeenLastCalledWith({kind:"code",run_id:"survey",artifact_name:"sample.csv",row_indices:[1]});
+  fireEvent.click(screen.getByRole("button",{name:"全部列"}));
+  expect(screen.getByRole("columnheader",{name:"language_id"})).toBeTruthy();
+  expect(screen.getByRole("button",{name:"查看第 2 条原行"})).toBeTruthy();
+  fireEvent.change(selector,{target:{value:"union"}});
+  expect(screen.queryByText("Beta")).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[0,2,3]}));
+  rerender(<NativeSourceTable {...props} member={{...member,key:"B",rows:[3]}}/>);
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[3]}));
+  rerender(<NativeSourceTable {...props} member={member}/>);
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[0,2]}));
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("limits secondary sources to the mark's declared rows and does not offer them as the population", async () => {
+  vi.spyOn(codeApi,"read").mockImplementation(async (_study, run) => ({
+    artifacts:[{name:run==="other"?"rows.csv":"plot.csv",url:"/"+run}],
+  } as Awaited<ReturnType<typeof codeApi.read>>));
+  vi.spyOn(codeApi,"text").mockImplementation(async url=>url==="/other"
+    ? "glottocode,name\na,Alpha\nb,Beta" : "label,value\nAll,48");
+  const onReference = vi.fn();
+  render(<NativeSourceTable expanded researchId="study" runId="chart" name="plot.csv" rowIndices={[0]}
+    unavailable="图中未记录逐项成员。" onReference={onReference}
+    related={[{runId:"other",name:"rows.csv",rows:[1]}]} />);
+  await screen.findByText("All");
+  fireEvent.change(screen.getByLabelText("核对的数表"),{target:{value:"related:0"}});
+  await screen.findByText("Beta");
+  expect(screen.queryByText("Alpha")).toBeNull();
+  expect(screen.queryByRole("button",{name:/探索.*分布/})).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith({kind:"code",run_id:"other",artifact_name:"rows.csv",row_indices:[1]});
+});
+
 it("shows a verified zero numerator without fetching, attaching or dragging any table records", () => {
   const read = vi.spyOn(codeApi, "read");
   const onReference = vi.fn();

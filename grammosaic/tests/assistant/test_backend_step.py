@@ -8,11 +8,10 @@ import pytest
 
 from grammosaic.app.evidence.references import resolve
 from grammosaic.app.research.contracts import CreateResearch
-from grammosaic.assistant.tasks.context import operation_context
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.advice import native_choice_schema
-from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.assistant.workflows.runner import Decision, ResearchAgent, TaskRequirements
+from grammosaic.assistant.workflows.tool_feedback import compact
 from tests.fixtures.assistant.native import native_parameters
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -41,7 +40,7 @@ def test_search_root_expansion_stays_brief_and_full_definition_is_addressable():
                 {
                     "card": {
                         "id": "x",
-                        "parameter": {
+                        "source": {
                             "Name": "x",
                             "Description": "Long original definition. " * 10000,
                         },
@@ -57,10 +56,10 @@ def test_search_root_expansion_stays_brief_and_full_definition_is_addressable():
     assert len(str(wrapper)) < 2500
     assert source == before
     assert (
-        resolve(
-            {"search": {"status": "ok", **source}}, "search#/data/items/0/card"
-        )["parameter"]["Description"]
-        == before["data"]["items"][0]["card"]["parameter"]["Description"]
+        resolve({"search": {"status": "ok", **source}}, "search#/data/items/0/card")["source"][
+            "Description"
+        ]
+        == before["data"]["items"][0]["card"]["source"]["Description"]
     )
 
 
@@ -77,7 +76,7 @@ def test_nonce_and_choices_are_host_bound_and_plain_reply_needs_no_menu(tools):
     )
     assert "operation_id" not in model["properties"]
     args = {
-        "target": {"kind": "measurements", "measurements": []},
+        "measurements": ["grambank:GB028"],
         "rationale": "Choice",
         "evidence_refs": [],
     }
@@ -97,52 +96,11 @@ def test_nonce_and_choices_are_host_bound_and_plain_reply_needs_no_menu(tools):
         )
     )
     assert result["text"] == "Read complete."
-    ctx.results["job-read"] = {
-        "tool": "analysis.job",
-        "status": "ok",
-        "data": {
-            "value": {
-                "id": "owned-job",
-                "generation": 3,
-                "status": "running",
-            }
-        },
-    }
-    stop_schema = driver.model_arguments(
-        "analysis.stop_job", tools.tools["analysis.stop_job"].input.model_json_schema()
-    )
-    assert "expected_generation" not in stop_schema["properties"]
-    stopped_args = driver.trusted_arguments("analysis.stop_job", {"job_id": "owned-job"})
-    assert stopped_args["expected_generation"] == 3
-    assert "operation_id" in stopped_args
     definition = {"properties": {"target": {}, "action": {}}, "required": []}
     from grammosaic.app.research.action_contracts import ActionTarget
 
     schema = native_choice_schema(definition, ActionTarget.model_json_schema())
     assert all(branch["properties"]["action"]["const"] != "adopt" for branch in schema["anyOf"])
-
-
-def test_default_operations_exclude_completed_history_and_keep_current_handoff():
-    state = {
-        "preparations": [{"id": "done", "status": "ready"}, {"id": "working", "status": "running"}],
-        "receipts": [
-            {"id": "old", "action": "start", "job": {"id": "j1", "status": "completed"}},
-            {"id": "live", "action": "start", "job": {"id": "j2", "status": "running"}},
-            {"id": "handoff", "action": "adopt", "continuation_task_id": "this-task"},
-        ],
-    }
-    live_read = {
-        "tool": "analysis.job",
-        "status": "ok",
-        "data": {"value": {"id": "j2", "status": "running"}},
-    }
-    assert [p["id"] for p in operation_context(state, "this-task")["submitted_operations"]] == [
-        "handoff"
-    ]
-    value = operation_context(state, "this-task", [live_read])
-    assert [p["id"] for p in value["preparations"]] == ["working"]
-    assert [p["id"] for p in value["submitted_operations"]] == ["live", "handoff"]
-    assert len(state["receipts"]) == 3
 
 
 def test_repeated_evidence_keeps_the_original_observation(tools):
@@ -183,11 +141,13 @@ def test_unavailable_assets_without_committed_receipt_are_a_known_wait(monkeypat
     def absent(*args, **kwargs):
         raise NotFoundError
 
-    tools.service.actions = SimpleNamespace(stop=unavailable)
+    tools.service.actions = SimpleNamespace(publish=unavailable)
     monkeypatch.setattr(actions, "operation_receipt", absent)
-    args = actions.StopInput(operation_id=str(uuid4()), job_id="owned-job", expected_generation=1)
+    args = actions.AskInput(
+        operation_id=str(uuid4()), question="Which source?", gaps=["Source undecided"]
+    )
     with pytest.raises(ToolFailure, match="Installed data are loading") as error:
-        tools._action(ctx, args, host.StopResearchJob, "stop")
+        tools._action(ctx, args, host.PublishQuestion, "publish")
     assert error.value.code == "service_unavailable"
     assert not ctx.unknown_operations
 
@@ -230,7 +190,17 @@ def test_discovery_report_cannot_bypass_read_only_tools_with_a_menu(tools):
     assert "research__ask" not in offered
 
 
-@pytest.mark.parametrize("fragment", [[{"status": "undetermined"}], "source text", 44, None])
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        [{"status": "undetermined"}],
+        "source text",
+        44,
+        None,
+        {"items": [{"society": "Javanese"}, {"society": None}, {"society": {}}]},
+        {"items": None},
+    ],
+)
 def test_evidence_index_accepts_non_object_fragments(tools, fragment):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     ctx = tools.begin("alice", study["id"])

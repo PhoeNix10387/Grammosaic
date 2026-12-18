@@ -20,11 +20,9 @@ from grammosaic.assistant.tasks.session import (
 from grammosaic.assistant.tasks.store import StartTask
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import NotFoundError
-from tests.fixtures.assistant.frozen_reviews import frozen as frozen  # noqa: F401
 from tests.fixtures.assistant.native import response as native_response
 from tests.fixtures.assistant.tools import create, start
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
-from tests.fixtures.autoresearch import outstanding as outstanding  # noqa: F401
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 
 
@@ -101,7 +99,7 @@ def test_published_question_allows_reads_then_preserves_delivery_and_original_co
         ]
     )
     runtime = AssistantRuntime(tools.service, tools.config, lambda: model)
-    actions = ResearchActionService(tools.service, None, runtime)
+    actions = ResearchActionService(tools.service, runtime)
     tools.service.actions = actions
     queued = []
     monkeypatch.setattr(runtime, "submit", lambda *args: queued.append(args[-1]))
@@ -194,148 +192,6 @@ def test_published_question_allows_reads_then_preserves_delivery_and_original_co
         runtime.close()
 
 
-def test_preparation_delivery_can_publish_question_without_scientific_write_access(
-    outstanding, monkeypatch
-):
-    from grammosaic.app.research.action_contracts import ActionContext
-    from grammosaic.assistant.tasks.execution import DurableTools
-    from grammosaic.assistant.tools.types import ToolFailure
-    from grammosaic.assistant.workflows.runner import Report
-    from grammosaic.research.delegations import feedback
-
-    f, actions, plan, work, submitted = outstanding
-    runtime = actions.runtime
-    from tests.fixtures.assistant.relationships import install_synthetic_measurements
-
-    install_synthetic_measurements(actions.research.evidence, f.reader, monkeypatch)
-
-    def unavailable_definition(*args, **kwargs):
-        raise ToolFailure("service_unavailable", "Synthetic original definition unavailable")
-
-    monkeypatch.setattr(
-        "grammosaic.assistant.tools.handlers.wide_inclusion.WideInclusionTools.wide_schema",
-        unavailable_definition,
-    )
-    feedback(actions.research, "preparation", f.payload["id"], 1)
-    assert len(submitted) == 1
-    delivery = submitted[0]
-    assert delivery["background_delivery"]
-    with runtime.store.database.session() as session:
-        target = session.get(TaskRow, delivery["id"]).payload["preparation_overview"]
-        assert target["preparation_job_id"] == f.payload["id"]
-    assert delivery["delegation_id"] == work["id"]
-
-    # Preparation and a saved draft do not constitute an adopted method.
-    assert plan["analysis_plan_id"] is None
-    review_tasks = []
-    monkeypatch.setattr(
-        runtime, "submit", lambda owner, research_id, task: review_tasks.append(task)
-    )
-    forbidden = {"workspace.plan.save", "workspace.plan.prepare", "workspace.plan.start"}
-
-    class BackgroundQuestions(Responses):
-        async def respond(self, **kwargs):
-            frame = json.loads(kwargs["input"][1]["content"])
-            assert frame["preparation_overview"]["preparation"]["id"] == f.payload["id"]
-            assert "planning" in {item["name"] for item in frame["capabilities"]["domains"]}
-            native = {tool["name"] for tool in kwargs["tools"]}
-            assert not {name.replace(".", "__") for name in forbidden} & native
-            # The execution boundary also rejects an attempted write bypassing discovery.
-            durable = DurableTools(runtime, delivery, delivery["generation"], lambda *a, **k: True)
-            try:
-                ctx = Invocation(
-                    f.owner,
-                    f.research["id"],
-                    delivery["input"],
-                    task_id=delivery["id"],
-                    task_generation=delivery["generation"],
-                )
-                for name in forbidden:
-                    with pytest.raises(ToolFailure, match="invalid_authorization"):
-                        durable.call(ctx, name, {})
-            finally:
-                durable.close()
-            return await super().respond(**kwargs)
-
-    client = BackgroundQuestions(
-        [
-            {"step": {"kind": "tools", "names": ["research.ask"]}},
-            {
-                "step": {
-                    "kind": "tool",
-                    "name": "research.ask",
-                    "arguments": {
-                        "question": "准备资料仍有定义缺口，是否先检查原测量？",
-                        "options": [],
-                        "evidence_refs": [],
-                        "visual": None,
-                        "gaps": ["原测量定义仍需研究者解释"],
-                    },
-                }
-            },
-            {
-                "step": {
-                    "kind": "finish",
-                    "disposition": "wait_researcher",
-                    "text": "原准备资料仍保留；解释缺口尚待回答。",
-                    "report": Report(
-                        gaps=["原测量定义仍需研究者解释"],
-                    ).model_dump(),
-                }
-            },
-        ]
-    )
-    monkeypatch.setattr(runtime, "client_factory", lambda: client)
-    runtime._execute(f.owner, f.research["id"], delivery)
-    waiting = runtime.store.get(f.owner, f.research["id"], delivery["id"])
-    assert waiting["status"] == "waiting_for_input", runtime.store.events(
-        f.owner, f.research["id"], delivery["id"]
-    )[-1]["data"]
-    assert not review_tasks
-    assert waiting["delegation_id"] == work["id"]
-    assert waiting["result"]["text"] == "原准备资料仍保留；解释缺口尚待回答。"
-    assert waiting["result"]["gaps"] == ["原测量定义仍需研究者解释"]
-    overview = waiting["result"]["data_overview"]
-    assert overview["preparation"]["id"] == f.payload["id"]
-    assert overview["preparation"]["source_preparation_id"] == f.payload["source_preparation_id"]
-    assert waiting["result"]["delivery"]["status"] == "partial"
-    assert overview["wide_schema"]["status"] == "error"
-    assert overview["wide_schema"]["error"]["code"] == "service_unavailable"
-    assert overview["data_gaps"]
-    full = next(
-        item for item in runtime.store.list(f.owner, f.research["id"])
-        if item["id"] == delivery["id"]
-    )
-    summary = next(
-        item for item in runtime.store.summaries(f.owner, f.research["id"], workbench=True)
-        if item.id == delivery["id"]
-    ).model_dump(mode="json")
-    assert full["result"]["data_overview"] == overview
-    assert full["partial_data_overview"] == waiting["partial_data_overview"]
-    assert summary == {
-        **full,
-        "partial_data_overview": None,
-        "result": {
-            **full["result"],
-            "data_overview": {**overview, "wide_schema": None, "wide_summary": None, "availability": None},
-        },
-    }
-    state = actions.state(
-        f.owner,
-        f.research["id"],
-        ActionContext(
-            task_id=delivery["id"],
-            generation=delivery["generation"],
-        ),
-    )
-    assert len(state["questions"]) == 1
-    current = actions.research.get(f.owner, f.research["id"])
-    original = next(d for d in current["delegations"] if d["id"] == work["id"])
-    assert original["status"] == "needs_input"
-    assert original["plan"] == plan
-    assert not client.responses
-
-
 def test_history_and_original_evidence_are_owned_and_expandable(tools):
     research, other = create(tools), create(tools, "bob")
     runtime = AssistantRuntime(tools.service, tools.config)
@@ -358,18 +214,18 @@ def test_history_and_original_evidence_are_owned_and_expandable(tools):
             "evidence_reused",
             {"tool": result["tool"], "result_ref": result["result_ref"], "status": "ok"},
         )
-        historical_plan = {
-            "tool": "workspace.plan.read",
+        historical_run = {
+            "tool": "code.read",
             "status": "ok",
-            "result_ref": "old-plan",
-            "data": {"value": {"id": "plan", "definition": {"event": "old"}}},
+            "result_ref": "old-run",
+            "data": {"value": {"id": "run", "files": [{"name": "original.csv"}]}},
         }
         assert runtime.store.write(
             row["id"],
             1,
             "tool_completed",
-            {"tool": historical_plan["tool"], "result_ref": "old-plan", "status": "ok"},
-            artifact=historical_plan,
+            {"tool": historical_run["tool"], "result_ref": "old-run", "status": "ok"},
+            artifact=historical_run,
         )
         assert runtime.store.write(
             row["id"], 1, "result", {"text": "卡片已提供"}, status="succeeded"
@@ -378,9 +234,9 @@ def test_history_and_original_evidence_are_owned_and_expandable(tools):
         history = recent_history(tools.service, "alice", research["id"], follow["id"])
         assert not any("observation" in e for e in history)
         index = next(e for e in history if e["kind"] == "task_history_index")
-        assert index["tools"] == {"variables.read": 2, "workspace.plan.read": 1}
+        assert index["tools"] == {"variables.read": 2, "code.read": 1}
         assert "candidates" not in index and "input" not in index
-        assert saved_evidence(tools.service, "alice", research["id"], "old-plan") == historical_plan
+        assert saved_evidence(tools.service, "alice", research["id"], "old-run") == historical_run
         assert (
             saved_evidence(tools.service, "alice", research["id"], result["result_ref"]) == result
         )
@@ -639,14 +495,14 @@ def test_followup_receives_the_actual_previous_explanation_without_protocol_repl
 def test_later_page_and_explicit_expansion_preserve_order_and_source_identity(tools):
     surface = SessionPrompt({}, [], SkillRegistry())
     summary = {
-        "tool": "data.wide_summary",
+        "tool": "exploration.read",
         "status": "ok",
         "result_ref": "E1",
         "data": {"value": {"reference_languages": 5, "paired_languages": 4}},
     }
     pages = [
         {
-            "tool": "data.wide_page",
+            "tool": "code.artifact",
             "status": "ok",
             "result_ref": f"E{index + 2}",
             "data": {
@@ -709,7 +565,7 @@ def test_latest_request_follows_context_and_precedes_current_exchanges(tools):
             },
         },
         "research_state": {
-            "plans": [{"id": "plan", "definition": {"intercept_prior": {"center": 0, "sd": 2}}}]
+            "analyses": [{"id": "a", "question": "How does the pooled contrast change?"}]
         },
     }
     history = [
@@ -870,7 +726,7 @@ def test_delegation_clarification_has_one_live_user_reply_and_exact_original_con
     assert (frame, history) == before
 
 
-def test_only_latest_delivery_task_finishes_shared_delegation(tools):
+def test_only_latest_task_updates_shared_delegation_and_a_reply_does_not_close_it(tools):
     research = create(tools)
     runtime = AssistantRuntime(tools.service, tools.config)
     try:
@@ -884,7 +740,6 @@ def test_only_latest_delivery_task_finishes_shared_delegation(tools):
                     {
                         "id": "work",
                         "task_id": delivery["id"],
-                        "deliverable": "analysis_result",
                         "status": "delivering",
                         "feedback": "Original result saved",
                     }
@@ -908,62 +763,8 @@ def test_only_latest_delivery_task_finishes_shared_delegation(tools):
         with runtime.store.database.session() as session:
             assert (
                 session.get(ResearchRecord, research["id"]).payload["delegations"][0]["status"]
-                == "completed"
+                == "active"
             )
-    finally:
-        runtime.close()
-
-
-def test_projected_overview_details_load_in_later_task(tools):
-    from types import SimpleNamespace
-
-    from grammosaic.assistant.tasks.preparation_overview import overview_context
-
-    study = create(tools)
-    runtime = AssistantRuntime(tools.service, tools.config)
-    try:
-        row = start(runtime, study, "Describe preparation")
-        original = {
-            "tool": "data.availability",
-            "status": "ok",
-            "result_ref": "result:stored-availability",
-            "input": {"preparation_job_id": "p"},
-            "data": {
-                "value": {
-                    "preparation_job_id": "p",
-                    "value": {
-                        "conditions": ["joint availability"],
-                        "pairs": [{"id": "pair"}],
-                        "languages": [{"id": "language"}],
-                    },
-                }
-            },
-        }
-        assert runtime.store.write(
-            row["id"],
-            row["generation"],
-            "tool_completed",
-            {"tool": original["tool"], "result_ref": original["result_ref"], "status": "ok"},
-            artifact=original,
-        )
-        view = overview_context(
-            SimpleNamespace(
-                model_dump=lambda **kw: {
-                    "wide_schema": None,
-                    "wide_summary": None,
-                    "availability": deepcopy(original),
-                }
-            )
-        )
-        follow = start(runtime, study, "Read original members")
-        fresh = Invocation(
-            "alice", study["id"], follow["input"], task_id=follow["id"], task_generation=1
-        )
-        for read in view["availability"]["additional_reads"]:
-            if read["tool"] == "evidence.result":
-                result = tools.call(fresh, read["tool"], read["arguments"])
-                assert result.status == "ok", result.error
-                assert result.data["value"] == original["data"]["value"]["value"][read["content"]]
     finally:
         runtime.close()
 
@@ -976,7 +777,7 @@ def test_tool_failure_without_artifact_keeps_original_error_on_real_continuation
 
     research = create(tools)
     runtime = AssistantRuntime(tools.service, tools.config)
-    actions = ResearchActionService(tools.service, None, runtime)
+    actions = ResearchActionService(tools.service, runtime)
     tools.service.actions = actions
     try:
         source = start(runtime, research, "检查原保存资料，保留实际失败。")

@@ -1,16 +1,14 @@
 import { formatNumber } from "../../shared/formatNumber";
 import { DomainVisualizationReading } from "../samples/DomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
+import { FileReferenceReading } from "../files/DiscussionFiles";
 import { SavedReportPreview } from "../report/SavedReportPreview";
 import { codeApi } from "../../shared/api/code";
-import { relationshipApi, type RelationshipResult as OwnedResult } from "../../shared/api/relationships";
-import { resultDiscussionPosition } from "./discussionPosition";
 import { reportApi } from "../../shared/api/report";
-import { ModelComparisonValue } from "../results/ModelComparison";
 import { operationLabel } from "../analysis/TransformEditor";
 import { ReductionResult } from "../analysis/ReductionResult";
 import { SavedTransformComparison } from "../analysis/SavedTransformComparison";
-import { useRelationshipRead } from "../analysis/useRelationships";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useEffect, useState } from "react";
 import type { components } from "../../shared/api/generated";
@@ -18,13 +16,6 @@ import {
   workspaceApi,
   type ResearchObjectReference,
 } from "../../shared/api/workspace";
-import {
-  RelationshipInputSummary,
-  RelationshipResult,
-} from "../results/RelationshipResult";
-import { PredictiveCheckDetail } from "../results/PredictiveStatistics";
-import { SavedPrediction } from "../results/PredictiveChecks";
-import { savedPredictionGroupLabels } from "../results/PredictiveGroups";
 import { availabilityLabel } from "../samples/sampleReasons";
 import { literatureAuthors, webReadingLabel } from "../../shared/literature";
 import { LiteratureLocations } from "../../shared/LiteratureLocations";
@@ -88,63 +79,35 @@ export function PendingReferenceReading({
   );
 }
 
-type ResultSnapshot = Extract<ReferenceSnapshot, { kind: "result" }>;
-
-function FrozenResultReading({
-  research,
-  snapshot,
-  result,
-}: {
-  research: string;
-  snapshot: ResultSnapshot;
-  result: OwnedResult;
-}) {
-  const selected =
-    snapshot.request.contrast_index != null ||
-    snapshot.request.family_comparison != null ||
-    snapshot.request.category_difference_selection != null;
-  return (
-    <RelationshipResult
-      research={research}
-      result={result}
-      requestedPosition={
-        selected ? resultDiscussionPosition(snapshot) : undefined
-      }
-    />
-  );
+function SavedRows({selection}:{selection:components["schemas"]["CodeTableSelection"]}) {
+  return <div className="code-artifact-table"><table aria-label="讨论时保存的记录">
+   <thead><tr><th scope="col">原表序号</th>{selection.columns.map((column,i)=><th key={i} scope="col">{column}</th>)}</tr></thead>
+   <tbody>{selection.rows.map((row,i)=>
+      <tr key={i}><th scope="row">{selection.row_indices[i]+1}</th>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody>
+  </table></div>
 }
 
-function OriginalSelectionResult({
-  research,
-  snapshot,
-}: {
-  research: string;
-  snapshot: ResultSnapshot;
-}) {
-  const { result_handle, input_id, content_result_id } = snapshot.request;
-  const read = useRelationshipRead(
-    JSON.stringify([research, result_handle, input_id, content_result_id]),
-    (signal) =>
-      relationshipApi.result(
-        research,
-        result_handle,
-        input_id,
-        content_result_id,
-        signal,
-      ),
-  );
-  return (
-    <>
-      <ReadFeedback label="原拟合结果" {...read} />
-      {read.value && (
-        <FrozenResultReading
-          research={research}
-          snapshot={snapshot}
-          result={read.value}
-        />
-      )}
-    </>
-  );
+function FocusedRows({snapshot}: {snapshot:Extract<ReferenceSnapshot,{kind:"code"}>}) {
+  const focus=snapshot.request.member_focus;
+  if (!focus || !snapshot.visual_selection) return null;
+  const saved = new Map<number,string[]>();
+  let columns:string[]=[];
+  for(const item of snapshot.visual_selection.items) for(const source of item.sources){
+    if(!source.sample_members || source.reference.run_id!==focus.run_id ||
+       source.reference.artifact_name!==focus.artifact_name) continue;
+    columns=source.selection.columns;
+    source.selection.row_indices.forEach((index,i)=>saved.set(index,source.selection.rows[i]));
+  }
+  const records = (indices:number[]) => indices.every(i=>saved.has(i))
+    ? <SavedRows selection={{columns,row_indices:indices,rows:indices.map(i=>saved.get(i)!)}}/>
+    : <p role="alert">这份引用的原行不完整。</p>;
+  return <section className="reference-member-focus" aria-label="随问题带入的名单">
+    <h3>{{numerator:"这一档",remainder:"组内其余",denominator:"整组",records:"所选记录"}[focus.role]} {focus.row_indices.length} 条
+      {focus.reference_rows && "，参照 " + focus.reference_rows.length + " 条"}</h3>
+    <p>{snapshot.visual_selection.items.map(item=>item.label).join("，")}</p>
+    {focus.row_indices.length>0 && records(focus.row_indices)}
+    {focus.reference_rows && <details><summary>查看这次比较的分母</summary>{records(focus.reference_rows)}</details>}
+  </section>;
 }
 
 function OriginalSelectionRun({
@@ -157,12 +120,17 @@ function OriginalSelectionRun({
 }) {
   const { run_id, artifact_name, row_indices, selection_ids } =
     snapshot.request;
-  const read = useRelationshipRead(
+  const read = useObjectRead(
     JSON.stringify([research, run_id]),
     (signal) => codeApi.read(research, run_id, signal),
   );
   return (
     <>
+      <FocusedRows snapshot={snapshot}/>
+      {!read.value && snapshot.selection && <section>
+        <h3>讨论时选中的 {snapshot.selection.rows.length} 条记录</h3>
+        <SavedRows selection={snapshot.selection}/>
+      </section>}
       <ReadFeedback label="所选图表与数表" {...read} />
       {read.value && (
         <CodeRunReading
@@ -185,7 +153,7 @@ function SavedReportReading({
   research: string;
   snapshot: Extract<ReferenceSnapshot, { kind: "report" }>;
 }) {
-  const read = useRelationshipRead(
+  const read = useObjectRead(
     JSON.stringify([research, snapshot.request.report_id]),
     async (signal) => {
       const report = await reportApi.read(
@@ -277,9 +245,7 @@ function Members({
   rows,
   total,
   names = {},
-  kind,
 }: {
-  kind: "exploration" | "wide" | "inclusion";
   rows: object[];
   total: number;
   names?: Record<string, string>;
@@ -427,61 +393,10 @@ function Members({
                   </div>
                 ))}
             </dl>
-            {kind === "wide" && (
-              <dl>
-                {Object.keys(row)
-                  .filter((key) => key.endsWith("__status"))
-                  .map((key) => {
-                    const id = key.slice(0, -"__status".length);
-                    return (
-                      <div key={id}>
-                        <dt>{names[id] ?? id}</dt>
-                        <dd>
-                          <ScientificValue value={row[id]} />
-                          <span>
-                            {" "}
-                            ·{" "}
-                            {availabilityLabel[
-                              row[key] as keyof typeof availabilityLabel
-                            ] ?? String(row[key])}
-                          </span>
-                          {row[id + "__transform_reason"] != null && (
-                            <p>{String(row[id + "__transform_reason"])}</p>
-                          )}
-                        </dd>
-                      </div>
-                    );
-                  })}
-              </dl>
-            )}
-            {kind === "inclusion" && row.probability != null && (
-              <section aria-label="纳入概率">
-                <h4>纳入概率</h4>
-                <dl>
-                  {Object.entries(
-                    row.probability as Record<string, number>,
-                  ).map(([key, value]) => (
-                    <div key={key}>
-                      <dt>
-                        {(
-                          {
-                            mean: "均值",
-                            median: "中位数",
-                            q025: "2.5%分位数",
-                            q975: "97.5%分位数",
-                          } as Record<string, string>
-                        )[key] ?? key}
-                      </dt>
-                      <dd>{formatNumber(value)}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            )}
-            {kind === "exploration" && typeof row.source === "string" && (
+            {typeof row.source === "string" && (
               <p>来源：{row.source}</p>
             )}
-            {kind === "exploration" && row.raw_record != null && (
+            {row.raw_record != null && (
               <section aria-label="来源观察">
                 <h4>来源观察</h4>
                 <ScientificValue value={row.raw_record} />
@@ -577,10 +492,6 @@ export function ReferenceReading({
     snapshot,
     retained,
   );
-  const predictionLabels =
-    snapshot.kind === "predictive"
-      ? savedPredictionGroupLabels(snapshot.value.value?.contributions ?? [])
-      : {};
   const pathNodes =
     snapshot.kind === "research_path"
       ? [
@@ -637,6 +548,8 @@ export function ReferenceReading({
     <div
       className={`reference-reading${snapshot.kind === "report" ? " reference-reading-report" : ""}`}
     >
+      {snapshot.kind === "upload" &&
+        <FileReferenceReading research={research} file={snapshot.value} sheet={snapshot.request.sheet ?? undefined} />}
       {onExplore && explorationReference && (
         <button type="button" onClick={() => onExplore(explorationReference)}>
           在工作区查看
@@ -695,6 +608,7 @@ export function ReferenceReading({
             objectKeys={snapshot.request.object_keys ?? null}
             initialCoverage={snapshot.request.coverage}
             initialPattern={snapshot.request.missing_pattern}
+            initialScope={snapshot.request.missing_scope}
             initialObservationMaterialId={
               snapshot.request.observation_material_id
             }
@@ -716,37 +630,18 @@ export function ReferenceReading({
           {snapshot.visual_selection.items.map((item) => (
             <article key={item.id}>
               <h4>
-                {item.label} · {item.unit}
+                {item.label}（{item.unit}）
               </h4>
               {item.sources.map((source, index) => (
                 <details key={index}>
                   <summary>
-                    原始记录 · {source.selection.row_indices.length} 条
+                    {source.member_role === "numerator" ? "计入这一档" : source.member_role === "denominator" ? "组内全部" : "原始记录"} {source.selection.row_indices.length} 条
                   </summary>
                   <CodeSelectionSource
                     researchId={research}
                     reference={source.reference}
                   />
-                  <div className="code-artifact-table">
-                    <table>
-                      <thead>
-                        <tr>
-                          {source.selection.columns.map((column, index) => (
-                            <th key={index}>{column}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {source.selection.rows.map((row, index) => (
-                          <tr key={index}>
-                            {row.map((value, index) => (
-                              <td key={index}>{value}</td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <SavedRows selection={source.selection} />
                 </details>
               ))}
             </article>
@@ -809,9 +704,6 @@ export function ReferenceReading({
       )}
       {snapshot.kind === "report" && (
         <SavedReportReading research={research} snapshot={snapshot} />
-      )}
-      {snapshot.kind === "comparison" && (
-        <ModelComparisonValue value={snapshot.value} />
       )}
       {snapshot.kind === "transform" && (
         <SavedTransformComparison
@@ -897,66 +789,6 @@ export function ReferenceReading({
           </button>
         </>
       )}
-      {snapshot.kind === "plan" && (
-        <>
-          <h3>{snapshot.value.title}</h3>
-          <p>{snapshot.value.question}</p>
-          <p>Y：{variable(snapshot.value.definition.y_id)}</p>
-          <p>
-            X：
-            {snapshot.value.definition.terms.map((term) => (
-              <span key={term.variable_id}>{variable(term.variable_id)} </span>
-            ))}
-          </p>
-          {snapshot.value.scope && <Scope value={snapshot.value.scope} />}
-          <details>
-            <summary>方法与编码</summary>
-            <p>
-              方法：二元事件的加性关系模型；每语言一次观察，语言内社会贡献先平均线性预测值，再转换为概率。
-            </p>
-            <p>
-              Y 编码：
-              {Object.entries(snapshot.value.definition.y_codes)
-                .map(
-                  ([code, event]) =>
-                    `${code} → ${event === 1 ? "事件" : "补集"}`,
-                )
-                .join("；") || "未设置"}
-            </p>
-            <p>
-              X 表示：
-              {snapshot.value.definition.terms
-                .map(
-                  (term) =>
-                    `${variableNames[term.variable_id] ?? term.variable_id}（${term.kind === "nominal" ? "类别" : term.kind === "ordinal" ? "有序类别" : "连续"}）`,
-                )
-                .join("、") || "未设置"}
-            </p>
-          </details>
-          <details>
-            <summary>保存的方法参数</summary>
-            <dl>
-              {Object.entries(snapshot.value.definition.parameters).map(
-                ([key, value]) => (
-                  <div key={key}>
-                    <dt>{key === "phylogeny" ? "谱系 BM" : "社会空间 SPDE"}</dt>
-                    <dd>
-                      {value
-                        ? Object.entries(value)
-                            .map(
-                              ([parameter, amount]) =>
-                                `${({ sigma: "标准差阈值", probability: "超越概率", range_km: "空间范围阈值（km）", range_probability: "范围下侧概率", sigma_probability: "标准差超越概率", mesh_globe: "全球网格参数" } as Record<string, string>)[parameter] ?? parameter} = ${typeof amount === "number" ? formatNumber(amount) : (amount ?? "未设置")}`,
-                            )
-                            .join("；")
-                        : "未启用"}
-                    </dd>
-                  </div>
-                ),
-              )}
-            </dl>
-          </details>
-        </>
-      )}
       {snapshot.kind === "exploration" && (
         <>
           <h3>{snapshot.request.selection_label || "探索变量与范围"}</h3>
@@ -1040,98 +872,11 @@ export function ReferenceReading({
                 个；下列观察仅属于这些对象。变量覆盖统计对应完整查询。
               </p>
               <Members
-                kind="exploration"
                 rows={snapshot.members.observations}
                 names={variableNames}
                 total={snapshot.members.observations.length}
               />
             </>
-          )}
-        </>
-      )}
-      {snapshot.kind === "result" && (
-        "plan" in snapshot.value
-          ? <FrozenResultReading research={research} snapshot={snapshot} result={snapshot.value} />
-          : <OriginalSelectionResult research={research} snapshot={snapshot} />
-      )}
-      {snapshot.kind === "input" && (
-        <RelationshipInputSummary input={snapshot.value.value} />
-      )}
-      {snapshot.kind === "wide" && (
-        <>
-          <h3>原资料视图</h3>
-          {snapshot.request.row_ids && (
-            <p>
-              所选原记录 {snapshot.request.row_ids.length}{" "}
-              条；成员仅列出所选记录，资料汇总仍对应完整查询。
-            </p>
-          )}
-          <Scope value={snapshot.request.read.query?.scope ?? {}} />
-          <Members
-            kind="wide"
-            rows={snapshot.members.value.rows}
-            names={variableNames}
-            total={snapshot.members.value.total}
-          />
-        </>
-      )}
-      {snapshot.kind === "inclusion" && (
-        <>
-          <h3>原纳入分析</h3>
-          <p>
-            纳入率：{formatNumber(snapshot.value.value.inclusion_rate * 100)}%
-          </p>
-          <Members
-            kind="inclusion"
-            rows={snapshot.members.value.members}
-            total={snapshot.members.value.filtered_languages}
-          />
-        </>
-      )}
-      {snapshot.kind === "predictive" && (
-        <>
-          <h3>
-            {snapshot.request.prediction_kind === "prior" ? "先验" : "后验"}
-            预测检查
-          </h3>
-          {snapshot.value.status === "not_performed" ? (
-            <p>当时这项检查尚未执行。</p>
-          ) : snapshot.selected_check_id ? (
-            snapshot.value.value?.checks?.find(
-              (check) => check.check_id === snapshot.selected_check_id,
-            ) ? (
-              <PredictiveCheckDetail
-                check={
-                  snapshot.value.value.checks.find(
-                    (check) => check.check_id === snapshot.selected_check_id,
-                  )!
-                }
-              />
-            ) : (
-              <p role="alert">原选中检查未保存在此快照中。</p>
-            )
-          ) : (
-            snapshot.value.value &&
-            (snapshot.selected_group_index != null
-              ? snapshot.value.value.groups.filter(
-                  (_, index) => index === snapshot.selected_group_index,
-                )
-              : snapshot.value.value.groups.filter(
-                  (group) => group.dimension === "overall",
-                )
-            ).map((group, index) => (
-              <SavedPrediction
-                key={index}
-                group={group}
-                label={
-                  group.dimension === "overall"
-                    ? "总体"
-                    : (predictionLabels[
-                        `${group.dimension}:${String(group.value)}`
-                      ] ?? String(group.value ?? "原分组"))
-                }
-              />
-            ))
           )}
         </>
       )}

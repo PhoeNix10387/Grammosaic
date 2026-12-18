@@ -4,15 +4,18 @@ import argparse
 from pathlib import Path
 
 from grammosaic.config import ResourceConfig
-from grammosaic.data.sources.database import SourceDatabase
 from scripts.experiments.geographic_areas.evaluate_area_pilot import evaluate
-from scripts.experiments.geographic_areas.evaluation_bundle import content_hash, write_evaluation
+from scripts.experiments.geographic_areas.evaluation_bundle import (
+    content_hash,
+    read_source_tables,
+    write_evaluation,
+)
 from scripts.experiments.geographic_areas.method_comparison import compare_area_methods
 
 
 def evaluate_comparison(data_root: Path, *, seeds: list[int]) -> dict:
     baseline = evaluate(data_root)
-    register = list(SourceDatabase(data_root / "databases/prepared/autotyp").records("Register"))
+    register = read_source_tables(data_root, "autotyp", ["Register"])[0]["Register"]
     if (
         content_hash(register)
         != baseline["sources"]["autotyp"]["tables"]["Register"]["content_sha256"]
@@ -31,7 +34,7 @@ def main():
         "--seed-count", type=int, default=100, help="Consecutive sampling-sensitivity seeds"
     )
     parser.add_argument(
-        "--data-root", type=Path, required=True, help="Root of the historical source snapshot"
+        "--data-root", type=Path, required=True, help="Root of the installed research-data release"
     )
     args = parser.parse_args()
     config = ResourceConfig()

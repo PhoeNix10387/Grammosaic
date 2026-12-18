@@ -122,6 +122,26 @@ it("selects the actual objects on a flow and target without conflating equal nam
   expect(target.getAttribute("aria-pressed")).toBe("false");
   expect(objectTable?.open).toBe(false);
 });
+it("checks just the selected members, then lets the reader return to all rows without changing selection", () => {
+  const onSelection = vi.fn();
+  render(<TransformComparisonView value={fixture()} onSelection={onSelection} />);
+  fireEvent.click(screen.getByRole("button", { name: "目标类别 乙：2 条社会记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "核对所选" }));
+  const details = screen.getByText("逐个对象对照").closest("details")!;
+  expect(details.open).toBe(true);
+  const list = within(details);
+  expect(list.getByText("选区内 2 条社会记录")).toBeTruthy();
+  expect(list.queryByTitle("society:unknown")).toBeNull();
+  fireEvent.click(list.getByTitle("society:one"));
+  expect(onSelection).toHaveBeenLastCalledWith(["society:one"]);
+  expect(list.getByTitle("society:two")).toBeTruthy();
+  expect(list.queryByTitle("society:unknown")).toBeNull();
+  fireEvent.click(list.getByRole("button", { name: "查看全部 3 条社会记录" }));
+  expect(list.getByTitle("society:unknown")).toBeTruthy();
+  expect(onSelection).toHaveBeenCalledTimes(2);
+  expect(list.getByTitle("society:one").getAttribute("aria-pressed")).toBe("true");
+});
+
 it("keeps all input components and conflicting raw observations inspectable", () => {
   render(<TransformComparisonView value={fixture()} />);
   const objectSummary = screen.getByText("逐个对象对照");
@@ -259,7 +279,7 @@ it("reports the comparison input and preserves the same original selection when 
     name: "类别流向",
   });
   const draggableTitle = within(figureTitle).getByTitle(
-    "类别流向 · 拖入助手讨论",
+    "类别流向，拖入助手讨论",
   );
   expect(draggableTitle.getAttribute("draggable")).toBe("true");
   expect(within(figureTitle).queryByRole("button")).toBeNull();
@@ -355,8 +375,14 @@ it("keeps merged targets connected across source pages and renamed-category sear
 });
 
 it("removes a missing endpoint from the flow only, and restores it on demand", () => {
-  render(<TransformComparisonView value={fixture()}/>);
+  const value = fixture();
+  value.rows.unshift(value.rows.pop()!);
+  render(<TransformComparisonView value={value}/>);
   const flow = within(screen.getByRole("figure"));
+  for (const side of ["来源", "目标"]) {
+    const labels = flow.getAllByRole("button", { name: new RegExp("^" + side + "类别 ") });
+    expect(labels.at(-1)?.hasAttribute("data-unavailable")).toBe(true);
+  }
   const count = () => flow.getAllByRole("button", {name: /→/}).length;
   const initial = count();
   fireEvent.click(flow.getByLabelText("隐藏缺失值"));
@@ -379,6 +405,13 @@ it("shows binary codes with their meaning and retains the full saved definition 
   expect(event.title).toBe("甲 [a]");
   const other = screen.getByRole("button", { name: "目标类别 0 · 其余有效类别：1 条社会记录" });
   expect(other.title).toBe("乙 [b]");
+  fireEvent.click(other);
+  fireEvent.click(screen.getByRole("button", { name: "核对所选" }));
+  const checked = within(screen.getByText("逐个对象对照").closest("details")!);
+  const row = checked.getByTitle("society:two");
+  expect(row.textContent).toContain("0 · 其余有效类别");
+  expect(within(row).getByTitle("乙 [b]")).toBeTruthy();
+  expect(checked.queryByTitle("society:one")).toBeNull();
   fireEvent.change(screen.getByRole("textbox", { name: "搜索比较类别" }), { target: { value: "[b]" } });
   expect(screen.getByRole("button", { name: "目标类别 0 · 其余有效类别：1 条社会记录" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "目标类别 1 · 甲：1 条社会记录" })).toBeNull();

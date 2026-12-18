@@ -17,13 +17,30 @@ from grammosaic.research.pairing_evidence import read_pairing_evidence
 
 class PairingReview(Model):
     view: Literal[
-        "quality", "evidence", "overview", "members", "changes", "groups", "impacts", "code_impacts"
+        "quality",
+        "evidence",
+        "alternatives",
+        "overview",
+        "members",
+        "changes",
+        "differences",
+        "reweighted",
+        "groups",
+        "impacts",
     ] = "quality"
     sample_ref: str | None = Field(
-        default=None, description="Original paired sample for quality or evidence."
+        default=None, description="Original paired sample for quality, evidence or alternatives."
     )
     scenario_ref: str | None = Field(
         default=None, description="Saved comparison for all other views."
+    )
+    selected_scenario: str | None = Field(
+        default=None, description="One specific saved option in alternatives."
+    )
+    search: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Filter quality by a language or society name or original key.",
     )
     quality_group: str | None = Field(default=None, description="Page a named group from quality.")
     society_key: str | None = Field(
@@ -40,16 +57,18 @@ class PairingReview(Model):
 
     @model_validator(mode="after")
     def selection(self):
-        on_sample = self.view in {"quality", "evidence"}
+        on_sample = self.view in {"quality", "evidence", "alternatives"}
         if on_sample != bool(self.sample_ref) or on_sample == bool(self.scenario_ref):
             raise ValueError(
-                "Use sample_ref for quality/evidence, scenario_ref for comparison reads."
+                "Use sample_ref for quality/evidence/alternatives, scenario_ref otherwise."
             )
+        if self.selected_scenario and self.view != "alternatives":
+            raise ValueError("Select a saved scenario only within alternatives.")
         if self.view == "evidence" and not self.society_key:
             raise ValueError("Select a society_key from the quality reading.")
         if self.view != "evidence" and (self.society_key or self.language_keys):
             raise ValueError("Candidate selection belongs to the evidence view.")
-        if self.quality_group and self.view != "quality":
+        if (self.quality_group or self.search) and self.view != "quality":
             raise ValueError("Use quality_group to page a group in the quality view.")
         return self
 
@@ -110,6 +129,7 @@ def _sample_review(service, owner, study, query):
         }
 
     counts, usable_counts, examples, page = Counter(), Counter(), {}, []
+    term = (query.search or "").casefold().strip()
     usable = matched = total = 0
     for row in _societies(service, study, query.sample_ref):
         decision = row["fixed_match"] or {}
@@ -123,6 +143,11 @@ def _sample_review(service, owner, study, query):
             row["common_usable"] is True and examples[group]["common_usable"] is not True
         ):
             examples[group] = row
+        if term and not any(
+            term in str(row.get(field) or "").casefold()
+            for field in ("society_name", "language_name", "language_key", "society_key")
+        ):
+            continue
         if query.quality_group is None or query.quality_group == group:
             if query.offset <= total < query.offset + query.limit:
                 page.append(row)
@@ -155,37 +180,77 @@ def _sample_review(service, owner, study, query):
     }
 
 
+def _difference(row):
+    """Small, readable projection. Original endpoints stay in the changes page."""
+
+    def name(which):
+        original = row.get(which + "_language_name")
+        member = row[which].get("member") or {}
+        return original or member.get("language_name") or row[which + "_language_key"]
+
+    evidence = row["evidence"] or {}
+    society = evidence.get("society") or {}
+    candidate = next(iter(evidence.get("candidates", [])), {})
+    return dict(
+        society=row.get("society_name") or society.get("name") or row["society_key"],
+        before=name("before"),
+        after=name("after"),
+        before_included=row["before_included"],
+        before_values=(row["before"].get("member") or {}).get("values", {}),
+        after_values=(row["after"].get("member") or {}).get("values", {}),
+        society_region=(society.get("area_assignment") or {}).get("area"),
+        language_region=(candidate.get("language", {}).get("area_assignment") or {}).get("area"),
+        after_included=row["after_included"],
+        basis=row["basis"],
+        relationship=(row["candidate"] or {}).get("relationship"),
+        distance_km=(candidate.get("geography") or {}).get("distance_km"),
+        society_year=(society.get("time") or {}).get("value"),
+        language_year=(candidate.get("language", {}).get("time") or {}).get("value"),
+    )
+
+
 def read_pairing(service, owner, study, query):
     from grammosaic.research.pairing_scenarios import PairingScenarioRead, read_scenario
 
+    if query.view == "alternatives":
+        from grammosaic.research.pairing_authority import alternatives
+
+        return alternatives(service, owner, study, query)
     if query.sample_ref:
         return _sample_review(service, owner, study, query)
-    if query.view not in {"impacts", "code_impacts"}:
-        return read_scenario(
+    if query.view != "impacts":
+        result = read_scenario(
             service,
             owner,
             study,
             PairingScenarioRead(
                 scenario_ref=query.scenario_ref,
-                view=query.view,
+                view="changes" if query.view == "differences" else query.view,
                 offset=query.offset,
                 limit=query.limit,
             ),
         )
-    from grammosaic.research.pairing_impacts import trace_code_impacts, trace_impacts
+        if query.view == "differences":
+            result["view"] = "differences"
+            result["items"] = [_difference(row) for row in result["items"]]
+        if query.view == "overview":
+            from grammosaic.research.pairing_authority import dispositions
+
+            result = {**result, "decisions": dispositions(service, owner, study, result)}
+        return result
+    from grammosaic.research.pairing_impacts import trace_impacts
 
     overview, changes = scenario_data(service, owner, study, query.scenario_ref, "changes")
     args = (service, owner, study, overview["matching"]["matching_id"], changes)
-    if query.view == "code_impacts":
-        result = trace_code_impacts(
-            *args,
-            sample_ref=overview["sample_ref"],
-            scenario_ref=query.scenario_ref,
-            offset=query.offset,
-            limit=query.limit,
-        )
-    else:
-        result = trace_impacts(*args, offset=query.offset, limit=query.limit)
+    _, weights = scenario_data(service, owner, study, query.scenario_ref, "reweighted")
+    result = trace_impacts(
+        *args,
+        sample_ref=overview["sample_ref"],
+        scenario_ref=query.scenario_ref,
+        reweighted=weights,
+        offset=query.offset,
+        limit=query.limit,
+    )
     return {
         "view": query.view,
         "scenario_ref": query.scenario_ref,

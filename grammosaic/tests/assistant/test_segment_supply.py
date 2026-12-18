@@ -351,33 +351,6 @@ def test_evidence_directory_omits_only_successfully_supplied_same_exploration():
     assert (entries, supplied) == saved
 
 
-def test_retained_plan_shares_exact_fields_while_versions_and_scopes_stay_inline():
-    from grammosaic.assistant.workflows.segment_supply import share_retained_fields
-
-    analysis = {"id": "analysis", "title": "Common research analysis title. " * 8}
-    reasons = [{"reason": "Original decision rationale. " * 8}]
-    first = receipt("workspace.plan.read", {
-        "id": "p", "version": 1, "variables": [],
-        "scope": {"families": ["original"]},
-        "choice_reasons": reasons,
-        "definition": {"parameters": {"phylogeny": None}},
-    }, "E1")
-    first["data"]["analysis"] = analysis
-    second = deepcopy(first)
-    second["result_ref"] = "E2"
-    second["data"]["value"].update(version=2, scope={"families": ["changed"]})
-    second["data"]["value"]["definition"]["parameters"]["phylogeny"] = {"sigma": 1.0}
-    anchors = {}
-    assert share_retained_fields(first, anchors) == first
-    projected = share_retained_fields(second, anchors)
-    assert projected["data"]["exact_fields_from"] == {"analysis": "E1#/data/analysis"}
-    plan = projected["data"]["value"]
-    assert plan["exact_fields_from"] == {"choice_reasons": "E1#/data/value/choice_reasons"}
-    assert (plan["id"], plan["version"], plan["scope"]) == ("p", 2, {"families": ["changed"]})
-    assert plan["definition"]["parameters"]["phylogeny"] == {"sigma": 1.0}
-    assert second["data"]["value"]["choice_reasons"] == reasons
-
-
 @pytest.mark.parametrize("status", ["queued", "running", "failed", "timed_out"])
 def test_seen_code_status_keeps_repair_and_frozen_input_readers(status):
     import json
@@ -411,6 +384,7 @@ def test_seen_code_status_keeps_repair_and_frozen_input_readers(status):
 @pytest.mark.parametrize("tool", ["code.workspace", "code.edit"])
 def test_previous_script_change_keeps_its_pinned_reader(tool):
     import json
+
     from grammosaic.assistant.workflows.working_evidence import EvidenceWindow
 
     pin = {"name": "analysis.R", "revision": "r1"}

@@ -141,7 +141,7 @@ it("uses confirmed model and research operations for current progress", () => {
     [event(4, "tool_started", { tool: "exploration.sample", arguments: { view: "formation" } }),
       "核查共同样本形成过程"],
     [event(5, "tool_started", { tool: "code.edit", arguments: { name: "analysis.py" } }),
-      "编辑研究脚本 · analysis.py"],
+      "编辑研究脚本（analysis.py）"],
     [event(6, "tool_completed", { tool: "code.edit", status: "ok" }), "脚本修订已保存"],
   ] as const;
   const view = render(activity([]));
@@ -162,7 +162,7 @@ it("keeps confirmed sample and script outcomes in historical discussion", () => 
   render(<AssistantOperationHistory task={{ ...task, status: "succeeded" }} events={events} />);
   expect(screen.getByText("样本与脚本操作")).toBeTruthy();
   expect(screen.getByText("已完成：核查插补辅助变量覆盖")).toBeTruthy();
-  expect(screen.getByText("未确认完成：编辑研究脚本 · analysis.py")).toBeTruthy();
+  expect(screen.getByText("未确认完成：编辑研究脚本（analysis.py）")).toBeTruthy();
 });
 
 it("shows saved source links for stopped history and distinguishes limited reading scopes", () => {
@@ -243,7 +243,6 @@ it("shows visible explanations in the running Assistant body and deduplicates th
             status: "succeeded",
             result: {
               text: "我先核查各数据库的定义。\n\n核查后发现定义不同。",
-              fit_executed: false,
             },
           },
         ],
@@ -259,6 +258,7 @@ it("shows visible explanations in the running Assistant body and deduplicates th
 
 it("reuses main workspace activity for the same task and reads separately when opening historical work", async () => {
   const history = { ...task, id: "historical", status: "succeeded" } as Task;
+  const updateContext = vi.fn();
   mock.mockImplementation(
     async (url) =>
       (String(url).includes("/events?") ? [] : { state: "ready" }) as never,
@@ -267,6 +267,7 @@ it("reuses main workspace activity for the same task and reads separately when o
     server: { id: "research", materials: [], products: [] },
     draft: {},
     context: {},
+    updateContext,
     refresh: vi.fn(),
   } as unknown as Study;
   const props = {
@@ -302,6 +303,9 @@ it("reuses main workspace activity for the same task and reads separately when o
   ).toHaveLength(0);
   view.rerender(<Assistant {...props} requestedTask={{ id: history.id }} />);
   await act(async () => {});
+  expect(updateContext).toHaveBeenCalledWith({reading_place: {discussion: {
+    task_id: history.id, generation: history.generation,
+  }}});
   expect(
     mock.mock.calls.filter(([url]) =>
       String(url).includes("/historical/events?"),
@@ -374,11 +378,7 @@ it("keeps a readable comparison distinct from a failed explanation, including in
   const failed = {
     ...task, status: "failed", error: "解读中断",
     products: [{
-      label: "查看共同样本比较图", target: { kind: "comparison_group", id: "p" },
-      comparison_progress: {
-        baseline_readable: true, result_ids: ["baseline", "one", "two"], total: 3,
-        presented_at: "2026-12-11T10:00:00Z", read_version: "complete",
-      },
+label:"查看共同样本比较图",target:{kind:"code",id:"comparison",artifact_name:"scores.view.json"},artifact_category:"figure",
     }],
   } as Task;
   const open = vi.fn();
@@ -387,13 +387,13 @@ it("keeps a readable comparison distinct from a failed explanation, including in
     <AssistantActivity task={failed} events={[]} error={false} onRetryTask={vi.fn()} />
     {links}
   </>);
-  const message = "已有比较结果可读，解读未完成";
+  const message = "1 张图可查看，本轮未完成";
   expect(screen.getByRole("status").textContent).toContain(message);
   expect(screen.getAllByText(message)).toHaveLength(1);
   expect(screen.getByRole("alert").textContent).toContain("解读中断");
   expect(screen.getByRole("button", { name: "重试本轮" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "查看共同样本比较图" }));
-  expect(open).toHaveBeenCalledWith({ kind: "comparison_group", id: "p" });
+  expect(open).toHaveBeenCalledWith({kind:"code",id:"comparison",artifact_name:"scores.view.json"});
   view.rerender(<AssistantPageLinks task={failed} onOpenDelivery={open} historical />);
   expect(screen.getByText(message)).toBeTruthy();
 });
@@ -459,7 +459,7 @@ it("distinguishes tool starts, completion and failure without leaking IDs, argum
   });
   const view = render(activity([started]));
   expect(screen.getByRole("status").textContent).toContain(
-    "运行分析 · 核查缺失分布",
+    "运行分析（核查缺失分布）",
   );
   expect(screen.queryByLabelText("需留意的操作")).toBeNull();
   expect(view.container.textContent).not.toMatch(/private-id|print\(secret\)/);
@@ -1001,6 +1001,26 @@ it("keeps a successful schema reading visible until computation actually starts"
   expect(assistantPhase(task, [table, done]).label).toBe("已读取 WALS 的 values 表字段定义");
   expect(assistantPhase(task, [start, {...done, data: {...done.data, status: "error"}}, accepted]).label)
     .not.toContain("已读取");
+});
+
+it("times the same accepted step through polling and only announces an explicit retry", () => {
+  const accepted = event(4, "model_progress", {state: "accepted"});
+  const events = [event(3, "tool_completed", {tool:"code.artifact",status:"ok"}), accepted];
+  const view = render(activity(events));
+  const current = () => screen.getByRole("status").textContent;
+  act(() => vi.advanceTimersByTime(59_000));
+  expect(current()).not.toContain("一分钟");
+  view.rerender(activity(events.map(e=>({...e}))));
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(current()).toContain("已读取分析产物。已等待超过一分钟，助手尚未回复");
+  expect(current()).not.toContain("重试");
+  view.rerender(activity([...events, event(5,"model_progress",{state:"retrying"})]));
+  expect(current()).toContain("正在自动重试");
+  view.rerender(activity([...events, event(6,"model_progress",{state:"accepted"})]));
+  expect(current()).not.toContain("一分钟");
+  view.rerender(activity([...events, event(7,"tool_started",{tool:"code.execute"})]));
+  act(() => vi.advanceTimersByTime(61_000));
+  expect(current()).not.toContain("一分钟");
 });
 
 it("restores saved work after service interruption without a late result or a past attempt", async () => {

@@ -9,7 +9,7 @@ import {
 import type { CardRef } from "../shared/contracts";
 import type { Study } from "../shared/study";
 import type { ExplorationReference } from "./explorationPages";
-import { bagMaterials } from "../shared/materials";
+import { bagMaterials, materialLimits, sourceNumber } from "../shared/materials";
 import "./exploration-workspace.css";
 
 export function ExplorationWorkspace({
@@ -49,12 +49,11 @@ export function ExplorationWorkspace({
     sampleSources.has("grambank") &&
     sampleSources.has("wals") &&
     sampleSources.has("dplace");
-  const sources = ids.flatMap((id) => {
-    const measurement = materialFor(id)?.measurement;
-    const card = measurement && cards.find((item) =>
-      item.id === measurement.id && item.sha256 === measurement.sha256,
-    );
-    return card ? [card.database + " " + card.id.split(":").pop()] : [];
+  const origins = ids.map((id) => {
+    const material = materialFor(id);
+    if (!material) return "";
+    const source = sourceNumber(material.measurement.id);
+    return [source, materialLimits(material)].filter(Boolean).join("，");
   });
   const name = (id: string) => materialFor(id)?.name ?? id;
   const changeMaterials = (next: string[]) => {
@@ -63,6 +62,7 @@ export function ExplorationWorkspace({
       return;
     }
     setError("");
+    if (next.length === ids.length && next.every((id, i) => id === ids[i])) return;
     setGroupReading(undefined);
     const sources = new Set(
       next.map((id) => materialFor(id)?.measurement.id.split(":")[0]),
@@ -125,33 +125,36 @@ export function ExplorationWorkspace({
         <div className="exploration-origin">
           <span>{pinned ? "固定材料版本" : "研究材料"}</span>
           {ids.length > 1 && <span>{ids.length} 项</span>}
-          {sources.length === ids.length && <code title={sources.join(" × ")}>{sources.join(" × ")}</code>}
+          {ids.length === 1 && origins[0] && <span>{origins[0]}</span>}
         </div>
         <h1 className="exploration-object-list" data-count={ids.length}>
-          {ids.map((id) => (
+          {ids.map((id, index) => (
             <span
               className="exploration-material-chip"
-              title={name(id)}
+              title={[name(id), origins[index]].filter(Boolean).join("　")}
               data-side={materialFor(id)?.scope.kind}
               key={id}
             >
-              <ResearchElement
-                researchId={study.server.id}
-                reference={
-                  pinned?.find((item) => item.id === id)
-                    ? {
-                        kind: "exploration",
-                        query: {
-                          variables: [id],
-                          input_materials: [materialFor(id)!],
-                          offset: 0,
-                          limit: 100,
-                        },
-                      }
-                    : { kind: "material", material_id: id }
-                }
-                label={name(id)}
-              />
+              <span className="exploration-material-caption">
+                {ids.length > 1 && origins[index] && <small>{origins[index]}</small>}
+                <ResearchElement
+                  researchId={study.server.id}
+                  reference={
+                    pinned?.find((item) => item.id === id)
+                      ? {
+                          kind: "exploration",
+                          query: {
+                            variables: [id],
+                            input_materials: [materialFor(id)!],
+                            offset: 0,
+                            limit: 100,
+                          },
+                        }
+                      : { kind: "material", material_id: id }
+                  }
+                  label={name(id)}
+                />
+              </span>
               {ids.length > 1 && (
                 <button
                   className="icon-button"

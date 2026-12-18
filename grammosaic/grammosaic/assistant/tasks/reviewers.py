@@ -6,7 +6,6 @@ import re
 
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select, text
-from sqlalchemy.orm import load_only
 
 from grammosaic import assistant
 from grammosaic.app.report_publication import report_body_read
@@ -14,9 +13,6 @@ from grammosaic.app.research.user_messages import bound_user_message
 from grammosaic.app.storage import (
     ArtifactRow,
     CodeRunRow,
-    RelationshipJobRow,
-    RelationshipPlanRow,
-    RelationshipResultRow,
     ReportRow,
     TaskRow,
 )
@@ -114,24 +110,9 @@ def source_evidence_directory(service, ctx, references, *, review_stage="indepen
             tool = original["tool"]
             entry["source_tool"] = tool
             entry["reading_identity"] = "immutable_saved_receipt"
-            if tool == "analysis.predictive" and original.get("input"):
-                entry["current_read"] = {
-                    "tool": tool,
-                    "arguments": original["input"],
-                }
-                entry["status_meaning"] = (
-                    "The receipt records status at its original read time. Use current_read "
-                    "for today's saved check on the same input/result; it does not recompute."
-                )
-            elif tool == "analysis.result" and (original.get("input") or {}).get("result_id"):
-                entry["current_read"] = {
-                    "tool": tool,
-                    "arguments": {"result_id": original["input"]["result_id"]},
-                }
             if tool == "workspace.reference":
                 tool = {
                     "report": "workspace.report.read",
-                    "plan": "workspace.plan.read",
                     "research_path": "workspace.path.read",
                     "activity": "workspace.activity.read",
                 }.get(original["data"]["value"]["kind"], tool)
@@ -212,13 +193,13 @@ def report_review_stamp(payload):
 def _report_lineage(payload):
     request = payload.get("request_id")
     if request is not None:
-        return ("request_id", request, payload.get("plan_id"))
+        return ("request_id", request)
     mandate = payload.get("authored_for_delegation_id")
     task = payload.get("source_task_id")
     if mandate:
-        return ("authored_for_delegation_id", mandate, payload.get("plan_id"))
+        return ("authored_for_delegation_id", mandate)
     if task:
-        return ("source_task_id", task, payload.get("plan_id"))
+        return ("source_task_id", task)
     return None
 
 
@@ -276,7 +257,17 @@ def _report_science(session, payload):
             "text": prose(value.text),
             "qualification": prose(value.qualification),
             "evidence_refs": sorted(set(value.evidence_refs) - closure_refs),
-            "analysis_fact_refs": sorted(set(value.analysis_fact_refs)),
+            **value.model_dump(
+                mode="json",
+                exclude={
+                    "text",
+                    "basis",
+                    "qualification",
+                    "evidence_refs",
+                    "citation_status",
+                    "citation_issues",
+                },
+            ),
         }
 
     narrative = {
@@ -295,56 +286,56 @@ def _report_science(session, payload):
         ],
     }
     cited = {
-        ref for item in draft.claims() for ref in [*item.evidence_refs, *item.analysis_fact_refs]
+        ref
+        for _, item in draft.located_parts()
+        for ref in [
+            *getattr(item, "evidence_refs", []),
+            *getattr(item, "source_refs", []),
+            *item.result_refs,
+        ]
     } - closure_refs
     evidence = sorted(
         (item for item in materials.get("evidence", []) if item["reference"] in cited),
         key=lambda item: item["reference"],
     )
-    bindings = [item.get("binding") or {} for item in evidence]
-    analysis_ids = {item["analysis_plan"] for item in bindings if item.get("analysis_plan")}
-    explicit_plan = payload.get("plan_id")
-    plans = [
-        plan for plan in materials.get("plans", [])
-        if plan["id"] == explicit_plan or plan.get("analysis_plan_id") in analysis_ids
-    ]
-    material_ids = {
-        item["material_id"] for item in bindings if item.get("material_id")
-    } | {
-        item["id"] for plan in plans for item in plan.get("variables", [])
+    targets = {
+        (target["kind"], target["id"])
+        for item in evidence
+        for target in item.get("workbench_objects", [])
     }
-    targets = {("plan", plan["id"]) for plan in plans} | {
-        ("material", identity) for identity in material_ids
-    }
+    material_ids = {identity for kind, identity in targets if kind == "material"}
     research = materials.get("research") or {}
-    return fingerprint({
-        "question": research.get("question"),
-        "guidance": [
-            item for item in current_requirements(research.get("requirements", []))
-            if not item.get("targets")
-            or any((target["kind"], target["id"]) in targets for target in item["targets"])
-        ],
-        "materials": [
-            {
-                key: item.get(key)
-                for key in ("id", "measurement", "scope", "included_codes", "adoption")
-            }
-            for item in research.get("bag", []) if item["id"] in material_ids
-        ],
-        "plans": [plan_scope(item) for item in plans],
-        "narrative": narrative,
-        "evidence": evidence,
-        "artifacts": sorted(
-            (item["run_id"], item["name"], item.get("sha256"))
-            for item in materials.get("code_artifacts", [])
-            if any(
-                item["run_id"] == artifact.run_id and item["name"] == artifact.name
-                for finding in draft.findings for artifact in finding.artifacts
-            )
-        ),
-        "results": materials.get("results", []),
-        "fulfilled_results": sorted(materials.get("fulfilled_result_ids", [])),
-    })
+    return fingerprint(
+        {
+            "question": research.get("question"),
+            "guidance": [
+                item
+                for item in current_requirements(research.get("requirements", []))
+                if not item.get("targets")
+                or any((target["kind"], target["id"]) in targets for target in item["targets"])
+            ],
+            "materials": [
+                {
+                    key: item.get(key)
+                    for key in ("id", "measurement", "scope", "included_codes", "adoption")
+                }
+                for item in research.get("bag", [])
+                if item["id"] in material_ids
+            ],
+            "narrative": narrative,
+            "evidence": evidence,
+            "artifacts": sorted(
+                (item["run_id"], item["name"], item.get("sha256"))
+                for item in materials.get("code_artifacts", [])
+                if any(
+                    item["run_id"] == artifact.run_id and item["name"] == artifact.name
+                    for finding in draft.findings
+                    for artifact in finding.artifacts
+                )
+            ),
+            "results": materials.get("science"),
+        }
+    )
 
 
 def _report_editions(session, saved):
@@ -354,7 +345,7 @@ def _report_editions(session, saved):
     lineage = _report_lineage(origin)
     if lineage is None:
         return editions, editions[saved.id]
-    field, identity, plan_id = lineage
+    field, identity = lineage
     lineage_value = ReportRow.payload[field]
     lineage_value = (
         lineage_value.as_integer() if field == "request_id" else lineage_value.as_string()
@@ -371,7 +362,7 @@ def _report_editions(session, saved):
     if science is None:
         return editions, editions[saved.id]
     for candidate in candidates:
-        if _report_lineage(candidate.payload) == (field, identity, plan_id) and (
+        if _report_lineage(candidate.payload) == (field, identity) and (
             _report_science(session, candidate.payload) == science
         ):
             editions[candidate.id] = report_review_stamp(candidate.payload)
@@ -408,13 +399,12 @@ def report_review_node(session, research_id, report_id=None):
         return None
     identity, html, evidence, closure_id = row
     refs = list(dict.fromkeys(item["reference"] for item in evidence or []))
-    results = list(
-        dict.fromkeys(
-            item["binding"]["analysis_result"]
-            for item in evidence or []
-            if (item.get("binding") or {}).get("analysis_result")
-        )
-    )
+    files = {
+        (target["id"], target["artifact_name"])
+        for item in evidence or []
+        for target in item.get("workbench_objects", [])
+        if target["kind"] == "code" and target.get("artifact_name")
+    }
     return (
         "report:" + identity,
         report_review_stamp({"id": identity, "html": html}),
@@ -423,8 +413,8 @@ def report_review_node(session, research_id, report_id=None):
             **({"closure_record_id": closure_id} if closure_id else {}),
             "evidence_refs": refs,
             "results": [
-                {"tool": "analysis.result", "arguments": {"result_id": result}}
-                for result in results
+                {"tool": "code.artifact", "arguments": {"run_id": run, "name": name}}
+                for run, name in sorted(files)
             ],
             "report_reading": "The saved document is supplied in the informed reading.",
         },
@@ -522,106 +512,6 @@ def require_independent_report_review(session, research, saved, reader_id):
     )
 
 
-def plan_scope(plan):
-    if not plan.get("definition") or not plan.get("variables"):
-        return None
-    return {
-        "definition": plan["definition"],
-        "scope": plan.get("scope"),
-        "variables": [
-            {key: value.get(key) for key in ("id", "measurement", "scope")}
-            for value in plan["variables"]
-        ],
-    }
-
-
-def _adopted_plan(session, research_id, plan, scope):
-    """Use the compiled method and its current-revision scientific evidence."""
-    from grammosaic.app.relationships.published import published_result_binding
-
-    identity = plan.get("analysis_plan_id")
-    if not identity:
-        return None
-    compiled = session.get(RelationshipPlanRow, identity)
-    if compiled is None or compiled.research_id != research_id:
-        return None
-    preparation = compiled.payload["preparation"]
-    method = compiled.payload.get("workspace_plan")
-    if (
-        not method
-        or method["id"] != plan["id"]
-        or plan_scope(method) != scope
-        or preparation["preparation_job_id"] != plan.get("preparation_job_id")
-    ):
-        return None
-    jobs = list(
-        session.execute(
-            select(RelationshipJobRow, RelationshipResultRow)
-            .options(
-                load_only(
-                    RelationshipJobRow.id,
-                    RelationshipJobRow.kind,
-                    RelationshipJobRow.status,
-                    RelationshipJobRow.generation,
-                    RelationshipJobRow.payload,
-                )
-            )
-            .outerjoin(
-                RelationshipResultRow,
-                published_result_binding(),
-            )
-            .where(
-                RelationshipJobRow.research_id == research_id,
-                RelationshipJobRow.plan_id == identity,
-                RelationshipJobRow.payload["revision"].as_integer() == compiled.revision,
-                or_(
-                    (RelationshipJobRow.kind == "input") & (RelationshipJobRow.status == "ready"),
-                    RelationshipJobRow.payload["result_handle"].as_string().is_not(None),
-                ),
-            )
-            .order_by(RelationshipJobRow.id)
-        )
-    )
-    ready = {
-        job.id: job.payload["input_id"]
-        for job, _ in jobs
-        if job.kind == "input" and job.payload.get("input_id")
-    }
-    inputs, results = {}, {}
-    for job_id, input_id in ready.items():
-        inputs.setdefault(
-            input_id, {"tool": "analysis.input", "arguments": {"input_job_id": job_id}}
-        )
-    for job, result in jobs:
-        if result is not None:
-            input_id = result.payload["input_id"]
-            if ready.get(result.payload["input_job_id"]) == input_id:
-                content_id = result.payload["content_result_id"]
-                results.setdefault(
-                    (input_id, content_id),
-                    {"tool": "analysis.result", "arguments": {"result_id": result.id}},
-                )
-    facts = {
-        "preparation": preparation,
-        "compiled_method": {
-            "tool": "analysis.plan",
-            "arguments": {"plan_id": identity, "revision": compiled.revision},
-        },
-        "inputs": [{"input_id": key, "read": inputs[key]} for key in sorted(inputs)],
-        "results": [
-            {"input_id": key[0], "content_result_id": key[1], "read": results[key]}
-            for key in sorted(results)
-        ],
-    }
-    science = [
-        compiled.payload["specification"],
-        {key: value for key, value in preparation.items() if key != "preparation_job_id"},
-        sorted(inputs),
-        sorted(results),
-    ]
-    return facts, science
-
-
 _SCIENTIFIC_FIELDS = (
     "id",
     "status",
@@ -637,7 +527,13 @@ _SCIENTIFIC_FIELDS = (
     "limitations",
     "targets",
     "evidence_refs",
-    "bindings",
+    "evidence_objects",
+    "material_dependencies",
+    "quantity_readings",
+    "key_comparisons",
+    "judgment_review",
+    "judgment_checks",
+    "pending_impacts",
     "related_record_ids",
     "challenges_record_ids",
     "concern",
@@ -671,29 +567,18 @@ def record_basis(records, record):
 
 def record_stamp(research, records, record):
     related = record_basis(records, record)
-    targets = {(target["kind"], target["id"]) for item in related for target in item["targets"]}
+    targets = {
+        (target["kind"], target["id"])
+        for item in related
+        for target in [*item["targets"], *(item.get("evidence_objects") or [])]
+    }
     guidance = [
         item
         for item in current_requirements(research.get("requirements", []))
         if not item.get("targets")
         or any((target["kind"], target["id"]) in targets for target in item["targets"])
     ]
-    scopes = [
-        {
-            "id": plan["id"],
-            "definition": plan.get("definition"),
-            "scope": plan.get("scope"),
-            "variables": [
-                {key: value.get(key) for key in ("id", "measurement", "scope")}
-                for value in plan.get("variables", [])
-            ],
-        }
-        for plan in research.get("plans", [])
-        if ("plan", plan["id"]) in targets
-    ]
-    return fingerprint(
-        [{"goal": research.get("question"), "expert_guidance": guidance}, related, scopes]
-    )
+    return fingerprint([{"goal": research.get("question"), "expert_guidance": guidance}, related])
 
 
 def require_closure_covered(session, research, record, records):
@@ -768,7 +653,6 @@ def _research_intent(session, research, parent):
             "delegation_id": delegation_id,
             "text": delegation["request"],
             "origin": delegation["origin"],
-            "deliverable": delegation["deliverable"],
             "source_task_id": delegation.get("source_task_id"),
             "message_event_id": delegation.get("message_event_id"),
         }
@@ -812,7 +696,7 @@ def with_source_directories(service, ctx, review):
 
 def _record_review_node(research, records, record):
     key = ("closure:" if record.get("closure_review") else "finding:") + record["id"]
-    fact = {field: record.get(field) for field in ("targets", "bindings")}
+    fact = {field: record.get(field) for field in ("targets", "evidence_objects")}
     fact["evidence_refs"] = list(
         dict.fromkeys(
             reference
@@ -869,23 +753,6 @@ def snapshot(runtime, ctx, research=None, *, consultation=False, report_id=None,
             }
             return with_source_directories(service, ctx, review) if include_evidence else review
         records = [r.model_dump(mode="json") for r in read_records(session, row)]
-        for plan in research.get("plans", []):
-            value = plan_scope(plan)
-            if value is None:
-                continue
-            execution = _adopted_plan(session, ctx.research_id, plan, value)
-            if execution is None and not consultation:
-                continue
-            key = "scope:plan:" + plan["id"]
-            facts[key] = dict(value)
-            if execution is not None:
-                execution_facts, execution_science = execution
-                nodes[key] = fingerprint([basis, value, execution_science])
-                facts[key]["execution"] = execution_facts
-            reasoning[key] = {
-                "question": plan.get("question"),
-                "choices": plan.get("choice_reasons"),
-            }
         code_query = (
             select(
                 CodeRunRow.id,
@@ -952,8 +819,10 @@ def snapshot(runtime, ctx, research=None, *, consultation=False, report_id=None,
                 and (
                     consultation
                     or record.get("basis") in {"inference", "researcher_decision"}
-                    or any(t.get("kind") == "result" for t in record.get("targets", []))
-                    or any(b.get("analysis_result") for b in record.get("bindings", []))
+                    or any(
+                        t.get("kind") == "code" and t.get("artifact_name")
+                        for t in record.get("evidence_objects", [])
+                    )
                 )
             )
         ):
@@ -1028,8 +897,6 @@ def author_context(runtime, ctx, review):
         )
         if key.startswith(("finding:", "closure:")):
             record_ids.add(key.partition(":")[2])
-        elif key.startswith("scope:plan:"):
-            targets.append(RecordTarget(kind="plan", id=key.removeprefix("scope:plan:")))
         elif key.startswith("scope:code:"):
             fact = review["facts"]["nodes"][key]
             identity = fact["run_id"]
@@ -1062,18 +929,6 @@ def author_context(runtime, ctx, review):
     with service.database.session() as session:
         row = service.owned(session, ctx.owner, ctx.research_id)
         entries = read_records(session, row)
-        plans = {plan["id"]: plan for plan in research.get("plans", [])}
-        plan_states = {}
-        for key in keys:
-            if key.startswith("scope:plan:"):
-                plan = plans.get(key.removeprefix("scope:plan:"))
-                value = plan_scope(plan) if plan else None
-                if value is not None:
-                    plan_states[key] = (
-                        plan,
-                        value,
-                        _adopted_plan(session, ctx.research_id, plan, value),
-                    )
         existing_code = (
             set(
                 session.scalars(
@@ -1134,27 +989,6 @@ def author_context(runtime, ctx, review):
                         "unchanged" if state["current_stamp"] == original else "changed"
                     )
                     reasoning[key] = record_reading(value, _SCIENTIFIC_FIELDS)
-        elif key.startswith("scope:plan:"):
-            if key in plan_states:
-                plan, value, execution = plan_states[key]
-                if execution is not None:
-                    state["current_stamp"] = fingerprint(
-                        [
-                            {
-                                "goal": research.get("question"),
-                                "expert_guidance": current_requirements(
-                                    research.get("requirements", [])
-                                ),
-                            },
-                            value,
-                            execution[1],
-                        ]
-                    )
-                state["status"] = "unchanged" if state["current_stamp"] == original else "changed"
-                reasoning[key] = {
-                    "question": plan.get("question"),
-                    "choices": plan.get("choice_reasons"),
-                }
         elif key.startswith("scope:code:"):
             identity = review["facts"]["nodes"][key]["run_id"]
             if identity in existing_code:
@@ -1220,7 +1054,6 @@ def reviews(runtime, ctx):
             "review_resolution",
             "review_resolution_nodes",
             "reviewer_initial",
-            "partial_delivery",
             "error",
             "worker_consumed_by",
         )
@@ -1289,7 +1122,6 @@ def status(tasks, nodes=None):
             and task["status"] not in (*ACTIVE, "succeeded")
             and not (
                 task.get("reviewer_initial")
-                or (task.get("partial_delivery") or {}).get("items")
                 or (task.get("result") or {}).get("worker_output")
             )
         ):

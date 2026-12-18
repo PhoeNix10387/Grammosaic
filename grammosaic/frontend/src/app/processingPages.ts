@@ -11,6 +11,12 @@ export function processingReference(
   page: ProcessingPage,
   materials: Material[],
 ): ResearchObjectReference | null {
+  if (page.mode === "transform" && page.draft?.output_material_id) {
+    const id = page.draft.output_material_id;
+    return materials.some((item) => item.id === id)
+      ? { kind: "material", material_id: id }
+      : null;
+  }
   const sources = page.draft?.input_materials ?? materials;
   const inputs = page.material_ids.map((id) =>
     sources.find((item) => item.id === id),

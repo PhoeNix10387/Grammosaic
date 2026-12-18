@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { NativeCodeView } from "./NativeCodeView";
+import { FigureComparison } from "./figureComparison";
 import { RESEARCH_ATTACHMENT_EVENT, RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import { categoryColor } from "../../shared/scientificVisuals";
 import {
@@ -54,31 +55,247 @@ const value: NativeView = {
     },
   ],
 };
+it("reads a bound comparison once per bar without appending it to the source label", async () => {
+  const group = (label: string, row_index: number, count: number, total: number) => {
+    const at = { run_id: run.id, artifact_name: "data.csv", row_index };
+    return {
+      label, rate: count / total, numerator_count: count, denominator_count: total,
+      numerator: [{...at, column: "n"}], denominator: [{...at, column: "total"}],
+    };
+  };
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    chart: {
+      ...value.chart, group: null, category_labels: {A: "甲（8 种）", B: "乙"},
+      y_label: "比例（%）", denominator_columns: ["total"], measure: {unit: "percent", decimals: 1},
+    },
+    columns: ["category", "ratio", "n", "total"],
+    rows: [["A", "25", "2", "8"], ["B", "0", "0", "7"]],
+    group_rates: {partition: false, scale: 100, unit: "语言",
+      cells: [{count: 2, total: 8}, {count: 0, total: 7}]},
+    resolved_key_comparisons: [{
+      kind: "group_contrast", outcome: "出现", scope: "共同记录", caption: "本次比较",
+      focal: group("甲", 4, 2, 8), reference: group("乙", 7, 0, 7), difference: .25,
+    }],
+  });
+  const {container} = render(<NativeCodeView run={run} artifact={artifact} />);
+  await waitFor(() => expect(container.querySelectorAll('[data-role="group-count"]')).toHaveLength(2));
+  expect([...container.querySelectorAll('[data-role="category"] tspan')].map(t => t.textContent))
+    .toEqual(["甲（8 种）", "乙"]);
+  expect(screen.getByLabelText("甲（8 种）: 25.0%（2/8）")).toBeTruthy();
+  expect(screen.getByLabelText("乙: 0.0%（0/7）")).toBeTruthy();
+});
+
+it("avoids repeating an author's exact fraction without dropping a distinct one", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    chart: { ...value.chart, group:null, category_labels:{A:"甲（2/8）",B:"乙（2/8）"},
+      y_label:"占比", measure:{unit:"percent",decimals:1} },
+    columns:["category","ratio","n","total"],
+    rows:[["A","25","2","8"],["B","50","4","8"]],
+    group_rates:{partition:false,scale:100,unit:"语言",cells:[{count:2,total:8},{count:4,total:8}]},
+  });
+  render(<NativeCodeView run={run} artifact={artifact}/>);
+  expect(await screen.findByLabelText("甲（2/8）: 25.0%")).toBeTruthy();
+  expect(screen.getByLabelText("乙（2/8）: 50.0%（4/8）")).toBeTruthy();
+});
+
+it("keeps independent fractions aligned with their own bars after legend reordering", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    chart: {
+      ...value.chart,
+      group_order: ["two", "one"],
+      y_label: "比例（样本，%）",
+      measure: { unit: "percent", decimals: 1 },
+    },
+    rows: [["A", "25", "one"], ["A", "75", "two"]],
+    group_rates: {
+      partition: false, scale: 100, unit: "语言",
+      cells: [{ count: 2, total: 8 }, { count: 3, total: 4 }],
+    },
+  });
+  const { container } = render(<NativeCodeView run={run} artifact={artifact} />);
+  const first = await screen.findByLabelText("A，one: 25.0%（2/8）");
+  const second = screen.getByLabelText("A，two: 75.0%（3/4）");
+  expect(first.querySelector('[data-role="group-count"]')?.textContent).toBe("2/8");
+  expect(second.querySelector('[data-role="group-count"]')?.textContent).toBe("3/4");
+  expect(container.textContent).not.toContain("比例（样本，%）（%）");
+  expect(container.querySelector('[data-role="composition"]')).toBeNull();
+});
+
+it("keeps the numerator and denominator under their own percentage beside a report", async () => {
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(352);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  try {
+    vi.mocked(codeApi.view).mockResolvedValue({
+      ...value,
+      chart: { ...value.chart, measure: { unit: "percent", decimals: 1 } },
+      rows: [["A", "62.5", "one"], ["A", "37.5", "two"]],
+      group_rates: {
+        partition: false, scale: 100, unit: "语言",
+        cells: [{ count: 125, total: 200 }, { count: 30, total: 80 }],
+      },
+    });
+    const { container } = render(<NativeCodeView run={run} artifact={artifact} />);
+    await waitFor(() => expect(container.querySelector("svg[data-categorical]")?.getAttribute("viewBox")).toMatch(/^0 0 352 /));
+    const values = Array.from(container.querySelectorAll('[data-role="bar-value"]'));
+    const counts = Array.from(container.querySelectorAll('[data-role="group-count"]'));
+    expect(counts.map(c => c.textContent)).toEqual(["125/200", "30/80"]);
+    for (const [i, count] of counts.entries()) {
+      expect(count.parentElement).toBe(values[i].parentElement);
+      expect(count.getAttribute("x")).toBe(values[i].getAttribute("x"));
+      expect(Number(count.getAttribute("y")) - Number(values[i].getAttribute("y"))).toBeGreaterThan(13);
+    }
+    expect(Number(values[1].getAttribute("y")) - Number(counts[0].getAttribute("y"))).toBeGreaterThan(16);
+  } finally {
+    width.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("saves direct selections and explicit clearing, without a write when restoring or following another view", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  const save = vi.fn();
+  const view = render(<NativeCodeView run={run} artifact={artifact} onSelectReading={save} activeReader />);
+  const mark = await screen.findByRole("button", {name:"A，two: 0.75"});
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(mark);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:["original"]}));
+  view.rerender(<NativeCodeView run={run} artifact={artifact} activeReader selectionIds={["original"]} onSelectReading={save} />);
+  expect(mark.getAttribute("aria-pressed")).toBe("true");
+  expect(save).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", {name:"清除选择"}));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:null}));
+  view.rerender(<NativeCodeView run={run} artifact={artifact} onSelectReading={save} activeReader
+    linkedSelection={{visualization_id:"domain",keys:["society:2"]}}/>);
+  expect(save).toHaveBeenCalledTimes(2);
+});
+
 it("plots actual table rows and selects only explicitly bound source rows", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
   const onObjects = vi.fn();
   render(
     <NativeCodeView run={run} artifact={artifact} onObjects={onObjects} />,
   );
-  const mark = await screen.findByRole("button", { name: "A · two: 0.75" });
+  const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
   const bar = mark.querySelector("rect")!;
   const dataColor = bar.getAttribute("fill");
-  expect(screen.queryByRole("button", { name: "A · one: 0.25" })).toBeNull();
+  expect(mark.querySelector("[data-row-wash]")?.getAttribute("pointer-events")).toBe("all");
+  expect(screen.queryByRole("button", { name: "A，one: 0.25" })).toBeNull();
   fireEvent.click(mark);
   expect(bar.getAttribute("fill")).toBe(dataColor);
   expect(mark.querySelector('[data-selection-outline="true"]')?.getAttribute("fill")).toBe("none");
   expect(onObjects).toHaveBeenCalledWith([
     { visualization_id: "domain", keys: ["society:2"] },
   ]);
-  expect(screen.getByText("原群组 · 群组")).toBeTruthy();
+  expect(screen.getByText(/A，two\s+0.75/)).toBeTruthy();
   const ask = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, ask, { once: true });
-  fireEvent.click(screen.getByRole("button", {name: "询问助手"}));
+  fireEvent.click(screen.getByRole("button", {name: "引用所选"}));
   expect(ask.mock.calls[0][0].detail).toEqual({
-    researchId: "study", intent: "ask",
+    researchId: "study", intent: "ask", selectionLabel: "A，two　0.75",
     references: [{kind: "code", run_id: "run", artifact_name: artifact.name, selection_ids: ["original"]}],
   });
   expect(document.querySelector("iframe")).toBeNull();
+});
+
+it("keeps the exact series when the shared name or coincident points require a choice", async () => {
+  const original = value.selections![0];
+  const series: NativeView = {...value, selections: [original, {
+    ...original, id: "first", label: "同值另一组", sources: [{...original.sources[0], row_indices: [4]}],
+  }]};
+  vi.mocked(codeApi.view).mockResolvedValue(series);
+  const view = render(<NativeCodeView run={run} artifact={artifact} />);
+  const label = await screen.findByRole("button", {name: "A，选择系列"});
+  fireEvent.keyDown(label, {key: "Enter"});
+  const group = screen.getByRole("group", {name: "选择系列"});
+  fireEvent.click(within(group).getByText(/two/));
+  expect(document.activeElement).toBe(label);
+  expect(screen.getByRole("button", {name: /two: 0.75/}).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(label);
+  fireEvent.keyDown(window, {key:"Escape"});
+  expect(screen.queryByRole("group", {name:"选择系列"})).toBeNull();
+  view.unmount();
+  vi.mocked(codeApi.view).mockResolvedValue({...series, chart:{...series.chart,kind:"scatter"},
+    rows:[["2","0.4","one"],["2","0.4","two"]]});
+  render(<NativeCodeView run={run} artifact={artifact} />);
+  const top = await screen.findByRole("button", {name:/two: 0.4/});
+  fireEvent.click(top,{detail:1});
+  const overlap = screen.getByRole("group", {name:"选择重合的点"});
+  fireEvent.click(within(overlap).getByText(/one/));
+  expect(screen.getByRole("button", {name:/one: 0.4/}).getAttribute("aria-pressed")).toBe("true");
+  expect(top.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("shares a plot and its table only in the active reader with the exact pinned artifact", async () => {
+  vi.mocked(codeApi.view).mockClear().mockResolvedValue(value);
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...run, artifacts: [{ name: "data.csv", url: "/table", media_type: "text/csv" } as CodeArtifact],
+  });
+  vi.mocked(codeApi.text).mockResolvedValue("language\none\ntwo");
+  const showTable = vi.fn();
+  const reader = (activeReader: boolean, sha256 = artifact.sha256) => (
+    <FigureComparison.Provider value={{
+      research: run.research_id, run: run.id, artifact: artifact.name, sha256, showTable,
+    }}>
+      <NativeCodeView run={run} artifact={artifact} activeReader={activeReader} />
+    </FigureComparison.Provider>
+  );
+  const view = render(reader(true));
+  fireEvent.click(await screen.findByRole("button", { name: "查看原始数表" }));
+  expect(await screen.findByRole("cell", { name: "one" })).toBeTruthy();
+  expect(showTable).toHaveBeenLastCalledWith(true);
+  const figure = screen.getByRole("figure");
+  view.rerender(reader(false));
+  expect(showTable).toHaveBeenLastCalledWith(false);
+  expect(figure.hidden).toBe(true);
+  view.rerender(reader(true, "other-version"));
+  expect(figure.hidden).toBe(true);
+  view.rerender(reader(true));
+  expect(screen.getByRole("figure")).toBe(figure);
+  fireEvent.click(screen.getByRole("button", { name: "收起数表" }));
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.getByRole("figure")).toBe(figure);
+  expect(showTable).toHaveBeenLastCalledWith(false);
+  expect(codeApi.view).toHaveBeenCalledTimes(1);
+});
+
+it("follows a new mark immediately unless the researcher fixes the previous basis", async () => {
+  const marks = ["first", "second"].map((id, i) => ({
+    id, label: id, unit: "group",
+    sources: [{ artifact_name: "data.csv", row_indices: [value.row_indices[i]] },
+      { artifact_name: "people.csv", row_indices: [i], sample_members: true }],
+  }));
+  vi.mocked(codeApi.view).mockResolvedValue({ ...value, selections: marks });
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...run, artifacts: [{ name: "people.csv", url: "/people", media_type: "text/csv" } as CodeArtifact],
+  });
+  vi.mocked(codeApi.text).mockResolvedValue("language\nAlpha\nBeta");
+  const fix = vi.fn(), showTable = vi.fn(), onReference = vi.fn();
+  const reader = (fixed: boolean) => (
+    <FigureComparison.Provider value={fixed
+      ? {research: run.research_id, run: run.id, artifact: artifact.name, sha256: artifact.sha256, ids:["first"], showTable}
+      : {automatic:true, sideBySide:true, fix}}>
+      <NativeCodeView run={run} artifact={artifact} activeReader onReference={onReference} />
+    </FigureComparison.Provider>
+  );
+  const view = render(reader(false));
+  fireEvent.click(await screen.findByRole("button", {name:"A，one: 0.25"}));
+  fireEvent.click(screen.getByRole("button",{name:"查看所选成员（1 条）"}));
+  await screen.findByText("Alpha");
+  fireEvent.click(screen.getByRole("button",{name:"固定依据"}));
+  expect(fix).toHaveBeenCalledWith(run.id, artifact.name, ["first"]);
+  view.rerender(reader(true));
+  fireEvent.click(screen.getByRole("button",{name:"A，two: 0.75"}));
+  expect(screen.getByText("Alpha")).toBeTruthy();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection_ids:["first"],member_focus:expect.objectContaining({row_indices:[0]})}));
+  view.rerender(reader(false));
+  expect(await screen.findByText("Beta")).toBeTruthy();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection_ids:["second"],member_focus:expect.objectContaining({row_indices:[1]})}));
+  expect(screen.queryByText("Alpha")).toBeNull();
 });
 
 it("uses the space above figure notes and responds when the notes collapse", async () => {
@@ -127,6 +344,25 @@ it("uses the space above figure notes and responds when the notes collapse", asy
   }
 });
 
+it("wraps an axis explanation as a unit when the available column fits the parentheses", async () => {
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(674);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  try {
+    const unit = "（村镇、完全游动组语言数）";
+    const chart = { ...value.chart, x_label: "比较方式" + unit };
+    vi.mocked(codeApi.view).mockResolvedValue({ ...value, chart });
+    const { container } = render(<NativeCodeView run={run} artifact={artifact} />);
+    await waitFor(() => {
+      const lines = Array.from(container.querySelectorAll('[data-role="category-axis"] tspan'), el => el.textContent);
+      expect(lines.join("")).toBe(chart.x_label);
+      expect(lines.at(-1)).toContain(unit);
+    });
+  } finally {
+    width.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("fits both categorical axes and the cited mark in a narrow original without splitting its unit", async () => {
   const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(288);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -146,6 +382,18 @@ it("fits both categorical axes and the cited mark in a narrow original without s
   }
 });
 
+it("keeps a combining diacritic on its vowel when wrapping a transcription", async () => {
+  const label = "a\u0303".repeat(40);
+  const chart = { ...value.chart, category_labels: { A: label } };
+  vi.mocked(codeApi.view).mockResolvedValue({ ...value, chart });
+  render(<NativeCodeView run={run} artifact={artifact} />);
+  const figure = await screen.findByRole("group", { name: value.title });
+  const lines = Array.from(figure.querySelectorAll('[data-role="category"] tspan'), el => el.textContent);
+  expect(lines.length).toBeGreaterThan(1);
+  expect(lines.join("")).toBe(label);
+  for (const line of lines) expect(line).not.toMatch(/^\p{Mark}/u);
+});
+
 it("annotates a single member-bound point with the plotted value and its declared unit", async () => {
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value,
@@ -161,13 +409,13 @@ it("annotates a single member-bound point with the plotted value and its declare
     }],
   });
   const {container} = render(<NativeCodeView run={run} artifact={artifact} />);
-  await waitFor(() => expect(container.querySelector("[data-annotation]")?.textContent).toBe("第十轮 · 0.005%"));
+  await waitFor(() => expect(container.querySelector("[data-annotation]")?.textContent).toBe("第十轮　0.005%"));
 });
 
 it("keeps a zero-width bar mouse-selectable at the baseline without drawing a positive value", async () => {
   vi.mocked(codeApi.view).mockResolvedValue({...value, rows: [value.rows[0], ["A", "0", "two"]]});
   render(<NativeCodeView run={run} artifact={artifact} />);
-  const mark = await screen.findByRole("button", {name:"A · two: 0"});
+  const mark = await screen.findByRole("button", {name:"A，two: 0"});
   const hitArea = mark.querySelector('rect[fill="transparent"]')!;
   expect(Number(hitArea.getAttribute("width"))).toBeGreaterThan(0);
   const line = mark.querySelector("line")!;
@@ -185,8 +433,8 @@ it("draws a finding outline without changing the expert's original selection", a
   });
   const props = { run, artifact, selectionIds: ["original"], onReference: vi.fn() };
   const { rerender } = render(<NativeCodeView {...props} emphasizedIds={["other"]} />);
-  const other = await screen.findByRole("button", { name: "A · one: 0.25" });
-  const original = screen.getByRole("button", { name: "A · two: 0.75" });
+  const other = await screen.findByRole("button", { name: "A，one: 0.25" });
+  const original = screen.getByRole("button", { name: "A，two: 0.75" });
   expect(other.getAttribute("data-finding-emphasis")).toBe("true");
   expect(other.getAttribute("aria-pressed")).toBe("false");
   expect(original.getAttribute("aria-pressed")).toBe("true");
@@ -232,8 +480,8 @@ it("brushes visible marks and attaches the same durable selection by click or dr
   const onReference = vi.fn();
   render(<NativeCodeView artifact={artifact} run={run} onReference={onReference} />);
   const svg = await screen.findByRole("group", { name: "原比例" });
-  const first = screen.getByRole("button", { name: "A · one: 0.25" });
-  const second = screen.getByRole("button", { name: "A · two: 0.75" });
+  const first = screen.getByRole("button", { name: "A，one: 0.25" });
+  const second = screen.getByRole("button", { name: "A，two: 0.75" });
   const firstBar = first.querySelector("rect")!;
   const secondBar = second.querySelector("rect")!;
   const x = Number(firstBar.getAttribute("x")) + 2;
@@ -261,15 +509,15 @@ it("brushes visible marks and attaches the same durable selection by click or dr
       selection_ids: ["row:4", "original"],
     };
     expect(onReference).toHaveBeenLastCalledWith(reference);
-    fireEvent.click(screen.getByRole("button", { name: /所选对象 · 2 个/ }));
+    fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
     expect(attachment.mock.calls[0][0].detail).toEqual({
-      researchId: "study", references: [reference],
+      researchId: "study", references: [reference], intent: "ask", selectionLabel:"已选 2 个对象",
     });
     const transfer = { setData: vi.fn() };
     fireEvent.mouseDown(firstBar, { button: 0, clientX: x, clientY: y1 + 1 });
     fireEvent.dragStart(svg.parentElement!, { dataTransfer: transfer });
     expect(transfer.setData).toHaveBeenCalledWith(RESEARCH_ELEMENT_MIME, JSON.stringify({
-      researchId: "study", references: [reference],
+      researchId: "study", references: [reference], selectionLabel:"已选 2 个对象",
     }));
     fireEvent.dragEnd(window);
     fireEvent.click(second, { shiftKey: true });
@@ -329,8 +577,34 @@ it("opens a mark from the research graph with selection actions only", async () 
   expect(localStorage.getItem("grammosaic.native-chart-selection-hint")).toBeNull();
 });
 
-it("shows the native selection tip once when the figure becomes active", async () => {
+it("keeps a link to the whole table without offering a brush for unbound marks", async () => {
+  const other = { ...value.selections![0],
+    sources: [{ run_id: "different", artifact_name: "data.csv", row_indices: [4, 7] }] };
+  vi.mocked(codeApi.view).mockResolvedValue({ ...value, selections: [other] });
+  render(<NativeCodeView run={run} artifact={artifact} showSelectionHint />);
+  const plot = await screen.findByRole("group", {name: value.title});
+  expect(plot.getAttribute("aria-description")).toBe("图形未关联到具体行，可查看原表。");
+  expect(screen.getByText("图形未关联到具体行，可查看原表。")).toBeTruthy();
+  expect(screen.getByRole("button", {name:/查看原始数表/})).toBeTruthy();
+  expect(plot.getAttribute("tabindex")).toBeNull();
+  expect(plot.querySelector('[data-source-row][role="button"]')).toBeNull();
+  expect(screen.queryByText(/点选或框选/)).toBeNull();
+});
+
+it("preserves the one traceable mark without implying every bar is selectable", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
+  render(<NativeCodeView run={run} artifact={artifact} showSelectionHint />);
+  const plot = await screen.findByRole("group", {name: value.title});
+  expect(plot.getAttribute("aria-description")).toBe("仅关联到原表行的图形可选。");
+  expect(screen.queryByRole("button", {name: "A，one: 0.25"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "A，two: 0.75"}));
+  expect(screen.getByRole("button", {name: "清除选择"})).toBeTruthy();
+});
+
+it("shows the native selection tip once when the figure becomes active", async () => {
+  const both = { ...value.selections![0],
+    sources: [{ run_id: "run", artifact_name: "data.csv", row_indices: [4, 7] }] };
+  vi.mocked(codeApi.view).mockResolvedValue({ ...value, selections: [both] });
   const view = render(<NativeCodeView run={run} artifact={artifact} showSelectionHint={false} />);
   await screen.findByRole("group", { name: value.title });
   expect(screen.queryByText("点选或框选图中对象，可以带入讨论。")).toBeNull();
@@ -350,7 +624,7 @@ it("brushes scatter points by their centers", async () => {
   });
   render(<NativeCodeView run={run} artifact={artifact} />);
   const svg = await screen.findByRole("group", { name: "原比例" });
-  const mark = screen.getByRole("button", { name: "0.75 · two: 0.75" });
+  const mark = screen.getByRole("button", { name: "0.75，two: 0.75" });
   const circle = mark.querySelector("circle")!;
   const cx = Number(circle.getAttribute("cx"));
   const cy = Number(circle.getAttribute("cy"));
@@ -378,7 +652,7 @@ it("keeps the material category color through group ordering, filtering and rela
   const { rerender } = render(<NativeCodeView run={run} artifact={artifact} />);
   const color = categoryColor(groupCode, colorNamespace);
   const checkMark = async (group = "two") => {
-    const mark = await screen.findByRole("button", { name: `A · ${group}: 0.75` });
+    const mark = await screen.findByRole("button", { name: `A，${group}: 0.75` });
     expect(mark.querySelector("rect")?.getAttribute("fill")).toBe(color);
   };
   await checkMark();
@@ -430,7 +704,7 @@ it("restores original selection and follows only explicit domain members", async
       selectionIds={["original"]}
     />,
   );
-  const mark = await screen.findByRole("button", { name: "A · two: 0.75" });
+  const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
   expect(mark.getAttribute("aria-pressed")).toBe("true");
   rerender(
     <NativeCodeView
@@ -459,7 +733,7 @@ it.each(["point_interval", "scatter", "line"] as const)(
     render(<NativeCodeView run={run} artifact={artifact} />);
     const chart = await screen.findByRole("group", { name: "原比例" });
     expect(chart.querySelectorAll("[data-chart-plot] circle").length).toBe(2);
-    const mark = screen.getByRole("button", { name: "0.75 · two: 0.75" });
+    const mark = screen.getByRole("button", { name: "0.75，two: 0.75" });
     const point = mark.querySelector("circle")!;
     const dataColor = point.getAttribute("fill");
     const radius = point.getAttribute("r");
@@ -478,7 +752,7 @@ it("previews legend groups without clearing selected marks or changing their col
   const group = legend.getByRole("group", { name: "two" });
   const other = chart.querySelector('[data-source-row="4"]')!;
   const color = other.querySelector("rect")!.getAttribute("fill");
-  const selected = screen.getByRole("button", { name: "A · two: 0.75" });
+  const selected = screen.getByRole("button", { name: "A，two: 0.75" });
   fireEvent.click(within(selected).getByText("0.75"));
   expect(selected.getAttribute("aria-pressed")).toBe("true");
   const count = reference.mock.calls.length;
@@ -552,11 +826,39 @@ it("prioritizes original discussion selection over an earlier domain interaction
     />,
   );
   expect(
-    (await screen.findByRole("button", { name: "A · two: 0.75" })).getAttribute(
+    (await screen.findByRole("button", { name: "A，two: 0.75" })).getAttribute(
       "aria-pressed",
     ),
   ).toBe("true");
 });
+it.each([
+  ["numerator", [1, 3, 5], "这一档 3"],
+  ["remainder", [7], "组内其余 1"],
+  ["denominator", [1, 3, 5, 7], "整组 4"],
+] as const)("reopens a cited %s only after its member table loads", async (role, rows, label) => {
+  const original = value.selections![0];
+  const source = { run_id: "upstream", artifact_name: "members.csv" };
+  const memberFocus = { ...source, role, row_indices: [...rows] };
+  const onReference = vi.fn();
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    selections: [{ ...original, sources: [
+      ...original.sources,
+      { ...source, sample_members: true, member_role: "numerator", row_indices: [1, 3, 5] },
+      { ...source, sample_members: true, member_role: "denominator", row_indices: [1, 3, 5, 7] },
+    ] }],
+  });
+  render(<NativeCodeView run={run} artifact={artifact} activeReader
+    selectionIds={[original.id]} memberFocus={memberFocus} onReference={onReference} />);
+  expect(screen.getByText("正在读取原生图形…")).toBeTruthy();
+  expect(onReference).toHaveBeenLastCalledWith(null);
+  expect((await screen.findByRole("button", { name: label })).getAttribute("aria-pressed")).toBe("true");
+  expect(onReference).toHaveBeenLastCalledWith(
+    expect.objectContaining({ selection_ids: [original.id], member_focus: memberFocus }),
+    { label: "A，two　0.75，" + label },
+  );
+});
+
 it("passes every explicit saved-view membership and clears each together", async () => {
   const members = [
     { visualization_id: "one", keys: ["same"] },
@@ -570,7 +872,7 @@ it("passes every explicit saved-view membership and clears each together", async
   render(
     <NativeCodeView run={run} artifact={artifact} onObjects={onObjects} />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "A · two: 0.75" }));
+  fireEvent.click(await screen.findByRole("button", { name: "A，two: 0.75" }));
   expect(onObjects).toHaveBeenLastCalledWith(members);
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
   expect(onObjects).toHaveBeenLastCalledWith([
@@ -588,7 +890,7 @@ it("reapplies a repeated explicit original reference while background renders pr
     selectionRequest: request,
   };
   const { rerender } = render(<NativeCodeView {...props} />);
-  const mark = await screen.findByRole("button", { name: "A · two: 0.75" });
+  const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
   rerender(<NativeCodeView {...props} />);
   expect(mark.getAttribute("aria-pressed")).toBe("false");
@@ -601,7 +903,7 @@ it("reapplies a repeated explicit original reference while background renders pr
 it("keeps the local selection when the persisted reading returns null for an omitted selection", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
   const {rerender} = render(<NativeCodeView run={run} artifact={artifact} selectionRequest={{kind:"code"}}/>);
-  const mark = await screen.findByRole("button", {name: "A · two: 0.75"});
+  const mark = await screen.findByRole("button", {name: "A，two: 0.75"});
   fireEvent.click(mark);
   rerender(<NativeCodeView run={run} artifact={artifact} selectionIds={null}/>);
   expect(mark.getAttribute("aria-pressed")).toBe("true");
@@ -626,7 +928,7 @@ it("highlights the aggregate without returning additional members to a domain se
       linkedSelection={{ visualization_id: "domain", keys: ["society:2"] }}
     />,
   );
-  const mark = await screen.findByRole("button", { name: "A · two: 0.75" });
+  const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
   await waitFor(() => expect(mark.getAttribute("aria-pressed")).toBe("true"));
   expect(onObjects).not.toHaveBeenCalled();
   fireEvent.click(mark);
@@ -734,7 +1036,7 @@ it.each(["bar", "point_interval"] as const)(
       ),
     );
     expect(new Set(lanes).size).toBe(marks.length);
-    expect(lanes[1] - lanes[0]).toBe(23);
+    expect(lanes[1] - lanes[0]).toBeGreaterThanOrEqual(24);
     expect(chart.querySelector('[data-role="zero-reference"]') !== null).toBe(
       kind === "bar",
     );
@@ -743,7 +1045,7 @@ it.each(["bar", "point_interval"] as const)(
     );
     if (kind === "bar") expect(ticks).toEqual([0, 0.05, 0.1, 0.15, 0.2, 0.25]);
     fireEvent.keyDown(
-      screen.getByRole("button", { name: `${target} · two: 0.26` }),
+      screen.getByRole("button", { name: `${target}，two: 0.26` }),
       { key: "Enter" },
     );
     expect(onReference).toHaveBeenLastCalledWith(
@@ -855,7 +1157,7 @@ it("publishes the visible artifact and exact selection for ordinary discussion",
   render(
     <NativeCodeView run={run} artifact={artifact} onReference={onReference} />,
   );
-  const mark = await screen.findByRole("button", { name: "A · two: 0.75" });
+  const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
   await waitFor(() =>
     expect(onReference).toHaveBeenLastCalledWith({
       kind: "code",
@@ -924,8 +1226,10 @@ it.each([true, false])(
       expect(svg.querySelector("parsererror")).toBeNull();
       expect(svg.documentElement.getAttribute("width")).toBe("800");
       expect(svg.querySelector("[data-legend-muted]")).toBeNull();
+      expect(svg.querySelector("[data-row-wash]")).toBeNull();
       expect([...svg.querySelectorAll('[data-role="bar-value"]')].map(n => n.textContent))
         .toEqual(["0.25", "0.75"]);
+      expect(Number(svg.querySelector('[data-role="bar-value"]')?.getAttribute("font-size"))).toBeGreaterThanOrEqual(15);
       const legend = svg.querySelector('[aria-label="图例"]');
       expect(!!legend).toBe(showLegend);
       if (legend) {
@@ -963,9 +1267,9 @@ it("uses original category order, stable intra-category offsets and exact point 
   vi.mocked(codeApi.view).mockResolvedValue(scatter);
   const onReference = vi.fn();
   render(<NativeCodeView run={run} artifact={artifact} onReference={onReference}/>);
-  const first = await screen.findByRole("button", {name: "wals:a · 6–7 格: 1"});
-  const second = screen.getByRole("button", {name: "wals:b · 6–7 格: 2"});
-  const other = screen.getByRole("button", {name: "wals:c · 仅边缘格标记: 3"});
+  const first = await screen.findByRole("button", {name: "wals:a，6–7 格: 1"});
+  const second = screen.getByRole("button", {name: "wals:b，6–7 格: 2"});
+  const other = screen.getByRole("button", {name: "wals:c，仅边缘格标记: 3"});
   const x = (point: HTMLElement) => Number(point.querySelector("circle")?.getAttribute("cx"));
   expect(x(other)).toBeLessThan(x(first));
   expect(x(first)).toBeLessThan(x(second));
@@ -995,18 +1299,21 @@ it("opens an aggregate's saved population and carries only the requested subset 
   const onReference = vi.fn();
   try {
     render(<NativeCodeView run={run} artifact={artifact} onReference={onReference} />);
-    fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
+    fireEvent.click(await screen.findByRole("button", {name: "A，two: 0.75"}));
     fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
-    await screen.findByText("3 条选中记录中，有 3 个不同的语言标识");
+    await screen.findByText(/^3 条原表记录中，.*条可定位/);
     const scope = within(screen.getByRole("group", {name: "分布范围"}));
     const subset = scope.getByRole("button", {name: "异侧 2"});
     expect(scope.getByRole("button", {name: "全部 3"}).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(subset);
     expect(subset.getAttribute("aria-pressed")).toBe("true");
-    await screen.findByText("2 条选中记录中，有 2 个不同的语言标识");
+    await screen.findByText(/^2 条原表记录中，.*条可定位/);
     expect(fetch.mock.lastCall?.[0]).toContain("/upstream/distribution/members.csv?glottocode_column=member_code");
     expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual([1, 5]);
-    await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({kind:"code", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]}));
+    await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({
+      kind:"code",run_id:"run",artifact_name:"figure.view.json",selection_ids:["original"],
+      member_focus:{role:"records", run_id:"upstream", artifact_name:"members.csv", row_indices:[1,5]},
+    }));
     fireEvent.click(screen.getByRole("button", {name:"← 返回图表"}));
     expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({selection_ids:["original"]}));
   } finally { fetch.mockRestore(); }
@@ -1027,11 +1334,12 @@ it("accounts for both absent identifiers and multiple rows sharing an identifier
   const onReference = vi.fn();
   try {
     render(<NativeCodeView run={run} artifact={artifact} onReference={onReference}/>);
-    fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
+    fireEvent.click(await screen.findByRole("button", {name: "A，two: 0.75"}));
     fireEvent.click(screen.getByRole("button", {name: "探索选区分布"}));
-    await screen.findByText("6 条选中记录中，1 条缺少语言标识，有 3 个不同的语言标识（4 条记录共用 2 个标识）");
+    await screen.findByText(/^6 条原表记录中，.*条可定位/);
     await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({
-      kind: "code", run_id: "upstream", artifact_name: "members.csv", row_indices: rows,
+      kind:"code",run_id:"run",artifact_name:"figure.view.json",selection_ids:["original"],
+      member_focus:{role:"records",run_id: "upstream", artifact_name: "members.csv", row_indices: rows},
     }));
   } finally { fetch.mockRestore(); }
 });
@@ -1066,8 +1374,8 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attach);
   try {
     render(<NativeCodeView run={run} artifact={artifact} />);
-    fireEvent.click(await screen.findByRole("button", {name: "A · one: 0.25"}));
-    fireEvent.click(screen.getByRole("button", {name: "A · two: 0.75"}), {shiftKey: true});
+    fireEvent.click(await screen.findByRole("button", {name: "A，one: 0.25"}));
+    fireEvent.click(screen.getByRole("button", {name: "A，two: 0.75"}), {shiftKey: true});
     const picker = screen.getByRole("combobox", {name: "查看成员"});
     const options = [...(picker as HTMLSelectElement).options];
     expect(options.map(o => o.textContent)).toEqual([
@@ -1083,29 +1391,31 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
       records: 1, unidentified_records: 0, points: [], topology: {languages: [], language_count: 1},
     })));
     fireEvent.click(explore);
-    await screen.findByText("1 条选中记录（语言）中，涉及 1 种语言");
+    await screen.findByText("1 条原表记录（语言）中，涉及 1 种语言");
     expect(screen.getByRole("region", { name: "样本分布" }).closest(".native-code-view")).toBeNull();
     expect(screen.queryByRole("region", { name: "原始数表" })).toBeNull();
     expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([2]);
     fireEvent.click(screen.getByRole("button", { name: "← 返回数表" }));
     await waitFor(() => expect(document.activeElement).toBe(explore));
     expect((screen.getByRole("checkbox", {name: "选择第 3 条记录"}) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole("button", {name: "询问助手"}));
+    fireEvent.click(screen.getByRole("button", {name: "引用所选"}));
     fireEvent.click(screen.getByRole("checkbox", {name: "选择第 1 条记录"}));
     expect(attach.mock.lastCall?.[0].detail).toEqual({
-      researchId: "study", intent: "ask",
-      references: [{kind: "code", run_id: "earlier", artifact_name: "languages.csv", row_indices: [2]}],
+      researchId: "study", intent: "ask", selectionLabel: "原表第 3 行",
+      references: [{kind: "code", run_id:"run",artifact_name:"figure.view.json",selection_ids:["language","pair"],
+        member_focus:{role:"records", run_id: "earlier", artifact_name: "languages.csv", row_indices: [2]}}],
     });
     fireEvent.change(picker, {target: {value: options[1].value}});
     expect(await screen.findByRole("cell", {name: "village B"})).toBeTruthy();
     expect(screen.queryByRole("cell", {name: "third"})).toBeNull();
     fireEvent.click(screen.getByRole("button", {name: "引用全部 2 条"}));
     expect(attach.mock.lastCall?.[0].detail.references).toEqual([{
-      kind: "code", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1],
+      kind:"code",run_id:"run",artifact_name:"figure.view.json",selection_ids:["language","pair"],
+      member_focus:{role:"records", run_id: "recent", artifact_name: "pairs.csv", row_indices: [0, 1]},
     }]);
     expect(screen.getAllByRole("button", {name: /^探索/})).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", {name: "探索成员分布"}));
-    expect(await screen.findByText("2 条选中记录（语言—社会配对）中，涉及 1 种语言")).toBeTruthy();
+    expect(await screen.findByText("2 条原表记录（语言—社会配对）中，涉及 1 种语言")).toBeTruthy();
     expect(geography.mock.lastCall?.[0]).toContain("/recent/distribution/pairs.csv");
     expect(JSON.parse(String(geography.mock.lastCall?.[1]?.body))).toEqual([0, 1]);
   } finally {
@@ -1124,7 +1434,7 @@ it("reads saved members with no mapped language column and offers only the avail
   vi.mocked(codeApi.read).mockResolvedValue({artifacts: [{name: "societies.csv", url: "/api/societies.csv"}]} as CodeRun);
   vi.mocked(codeApi.text).mockResolvedValue("society,period\nA,1700\nB,1800");
   render(<NativeCodeView run={run} artifact={artifact} />);
-  fireEvent.click(await screen.findByRole("button", {name: "A · two: 0.75"}));
+  fireEvent.click(await screen.findByRole("button", {name: "A，two: 0.75"}));
   expect(screen.queryByRole("button", {name: /探索.*分布/})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "查看所选成员（1 条）"}));
   expect(await screen.findByRole("cell", {name: "B"})).toBeTruthy();

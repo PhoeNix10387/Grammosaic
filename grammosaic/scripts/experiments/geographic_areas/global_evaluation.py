@@ -3,14 +3,16 @@
 from collections import Counter, defaultdict
 
 from grammosaic.data.samples.coordinates import valid_area_point
-from grammosaic.data.samples.readable_types import scalar_type
-from grammosaic.data.samples.readable_utils import key
 from scripts.experiments.geographic_areas.australia_pilot import (
     AUSTRALIA_RULE,
     area_reference,
     australia_location,
 )
-from scripts.experiments.geographic_areas.evaluation_bundle import GLOBAL_AREA_VERSION
+from scripts.experiments.geographic_areas.evaluation_bundle import (
+    GLOBAL_AREA_VERSION,
+    key,
+    scalar_type,
+)
 from scripts.experiments.geographic_areas.paper_nearest import (
     EARTH_RADIUS_KM,
     NEAREST_RULE_VERSION,

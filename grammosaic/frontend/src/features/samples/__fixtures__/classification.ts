@@ -2,12 +2,7 @@ import type { components } from "../../../shared/api/generated";
 type S = components["schemas"];
 
 /** Synthetic contract fixture: shared node, internal language, absent ancestor and unknown records. */
-export function classificationFixture(
-  query: S["WideQuery-Output"] = {
-    variable_ids: ["Y", "X"],
-    scope: { family_roots: null, society_areas: null },
-  },
-): S["ClassificationTopology"] {
+export function classificationFixture(narrow = false): S["ExplorationClassificationTopology"] {
   const node = (
     id: string,
     name: string,
@@ -36,7 +31,6 @@ export function classificationFixture(
     state,
     missing_node_ids: state === "incomplete_path" ? ["absent-parent"] : [],
   });
-  const narrow = !!query.scope?.family_roots?.length;
   const languages = narrow
     ? [language("L0", "Original zero", "branch")]
     : [
@@ -49,29 +43,9 @@ export function classificationFixture(
         language("L6", "Node absent", null, "node_not_found"),
       ];
   return {
-    version: "glottolog-classification-topology-v1",
-    binding: {
-      source_preparation_id: "saved",
-      state: "verified",
-      version: "frozen-preparation-binding-v1",
-      source_version: "analysis-wide-preparation-v1",
-      population_id: null,
-      matching_id: null,
-      catalog_context_id: null,
-      variables: ["Y", "X"],
-      actual_society_collection_id: "societies",
-      actual_society_collection_name: "Societies",
-      requested_society_collection_id: "societies",
-      request: { mode: "automatic" },
-      selection_method: null,
-      evidence: [],
-      issues: [],
-    } as S["FrozenBinding"],
+    read_assets_id: "synthetic-read-assets",
     glottolog_source: { snapshot: "synthetic-glottolog", version: "synthetic" },
     glottolog_table_content_id: "synthetic-languoids",
-    query,
-    language_ids: null,
-    reference_languages: 7,
     language_count: languages.length,
     unknown_language_count: narrow ? 0 : 3,
     nodes: narrow

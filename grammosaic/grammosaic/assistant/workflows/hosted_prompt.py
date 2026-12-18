@@ -59,6 +59,25 @@ def _changes(old, new, value, path, changes):
         changes.append({"path": path, "value": value})
 
 
+def _after_compaction(previous, frame):
+    """Refresh current science and exact readers, keeping removals visible in the delta."""
+    previous = dict(previous)
+    for field in (
+        "current_request", "previous_subject", "references", "object_readings", "inquiry",
+        "research_memory", "memory_reader", "memory_refresh_note", "history_reader", "on_demand",
+        "source_recovery", "saved_evidence", "evidence_scopes", "source_access",
+        "current_work", "completed_code_runs", "completed_work", "delegated_request", "delegation",
+        "resume_original_work", "interrupted_work", "execution_recovery",
+        "capabilities", "tool_discovery", "active_skills",
+    ):
+        if field in frame:
+            previous.pop(field, None)
+    if "requirements" in (frame.get("research_state") or {}) and "research_state" in previous:
+        previous["research_state"] = dict(previous["research_state"])
+        previous["research_state"].pop("requirements", None)
+    return previous
+
+
 class HostedPrompt(ResearchPrompt):
     def __init__(self, frame, history, registry, state, handles):
         super().__init__(frame, history, registry)
@@ -66,6 +85,7 @@ class HostedPrompt(ResearchPrompt):
         self.state = state
         self.question_sent = False
         self.seen_refs = set()
+        self.shared_replies = set()
         self.handles = handles
         self.has_sources = state.get("has_sources", False)
 
@@ -89,7 +109,9 @@ class HostedPrompt(ResearchPrompt):
         self.state = {}
         self.question_sent = False
         self.seen_refs.clear()
-        self.history = history
+        self.shared_replies.clear()
+        self.handles.register_history(history)
+        self.history = self.handles.encode(history)
         # These operations have already run. A new thread has no pending native
         # calls; give it their observed outcomes as host evidence.
         outcomes = [
@@ -103,31 +125,44 @@ class HostedPrompt(ResearchPrompt):
 
     def render(self, frame, guidance, text, continuation):
         frame.pop("context_update_protocol", None)
-        if not self.history or self.question_sent:
-            frame.pop("previous_turns", None)
-            frame.pop("recent_conversation", None)
-        # A follow-up may have no new selection. A changed expert requirement
-        # must still reach the thread with its original scope and current wording.
-        requirements = (self.frame.get("research_state") or {}).get("requirements")
-        if requirements is not None and isinstance(frame.get("research_state"), dict):
-            scoped = {item["id"]: item for item in frame["research_state"].get("requirements", [])}
-            records = {item["id"] for item in (frame.get("research_memory") or {}).get("entries", [])}
-            current = []
-            for item in requirements:
-                projected = scoped.get(item["id"], item)
-                if "text" not in projected and projected.get("record_id") not in records:
-                    projected = item
-                current.append(projected)
-            frame["research_state"] = {**frame["research_state"], "requirements": current}
+        if self.state.get("compacted"):
+            self.shared_replies.clear()
+        if self.shared_replies and (resume := frame.get("resume_original_work")):
+            # The uninterrupted CLI already saw both messages. Keep exact event
+            # addresses here and the full exchanges in self.frame for recovery.
+            frame["resume_original_work"] = {
+                **resume,
+                "answered_followups": [
+                    {k: v for k, v in entry.items() if k not in {"question", "reply"}}
+                    if entry["task_id"] in self.shared_replies else entry
+                    for entry in resume["answered_followups"]
+                ],
+            }
+        # History belongs to reconstruction, never to the changing research view.
+        history = {key: value for key in ("previous_turns", "recent_conversation")
+                   if (value := frame.pop(key, None))}
         messages = []
-        if self.state.get("guidance") != _digest(guidance):
+        if self.state.get("compacted") or self.state.get("guidance") != _digest(guidance):
             messages.append({"role": "system", "content": guidance})
         snapshot = _signature(frame)
         previous = self.state.get("frame")
         if previous is None:
-            messages.append({"role": "developer", "content": _json({"research_context": frame})})
+            interest = (frame.get("inquiry") or {}).get("original_interest")
+            if interest and (not continuation and interest == text or any(
+                item.get("source") in {"user_request", "initial_question"}
+                and item.get("text") == interest for item in history.get("recent_conversation", [])
+            )):
+                # The original has already been supplied as a user message.
+                # Its digest still belongs to the view for future comparisons.
+                frame["inquiry"] = {k: v for k, v in frame["inquiry"].items()
+                                    if k != "original_interest"}
+            messages.append({"role": "developer", "content": _json({
+                "research_context": {**frame, **history},
+            })})
         else:
             changes = []
+            if self.state.get("compacted"):
+                previous = _after_compaction(previous, frame)
             _changes(previous, snapshot, frame, [], changes)
             if changes:
                 messages.append({"role": "developer", "content": _json({"research_state_changes": changes})})
@@ -193,6 +228,11 @@ class HostedPrompt(ResearchPrompt):
         for entry in frame.get("saved_evidence", []):
             if entry["result_ref"] not in self.seen_refs:
                 directory.append(entry)
+            elif self.state.get("compacted") and not entry.get("available_for_writing"):
+                directory.append({
+                    key: entry[key] for key in ("result_ref", "original_ref", "tool", "artifact",
+                                                "reading_kind", "status") if key in entry
+                })
             elif entry.get("available_for_writing"):
                 # Citation eligibility does not imply whole-work coverage. Keep the
                 # acquisition scope and location without repeating source wording.
@@ -250,11 +290,10 @@ class HostedConversation(ModelExchange):
             self.surface.has_sources = True
             self.surface.state["has_sources"] = True
         if metrics.get("codex_context_compacted"):
-            # The thread summary may have lost addresses. Reissue the directory
-            # and recovery route on the next step, even across a task boundary.
-            frame = self.surface.state["frame"]
-            for field in ("source_recovery", "saved_evidence", "source_access"):
-                frame.pop(field, None)
+            # Remember the event even when it arrived with the terminal reply.
+            # The next decision rebuilds these fields from the *then current*
+            # projection, not a copy of today's claims or yesterday's selection.
+            self.surface.state["compacted"] = True
         self.save_state({**self.surface.state, "addresses": self.handles.thread_addresses()})
         return result
 

@@ -45,11 +45,13 @@ def test_alternative_change_decomposes_on_aligned_units():
     )
     assert parts["status"] == "estimated"
     assert parts["remove_baseline_only_delta"] == pytest.approx(-5)
-    assert parts["reassignment_delta"] == pytest.approx(15)
-    assert parts["reweighting_delta"] == pytest.approx(5)
+    assert parts["values_and_groups_then_weights"]["first_delta"] == pytest.approx(15)
+    assert parts["values_and_groups_then_weights"]["second_delta"] == pytest.approx(5)
     assert parts["add_alternative_only_delta"] == pytest.approx(160 / 6 - 25)
     assert comparison["delta"] == pytest.approx(
-        parts["membership_delta"] + parts["reassignment_delta"] + parts["reweighting_delta"]
+        parts["membership_delta"]
+        + parts["values_and_groups_then_weights"]["first_delta"]
+        + parts["values_and_groups_then_weights"]["second_delta"]
     )
 
 
@@ -181,7 +183,7 @@ def test_unit_can_switch_language_in_point_comparison():
     )
     comparison = result["alternatives"]["alt"]
     assert comparison["delta"] == 1
-    assert comparison["decomposition"]["reassignment_delta"] == 1
+    assert comparison["decomposition"]["values_and_groups_then_weights"]["first_delta"] == 1
     assert comparison["support"]["language_cluster_changed"] == ["a"]
     assert comparison["bootstrap"]["status"] == "changed_language_cluster"
     assert comparison["bootstrap"]["delta"]["interval"] is None

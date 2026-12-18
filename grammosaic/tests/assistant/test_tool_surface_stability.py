@@ -17,12 +17,12 @@ def test_all_exposed_contracts_ignore_mutable_evidence_and_research_content():
     before = deepcopy(agent.native_surface()[0])
     agent.ctx.research.update(
         materials=[{"id": "new-material"}],
-        plans=[{"id": "new-plan", "version": 2}],
-        view={"analysis_plan": "other-plan"},
+        analyses=[{"id": "new-analysis"}],
+        view={"active_analysis_id": "other-analysis"},
     )
     agent.ctx.results["result:new"] = {
         "status": "ok",
-        "tool": "analysis.result",
+        "tool": "code.artifact",
         "result_ref": "result:new",
         "data": {"value": {"new_fact": 42}},
     }
@@ -56,10 +56,10 @@ def test_discovery_appends_without_rewriting_previously_exposed_functions():
 def test_removed_permission_is_not_kept_to_preserve_a_cached_definition():
     agent = driver()
     agent.native_surface()
-    agent.requirements.allowed_tools.remove("analysis.result")
+    agent.requirements.allowed_tools.remove("code.artifact")
     functions, _, dispatch = agent.native_surface()
-    assert "analysis__result" not in dispatch
-    assert not any(function["name"] == "analysis__result" for function in functions)
+    assert "code__artifact" not in dispatch
+    assert not any(function["name"] == "code__artifact" for function in functions)
 
 
 def test_unknown_action_outcome_still_hides_execution_functions():
@@ -80,7 +80,7 @@ def test_new_normal_and_background_turns_share_controls_and_read_prefix():
         "research.record.read",
         "workspace.read",
         "research.ask",
-        "analysis.job",
+        "code.read",
         "research.memory",
     ]
     background.requirements.allowed_tools = [
@@ -104,7 +104,7 @@ def test_new_normal_and_background_turns_share_controls_and_read_prefix():
         "tools",
         "workspace__read",
         "research__record__read",
-        "analysis__job",
+        "code__read",
         "research__memory",
     } <= common_names
     assert "skill" in common_names
@@ -127,7 +127,7 @@ def test_new_normal_and_background_turns_share_controls_and_read_prefix():
         ("Run this analysis", False, True, False),
     ],
 )
-def test_start_surface_tracks_turn_context_without_classifying_request_words(
+def test_action_surface_tracks_issued_permissions_without_classifying_request_words(
     request_text, unknown, background, expected
 ):
     agent = driver()
@@ -135,9 +135,10 @@ def test_start_surface_tracks_turn_context_without_classifying_request_words(
     agent.requirements.background_delivery = background
     if unknown:
         agent.ctx.unknown_operations.add("uncertain-operation")
-    # Offering a tool is not execution authorization. The surface no longer
-    # classifies the user's intention from a literal phrase.
-    assert ("start" in agent.native_surface()[2]) is expected
+    if request_text and not background:
+        agent.requirements.allowed_tools.append("research.ask")
+    assert ("research__ask" in agent.native_surface()[2]) is expected
+    assert not agent.ctx.trace
 
 
 def test_opened_tools_do_not_carry_over_to_a_new_turn():
@@ -250,13 +251,19 @@ def test_one_discovery_opens_sample_and_literature_readers_and_releases_them_on_
     from grammosaic.assistant.workflows.runner import Decision
 
     agent = driver()
-    agent.requirements.allowed_tools = ["analysis.result"]
-    agent.requirements.discoverable_tools = ["analysis.result", "literature.hybrid", "exploration.read"]
+    agent.requirements.allowed_tools = ["code.artifact"]
+    agent.requirements.discoverable_tools = [
+        "code.artifact",
+        "literature.hybrid",
+        "exploration.read",
+    ]
     receipt = agent.apply(Decision(step={"kind": "tools", "names": ["samples", "literature"]}))
     assert set(receipt["opened_tools"]) == {"exploration.read", "literature.hybrid"}
-    assert {"exploration__read", "literature__hybrid", "analysis__result"} <= set(agent.native_surface()[2])
+    assert {"exploration__read", "literature__hybrid", "code__artifact"} <= set(
+        agent.native_surface()[2]
+    )
     agent.close_stage_contracts()
-    assert agent.requirements.allowed_tools == ["analysis.result"]
+    assert agent.requirements.allowed_tools == ["code.artifact"]
     assert "literature__hybrid" not in agent.native_surface()[2]
     assert agent.apply(Decision(step={"kind": "tools", "names": ["literature"]}))["opened_tools"] == ["literature.hybrid"]
 

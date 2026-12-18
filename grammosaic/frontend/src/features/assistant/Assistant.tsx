@@ -1,17 +1,22 @@
-import { WebReadings } from "../evidence/WebReadings";
+import { useBrowserDrafts } from "../../shared/browserDrafts";
+import { readComposer, writeComposer, type QuestionDraft, type LocalComposer } from "./composerDraft";
+import { interruptedOriginal, linkedWork, pairedReadings, questionPosition } from "./pairedReadings";
+import { sampleTitle } from "../samples/sampleReadings";
+import { TraceButton } from "../evidence/EvidenceReader";
+import type { ReadingCaption } from "../../shared/ResearchElement";
 import { samplingTableTitle } from "../../shared/samplingArtifacts";
 import { hasDiscussionReference, hasObjectDetail } from "./DiscussionContext";
+import type { ComposerTarget } from "../../shared/ResearchElement";
 import { formatNumberText } from "../../shared/formatNumberText";
 import { ModalDiscussionContext } from "../../shared/ModalAssistant";
 import {
   PendingReferenceReading,
   type OpenExploration,
 } from "./ReferenceReading";
-import "../samples/research-visuals.css";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { AssistantHistoryRound, type DiscussionRound } from "./AssistantHistory";
-import { AssistantPageLinks } from "./AssistantPageLinks";
+import { AssistantPageLinks, ReplyEvidence, ReplyFindings } from "./AssistantPageLinks";
 import {
   assistantDiscussionReferences,
   taskMessageReferences,
@@ -20,7 +25,6 @@ import {
 import { Icon } from "../../shared/Icon";
 import { WebSearchPermission } from "../../shared/WebSearchPermission";
 import { activeTask, deliveredAnswerText } from "./taskState";
-import { TraceButton } from "../evidence/EvidenceReader";
 import type { Task } from "./taskState";
 import {
   AssistantActivity,
@@ -42,20 +46,22 @@ import {
 } from "../../shared/ResearchElement";
 import type { CodeRunSummary } from "../../shared/api/code";
 import { useResearchActions } from "./useResearchActions";
-import { ResearchActions } from "./ResearchActions";
+import { unansweredQuestions, ResearchActions } from "./ResearchActions";
 import { AssistantDetail, DiscussionContext } from "./DiscussionContext";
-import type { RelationshipJob } from "../../shared/api/relationships";
+import { DraftReadingNotice, readingKey, type DraftReading } from "./DraftReading";
 import { AssistantSources } from "./AssistantSources";
 import { AssistantMessageEditor, UnsentRevision } from "./AssistantMessageEditor";
 import type {
   EvidenceNavigation,
   ReadingPosition,
 } from "../sources/evidenceNavigation";
-import { ResultInterpretations } from "./ResultInterpretations";
+import { fileTitle, selectedFile, type DraftAddition } from "../files/discussionFiles";
+import { DiscussionFiles } from "../files/DiscussionFiles";
 import { RecommendationInput } from "./RecommendationInput";
+import type { DiscussionSurface } from "./DiscussionSketch";
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AssistantInModalContext } from "../../shared/ModalAssistant";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AssistantModalContext } from "../../shared/ModalAssistant";
 import type { Study } from "../../shared/study";
 
 export type RecommendationDraft = {
@@ -64,7 +70,6 @@ export type RecommendationDraft = {
   references: ResearchObjectReference[];
 };
 
-type QuestionDraft = { text: string; references: ResearchObjectReference[] };
 const emptyQuestionDraft: QuestionDraft = { text: "", references: [] };
 
 function appendReferences(existing: ResearchObjectReference[], additions: ResearchObjectReference[]) {
@@ -78,6 +83,7 @@ function appendReferences(existing: ResearchObjectReference[], additions: Resear
 
 export function Assistant({
   study,
+  discussionSurface,
   webSearchAvailable,
   assistance,
   openCard,
@@ -89,6 +95,7 @@ export function Assistant({
   onMessageAccepted,
   quick,
   onRequireDiscussion,
+  onComposerTarget,
   onOpenCoverage,
   openCandidates,
   onNavigate,
@@ -99,16 +106,21 @@ export function Assistant({
   attachmentRequest,
   codeRuns = [],
   removeReference,
+  replaceReferences,
   clearReferences,
   inquiryAtSend,
+  inquiryTitle,
   onOpenDirection,
   recommendationDraft,
   setRecommendationDraft,
   newDiscussion = false,
   onNewDiscussionChange,
-  onOpenJob,
   beforeReply,
   requestedTask,
+  resumeDiscussion = true,
+  onDisplayedDiscussion,
+  onReadHistory,
+  visibleReading,
   deliveredTaskId,
   onResearchAction,
   variableNames = {},
@@ -120,6 +132,7 @@ export function Assistant({
   workStatusManaged = false,
 }: {
   sharedActivity?: SharedAssistantActivity;
+  discussionSurface?: DiscussionSurface;
   workStatusManaged?: boolean;
   onExpand?: () => void;
   embeddedHeader?: boolean;
@@ -128,7 +141,11 @@ export function Assistant({
   webSearchAvailable?: boolean;
   variableNames?: Record<string, string>;
   activityNames?: Record<string, string>;
-  requestedTask?: { id: string; questionId?: string };
+  requestedTask?: { id: string; questionId?: string; pair?: number };
+  resumeDiscussion?: boolean;
+  onReadHistory?: () => void;
+  visibleReading?: { reference: ResearchObjectReference | null; caption?: ReadingCaption };
+  onDisplayedDiscussion?: (taskId?: string) => void;
   deliveredTaskId?: string;
   onResearchAction?: () => void;
   beforeReply?: () => Promise<void>;
@@ -140,14 +157,15 @@ export function Assistant({
   attachmentRequest?: ResearchAttachment;
   codeRuns?: CodeRunSummary[];
   removeReference?: (index: number) => void;
+  replaceReferences?: (values: ResearchObjectReference[]) => void;
   clearReferences?: () => void;
   inquiryAtSend?: string;
+  inquiryTitle?: (id: string) => string | undefined;
   onOpenDirection?: (id: string) => void;
   recommendationDraft?: RecommendationDraft | null;
   setRecommendationDraft?: (draft: RecommendationDraft | null) => void;
   newDiscussion?: boolean;
   onNewDiscussionChange?: (value: boolean) => void;
-  onOpenJob?: (job: RelationshipJob) => void;
   openCandidates?: (task: Task) => void;
   assistance: Assistance;
   openCard: (id: string) => void;
@@ -159,26 +177,43 @@ export function Assistant({
   onMessageAccepted?: () => void;
   quick?: boolean;
   onRequireDiscussion?: () => void;
+  onComposerTarget?: (value: ComposerTarget) => void;
   onOpenCoverage?: (taskId: string) => void;
 }) {
-  const inModal = useContext(AssistantInModalContext);
+  const modal = useContext(AssistantModalContext);
+  const inModal = !!modal;
+  const sketchSurface = modal
+    ? modal.panel && { ...modal.panel, blank: false }
+    : discussionSurface;
+  const { book, status: draftStatus } = useBrowserDrafts();
+  const restored = useMemo(() => readComposer(book, study.server.id), [book, study.server.id]);
   const [focused, setFocused] = useState<string>();
+  const savedDiscussion = useRef(resumeDiscussion ? study.context?.reading_place?.discussion : null);
+  const [replacedReading, setReplacedReading] = useState(false);
   const [dismissedDelivery, setDismissedDelivery] = useState<string>();
   const [acceptedTaskId, setAcceptedTaskId] = useState<string>();
-  const [quotation, setQuotation] = useState<{
-    taskId: string; excerpt: string; references: ResearchObjectReference[];
-  }>();
+  const [quotation, setQuotation] = useState<LocalComposer["quotation"]>(restored?.quotation);
   const discussionOrigin = quotation?.taskId;
+  const [draftReading, setDraftReading] = useState<DraftReading | undefined>(restored?.reading);
+  const [choosingFile, setChoosingFile] = useState(false);
+  const [scopeUndo, setScopeUndo] = useState<{
+    reading: DraftReading;
+    references: ResearchObjectReference[];
+    quoted?: ResearchObjectReference[];
+    labels: Map<string, string>;
+  }>();
+  const resolvingParent = useRef(false);
+  const [historyOwner, setHistoryOwner] = useState<string>();
   const [historyCount, setHistoryCount] = useState(0);
   useEffect(() => {
     setFocused(undefined);
+    setHistoryCount(0);
     setDismissedDelivery(undefined);
     setAcceptedTaskId(undefined);
-    setQuotation(undefined);
+    setQuotation(restored?.quotation);
+    setDraftReading(restored?.reading);
+    setScopeUndo(undefined);
   }, [study.server.id]);
-  const [deliveryActions, setDeliveryActions] = useState<HTMLDivElement | null>(
-    null,
-  );
   const [dropError, setDropError] = useState("");
   const [receivingObject, setReceivingObject] = useState(false);
   useEffect(() => setDropError(""), [study.server.id]);
@@ -190,22 +225,49 @@ export function Assistant({
   const dragOrigin = useRef<{ y: number; height: number } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const handledAttachment = useRef<ResearchAttachment>(undefined);
-  const [draftLabels, setDraftLabels] = useState(new Map<string, string>());
+  const [draftLabels, setDraftLabels] = useState(new Map<string, string>(restored?.labels));
+  const tasks = assistance.tasks;
+  const conversation = currentConversationTask(tasks, study.server.delegations);
+  const rememberDiscussion = (id?: string) => {
+    const target = tasks.find(item => item.id === id);
+    const discussion = target?.generation
+      ? { task_id: target.id, generation: target.generation } : null;
+    if (discussion || study.context?.reading_place?.discussion)
+      study.updateContext({ reading_place: { discussion } });
+    setReplacedReading(false);
+  };
+  const readTask = (id?: string) => {
+    savedDiscussion.current = null;
+    setFocused(id);
+    rememberDiscussion(id);
+  };
   useEffect(() => {
     if (requestedTask) {
-      setFocused(requestedTask.id);
+      setHistoryCount(0);
+      readTask(requestedTask.id);
       setReplyQuestionId(undefined);
     }
   }, [requestedTask]);
-  const tasks = assistance.tasks;
+  useEffect(() => {
+    const saved = savedDiscussion.current;
+    if (!saved || assistance.loadingTasks || !tasks.length) return;
+    savedDiscussion.current = null;
+    const match = tasks.find(item => item.id === saved.task_id && item.generation === saved.generation);
+    if (!match) setReplacedReading(true);
+    else if (match.id !== conversation?.id) setFocused(match.id);
+  }, [tasks, assistance.loadingTasks, conversation?.id]);
   const focusedTask = tasks.find((item) => item.id === focused);
-  const conversation = currentConversationTask(tasks, study.server.delegations);
   // Tasks are in creation order. A newly delivered background turn may follow
   // the conversation, but an old delivery cannot take over a newer question.
   const delivery = conversation && deliveredTaskId && deliveredTaskId !== dismissedDelivery
     ? tasks.slice(tasks.indexOf(conversation) + 1).find(item => item.id === deliveredTaskId)
     : undefined;
-  const task = focusedTask ?? delivery ?? conversation;
+  const readingHistory = historyCount ? tasks.find(item => item.id === historyOwner) : undefined;
+  const task = focusedTask ?? readingHistory ?? delivery ?? conversation;
+  useEffect(() => {
+    onDisplayedDiscussion?.(historyCount ? undefined : task?.id);
+    return () => onDisplayedDiscussion?.(undefined);
+  }, [task?.id, historyCount, onDisplayedDiscussion]);
   const previousRounds = discussionRoundsBefore(tasks, task, study.server.delegations);
   const history = previousRounds.slice(Math.max(0, previousRounds.length - historyCount));
   const showPreviousRound = (keepPosition: boolean) => {
@@ -213,6 +275,10 @@ export function Assistant({
       ".assistant-history-round, .assistant-current-message",
     );
     if (keepPosition && anchor) historyAnchor.current = { top: anchor.getBoundingClientRect().top, element: anchor };
+    if (!historyCount) {
+      setHistoryOwner(task?.id);
+      onReadHistory?.();
+    }
     setHistoryCount((count) => count + 1);
   };
   useLayoutEffect(() => {
@@ -278,26 +344,18 @@ export function Assistant({
     hasDiscussionReference(reference) ? [{reference, index}] : []
   );
   const attachedReferences = explicitReferences.map(({reference}) => reference);
-  const formalQuestions =
-    researchActions.state?.questions.filter(
-      (question) =>
-        question.origin.task_id === task?.id &&
-        question.origin.generation === task.generation &&
-        !researchActions.state?.choices.some(
-          (choice) => choice.question_id === question.id,
-        ),
-    ) ?? [];
+  const unanswered = unansweredQuestions(researchActions.state, task);
+  const formalQuestions = researchActions.state?.applicable ? unanswered : [];
   const independentSteps =
     formalQuestions.length > 0 && formalQuestions.every((question) => !question.blocking);
   const [replyQuestionId, setReplyQuestionId] = useState<string>();
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, QuestionDraft>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, QuestionDraft>>(restored?.replies ?? {});
   const separateDiscussion = newDiscussion || !!discussionOrigin;
   const replyQuestion = !newDiscussion
-    ? formalQuestions.find((question) => question.id === replyQuestionId)
+    ? unanswered.find((question) => question.id === replyQuestionId)
     : undefined;
-  const replyKey = replyQuestion
-    ? JSON.stringify([study.server.id, task?.id, task?.generation, replyQuestion.id])
-    : "";
+  const answerKey = (id: string) => JSON.stringify([study.server.id, task?.id, task?.generation, id]);
+  const replyKey = replyQuestion ? answerKey(replyQuestion.id) : "";
   const answerDraft = replyKey ? replyDrafts[replyKey] ?? emptyQuestionDraft : undefined;
   const updateAnswerDraft = (change: (draft: QuestionDraft) => QuestionDraft) => {
     setReplyDrafts((drafts) => ({
@@ -307,18 +365,110 @@ export function Assistant({
   // A filled recommendation can explicitly have no references.
   const ordinaryReferences =
     recommendationDraft?.references.filter(hasDiscussionReference) ?? attachedReferences;
-  useEffect(() => {
-    if (!draftLabels.size) return;
-    const active = new Set(ordinaryReferences.map(researchReferenceKey));
-    const retained = [...draftLabels].filter(([key]) => active.has(key));
-    if (retained.length !== draftLabels.size) setDraftLabels(new Map(retained));
-  }, [ordinaryReferences, draftLabels]);
   const editingRecommendation = !replyQuestion && recommendationDraft;
   const discussionReferences = quotation
     ? appendReferences(ordinaryReferences, quotation.references)
     : ordinaryReferences;
   const submittedReferences = answerDraft?.references ?? discussionReferences;
+  const currentReading: DraftReading = {
+    parentTaskId: newDiscussion ? null : task?.id ?? null,
+    caption: visibleReading?.reference && discussionReference &&
+      researchReferenceKey(visibleReading.reference) === researchReferenceKey(discussionReference)
+      ? visibleReading.caption : undefined,
+    ...(!inModal && !discussionReference && !newDiscussion && inquiryAtSend
+      ? { inquiry_id: inquiryAtSend } : {}),
+    ...(discussionReference && hasDiscussionReference(discussionReference)
+      ? { viewing: discussionReference } : {}),
+  };
+  const savedReading = draftReading ?? currentReading;
+  // A task list in transit has no known parent yet. Bind once on restoration.
+  useLayoutEffect(() => {
+    if (assistance.loadingTasks || !resolvingParent.current) return;
+    resolvingParent.current = false;
+    setDraftReading(reading => reading && { ...reading, parentTaskId: currentReading.parentTaskId });
+  }, [assistance.loadingTasks, currentReading.parentTaskId]);
+  const savedDestination = {
+    parentTaskId: savedReading.parentTaskId,
+    ...(savedReading.viewing && { viewing: savedReading.viewing }),
+    ...(savedReading.inquiry_id && { inquiry_id: savedReading.inquiry_id }),
+    ...(savedReading.reading_cleared && !discussionReferences.length && { reading_cleared: true }),
+  };
+  const destination = quotation ? { parentTaskId: quotation.taskId }
+    : recommendationDraft ? {
+      parentTaskId: newDiscussion ? null : recommendationDraft.parentTaskId,
+      ...(savedReading.viewing ? { viewing: savedReading.viewing } : {}),
+      ...(savedDestination.reading_cleared && { reading_cleared: true }),
+    } : savedDestination;
+  const currentReadingKey = readingKey(currentReading);
+  const savedReadingKey = draftReading ? readingKey(savedReading) : currentReadingKey;
+  // A saved result can add a host turn to the same discussion. Compare the
+  // researcher's message for display only. The draft keeps its exact parent.
+  const draftDiscussion = (id: string | null) => {
+    const item = tasks.find(value => value.id === id);
+    return item && taskQuestion(item);
+  };
+  const discussionKey = (reading: DraftReading) => readingKey({
+    ...reading, parentTaskId: draftDiscussion(reading.parentTaskId)?.source.id ?? reading.parentTaskId,
+  });
+  const readingChanged = !savedReading.reading_cleared && savedReadingKey !== currentReadingKey &&
+    discussionKey(savedReading) !== discussionKey(currentReading);
+  const viewing = currentReading.viewing;
+  const showViewing = viewing && (!!prompt.trim() || (viewing.kind === "code"
+    ? !!(viewing.row_indices?.length || viewing.selection_ids?.length)
+    : viewing.kind === "visualization" || viewing.kind === "exploration"
+      ? !!(viewing.object_keys?.length || viewing.selection_label)
+      : true));
+  const viewingCited = viewing && submittedReferences.some(item =>
+    researchReferenceKey(item) === researchReferenceKey(viewing));
+  const rememberScope = () => setScopeUndo({
+    reading: savedReading,
+    references: ordinaryReferences,
+    quoted: quotation?.references,
+    labels: draftLabels,
+  });
+  const detachReading = () => {
+    rememberScope();
+    setDraftReading({ parentTaskId: savedReading.parentTaskId, reading_cleared: true });
+    composerRef.current?.focus({ preventScroll: true });
+  };
+  const changeReading = () => {
+    rememberScope();
+    setDraftReading(currentReading);
+    composerRef.current?.focus({ preventScroll: true });
+  };
+  const undoScope = () => {
+    if (!scopeUndo) return;
+    setDraftReading(scopeUndo.reading);
+    if (recommendationDraft) {
+      setRecommendationDraft?.({ ...recommendationDraft, references: scopeUndo.references });
+    } else if (replaceReferences) replaceReferences(scopeUndo.references);
+    else {
+      for (let i = references.length - 1; i >= 0; --i) removeReference?.(i);
+      scopeUndo.references.forEach(value => addReference?.(value));
+    }
+    if (quotation && scopeUndo.quoted) setQuotation({ ...quotation, references: scopeUndo.quoted });
+    setDraftLabels(scopeUndo.labels);
+    setScopeUndo(undefined);
+    composerRef.current?.focus({ preventScroll: true });
+  };
+  const canReplace = (item: ResearchObjectReference) => !answerDraft && !quotation &&
+    (replaceReferences || editingRecommendation) && !viewingCited && viewing?.kind === "code" &&
+    item.kind === "code" && (viewing.selection_ids?.length || viewing.row_indices?.length) &&
+    item.run_id === viewing.run_id && item.artifact_name === viewing.artifact_name;
+  const replaceSelection = (at: number) => {
+    if (!viewing || !canReplace(ordinaryReferences[at])) return;
+    rememberScope();
+    const updated = ordinaryReferences.map((item, index) => index === at ? structuredClone(viewing) : item);
+    if (editingRecommendation) setRecommendationDraft?.({ ...editingRecommendation, references: updated });
+    else replaceReferences?.(updated);
+    const label = currentReading.caption?.label;
+    if (label) setDraftLabels(prev => new Map(prev).set(researchReferenceKey(viewing), label));
+    composerRef.current?.focus({ preventScroll: true });
+  };
   const addOrdinaryReferences = (values: ResearchObjectReference[]) => {
+    if (!values.length || appendReferences(ordinaryReferences, values).length === ordinaryReferences.length) return;
+    rememberScope();
+    if (!draftReading) setDraftReading({ parentTaskId: currentReading.parentTaskId });
     if (recommendationDraft) {
       setRecommendationDraft?.({
         ...recommendationDraft, references: appendReferences(ordinaryReferences, values),
@@ -334,6 +484,7 @@ export function Assistant({
   const discussMessage = (source: Task, text: string, originalReferences: ResearchObjectReference[]) => {
     if (source.research_id !== study.server.id) return;
     setReplyQuestionId(undefined);
+    setScopeUndo(undefined);
     onComposeEdit?.();
     setQuotation({ taskId: source.id, excerpt: text, references: originalReferences.filter(hasDiscussionReference) });
     requestAnimationFrame(() => {
@@ -347,6 +498,8 @@ export function Assistant({
       updateAnswerDraft((draft) => ({ ...draft, references: draft.references.filter((_, i) => i !== index) }));
       return;
     }
+    if (submittedReferences.length === 1) detachReading();
+    else rememberScope();
     if (quotation) {
       const key = researchReferenceKey(submittedReferences[index]);
       setQuotation({ ...quotation, references: quotation.references.filter(ref => researchReferenceKey(ref) !== key) });
@@ -378,7 +531,28 @@ export function Assistant({
   const messageTooLong = (answerDraft ? composerText : outgoingText).length > 20000;
   const setComposerText = (value: string) => {
     if (answerDraft) updateAnswerDraft((draft) => ({ ...draft, text: value }));
-    else setPrompt(value);
+    else {
+      if (!draftReading || !value.trim()) resolvingParent.current = !!value.trim() && !!assistance.loadingTasks;
+      const keepReading = value.trim() || savedReading.reading_cleared || discussionReferences.length;
+      setDraftReading(keepReading ? savedReading : undefined);
+      if (!keepReading) setScopeUndo(undefined);
+      setPrompt(value);
+    }
+  };
+  const writeReply = (id: string, addition?: DraftAddition) => {
+    setReplyQuestionId(id);
+    onNewDiscussionChange?.(false);
+    if (addition) {
+      const key = answerKey(id);
+      setReplyDrafts(drafts => {
+        const prior = drafts[key] ?? emptyQuestionDraft;
+        return {...drafts, [key]: {
+          references: appendReferences(prior.references, addition.references),
+          text: [prior.text, addition.text].filter(Boolean).join("\n"),
+        }};
+      });
+    }
+    requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
   };
   const busy = assistance.busy || researchActions.busy;
   useEffect(() => {
@@ -404,6 +578,8 @@ export function Assistant({
         (element) => element.dataset.questionId === requestedTask.questionId,
       );
     if (!output || !question) return;
+    const disclosure = question.closest("details");
+    if (disclosure) disclosure.open = true;
     output.scrollTop +=
       question.getBoundingClientRect().top - output.getBoundingClientRect().top;
     question.querySelector("h3")?.focus({ preventScroll: true });
@@ -424,15 +600,39 @@ export function Assistant({
   const interimEvents = interimActivityEvents(task, activity.events);
   const originalQuestion = task && taskQuestion(task);
   const editableSource = tasks.find((item) => item.id === originalQuestion?.source.id);
-  const editableMessage = editableSource && "editable_message" in editableSource
+  const latestInput = editableSource && "editable_message" in editableSource
     ? editableSource.editable_message : undefined;
-  const [messageEdit, setMessageEdit] = useState<{
-    event_id: number;
-    text: string;
-    references: ResearchObjectReference[];
-  }>();
-  useLayoutEffect(() => setMessageEdit(undefined), [study.server.id]);
+  const editableMessage = latestInput && !latestInput.references.length && editableSource?.viewing
+    ? { ...latestInput, references: [editableSource.viewing] } : latestInput;
+  const [messageEdit, setMessageEdit] = useState<LocalComposer["revision"]>(restored?.revision);
+  const [draftWeb,setDraftWeb] = useState(restored?.web);
+  useLayoutEffect(() => {
+    setMessageEdit(restored?.revision);
+    setDraftWeb(restored?.web);
+    setDraftLabels(new Map(restored?.labels));
+    setReplyDrafts(restored?.replies ?? {});
+  }, [study.server.id]);
+  const web = draftWeb ?? study.draft?.web_search_enabled ?? study.server.web_search_enabled;
+  const changedWeb = draftWeb !== undefined && webSearchAvailable !== false &&
+    study.server.web_search_enabled !== draftWeb && study.server.web_search_enabled === study.draft?.web_search_enabled;
+  useLayoutEffect(() => {
+    if (!book) return;
+    writeComposer(book, study.server.id, {prompt, references, web, labels:[...draftLabels], reading:draftReading,
+      quotation, revision:messageEdit, recommendation:recommendationDraft, newDiscussion, replies:replyDrafts});
+  }, [book,study.server.id,prompt,references,draftLabels,draftReading,quotation,messageEdit,recommendationDraft,
+      newDiscussion,replyDrafts,web]);
   const editingMessage = messageEdit && editableMessage?.event_id === messageEdit.event_id;
+  useEffect(() => {
+    if (!draftLabels.size) return;
+    const active = new Set([...ordinaryReferences, ...(messageEdit?.references ?? []),
+      ...Object.values(replyDrafts).flatMap(draft => draft.references)].map(researchReferenceKey));
+    const retained = [...draftLabels].filter(([key]) => active.has(key));
+    if (retained.length !== draftLabels.size) setDraftLabels(new Map(retained));
+  }, [ordinaryReferences, messageEdit, replyDrafts, draftLabels]);
+  useLayoutEffect(() => {
+    onComposerTarget?.(editingMessage ? "edit" : replyQuestion ? "answer" : "ordinary");
+    return () => onComposerTarget?.("ordinary");
+  }, [onComposerTarget, editingMessage, replyQuestion?.id]);
   const unsentRevision = messageEdit && !editingMessage && !busy && !assistance.loadingTasks &&
     !tasks.some(item => "editable_message" in item && item.editable_message?.event_id === messageEdit.event_id);
   const [questionWhileEditing, setQuestionWhileEditing] = useState(false);
@@ -459,12 +659,17 @@ export function Assistant({
   useEffect(() => {
     if (task) assistance.observeMessages?.(task, activity.events);
   }, [task, activity.events, assistance.observeMessages]);
-  const draft = { outgoingText, references: discussionReferences, recommendationDraft, discussionOrigin };
+  const destinationKey = readingKey(destination);
+  const draft = { outgoingText, references: discussionReferences, recommendationDraft, discussionOrigin, destinationKey };
   const currentDraft = useRef(draft);
   currentDraft.current = draft;
   const clearOrdinaryDraft = () => {
+    setHistoryCount(0);
     onMessageAccepted?.();
+    setDraftReading(undefined);
+    setScopeUndo(undefined);
     setPrompt("");
+    setDraftWeb(undefined);
     setQuotation(undefined);
     if (currentDraft.current.recommendationDraft) {
       setRecommendationDraft?.(null);
@@ -472,12 +677,29 @@ export function Assistant({
     } else clearReferences?.();
   };
   const acknowledged = useRef<string | undefined>(undefined);
+  const sentLabels = useRef(new Map<string, string>());
+  const verifying = useRef(false);
+  const [recoveredReceipt, setRecoveredReceipt] = useState(false);
+  useEffect(() => {
+    if (assistance.unconfirmed) verifying.current = true;
+    else if (!assistance.submitting && !assistance.acceptedMessage) verifying.current = false;
+  }, [assistance.unconfirmed, assistance.submitting]);
+  useEffect(() => {
+    if (!recoveredReceipt) return;
+    const timeout = window.setTimeout(() => setRecoveredReceipt(false), 5500);
+    return () => window.clearTimeout(timeout);
+  }, [recoveredReceipt]);
   useEffect(() => {
     const message = assistance.acceptedMessage;
     if (!message || acknowledged.current === message.operationId) return;
     acknowledged.current = message.operationId;
+    if (verifying.current) {
+      setRecoveredReceipt(true);
+      verifying.current = false;
+    }
     if (
       currentDraft.current.outgoingText === message.question &&
+      (!message.destinationKey || currentDraft.current.destinationKey === message.destinationKey) &&
       JSON.stringify(currentDraft.current.references) ===
         JSON.stringify(message.references) &&
       message.recommendationIndex ===
@@ -494,17 +716,24 @@ export function Assistant({
   const stopTask =
     task && activeTask(task) ? task : [...tasks].reverse().find(activeTask);
   const replyLocked =
-    assistance.usagePaused || busy || researchActions.unknown || !researchActions.state?.applicable;
-  const composerLocked = assistance.usagePaused || busy ||
+    busy || researchActions.unknown || !researchActions.state?.applicable;
+  const composerLocked = busy ||
     (!!replyQuestion && (replyLocked || !replyQuestion.free_response));
+  const replyText = answerDraft && !composerText.trim() &&
+      answerDraft.references.some(r => r.kind === "upload")
+    ? "请使用这条回答所附的文件。" : composerText;
+  const missingUpload = [...submittedReferences, ...(!answerDraft && destination.viewing ? [destination.viewing] : [])]
+    .some(ref => ref.kind === "upload" && !selectedFile(ref, study.server.files ?? []));
+  const sendDisabled = missingUpload || changedWeb || assistance.loadingTasks || composerLocked || !replyText.trim() || messageTooLong ||
+    !!assistance.unconfirmed;
   const reply = async () => {
-    if (!replyQuestion || replyLocked || !replyQuestion.free_response || !composerText.trim()) return;
+    if (!replyQuestion || replyLocked || !replyQuestion.free_response || !replyText.trim()) return;
     try {
       await researchActions.reply({
         question_id: replyQuestion.id,
         outcome: "free_text",
         option_id: null,
-        text: composerText,
+        text: replyText,
         references: submittedReferences,
       });
       setReplyDrafts((drafts) => {
@@ -518,30 +747,31 @@ export function Assistant({
     }
   };
   const submit = async () => {
-    if (!composerText.trim() || assistance.loadingTasks || composerLocked || messageTooLong) return;
+    if (sendDisabled) return;
     if (replyQuestion) {
       await reply();
       return;
     }
     try {
+      setRecoveredReceipt(false);
+      sentLabels.current = new Map(draftLabels);
+      if (destination.viewing && savedReading.caption?.label)
+        sentLabels.current.set(researchReferenceKey(destination.viewing), savedReading.caption.label);
       const result = await assistance.send(outgoingText, {
         references: submittedReferences,
-        ...(!inModal && !discussionReference && !separateDiscussion && !recommendationDraft && inquiryAtSend
-          ? { inquiry_id: inquiryAtSend } : {}),
-        ...(!quotation && discussionReference ? {viewing: discussionReference} : {}),
-        parentTaskId: discussionOrigin ?? (newDiscussion
-          ? null
-          : (recommendationDraft?.parentTaskId ?? task?.id ?? null)),
+        ...destination,
         ...(!separateDiscussion && recommendationDraft
           ? { recommendationIndex: recommendationDraft.recommendationIndex }
           : {}),
       });
       if (result) {
         setFocused(current => current === focused ? undefined : current);
+        if (focused || study.context?.reading_place?.discussion) rememberDiscussion();
         setAcceptedTaskId((result as Task).id);
       }
       if (
         currentDraft.current.outgoingText === outgoingText &&
+        currentDraft.current.destinationKey === destinationKey &&
         JSON.stringify(currentDraft.current.references) ===
           JSON.stringify(submittedReferences) &&
         currentDraft.current.recommendationDraft?.parentTaskId ===
@@ -572,13 +802,12 @@ export function Assistant({
     study.server.delegations?.some(
       (delegation) =>
         delegation.id === recommendationTask?.delegation_id &&
-        delegation.deliverable === "research" &&
         ["active", "waiting", "delivering", "needs_input"].includes(
           delegation.status,
         ),
     ) ?? false;
   const recommendationLocked = independentSteps
-    ? assistance.usagePaused || busy || researchActions.unknown
+    ? busy || researchActions.unknown
     : composerLocked;
   const useRecommendation = (recommendationIndex: number) => {
     const step = recommendationSteps?.[recommendationIndex];
@@ -590,15 +819,24 @@ export function Assistant({
       advancingDelegation
     )
       return;
-    if (!recommendationDraft && references.length) clearReferences?.();
+    const existing = ordinaryReferences;
+    const continuing = !prompt.trim() || savedReading.parentTaskId === recommendationTask.id;
+    if (!recommendationDraft && references.length && continuing) clearReferences?.();
     setReplyQuestionId(undefined);
-    setRecommendationDraft({
+    if (continuing) setRecommendationDraft({
       parentTaskId: recommendationTask.id,
       recommendationIndex,
-      references: structuredClone(step.references ?? []),
+      references: appendReferences(existing, structuredClone(step.references ?? [])),
     });
+    else if (recommendationDraft) {
+      setRecommendationDraft({ ...recommendationDraft, references: appendReferences(existing, step.references ?? []) });
+    } else {
+      step.references?.forEach(ref => addReference?.(ref));
+    }
     onComposeEdit?.();
-    setPrompt(step.message);
+    setDraftReading(savedReading);
+    setScopeUndo(undefined);
+    setPrompt(prompt.trim() ? prompt + "\n" + step.message : step.message);
     composerRef.current?.focus({ preventScroll: true });
   };
   const canDropReference =
@@ -609,22 +847,19 @@ export function Assistant({
       return;
     }
     setDropError("");
+    const [first] = attachment.references;
+    if (first && attachment.selectionLabel && (
+      (first.kind === "activity" && first.source?.kind === "message") ||
+      (first.kind === "code" && (first.row_indices?.length || first.selection_ids?.length))
+    )) {
+      const label = first.kind === "code" && first.row_indices?.length
+        ? `${attachment.selectionLabel}（${first.row_indices.length} 条记录）` : attachment.selectionLabel;
+      setDraftLabels(prev => new Map(prev).set(researchReferenceKey(first), label));
+    }
     // An explicit new question belongs to the discussion draft. An ordinary
     // attachment still targets whichever editor the researcher is using.
     if (attachment.intent === "ask") {
       setReplyQuestionId(undefined);
-      const [first] = attachment.references;
-      if (first?.kind === "activity" && first.source?.kind === "message" && attachment.selectionLabel) {
-        const label = attachment.selectionLabel;
-        setDraftLabels((prev) => new Map(prev).set(researchReferenceKey(first), label));
-      }
-      if (first?.kind === "code" && first.row_indices?.length && attachment.selectionLabel) {
-        // The workspace clones and deduplicates attachments. Key the display
-        // label by its saved source and rows, outside the submission payload.
-        const key = researchReferenceKey(first);
-        const label = `${attachment.selectionLabel} · ${first.row_indices.length} 条记录`;
-        setDraftLabels((prev) => new Map(prev).set(key, label));
-      }
       addOrdinaryReferences(attachment.references.filter(hasDiscussionReference));
       if (editingMessage) setQuestionWhileEditing(true);
       else requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
@@ -652,17 +887,19 @@ export function Assistant({
   const canonicalResultQuestion = researchActions.state?.questions.some(
     (question) => question.question === result?.question,
   );
+  const checks = [...new Set(activity.events.flatMap(({ kind, data }) =>
+    kind === "tool_completed" && data.tool === "exploration.masked_prediction" &&
+    data.status === "ok" && typeof data.result_ref === "string" ? [data.result_ref] : []))];
   const answerText = deliveredAnswerText(task, activity.events);
-  const findings = result?.claims?.filter((c) => c.basis !== "operation");
+  const hasWorkDetails = workStatusManaged && !!matchingActivity;
   const showActivity = task && showAssistantActivity(
     task, activity.events, answerText, activity.error, assistance.connectionError,
   );
   const interrupted = task?.interrupted_work;
-  const linkedTask = interrupted && tasks.find((item) =>
-    item.id === interrupted.task_id && item.research_id === task?.research_id,
-  );
-  const originalWork = linkedTask?.generation === interrupted?.generation ? linkedTask : undefined;
-  const resolution = linkedTask?.work_resolution;
+  const originalWork = interruptedOriginal(task, tasks);
+  // Stopping an operation advances its generation. Its resolution still names
+  // the generation interrupted by this question, even though it cannot reopen.
+  const resolution = linkedWork(task, tasks)?.work_resolution;
   const settledHere = interrupted && resolution && resolution.generation === interrupted.generation
     && resolution.by.task_id === task?.id && resolution.by.generation === task.generation
     ? resolution.disposition : undefined;
@@ -673,22 +910,90 @@ export function Assistant({
       : undefined;
   };
   const deliveredBy = task && fulfillmentTask(task);
+  const choices = originalWork && onOpenDelivery ? pairedReadings(originalWork) : [];
+  const [returnToQuestion, setReturnToQuestion] = useState<{
+    question: string; generation: number; research: string;
+    original: string; revision: number; scroll: number;
+    position?: ReadingPosition;
+  }>();
+  const back = returnToQuestion;
+  const returnTask = back && task?.id === back.original && task.generation === back.revision &&
+    task.research_id === back.research &&
+    tasks.find(item => item.id === back.question && item.generation === back.generation &&
+      item.research_id === back.research && interruptedOriginal(item, tasks) === task);
+  const pairButton = useRef<HTMLElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const pairFocus = useRef<"question" | "answer" | undefined>(undefined);
+  const openPair = (product: typeof choices[number]) => {
+    if (!task || !originalWork || !onOpenDelivery) return;
+    const position = questionPosition(task);
+    setReturnToQuestion({
+      research: task.research_id, question: task.id, generation: task.generation,
+      original: originalWork.id, revision: originalWork.generation,
+      scroll: outputRef.current?.scrollTop ?? 0, position,
+    });
+    setHistoryCount(0);
+    readTask(originalWork.id);
+    pairFocus.current = "answer";
+    onOpenDelivery(product.target);
+  };
+  const openedPair = useRef<typeof requestedTask>(undefined);
+  useEffect(() => {
+    if (!requestedTask || requestedTask.pair === undefined || openedPair.current === requestedTask ||
+      requestedTask.id !== task?.id || requestedTask.pair !== originalWork?.generation) return;
+    openedPair.current = requestedTask;
+    if (choices.length === 1) openPair(choices[0]);
+    else if (choices.length > 1) {
+      const chooser = pairButton.current?.closest("details");
+      if (chooser) chooser.open = true;
+      pairButton.current?.focus();
+    }
+  }, [requestedTask, task?.id, originalWork?.generation]);
+  useEffect(() => {
+    if (!pairFocus.current || !back) return;
+    if (pairFocus.current === "answer" && returnTask) {
+      backButton.current?.focus({ preventScroll: true });
+      pairFocus.current = undefined;
+    } else if (pairFocus.current === "question" && task?.id === back.question) {
+      if (outputRef.current) outputRef.current.scrollTop = back.scroll;
+      pairButton.current?.focus({ preventScroll: true });
+      pairFocus.current = undefined;
+      setReturnToQuestion(undefined);
+    }
+  }, [task?.id, back, returnTask]);
   const readableSources = result?.sources ?? task?.partial_sources ?? [];
-  const codeReferenceLabel = (value: Extract<ResearchObjectReference, { kind: "code" }>) => {
+  const codeReferenceLabel = (
+    value: Extract<ResearchObjectReference, { kind: "code" }>,
+    usage: "viewing" | "reference",
+  ) => {
     const run = codeRuns.find(({ id }) => id === value.run_id);
     const artifact = run?.artifacts?.find(({ name }) => name === value.artifact_name);
-    const title = artifact?.view?.title ?? (artifact && samplingTableTitle(artifact.name, run?.artifacts));
+    const title = artifact?.science?.title ?? artifact?.view?.title ?? (artifact && samplingTableTitle(artifact.name, run?.artifacts));
     const table = title || value.artifact_name || "数表";
+    if (value.member_focus) {
+      const {role,row_indices: rows,reference_rows: base} = value.member_focus;
+      if (role === "records" && rows.length === 1) return `原表第 ${rows[0] + 1} 行，${value.member_focus.artifact_name}`;
+      const label = {numerator:"这一档",remainder:"组内其余",denominator:"整组",records:"所选记录"}[role];
+      return (base ? rows.length + "/" + base.length : label + " " + rows.length + " 条") + "，" + (title || "原图");
+    }
     if (value.selection_ids?.length)
       return `${title || "图形"}（选中 ${value.selection_ids.length} 项）`;
     if (value.row_indices?.length === 1)
       return `${table}（第 ${value.row_indices[0] + 1} 条记录）`;
     if (value.row_indices?.length)
-      return `${table}（选中 ${value.row_indices.length} 条记录）`;
+      return usage === "viewing" ? `${table}（${value.row_indices.length} 条记录）`
+        : `${table}（选中 ${value.row_indices.length} 条记录）`;
     if (!value.artifact_name) return run?.title ?? "代码运行";
-    return title || (value.artifact_name.endsWith(".view.json") ? "研究图形" : value.artifact_name);
+    return title || (value.artifact_name.endsWith(".view.json") ? "研究图形" : value.artifact_name.endsWith(".science.json") ? "逐项结果" : value.artifact_name);
   };
-  const referenceLabel = (value: ResearchObjectReference) => {
+  const referenceLabel = (value: ResearchObjectReference, usage: "viewing" | "reference" = "reference") => {
+    const label = draftLabels.get(researchReferenceKey(value));
+    if (label && usage === "reference") return label;
+    if (value.kind === "upload") {
+      const files = study.server.files ?? [];
+      const file = selectedFile(value, files);
+      return file ? fileTitle(file, files, value.sheet) : "无法核对这份文件";
+    }
     if (value.kind === "activity") {
       if (value.source?.kind === "message") return "所选消息";
       if (value.source?.kind === "record") return "所选记录原文";
@@ -710,32 +1015,19 @@ export function Assistant({
             readableSources.find((item) => item.work_id === value.work_id)
               ?.title ??
             "文献")
-          : value.kind === "plan"
-            ? (study.server.plans.find((plan) => plan.id === value.plan_id)
-                ?.title ?? value.plan_id)
             : value.kind === "exploration"
               ? value.selection_label ||
                 (value.object_keys?.length
-                  ? `所选探索对象 · ${value.object_keys.length} 个`
-                  : `探索 · ${value.query.variables.length} 个变量`)
+                  ? `所选探索对象（${value.object_keys.length} 个）`
+                  : `探索（${value.query.variables.length} 个变量）`)
               : value.kind === "visualization"
                 ? value.selection_label ||
-                  `领域视图${value.object_keys?.length ? ` · 所选 ${value.object_keys.length} 个对象` : ""}`
+                  `领域视图${value.object_keys?.length ? `（所选 ${value.object_keys.length} 个对象）` : ""}`
                 : value.kind === "code"
-                  ? codeReferenceLabel(value)
-                  : value.kind === "wide" && value.row_ids?.length
-                    ? `所选资料记录 · ${value.row_ids.length} 条`
+                  ? codeReferenceLabel(value, usage)
                     : {
-                        common_sample: "共同样本",
-                        wide: "资料视图",
-                        inclusion: "纳入分析",
-                        predictive: "预测检查",
-                        input: "分析输入",
-                        result: value.kind === "result" && value.category_difference_selection
-                          ? `所选概率差 · ${value.category_difference_selection.cells.length} 格`
-                          : "分析结果",
+                        common_sample: value.kind === "common_sample" ? sampleTitle(value.sample_reading) : "共同样本",
                         report: "研究报告",
-                        comparison: "两个模型比较",
                         reduction: "降维计算",
                         transform: "加工前后",
                         trial: "试验材料与加工草稿",
@@ -766,13 +1058,27 @@ export function Assistant({
             )}
           </header>
         )}
-        {task?.id !== conversation?.id && (
+        {/* Looking back in the current discussion already has a return action.
+            A late continuation must not add another toolbar above the reader. */}
+        {replacedReading && <button className="assistant-return-current" type="button"
+          onClick={() => readTask()}>上次阅读的答复已更改或移除，回到当前讨论</button>}
+        {returnTask && back ? (
+          <button ref={backButton} type="button" className="assistant-return-current" onClick={() => {
+            setHistoryCount(0);
+            readTask(returnTask.id);
+            pairFocus.current = "question";
+            if (back.position) onResumePosition?.(back.position);
+          }}>
+            {back.position && onResumePosition ? "返回追问和原选区" : "返回刚才的追问"}
+          </button>
+        ) : task?.id !== conversation?.id && (!history.length || focusedTask || task === delivery) && (
           <button
             type="button"
             className="assistant-return-current"
             onClick={() => {
+              setHistoryCount(0);
               setDismissedDelivery(deliveredTaskId);
-              setFocused(undefined);
+              readTask();
             }}
           >
             返回当前讨论
@@ -797,12 +1103,15 @@ export function Assistant({
           <AssistantHistoryRound
             key={round.request.id}
             round={round}
+            selectedSteps={tasks.flatMap(t =>
+              t.parent_id === round.answer.id && t.recommendation_index != null ? [t.recommendation_index] : [])}
             fulfillmentTask={fulfillmentTask(round.request)}
-            onFocusTask={id => { setFocused(id); returnFromHistory(); }}
+            onFocusTask={id => { readTask(id); returnFromHistory(); }}
             onNavigate={onNavigate}
             onOpenCandidates={openCandidates}
             onOpenCoverage={onOpenCoverage}
             onReturn={returnFromHistory}
+            onOpenDirection={onOpenDirection}
             onDiscuss={discussMessage}
             study={study}
             onResume={onResumePosition}
@@ -839,6 +1148,7 @@ export function Assistant({
                     );
                     setMessageEdit(undefined);
                     setFocused(current => current === focused ? undefined : current);
+                    rememberDiscussion();
                     setAcceptedTaskId(replacement.id);
                   }}
                 />
@@ -856,8 +1166,19 @@ export function Assistant({
               </>}
             </div>
             {!editingMessage && <>
-            {showActivity && (
+            <DiscussionContext
+              task={task}
+              study={study}
+              onResume={onResumePosition}
+              variableNames={variableNames}
+              openCard={openCard}
+              openSource={openSource}
+              onExplore={onExplore}
+            />
+            {showActivity && !(hasWorkDetails && formalQuestions.length && task.status === "waiting_for_input" &&
+              !activity.error && !assistance.connectionError) && (
               <AssistantActivity
+                managed={hasWorkDetails}
                 task={task}
                 events={activity.events}
                 error={activity.error}
@@ -865,7 +1186,7 @@ export function Assistant({
                 onRefreshStatus={() => { void assistance.refresh().catch(() => {}); }}
                 onRetry={activity.retry}
                 onRetryTask={task.status === "failed" ? () => assistance.command(task, "continue") : undefined}
-                retryTaskDisabled={assistance.usagePaused || busy || !!assistance.connectionError}
+                retryTaskDisabled={busy || !!assistance.connectionError}
                 names={{
                   variables: variableNames,
                   materials: Object.fromEntries(
@@ -876,55 +1197,59 @@ export function Assistant({
             )}
             {task.status === "running" && pages}
             {savedOnFailure && <p className="assistant-task-error">{savedOnFailure}</p>}
-            {!answerText && <AssistantWebSources events={activity.events} />}
+            {!answerText && <AssistantWebSources events={activity.events} failuresOnly={hasWorkDetails} />}
             {interimEvents.length > 0 && (
               <AssistantMessages
                 events={interimEvents}
+                showTime={!hasWorkDetails}
                 finalText={answerText}
                 onDiscuss={(text) => discussMessage(task, text, taskMessageReferences(task))}
               />
             )}
-            {result?.direction && onOpenDirection && (
-              <button type="button" className="assistant-direction" title="在研究图中定位这个问题"
-                onClick={() => onOpenDirection(result.direction!.id)}>
-                <Icon name="locate" size={15} />
-                <span>{result.direction.text}</span>
-                <Icon name="arrow-right" size={15} />
-              </button>
-            )}
+            {!answerText && result?.direction &&
+              <ReplyEvidence task={task} study={study} onOpenDirection={onOpenDirection} />}
             {result?.direction_notice && <p role="status" className="direction-notice">{result.direction_notice}</p>}
             {answerText && (
               <div className="assistant-answer assistant-message">
                 <ResearchMarkdown text={answerText} task={task} onOpenDelivery={onOpenDelivery} />
-                {(/https?:\/\//i.test(answerText) || result?.claims?.some(c => c.basis === "source")) && <WebReadings
-                  research={study.server.id} literature={study.server.literature}
-                  task={task.id} text={answerText}
-                  citations={result?.claims?.flatMap(c => c.evidence_refs)}
-                />}
-                {(task.has_citations || Object.keys(task.reply_links ?? {}).length > 0) &&
-                  <TraceButton research={study.server.id} target={{kind: "task", id:task.id}} label="查看答复依据" />}
+                <ReplyEvidence task={task} study={study} text={answerText} onOpenDirection={onOpenDirection} />
                 <AssistantMessageActions
                   key={`${task.id}:${task.generation}:answer`}
                   text={answerText}
+                  onAttach={!replyQuestion && canDropReference ? () => setChoosingFile(true) : undefined}
                   onDiscuss={(excerpt) => discussMessage(task, excerpt, assistantDiscussionReferences(task))}
                 />
               </div>
             )}
             {deliveredBy && (
-              <button type="button" className="text-button" onClick={() => setFocused(deliveredBy.id)}>
+              <button type="button" className="text-button" onClick={() => readTask(deliveredBy.id)}>
                 查看完成原请求的追问答复
               </button>
             )}
             {answerText && task.status === "succeeded" && settledHere && (
               <small role="status">{{ fulfilled: "这条答复已完成原请求", stopped: "原任务已停止", superseded: "原任务已由这次请求取代" }[settledHere]}</small>
             )}
-            {answerText && task.status === "succeeded" && originalWork && !settledHere && (
-              <button type="button" className="text-button" onClick={() => setFocused(originalWork.id)}>
-                {originalWork.status === "running" ? "原任务正在继续" :
-                  originalWork.status === "succeeded" ? "原任务已完成" :
-                  originalWork.status === "queued" ? "原任务等待继续" : "查看原任务"}
-              </button>
-            )}
+            {answerText && task.status === "succeeded" && originalWork &&
+              (!resolution || resolution.generation !== originalWork.generation) &&
+              (choices.length === 1 ? (
+                <button type="button" className="assistant-paired-result" ref={el => { pairButton.current = el; }}
+                  onClick={() => openPair(choices[0])}>
+                  <span>一起看{choices[0].noun === "报告" ? "报告" : "新" + choices[0].noun}和原问题的答复</span>
+                  <small>{choices[0].title}</small>
+                </button>
+              ) : choices.length > 1 ? (
+                <details className="assistant-paired-results">
+                  <summary ref={pairButton}>选择要和原答复一起看的成果（{choices.length}）</summary>
+                  {choices.map(p => <button type="button" key={JSON.stringify(p.target)}
+                    onClick={() => openPair(p)}>{p.title}</button>)}
+                </details>
+              ) : (
+                <button type="button" className="text-button" onClick={() => readTask(originalWork.id)}>
+                  {originalWork.status === "running" ? "原任务正在继续" :
+                    originalWork.status === "succeeded" ? "原任务已完成" :
+                    originalWork.status === "queued" ? "原任务等待继续" : "查看原任务"}
+                </button>
+              ))}
             {result?.question && !canonicalResultQuestion && (
               <div className="clarification assistant-message">
                   <strong>{result.question}</strong>
@@ -935,64 +1260,28 @@ export function Assistant({
                 />
                 </div>
               )}
-            {findings?.length && answerText && result?.direction ? (
-              <details className="direction-findings">
-                <summary>查看判断及适用条件</summary>
-                {findings.map((claim, index) => <div key={index} className="assistant-claim">
-                  <ResearchMarkdown text={claim.text} />
-                  {claim.qualification && <small>{formatNumberText(claim.qualification)}</small>}
-                </div>)}
-              </details>
-            ) : findings?.map((c, i) => (
-              <div className="assistant-claim" key={i}>
-                <ResearchMarkdown text={c.text} />
-                {c.qualification && (
-                  <small>{formatNumberText(c.qualification ?? "")}</small>
-                )}
-
-              </div>
-            ))}
-            {answerText && <AssistantWebSources completed events={activity.events} />}
-            <ResultInterpretations
-              onNavigate={onNavigate}
-              study={study}
-              task={task}
-              sources={readableSources}
-              openCard={openCard}
-            />
+            <ReplyFindings task={task} answer={!!answerText} onOpenDelivery={onOpenDelivery} />
+            {checks.map((id, i) => <div key={id} className="mask-action"><TraceButton
+              research={study.server.id}
+              target={{kind:"observation",id,pointer:"/data/value"}}
+              label={"查看预测检验" + (checks.length > 1 ? " " + (i+1) : "")}
+            /></div>)}
+            {answerText && <AssistantWebSources completed events={activity.events} failuresOnly={hasWorkDetails} />}
             <AssistantSources study={study} task={task.id} sources={readableSources}
               openSource={openSource} onNavigate={onNavigate} />
-            {result?.analysis_gaps?.map((v, i) => (
-              <p key={"gap" + i}>{formatNumberText(v.explanation)}</p>
-            ))}
-            <DiscussionContext
-              task={task}
-              study={study}
-              onResume={onResumePosition}
-              variableNames={variableNames}
-              openCard={openCard}
-              openSource={openSource}
-              onExplore={onExplore}
-            />
             {task.status !== "running" && pages}
             <ResearchActions
               key={`${study.server.id}:${task.id}`}
-              deliveryActions={deliveryActions}
               study={study}
               task={task}
               actions={{ ...researchActions, busy }}
               followTaskId={assistance.followedTaskId}
               onFollow={async (id) => {
                 const actual = await assistance.followContinuation(id);
-                setFocused(actual ?? id);
+                readTask(actual ?? id);
               }}
-              onOpenJob={onOpenJob}
               answeringQuestionId={replyQuestion?.id}
-              onWriteReply={(id) => {
-                setReplyQuestionId(id);
-                onNewDiscussionChange?.(false);
-                requestAnimationFrame(() => composerRef.current?.focus());
-              }}
+              onWriteReply={writeReply}
             />
             {recommendationTask &&
             recommendationSteps?.length &&
@@ -1006,6 +1295,11 @@ export function Assistant({
                   recommendationSteps,
                 ])}
                 steps={recommendationSteps}
+                surface={!replyQuestion && sketchSurface ? {
+                  ...sketchSurface,
+                  blank: sketchSurface.blank && recommendationTask.result?.discussion_only === true &&
+                    !viewing && !readingHistory && !focusedTask,
+                } : undefined}
                 progressing={advancingDelegation}
                 independent={independentSteps}
                 disabled={!!recommendationLocked}
@@ -1024,40 +1318,6 @@ export function Assistant({
             <strong>从一个研究问题开始</strong>
           </div>
         )}
-        <div className="assistant-action-strip" aria-label="当前讨论操作">
-          <div
-            className="assistant-delivery-actions"
-            ref={setDeliveryActions}
-          />
-          {task && !editingMessage && (
-            <>
-              {!!result?.plan_reviews?.length && (
-                <div className="assistant-details assistant-supplement">
-                  {result?.plan_reviews?.map((n, i) => (
-                    <AssistantDetail
-                      className="prepared-note"
-                      key={i}
-                      title={<> 模型说明 </>}
-                    >
-                      {n.claims.map((c, j) => (
-                        <p key={j}>
-                          {c.text}{" "}
-                          <small>
-                            {formatNumberText(c.qualification ?? "")}
-                          </small>
-                        </p>
-                      ))}
-                      {n.unresolved.map((v, j) => (
-                        <p key={j}>{v}</p>
-                      ))}
-                    </AssistantDetail>
-                  ))}
-
-                </div>
-              )}
-            </>
-          )}
-        </div>
         <div ref={historySpacer} aria-hidden="true" />
       </div>
       {!editingMessage && <form
@@ -1116,10 +1376,46 @@ export function Assistant({
           </small>
         )}
         {messageTooLong && <small role="alert">消息超过 20000 字，请缩短后发送。</small>}
-        {!quotation && !replyQuestion && discussionReference && hasDiscussionReference(discussionReference) &&
-          !submittedReferences.some(item => researchReferenceKey(item) === researchReferenceKey(discussionReference)) && (
+        {!quotation && !replyQuestion && !recommendationDraft && readingChanged && !submittedReferences.length ? (
+          <DraftReadingNotice key={currentReadingKey}
+            saved={savedReading} current={currentReading} inquiryTitle={inquiryTitle}
+            questionLabel={id => draftDiscussion(id)?.text}
+            label={value => referenceLabel(value, "viewing")}
+            inspect={(value, text) => hasObjectDetail(value) ? (
+              <AssistantDetail title={<span>{text}</span>} discussionReference="inherit">
+                <PendingReferenceReading research={study.server.id} reference={value}
+                  openCard={openCard} openSource={openSource} variableNames={variableNames} />
+              </AssistantDetail>
+            ) : <span>{text}</span>}
+            detach={detachReading}
+            change={changeReading}
+            cancel={() => composerRef.current?.focus()}
+          />
+        ) : !quotation && !replyQuestion && !savedReading.reading_cleared && showViewing && viewing && !viewingCited && (!readingChanged || submittedReferences.length > 0) && (
           <div className="assistant-viewing">
-            <strong>当前查看</strong> {referenceLabel(discussionReference)}
+            <strong>{currentReading.caption?.fixed ? "固定依据" : "当前查看"}</strong>
+            <span title={currentReading.caption?.label || referenceLabel(viewing, "viewing")}>{currentReading.caption?.label || referenceLabel(viewing, "viewing")}</span>
+            {!!submittedReferences.length && (addReference || recommendationDraft) &&
+              <button type="button" className="text-button" title="当前查看的内容没有附到消息，点击一起发送"
+                onClick={() => {
+                  addComposerReferences([viewing]);
+                  const label = currentReading.caption?.label;
+                  if (label) setDraftLabels(labels => new Map(labels).set(researchReferenceKey(viewing), label));
+                  composerRef.current?.focus({ preventScroll: true });
+                }}>一并引用</button>}
+            {!submittedReferences.length && <button type="button" className="text-button" onClick={detachReading}
+              aria-label="本条消息不带入当前查看的内容" title="本条消息不带入当前查看的内容">
+              <Icon name="close" size={13} />
+            </button>}
+          </div>
+        )}
+        {!replyQuestion && (scopeUndo || savedReading.reading_cleared) && (
+          <div className="draft-reference-feedback" role="status">
+            {savedReading.reading_cleared && !submittedReferences.length && (
+              <>本条不引用画布{viewing &&
+                <button type="button" className="text-button" onClick={changeReading}>引用当前</button>}</>
+            )}
+            {scopeUndo && <button type="button" className="text-button" onClick={undoScope}>撤销引用变更</button>}
           </div>
         )}
         {quotation && !replyQuestion && (
@@ -1128,22 +1424,26 @@ export function Assistant({
             <span title={quotation.excerpt}>{quotation.excerpt}</span>
             <button type="button" title="取消引用" aria-label="取消引用" onClick={() => {
               setQuotation(undefined);
+              setScopeUndo(undefined);
               composerRef.current?.focus();
             }}><Icon name="close" size={13} /></button>
           </div>
         )}
         <div className="workspace-reference-list" aria-label="消息引用">
-          {quick && submittedReferences.length > 0 && <strong>随消息发送</strong>}
+          {(quick || (showViewing && !viewingCited && !quotation && !replyQuestion && !savedReading.reading_cleared))
+            && submittedReferences.length > 0 && <strong>随消息发送</strong>}
           {submittedReferences.slice(0, 2).map((value, index) => (
             <span
               key={JSON.stringify(value)}
               title={
                 value.kind === "variable" ? value.measurement.id
-                  : value.kind === "code" ? value.artifact_name ?? undefined : undefined
+                  : value.kind === "code"
+                    ? value.artifact_name?.endsWith(".csv") ? value.artifact_name : referenceLabel(value)
+                    : undefined
               }
             >
               {hasObjectDetail(value) ? <AssistantDetail
-                title={draftLabels.get(researchReferenceKey(value)) ?? referenceLabel(value)}
+                title={referenceLabel(value)}
                 discussionReference={value}
               >
                 {(close) => (
@@ -1165,6 +1465,9 @@ export function Assistant({
                   />
                 )}
               </AssistantDetail> : <span>{referenceLabel(value)}</span>}
+              {!!canReplace(value) && <button type="button" className="replace-selection"
+                aria-label={`用当前选区替换引用 ${index + 1}`}
+                onClick={() => replaceSelection(index)}>换为当前</button>}
               <button
                 type="button"
                 aria-label={`移除引用 ${index + 1}`}
@@ -1180,7 +1483,7 @@ export function Assistant({
                 <div className="assistant-attachment-window">
                   {submittedReferences.slice(2).map((value, extraIndex) => (
                     <div key={JSON.stringify(value)}>
-                      <strong>{draftLabels.get(researchReferenceKey(value)) ?? referenceLabel(value)}</strong>
+                      <strong>{referenceLabel(value)}</strong>
                       {hasObjectDetail(value) && <AssistantDetail
                         title="查看原对象"
                         discussionReference={value}
@@ -1244,7 +1547,8 @@ export function Assistant({
           }
           value={composerText}
           maxLength={20000}
-          disabled={!!composerLocked}
+          disabled={!!composerLocked && !replyQuestion}
+          readOnly={!!composerLocked && !!replyQuestion}
           onChange={(e) => {
             onComposeEdit?.();
             setComposerText(e.target.value);
@@ -1260,12 +1564,41 @@ export function Assistant({
             }
           }}
         />
-        {assistance.usagePaused && (
-          <small role="status">{assistance.usagePauseReason === "usage-unavailable"
-            ? "本研究有一次调用的用量暂时无法核对，助手已暂停。"
-            : "本研究的助手调用已达用量上限，已暂停。"}已有成果仍可查看。请联系管理员。</small>
+        {draftStatus === "unavailable" && !!composerText &&
+          <small role="status">本机无法保存草稿，关闭前请复制文字。</small>}
+        {missingUpload && <small role="alert">有一份文件已无法核对，请移除后重新选择。文字仍保留。</small>}
+        {changedWeb && <div className="assistant-unconfirmed">
+          <p>起草时网页搜索{draftWeb ? "开启" : "关闭"}，研究的设置已有变化。</p>
+          <button type="button" onClick={() => setDraftWeb(study.server.web_search_enabled)}>沿用研究设置</button>
+          <button type="button" disabled={busy || !!stopTask} onClick={() => {
+            study.edit({web_search_enabled:web});
+            void study.flush().catch(()=>{});
+          }}>恢复起草时的设置</button>
+        </div>}
+        {recoveredReceipt && !assistance.unconfirmed && (
+          <small role="status">上一条消息已收到，无需再发。</small>
         )}
-        {!assistance.usagePaused && assistance.error && assistance.error !== task?.error && (
+        {assistance.unconfirmed && (
+          <div className="assistant-unconfirmed">
+            <span role="status">上一条消息尚未确认送达。核对时只补发原消息，保留之后的修改。</span>
+            {assistance.unconfirmed.references.map(reference =>
+              <AssistantDetail key={researchReferenceKey(reference)} discussionReference="inherit"
+                title={sentLabels.current.get(researchReferenceKey(reference)) ?? referenceLabel(reference)}>
+                <PendingReferenceReading research={study.server.id} reference={reference}
+                  variableNames={variableNames} openCard={openCard} openSource={openSource}
+                  measurementVersion={study.server.updated_at} onResearchChanged={() => study.refresh()} />
+              </AssistantDetail>)}
+            <details>
+              <summary>查看原消息</summary>
+              <p>{assistance.unconfirmed.question}</p>
+            </details>
+            <button type="button" disabled={busy}
+              onClick={() => void assistance.unconfirmed?.reconcile().catch(() => {})}>
+              {assistance.submitting ? "正在核对" : "核对并补发"}
+            </button>
+          </div>
+        )}
+        {!assistance.unconfirmed && assistance.error && assistance.error !== task?.error && (
           <small role="alert" className="inline-error">
             {assistance.error}
           </small>
@@ -1276,10 +1609,24 @@ export function Assistant({
           </small>
         )}
         <div className="compose-actions">
+          {canDropReference && <button type="button" aria-label="附文件或粘贴示例" title="附文件或粘贴示例"
+            className="attach-message" disabled={busy} onClick={() => setChoosingFile(true)}>
+            <Icon name="clip" size={17} />
+          </button>}
+          {choosingFile && <DiscussionFiles study={study} answering={!!replyQuestion} host={composerRef.current?.ownerDocument.body}
+            onAdd={addition => {
+              if (replyQuestion) writeReply(replyQuestion.id, addition);
+              else {
+                addOrdinaryReferences(addition.references);
+                if (addition.text) setComposerText([prompt,addition.text].filter(Boolean).join("\n"));
+                requestAnimationFrame(() => composerRef.current?.focus({preventScroll:true}));
+              }
+            }} close={() => setChoosingFile(false)} />}
           <WebSearchPermission enabled={study.server.web_search_enabled} available={webSearchAvailable}
             locked={!!stopTask || busy || assistance.loadingTasks || !!study.error}
             saving={study.draft?.web_search_enabled !== study.server.web_search_enabled && !study.error}
             change={(enabled) => {
+              setDraftWeb(enabled);
               study.edit({ web_search_enabled: enabled });
               void study.flush().catch(() => {}); // The workbench owns save errors and retry.
             }} />
@@ -1301,7 +1648,7 @@ export function Assistant({
             type="submit"
             title={`${submitLabel}（Ctrl / ⌘ Enter）`}
             className="primary"
-            disabled={assistance.loadingTasks || !!composerLocked || !composerText.trim() || messageTooLong}
+            disabled={!!sendDisabled}
           >
             {submitLabel}
             <Icon

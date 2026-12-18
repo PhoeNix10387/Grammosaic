@@ -1,9 +1,9 @@
 """On-demand acquisition of public source text, separate from search and generation."""
 
+import asyncio
 import hashlib
 import ipaddress
 import socket
-import time
 from contextlib import suppress
 from urllib.parse import urldefrag
 
@@ -49,21 +49,44 @@ def _endpoint(url):
     return url.copy_with(host=str(min(addresses, key=lambda ip: ip.version)))
 
 
-def download(address):
-    deadline = time.monotonic() + 45
+def download(address, *, cancelled=None):
+    """Called off the decision loop. Close an idle HTTP stream when its owner stops."""
     try:
+        return asyncio.run(_download(address, cancelled))
+    except (OSError, httpx.HTTPError, httpx.InvalidURL, ValueError, UnicodeError) as exc:
+        raise ToolFailure(
+            "page_unavailable", "Could not retrieve this public source. No text saved."
+        ) from exc
+
+
+async def _download(address, cancelled):
+    async with asyncio.timeout(45):
+        transfer = asyncio.create_task(_transfer(address, cancelled))
+        try:
+            while not transfer.done():
+                if cancelled is not None and cancelled.is_set():
+                    raise ToolFailure("cancelled", "Stopped before the page was acquired")
+                await asyncio.wait({transfer}, timeout=0.1)
+            return transfer.result()
+        finally:
+            if not transfer.done():
+                transfer.cancel()
+                await asyncio.gather(transfer, return_exceptions=True)
+
+
+async def _transfer(address, cancelled):
+    async with httpx.AsyncClient(trust_env=False, timeout=15) as client:
         url = httpx.URL(urldefrag(address).url)
         for _ in range(6):
-            endpoint = _endpoint(url)
-            with (
-                httpx.Client(trust_env=False, timeout=15) as client,
-                client.stream(
-                    "GET",
-                    endpoint,
-                    headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
-                    extensions={"sni_hostname": url.raw_host.decode("ascii")},
-                ) as response,
-            ):
+            endpoint = await asyncio.to_thread(_endpoint, url)
+            if cancelled is not None and cancelled.is_set():
+                raise ToolFailure("cancelled", "Stopped before connecting to the page")
+            async with client.stream(
+                "GET",
+                endpoint,
+                headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
+                extensions={"sni_hostname": url.raw_host.decode("ascii")},
+            ) as response:
                 if response.has_redirect_location:
                     url = url.join(response.headers["location"])
                     continue
@@ -76,18 +99,14 @@ def download(address):
                         f"Cannot save source text (HTTP {response.status_code}).",
                     )
                 body = bytearray()
-                for chunk in response.iter_raw():
-                    if len(body) + len(chunk) > 50 * 1024**2 or time.monotonic() > deadline:
+                async for chunk in response.aiter_raw():
+                    if len(body) + len(chunk) > 50 * 1024**2:
                         raise ToolFailure(
                             "page_unavailable",
                             "Page exceeds transfer limits. No partial copy saved.",
                         )
                     body.extend(chunk)
                 return str(url), response.headers.get("content-type", ""), bytes(body)
-    except (OSError, httpx.HTTPError, httpx.InvalidURL, ValueError, UnicodeError) as exc:
-        raise ToolFailure(
-            "page_unavailable", "Could not retrieve this public source. No text saved."
-        ) from exc
     raise ToolFailure("page_unavailable", "Too many redirects. No text saved.")
 
 
@@ -208,8 +227,10 @@ def _html(body, content_type):
     return {"format": "html", "title": title, "passages": passages, "locations": locations}
 
 
-def acquire(address):
-    final, mime, body = download(address)
+def acquire(address, *, cancelled=None):
+    final, mime, body = download(address, cancelled=cancelled)
+    if cancelled is not None and cancelled.is_set():
+        raise ToolFailure("cancelled", "Stopped before reading the downloaded page")
     kind = mime.partition(";")[0].lower().strip()
     if body.startswith(b"%PDF-") or kind == "application/pdf":
         page = _pdf(body)

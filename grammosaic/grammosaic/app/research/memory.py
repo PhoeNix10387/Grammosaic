@@ -10,16 +10,12 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
-from grammosaic.app.evidence.frozen_reviews import REVIEW_ARTIFACTS, validate_review_artifact
 from grammosaic.app.evidence.references import resolve
-from grammosaic.app.relationships.assistance import freeze_focus
-from grammosaic.app.research.contracts.analysis import RelationshipFocus
 from grammosaic.app.research.memory_contracts import MemoryCorrection, MemorySnapshot
 from grammosaic.app.storage import (
     ArtifactRow,
     MemoryRow,
     ReceiptRecord,
-    RelationshipRevisionRow,
     TaskRow,
 )
 from grammosaic.assistant.tasks.memory import snapshot
@@ -44,16 +40,8 @@ class HostMemoryService:
     def __init__(self, researches):
         self.researches = researches
 
-    def _target(self, session, research_id, target):
-        if target is None:
-            return None
-        value = RelationshipFocus.model_validate(target, strict=True).model_dump(mode="json")
-        freeze_focus(session, research_id, {"center": "analysis", **value})
-        return value
-
-    def _snapshot(self, session, research, target):
-        target_value = self._target(session, research.id, target)
-        memory = snapshot(session, research, discussion_target=target_value)
+    def _snapshot(self, session, research):
+        memory = snapshot(session, research)
         # Compare the displayed records and research lifecycle, not every byte of
         # unrelated historical scientific specifications and tool payloads.
         material = {
@@ -74,22 +62,19 @@ class HostMemoryService:
                     .order_by(TaskRow.id)
                 )
             ],
-            "discussion_target": target_value,
         }
         return MemorySnapshot(
             **memory.model_dump(),
             snapshot_token="memory-snapshot-v1:" + _digest(material),
-            discussion_target=target,
-            discussion_scope="explicit" if target is not None else "unknown",
         )
 
-    def read(self, owner, research_id, *, discussion_target=None):
+    def read(self, owner, research_id):
         with self.researches.database.session() as session:
             # Explicit SQLite read transaction gives the multi-query projection one
             # coherent source snapshot even if a worker finishes concurrently.
             session.execute(text("BEGIN"))
             research = self.researches.owned(session, owner, research_id)
-            return self._snapshot(session, research, discussion_target)
+            return self._snapshot(session, research)
 
     def _source(self, session, research_id, entry):
         if not entry.source_task:
@@ -170,22 +155,6 @@ class HostMemoryService:
             tool = value.get("tool")
             if not isinstance(tool, str):
                 raise ConflictError("Original memory artifact tool identity is malformed")
-            if tool in REVIEW_ARTIFACTS:
-                validate_review_artifact(session, research_id, artifact_task, value)
-                continue
-            if tool.startswith("analysis."):
-                from grammosaic.app.evidence.frozen_reviews import original_relationship_focus
-
-                focus = original_relationship_focus(session, research_id, value)
-                if tool == "analysis.plan":
-                    revision = session.get(
-                        RelationshipRevisionRow, (focus.analysis_plan, focus.analysis_revision)
-                    )
-                    if revision is None or value["data"]["value"]["plan"] != revision.payload:
-                        raise ConflictError(
-                            "Original plan evidence differs from its saved revision"
-                        )
-
     def correct(self, owner, research_id, body: MemoryCorrection):
         body = MemoryCorrection.model_validate(body, strict=True)
         request_hash = _digest(
@@ -201,7 +170,7 @@ class HostMemoryService:
                 # A successful retry returns the original frozen receipt, not a
                 # refreshed snapshot or new authority from subsequent changes.
                 return MemorySnapshot.model_validate(receipt.result, strict=True)
-            current = self._snapshot(session, research, body.discussion_target)
+            current = self._snapshot(session, research)
             if (
                 body.snapshot_token != current.snapshot_token
                 or body.expected_version != current.version
@@ -261,7 +230,7 @@ class HostMemoryService:
                     )
                 touch(session, research)
                 session.flush()
-                result = self._snapshot(session, research, body.discussion_target)
+                result = self._snapshot(session, research)
                 session.add(
                     ReceiptRecord(
                         owner_id=owner,
@@ -284,7 +253,6 @@ class HostMemoryService:
                 supersedes=prior.id if prior else None,
                 action=body.action,
                 content=body.text.strip(),
-                bindings=prior.bindings if prior else [],
                 basis=prior.basis if prior else "researcher_decision",
                 scope_basis=prior.scope_basis if prior else "unspecified",
                 evidence_scope=prior.evidence_scope if prior else None,
@@ -318,7 +286,7 @@ class HostMemoryService:
                 )
             )
             session.flush()
-            result = self._snapshot(session, research, body.discussion_target)
+            result = self._snapshot(session, research)
             session.add(
                 ReceiptRecord(
                     owner_id=owner,

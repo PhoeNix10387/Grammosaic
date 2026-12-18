@@ -85,19 +85,17 @@ def test_background_delivery_does_not_displace_latest_user_exchange():
     assert locations[-1]["answer"] == 3
 
 
-def test_unavailable_screen_never_substitutes_another_result_or_changes_write_scope():
-    class Results:
-        def result(self, *args):
-            assert args == ("owner", "study", "result", "input", "content")
-            raise NotFoundError("Missing original")
+def test_unavailable_screen_never_substitutes_another_sample_or_changes_write_scope(monkeypatch):
+    def missing(service, owner, research_id, sample, selection):
+        assert (owner, research_id, sample) == ("owner", "study", "sample")
+        raise NotFoundError("Missing original")
 
-    svc = SimpleNamespace(relationships=Results())
+    monkeypatch.setattr("grammosaic.research.common_samples.read_sample_location", missing)
+    svc = SimpleNamespace()
     ctx = SimpleNamespace(owner="owner", research_id="study", research={"materials": []}, references=[])
-    screen = dict(
-        kind="result", result_handle="result", input_id="input", content_result_id="content"
-    )
+    screen = dict(kind="common_sample", sample_ref="sample")
     assert object_readings(svc, ctx, screen) == [
-        {"kind": "result", "source": "screen", "status": "unavailable"}
+        {"kind": "common_sample", "source": "screen", "status": "unavailable"}
     ]
     assert ctx.references == []
     ctx.references = [
@@ -331,8 +329,11 @@ def test_passage_lookup_locates_original_text_only(tool, field, units, suffix):
         for hit in hits["matched_passages"]
     }
     assert find("r", "absent")["matched_passages"] == []
+    first = hits["matched_passages"][0]
+    assert find(first, "khasi")["matched_passages"] == [first]
+    assert find(first, "khasi")["searched_units"] == 1
     with pytest.raises(ToolFailure):
-        find(hits["matched_passages"][0], "khasi")
+        find(f"r#/data/value/{field}/10", "khasi")
     ctx.worker_scope = {"review": {"facts": {"nodes": {}}}}
     ctx.loaded_evidence_refs.add("r")
     with pytest.raises(ToolFailure, match="scope") as error:

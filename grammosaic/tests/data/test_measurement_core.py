@@ -74,8 +74,9 @@ def test_shared_revision_and_local_expertise_do_not_rewrite_adoption(store):
         basis="source documentation",
     )
     initial = store.save_interpretation(shared)
+    initial_refs = {}
     for research in ("study-a", "study-b"):
-        store.adopt(
+        initial_refs[research] = store.adopt(
             Adoption(
                 research_id=research,
                 material_id="height",
@@ -102,9 +103,9 @@ def test_shared_revision_and_local_expertise_do_not_rewrite_adoption(store):
     )
     assert initial != revised != local
     assert store.interpretation(initial).statement == "Reported height is in centimetres."
-    assert store.adoption("study-a", "height").interpretations == [initial]
-    assert store.adoption("study-b", "height").interpretations == [initial]
-    store.adopt(
+    assert store.adoption_content("study-a", initial_refs["study-a"]).interpretations == [initial]
+    assert store.adoption_content("study-b", initial_refs["study-b"]).interpretations == [initial]
+    changed = store.adopt(
         Adoption(
             research_id="study-a",
             material_id="height",
@@ -112,11 +113,11 @@ def test_shared_revision_and_local_expertise_do_not_rewrite_adoption(store):
             interpretations=[revised, local],
         )
     )
-    assert store.adoption("study-a", "height").interpretations == [revised, local]
-    assert store.adoption("study-b", "height").interpretations == [initial]
+    assert store.adoption_content("study-a", changed).interpretations == [revised, local]
+    assert store.adoption_content("study-b", initial_refs["study-b"]).interpretations == [initial]
 
 
-def test_changed_current_adoption_preserves_actual_execution_input(store):
+def test_revised_adoption_preserves_scope_and_representation(store):
     measurement = store.save_definition(source_definition())
     original = Adoption(
         research_id="study-a",
@@ -125,21 +126,17 @@ def test_changed_current_adoption_preserves_actual_execution_input(store):
         scope={"period": "all"},
         representation={"scale": "continuous"},
     )
-    store.adopt(original)
-    frozen = store.freeze_input("study-a", "run-1", ["height"], parameters={"seed": 7})
-    assert store.freeze_input("study-a", "run-1", ["height"], parameters={"seed": 7}) == frozen
+    first = store.adopt(original)
+    assert store.adopt(original) == first
     original.scope = {"period": "recent"}
     original.representation = {"scale": "ordinal"}
-    store.adopt(original)
-    assert store.adoption("study-a", "height") == original
-    assert store.execution_input("study-a", "run-1") == frozen
-    assert frozen.materials[0].scope == {"period": "all"}
-    assert frozen.materials[0].representation == {"scale": "continuous"}
-    with pytest.raises(ValueError, match="fixed"):
-        store.freeze_input("study-a", "run-1", ["height"], parameters={"seed": 7})
-    assert store.freeze_input("study-a", "run-2", ["height"]).materials == [original]
+    revised = store.adopt(original)
+    assert store.adoption_content("study-a", revised) == original
+    frozen = store.adoption_content("study-a", first)
+    assert frozen.scope == {"period": "all"}
+    assert frozen.representation == {"scale": "continuous"}
     with pytest.raises(KeyError):
-        store.execution_input("study-b", "run-1")
+        store.adoption_content("study-b", first)
 
 
 def test_unrelated_content_and_other_research_interpretations_are_rejected(store):
@@ -174,8 +171,7 @@ def test_unrelated_content_and_other_research_interpretations_are_rejected(store
                     interpretations=[reference],
                 )
             )
-    with pytest.raises(KeyError):
-        store.adoption("study-b", "height")
+    assert not store.db.execute("SELECT 1 FROM measurement_adoption_contents").fetchone()
 
 
 def test_derived_identity_is_independent_of_source_prefix_and_research_owned(store):
@@ -209,27 +205,26 @@ def test_caller_controls_commit_rollback_and_reopen(tmp_path):
     store.create_tables()
     connection.commit()
     measurement = store.save_definition(source_definition())
-    store.adopt(Adoption(research_id="study-a", material_id="height", measurement=measurement))
-    frozen = store.freeze_input("study-a", "run-1", ["height"])
+    frozen = Adoption(research_id="study-a", material_id="height", measurement=measurement)
+    first = store.adopt(frozen)
     connection.commit()
     connection.close()
 
     connection = sqlite3.connect(path)
     store = MeasurementStore(connection)
     assert store.definition(measurement) == source_definition()
-    assert store.execution_input("study-a", "run-1") == frozen
-    changed = store.adoption("study-a", "height")
+    assert store.adoption_content("study-a", first) == frozen
+    changed = store.adoption_content("study-a", first)
     changed.scope = {"period": "recent"}
-    store.adopt(changed)
+    later = store.adopt(changed)
     transient = store.save_definition(source_definition("rolled-back-measure"))
-    store.freeze_input("study-a", "rolled-back-run", ["height"])
     connection.rollback()
-    assert store.adoption("study-a", "height").scope == {}
+    assert store.adoption_content("study-a", first).scope == {}
     with pytest.raises(KeyError):
         store.definition(transient)
     with pytest.raises(KeyError):
-        store.execution_input("study-a", "rolled-back-run")
-    assert store.execution_input("study-a", "run-1") == frozen
+        store.adoption_content("study-a", later)
+    assert store.adoption_content("study-a", first) == frozen
     connection.close()
 
 

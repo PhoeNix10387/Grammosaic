@@ -359,8 +359,16 @@ export function useStudy(initial: Research) {
     }
   };
   const updateContext = useCallback(
-    (patch: Partial<ViewState>) =>
-      saveContext({ ...desiredView.current, ...patch }),
+    (patch: Partial<ViewState>) => {
+      const current = desiredView.current;
+      // The canvas and the discussion can move in the same event. Neither
+      // consumer has to round-trip the other reader's last acknowledged place.
+      const next = { ...current, ...patch };
+      if (patch.reading_place) {
+        next.reading_place = { ...current.reading_place, ...patch.reading_place };
+      }
+      saveContext(next);
+    },
     [saveContext],
   );
   return {

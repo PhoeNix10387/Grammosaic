@@ -1,6 +1,5 @@
 """The graph is a scoped reader, not another authority over saved scientific facts."""
 
-from types import SimpleNamespace
 
 from grammosaic.research.inquiry_graph import graph_findings
 from grammosaic.research.memory_contracts import MemoryEntry
@@ -20,7 +19,7 @@ def test_graph_keeps_the_conclusion_distinct_from_its_subject_and_evidence():
     analyses = [
         {"id": "subject", "code_run_ids": ["data"]},
         {"id": "chart", "code_run_ids": ["other"]},
-        {"id": "fit", "workspace_plan_ids": ["plan"]},
+        {"id": "fit", "code_run_ids": ["r"]},
     ]
     entry = finding(
         title="研究发现",
@@ -28,7 +27,7 @@ def test_graph_keeps_the_conclusion_distinct_from_its_subject_and_evidence():
         targets=[{"kind": "analysis", "id": "subject"}],
         evidence_objects=[
             {"kind": "record", "id": "basis"},
-            {"kind": "result", "id": "r"},
+            {"kind": "code", "id": "r"},
             {"kind": "code", "id": "other", "artifact_name": "same.view.json"},
             {
                 "kind": "code",
@@ -38,8 +37,7 @@ def test_graph_keeps_the_conclusion_distinct_from_its_subject_and_evidence():
             },
         ],
     )
-    method = SimpleNamespace(plan_id="plan", id="job", result_id="r")
-    (node,) = graph_findings(analyses, [entry], grouped=False, methods=[method])
+    (node,) = graph_findings(analyses, [entry], grouped=False)
     assert node.analysis_ids == ["subject"]
     assert node.cited_analysis_ids == ["chart", "fit"]
     assert node.cited_files == [("other", "same.view.json")]
@@ -48,6 +46,25 @@ def test_graph_keeps_the_conclusion_distinct_from_its_subject_and_evidence():
     assert not list(graph_findings(analyses, [entry], grouped=True))
     assert not list(graph_findings(analyses, [finding(status="superseded")], grouped=False))
     assert not list(graph_findings(analyses, [finding(status="needs_review")], grouped=False))
+
+
+def test_graph_keeps_full_sample_and_passage_pointers_but_does_not_expand_a_cited_cell():
+    axes = {"axes": ["a", "b"], "weighting": "equal_language"}
+    entry = finding(
+        basis="inference",
+        evidence_objects=[
+            {"kind": "passage", "id": "p", "pointer": "/text/3"},
+            {"kind": "common_sample", "id": "s", "sample_reading": axes},
+            {"kind": "common_sample", "id": "s", "sample_reading": {**axes, "cell": ["x", "y"]}},
+            {"kind": "common_sample", "id": "s", "sample_reading": {"member_index": 0}},
+            {"kind": "common_sample", "id": "s"},
+        ],
+    )
+    (node,) = graph_findings([], [entry], grouped=False)
+    assert node.basis == "inference"
+    assert node.readings == entry.evidence_objects[:2]
+    assert node.readings[0].pointer == "/text/3"
+    assert node.readings[1].sample_reading.weighting == "equal_language"
 
 
 def test_graph_preserves_exact_weights_and_points_to_the_original_comparison():

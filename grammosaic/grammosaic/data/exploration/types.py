@@ -18,14 +18,30 @@ from grammosaic.data.samples.classification_topology import (
     ClassificationLanguage,
     ClassificationNode,
 )
-from grammosaic.data.samples.preparation_types import SourceIdentity
-from grammosaic.data.samples.value_availability import Status
-from grammosaic.data.variables.structured import VariableCard
+from grammosaic.data.samples.identity import SourceIdentity
 from grammosaic.platform.contracts import Model
 
 Unit = Literal["original_language_record", "original_society_record", "external_record"]
 MatchingLanguageSource = Literal["grambank", "wals"]
 OUTSIDE_MEASUREMENT_SCOPE = "outside_saved_measurement_scope"
+
+
+Status = Literal[
+    "usable",
+    "outside_category_selection",
+    "transform_undefined",
+    "no_pair",
+    "no_observation",
+    "null_value",
+    "empty_value",
+    "source_missing",
+    "unknown",
+    "not_applicable",
+    "uncertain",
+    "mixed",
+    "undetermined",
+    "multiple_original_observations",
+]
 
 
 class ExplorationQuery(Model):
@@ -113,7 +129,6 @@ class ExplorationVariable(ColumnIdentity):
     scope: dict[str, Any] | None = None
     scope_object_keys: list[str] | None = Field(default=None, exclude=True)
     unit: Unit
-    definition: VariableCard | None = Field(default=None, exclude=True)
     object_binding: SourceBinding | None = None
     object_source: str | None = None
     source_measurement: dict[str, str] | None = None
@@ -128,6 +143,8 @@ class ExplorationVariable(ColumnIdentity):
     recode_code_ids: list[str] = Field(default_factory=list)
     distribution_kind: Literal["nominal", "ordinal", "continuous"] = "nominal"
     collection_id: str | None
+    # Structural coverage before any material, value or spatial selection.
+    source_collections: tuple[str, ...] = Field(default=(), exclude=True)
     population_basis: str
     coverage: ExplorationCoverage
 
@@ -159,6 +176,13 @@ class ExplorationPoint(ColumnIdentity):
         description="False excludes this observation from the adopted comparison; "
         "omission means true. "
         "Source validity, missingness and duplicate checks remain independent.",
+    )
+
+
+    source_groups: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=lambda groups: not groups,
+        description="Published grouping fields of this original object. Keys include source and table.",
     )
 
 
@@ -405,6 +429,15 @@ class SampleMatchingBinding(Model):
     selection: Literal["default", "explicit", "frozen"]
 
 
+class PairCoverage(Model):
+    """Correspondences within the chosen materials, before value exclusions."""
+
+    pairs: int
+    paired_languages: int
+    unpaired_languages: int
+    unpaired_societies: int
+
+
 class DescriptiveSummary(Model):
     sample_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     variables: list[DescriptiveDistribution]
@@ -419,6 +452,7 @@ class DescriptiveSummary(Model):
         "original_language", "original_society", "fixed_link_or_unlinked_original"
     ]
     candidate_units: int
+    pair_coverage: PairCoverage | None = Field(default=None, exclude_if=lambda v: v is None)
     common_units: int
     common_member_keys: list[str]
     sample_sites: list["DescriptiveSampleSite"] = Field(default_factory=list)
@@ -602,6 +636,12 @@ class TransformCommand(TransformRequest):
 
 
 class CodeMeasurementField(Model):
+    definition: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    missing_markers: list[JsonValue] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     field: str = Field(min_length=1)
     declared_type: Literal["continuous", "nominal", "ordinal"]
     unit: str | None = None

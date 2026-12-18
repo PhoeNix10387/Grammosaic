@@ -14,7 +14,7 @@ from pathlib import Path
 
 from grammosaic.assistant.tasks.usage import (
     RECEIPT_KIND_SQL,
-    codex_step_usage,
+    codex_usage_delta,
     input_cache_split,
     is_codex_receipt,
     weighted_receipt,
@@ -23,7 +23,10 @@ from grammosaic.assistant.tasks.usage import (
 CANONICAL_REQUEST_FIELDS = ("tools", "schema", "input")
 
 
-def read_tasks(database, users, *, codex_steps=None):
+def read_tasks(database, users, *, codex_steps=None, unattributed=None, researches=None):
+    """Keep amounts spanning missing receipts out of individual task generations."""
+    if unattributed is None:
+        unattributed = {}
     # Extract diagnostic fields in SQLite. Research text, model prompts and responses stay local.
     filters = "WHERE u.username COLLATE NOCASE IN (" + ",".join("?" for _ in users) + ")"
     rows = database.execute(
@@ -34,13 +37,14 @@ def read_tasks(database, users, *, codex_steps=None):
           json_extract(e.payload,'$.data.decision.step.kind'),
           json_extract(e.payload,'$.data.feedback.status'),
           json_extract(e.payload,'$.data.duration_ms'), json_extract(e.payload,'$.data.status'),
-          json_extract(e.payload,'$.data.outcome'), json_extract(e.payload,'$.at')
+          json_extract(e.payload,'$.data.outcome'), json_extract(e.payload,'$.at'),
+          json_extract(e.payload,'$.data.retrieval_wait_ms'), json_extract(e.payload,'$.data.retrieval_ms')
         FROM users u JOIN workspace_researches r ON r.owner_id=u.id
         JOIN workspace_tasks t ON t.research_id=r.id JOIN workspace_task_events e ON e.task_id=t.id
         {filters if users else ""}
         {"AND" if users else "WHERE"} receipt_kind IN
           ('model_started','model_completed','late_model_completed','model_failed','late_model_failed',
-           'external_call_unknown','tool_completed','decision','message','result')
+           'external_call_unknown','tool_completed','evidence_reused','decision','message','result')
         AND (receipt_kind <> 'external_call_unknown' OR NOT EXISTS (
           SELECT 1 FROM workspace_task_events terminal
           WHERE terminal.task_id=e.task_id AND terminal.generation=e.generation
@@ -71,8 +75,10 @@ def read_tasks(database, users, *, codex_steps=None):
         status,
         outcome,
         at,
+        retrieval_wait,
+        retrieval,
     ) in rows:
-        stats, decisions, inputs = tasks[(task, generation)]
+        stats, decisions, inputs = tasks[(research, task, generation)]
         if kind == "message":
             if at:
                 first_message.setdefault((task, generation), at)
@@ -80,12 +86,21 @@ def read_tasks(database, users, *, codex_steps=None):
             stats["model_started"] += 1
             if call and at:
                 model_starts[task, generation, call] = at
+        elif kind == "evidence_reused":
+            stats["evidence_reused"] += 1
+            if duration is not None:
+                stats["reuse_ms"] += duration
         elif kind == "tool_completed":
             stats["tool_completed"] += 1
             stats["tool_errors"] += status == "error"
             if duration is not None:
                 stats["tools_timed"] += 1
                 stats["tool_ms"] += duration
+            if retrieval is not None:
+                stats["retrievals_timed"] += 1
+                stats["retrieval_ms"] += retrieval
+            if retrieval_wait is not None:
+                stats["retrieval_wait_ms"] += retrieval_wait
         elif kind == "decision":
             if decision_call:
                 decisions[decision_call].add(step or feedback or "other")
@@ -127,7 +142,15 @@ def read_tasks(database, users, *, codex_steps=None):
                 if metrics.get("codex_not_sent"):
                     stats["not_sent"] += 1
                     continue
-                receipt = codex_step_usage(metrics, threads[research])
+                interval = codex_usage_delta(metrics, threads[research])
+                receipt = interval.tokens if interval and not interval.spans_gap else None
+                if interval and interval.spans_gap:
+                    # These tokens belong to the research, possibly across several tasks.
+                    subtotal = unattributed.setdefault(research, Counter())
+                    subtotal["codex_intervals"] += 1
+                    subtotal["codex_weighted_tokens"] += weighted_receipt(interval.tokens, None)
+                    for key, value in interval.tokens.items():
+                        subtotal["codex_" + key] += value
                 if receipt is None:
                     stats["codex_usage_unavailable"] += 1
                 else:
@@ -158,7 +181,7 @@ def read_tasks(database, users, *, codex_steps=None):
                 stats["cache_hit_tokens"] += hit
                 stats["cache_miss_tokens"] += miss
     result = {}
-    for (task, generation), (stats, decisions, inputs) in tasks.items():
+    for (research, task, generation), (stats, decisions, inputs) in tasks.items():
         for call, steps in decisions.items():
             if steps <= {"tools", "skill"}:
                 stats["only_contract_or_skill"] += 1
@@ -169,6 +192,11 @@ def read_tasks(database, users, *, codex_steps=None):
                 if inputs.get(call) is not None:
                     stats["inputs_on_steps_with_tool_feedback_error"] += inputs[call]
         result[f"{task}/{generation}"] = stats
+        if researches is not None:
+            researches.setdefault(research, Counter()).update(stats)
+    if researches is not None:
+        for research, subtotal in unattributed.items():
+            researches[research].update(subtotal)
     return result
 
 
@@ -180,7 +208,14 @@ def request_components(request):
             role = item.get("role", "unknown")
             kind = "opening_" + role if index < 3 else role + "_message"
         yield kind, item
-    for spec in request.get("tools") or []:
+    tools = request.get("tools") or []
+    if isinstance(tools, dict):
+        # A resumed CLI thread receives names for restore/remove, never the old definitions.
+        for action in ("restore", "remove"):
+            for name in tools.get(action, []):
+                yield "tool_" + action, name
+        tools = tools["upsert"]
+    for spec in tools:
         yield "tool_contract", spec
     if request.get("schema") is not None:
         yield "response_schema", request["schema"]
@@ -209,7 +244,15 @@ def saved_request(compressed, inline):
         return None
     if not all(isinstance(item, dict) for item in request["input"]):
         return None
-    if request.get("tools") is not None and not isinstance(request["tools"], list):
+    tools = request.get("tools")
+    if isinstance(tools, dict):
+        if not {"upsert", "remove"} <= tools.keys() <= {"upsert", "remove", "restore"}:
+            return None
+        for action, entries in tools.items():
+            expected = dict if action == "upsert" else str
+            if not isinstance(entries, list) or not all(isinstance(x, expected) for x in entries):
+                return None
+    elif tools is not None and not isinstance(tools, list):
         return None
     return request
 
@@ -331,6 +374,9 @@ def main(argv=None):
     parser.add_argument("database", type=Path)
     parser.add_argument("--user", action="append", default=[])
     parser.add_argument(
+        "--researches", action="store_true", help="Include totals by research across tasks"
+    )
+    parser.add_argument(
         "--tasks", action="store_true", help="Include totals by task and generation"
     )
     parser.add_argument(
@@ -346,13 +392,22 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     codex_steps = [] if args.codex_steps else None
+    unattributed = {}
+    researches = {}
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        tasks = read_tasks(db, args.user, codex_steps=codex_steps)
+        tasks = read_tasks(
+            db, args.user, codex_steps=codex_steps,
+            unattributed=unattributed, researches=researches,
+        )
         wire = request_carryover(db, args.user) if args.wire else None
     total = Counter()
-    for stats in tasks.values():
+    for stats in researches.values():
         total.update(stats)
     report = {"task_generations": len(tasks), "totals": total}
+    if args.researches:
+        report["researches"] = researches
+    if unattributed:
+        report["unattributed_by_research"] = unattributed
     if wire is not None:
         report["wire"] = wire
     if args.tasks:

@@ -21,19 +21,7 @@ import "./classification-forest.css";
 export type { ClassificationColorSegment } from "./ClassificationCrowns";
 
 type S = components["schemas"];
-export type ClassificationStructure = Pick<
-  S["ClassificationTopology"],
-  | "nodes"
-  | "edges"
-  | "display_root_ids"
-  | "missing_node_ids"
-  | "languages"
-  | "language_count"
-  | "unknown_language_count"
-> & {
-  glottolog_source: S["ClassificationTopology"]["glottolog_source"] | null;
-  glottolog_table_content_id: string | null;
-};
+export type ClassificationStructure = S["ExplorationClassificationTopology"];
 export type ClassificationSelectionOperation = "replace" | "toggle";
 export type ClassificationCoverage = {
   label: string;

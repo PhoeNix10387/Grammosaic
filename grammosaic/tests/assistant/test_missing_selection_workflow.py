@@ -20,6 +20,38 @@ def study(foundation_app):
     return service, rid, owner, columns
 
 
+def test_reference_changes_denominator_and_macroarea_limits_actual_originals(foundation_app):
+    client, service = foundation_app
+    rid, _, owner, materials = setup_study(client, service, ["wals:81A", "wals:85A"])
+    a, b = [m["id"] for m in materials.values()]
+    request = ExplorationReference(
+        query=ResearchExplorationQuery(variables=[a, b]),
+        reading={"view": "map"},
+        missing_pattern={b: "no_observation"},
+        missing_scope={"base": "column", "column_id": a,
+                       "group": {"dimension": "wals.languages.macroarea", "key": "Australia"}},
+    )
+    frozen = freeze_reference(service, owner, rid, request)
+    tools = ResearchTools(service, service.config)
+    try:
+        ctx = tools.begin(owner, rid)
+        ctx.references = [frozen]
+        (receipt,) = read_discussion(tools, ctx)
+        reading = compact(receipt)["data"]
+        assert reading["selected_objects"] == reading["selected_missing_pattern"]["units"] == 46
+        diagnosis = reading["missing_diagnosis"]
+        comparison = diagnosis["displayed_comparison"]
+        assert comparison["selected_in_base"] == 46
+        assert comparison["denominator"] == 95
+        assert comparison["pattern_in_all_groups"] == 348
+        args = diagnosis["member_names_read"]["arguments"]
+        members = tools.call(ctx, "exploration.missing_records", args)
+        assert members.status == "ok", members.error
+        assert members.data["value"]["total"] == 46
+    finally:
+        tools.close()
+
+
 @pytest.mark.parametrize("reason,count", [("unknown", 60), ("no_observation", 95)])
 def test_real_chart_to_exact_originals(study, reason, count):
     service, rid, owner, columns = study

@@ -6,7 +6,7 @@ import socket
 import httpx
 import pytest
 
-from grammosaic.app.evidence.references import resolve, public_document_reading
+from grammosaic.app.evidence.references import public_document_reading, resolve
 from grammosaic.assistant.tools.contracts import PassageLookup
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers import public_text
@@ -90,7 +90,7 @@ def test_disconnected_search_hits_do_not_supply_context():
 def test_native_public_html_cache_scope_batch_and_script(tools, monkeypatch):  # noqa: F811
     requested = []
 
-    def download(url):
+    def download(url, **kwargs):
         requested.append(url)
         body = "<h1>音系</h1><div>" + "没有空行。" * 2000 + "关键例子</div>"
         body += "<script>ignored()</script>"
@@ -176,7 +176,7 @@ def test_pdf_location_follows_block_not_preceding_bookmark(monkeypatch):
         page.insert_text((310, 180), "Other column")
         pdf.set_toc([[1, "Other paper", 1]])
         body = pdf.tobytes()
-    monkeypatch.setattr(public_text, "download", lambda url: (url, "application/pdf", body))
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "application/pdf", body))
     doc = saved(**public_text.acquire(URL)["value"])
     assert doc["data"]["value"]["missing_text_pages"] == [1]
     found = find(doc, page=2, text="Other column")
@@ -187,7 +187,7 @@ def test_pdf_location_follows_block_not_preceding_bookmark(monkeypatch):
 
 
 def test_title_is_not_a_source_passage(monkeypatch):
-    monkeypatch.setattr(public_text, "download", lambda url: (url, "text/html", b"<h1>Title</h1>"))
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "text/html", b"<h1>Title</h1>"))
     doc = saved(**public_text.acquire(URL)["value"])
     assert public_document_reading(doc, "")["reading"]["scope"] == "title_only"
 
@@ -199,12 +199,12 @@ def test_public_download_rechecks_redirects(monkeypatch):
     )
     seen = []
 
-    def send(client, request, **kwargs):
+    async def send(client, request, **kwargs):
         seen.append(request.url.host)
         assert request.headers["host"] == request.extensions["sni_hostname"] == "example.org"
         return httpx.Response(302, headers={"Location": "/moved"}, request=request)
 
-    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
     with pytest.raises(ToolFailure):
         public_text.download(URL)
     assert seen == ["93.184.216.34"]
@@ -264,6 +264,41 @@ def test_long_search_hit_scopes_locate_and_preserves_source(method):
     assert hit["location"]["quote_mode"] == "Check the original unit."
 
 
+def test_passages_share_only_identical_headings_and_preserve_full_locations():
+    headings = ["Language structure", "Results"]
+    units = [
+        {"id": f"unit:{i}", "text": f"Observation {i}.", "section_path": headings,
+         "page": 3 + i, "anchor": f"p{3+i}:b1"}
+        for i in range(2)
+    ]
+    doc = {"tool": "literature.contents", "status": "ok", "result_ref": ROOT,
+           "data": {"value": {"units": units}}}
+    lookup = {"tool": "evidence.find_passages", "status": "ok", "result_ref": "result:hits",
+              "data": {"value": find(doc, text="Observation")}}
+    view = compact(lookup)["data"]["value"]
+    assert view["common_section_path"] == headings
+    assert str(view).count("Language structure") == 1
+    originals = resolve({"result:hits": lookup}, view["full_locations_ref"])
+    assert len(view["passages"]) == len(originals) == 2
+    for i, hit in enumerate(view["passages"]):
+        assert hit["text"] == resolve({ROOT: doc}, hit["source_ref"]) == units[i]["text"]
+        assert hit["location"]["page"] == 3 + i
+        assert hit["location"]["anchor"] == units[i]["anchor"]
+        assert "id" not in hit["location"]
+        assert originals[i]["id"] == units[i]["id"]
+        assert originals[i]["section_path"] == headings
+    units[1]["section_path"] = ["Language structure", "Discussion"]
+    lookup["data"]["value"] = locate(
+        doc, PassageLookup(result_ref=ROOT, text="Observation", include_text=False)
+    )
+    mixed = compact(lookup)["data"]["value"]
+    assert "common_section_path" not in mixed
+    assert all("text" not in row for row in mixed["passages"])
+    assert [row["location"]["section_path"] for row in mixed["passages"]] == [
+        unit["section_path"] for unit in units
+    ]
+
+
 def test_thread_receives_one_directory_and_requested_text_in_batch():
     from grammosaic.app.evidence.references import EvidenceHandles
     from grammosaic.assistant.workflows.hosted_prompt import HostedPrompt
@@ -309,11 +344,11 @@ def test_thread_receives_one_directory_and_requested_text_in_batch():
 
 def test_url_reuse_follows_only_the_current_research_branch(tools, monkeypatch):  # noqa: F811
     from grammosaic.assistant.tasks.store import TaskStore
-    from tests.assistant.test_work_attribution import keep, task
+    from tests.fixtures.assistant.source_receipts import keep, task
 
     calls = []
 
-    def download(url):
+    def download(url, **kwargs):
         calls.append(url)
         return url, "text/html", f"<p>edition {len(calls)}</p>".encode()
 
@@ -368,7 +403,7 @@ def test_large_outline_is_navigable_without_resending_it():
 def test_saved_document_selection_keeps_one_body_and_exact_reference(tools):  # noqa: F811
     from grammosaic.app.evidence.references import read_saved_evidence, storable_selection
     from grammosaic.assistant.tasks.store import TaskStore
-    from tests.assistant.test_work_attribution import keep, source, task
+    from tests.fixtures.assistant.source_receipts import keep, source, task
 
     ctx = begin(tools)
     store = TaskStore(tools.service, tools.config)
@@ -396,3 +431,71 @@ def test_saved_document_selection_keeps_one_body_and_exact_reference(tools):  # 
                 tools, ctx, "evidence.find_passages", result_ref=ref, text="last example", before=10
             )
             assert not extra.data["value"]["matched_passages"]
+
+
+@pytest.mark.parametrize("kind", ["section", "document"])
+def test_source_description_locator_follows_original_and_item_scope(tools, kind):  # noqa: F811
+    from grammosaic.app.evidence.references import selected_source_observation
+    from grammosaic.app.report_narrative import report_evidence
+
+    ctx = begin(tools)
+    items = [
+        {
+            "measurement": {"id": f"wals:{i}A"},
+            "source_details": {
+                "bibliography": {"title": f"Chapter {i}", "url": f"https://example.org/{i}"},
+                kind: {
+                    "document_id": f"chapter-{i}",
+                    "heading_path": ["Definition"],
+                    "text": f"Details {i}\nThe coding rule applies to {i}.\nFurther reading.",
+                },
+            },
+        }
+        for i in (1, 2)
+    ]
+    result = {
+        "tool": "variables.source",
+        "status": "ok",
+        "result_ref": ROOT,
+        "data": {"items": items},
+    }
+    ctx.results[ROOT] = result
+    second = compact(result)["data"]["items"][1]["source_ref"]
+    hit = call(
+        tools,
+        ctx,
+        "evidence.find_passages",
+        result_ref=second,
+        text="coding rule",
+        include_text=True,
+    ).data["value"]
+    (ref,) = hit["matched_passages"]
+    assert ref.startswith(f"{second}/source_details/{kind}/text/@")
+    original = resolve(ctx.results, ref)
+    assert original.strip() == "The coding rule applies to 2."
+    quoted = report_evidence(ref, result, original)
+    assert quoted.value["source"]["title"] == "Chapter 2"
+    assert quoted.value["location"]["document_id"] == "chapter-2"
+    assert (
+        selected_source_observation(result, ref.partition("#")[2])["scope"]
+        == "published_source_text"
+    )
+    both = call(tools, ctx, "evidence.find_passages", result_ref=ROOT, text="coding rule").data[
+        "value"
+    ]
+    assert len(both["matched_passages"]) == 2
+    narrow = call(
+        tools, ctx, "evidence.find_passages", result_ref=ref, text="further reading", before=4
+    ).data["value"]
+    assert not narrow["matched_passages"]
+    assert (
+        tools.call(
+            ctx,
+            "evidence.find_passages",
+            {
+                "result_ref": second + "/measurement/id",
+                "text": "coding rule",
+            },
+        ).status
+        == "error"
+    )

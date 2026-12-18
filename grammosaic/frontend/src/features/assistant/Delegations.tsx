@@ -19,12 +19,6 @@ const labels: Record<Delegation["status"], string> = {
   stopped: "已停止",
   interrupted: "已中断",
 };
-const waitingLabels = {
-  preparation: "资料准备",
-  input: "分析输入",
-  run: "分析计算",
-};
-
 export function Delegations({
   study,
   openTask,
@@ -47,17 +41,8 @@ export function Delegations({
   const clarification = (value: Delegation) =>
     linkedTasks(value).find((task) => task.status === "waiting_for_input");
   const canResume = (value: Delegation) =>
-    value.deliverable === "research"
-      ? !hasActiveTask(value) &&
-        ["active", "failed", "interrupted", "needs_input", "stopped"].includes(
-          value.status,
-        )
-      : ["failed", "interrupted", "needs_input"].includes(value.status) &&
-        !!(
-          value.result ||
-          (value.deliverable === "preparation_overview" &&
-            value.preparation_job_id)
-        );
+    !hasActiveTask(value) &&
+    ["active", "failed", "interrupted", "needs_input", "stopped"].includes(value.status);
   const command = async (value: Delegation, action: "stop" | "resume") => {
     setBusy(value.id);
     setError("");
@@ -87,17 +72,15 @@ export function Delegations({
   const render = (value: Delegation) => (
     <div key={value.id} className="delegation-item">
       <header className="delegation-heading">
-        <strong>{value.plan?.title ?? value.request}</strong>
+        <strong>{value.request}</strong>
         <span>
           {value.status === "active" && hasActiveTask(value)
             ? clarification(value)
               ? "等待补充"
               : "正在研究"
             : labels[value.status]}
-          {value.waiting ? ` · ${waitingLabels[value.waiting.kind]}` : ""}
         </span>
       </header>
-      {value.plan && <p className="delegation-request">{value.request}</p>}
       {!!value.targets.length && (
         <p className="delegation-targets">
           涉及：
@@ -107,8 +90,8 @@ export function Delegations({
                 target.kind === "material"
                   ? study.server.materials.find((item) => item.id === target.id)
                       ?.name
-                  : target.kind === "plan"
-                    ? study.server.plans.find((item) => item.id === target.id)
+                  : target.kind === "analysis"
+                    ? study.server.analyses?.find((item) => item.id === target.id)
                         ?.title
                     : "试验";
               return label ?? target.id;
@@ -118,39 +101,15 @@ export function Delegations({
       )}
 
       {shelfStatus(value)}
-      {unfinished(value) && (
-        <p>
-          尚需交付：
-          {value.deliverable === "research"
-            ? "继续原研究请求"
-            : value.deliverable === "preparation_overview"
-              ? "资料概览"
-              : "读取本次结果并解释"}
-        </p>
-      )}
-      {value.result && (
-        <p className="delegation-product">
-          已保留：本次分析结果。解释与交付状态见下方。
-        </p>
-      )}
-      {!value.result &&
-        value.preparation_job_id && (
-          <p className="delegation-product">已关联：原资料准备。</p>
-        )}
       {value.feedback && (
         <p className="delegation-feedback">{value.feedback}</p>
-      )}
-      {!!value.initial_materials.length && (
-        <p>初始研究材料：{value.initial_materials.map((item) => item.name).join("、")}</p>
       )}
       {value.task_id && (
         <button type="button" onClick={() => openTask(value.task_id!)}>
           查看原工作与交付
         </button>
       )}
-      {(unfinished(value) ||
-        (value.deliverable === "research" &&
-          ["failed", "interrupted"].includes(value.status))) && (
+      {(unfinished(value) || ["failed", "interrupted"].includes(value.status)) && (
         <button
           type="button"
           disabled={!!busy}
@@ -173,9 +132,7 @@ export function Delegations({
             disabled={!!busy}
             onClick={() => void command(value, "resume")}
           >
-            {value.deliverable === "research"
-              ? "继续研究"
-              : "继续交付"}
+            继续研究
           </button>
         )
       )}

@@ -6,7 +6,6 @@ import { activityJudgment, relationLabels, type Activity } from "./researchHisto
 type Props = {
   research: string;
   activities: Activity[];
-  methods: Map<string, PathNode[]>;
   work: Map<string, PathNode[]>;
   titles?: Record<string, string> | null;
   selected?: string;
@@ -20,7 +19,6 @@ type Props = {
 export function InquiryActivities({
   research,
   activities,
-  methods,
   work,
   titles,
   selected,
@@ -35,7 +33,7 @@ export function InquiryActivities({
       <div>
         {activities.map((activity) => {
           const id = activity.id;
-          const entries = [...(methods.get(id) ?? []), ...(work.get(id) ?? [])];
+          const entries = work.get(id) ?? [];
           const judgment = activityJudgment(activity, titles);
           const parent = activity.parent_id && byId.get(activity.parent_id);
           const change = activity.reviewed_change;

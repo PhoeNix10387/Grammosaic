@@ -28,7 +28,7 @@ const delivery: ReportDelivery = {
       label: "主图",
       target: { kind: "code", id: "run-original", artifact_name: "main.svg" },
     },
-    { label: "原结果", target: { kind: "job", id: "job-original" } },
+    { label: "原结果", target: {kind:"code",id:"run-original",artifact_name:"estimates.science.json"} },
   ],
 };
 afterEach(cleanup);

@@ -129,21 +129,12 @@ def test_corrected_basis_marks_concern_and_closure_for_review_without_rewriting_
     tools, active
 ):
     ctx, store = active
-    binding = {
-        "analysis_contract": "synthetic-contract",
-        "analysis_plan": "original-plan",
-        "analysis_revision": 1,
-        "analysis_input_job": "original-job",
-        "analysis_input_id": "original-input",
-        "analysis_result": "original-result",
-        "analysis_content_result_id": "original-content-result",
-    }
     evidence = {
         "status": "ok",
-        "tool": "analysis.result",
+        "tool": "code.artifact",
         "result_ref": "result:synthetic-original",
         "research_id": ctx.research_id,
-        "data": {"binding": binding, "value": {}},
+        "data": {"value": {"run_id": "calculation", "name": "t.csv", "rows": [{"count": 4}]}},
     }
     ctx.results[evidence["result_ref"]] = evidence
     assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=evidence)
@@ -170,7 +161,7 @@ def test_corrected_basis_marks_concern_and_closure_for_review_without_rewriting_
             related_record_ids=[assessment["id"]],
         ),
     ).data["value"]
-    assert closed["bindings"] == [binding]
+    assert closed["evidence_refs"] == [evidence["result_ref"]]
     correction = call(
         tools,
         ctx,
@@ -189,9 +180,15 @@ def test_corrected_basis_marks_concern_and_closure_for_review_without_rewriting_
     for before in (assessment, closed):
         after = call(tools, ctx, "research.record.read", record_id=before["id"]).data["value"]
         assert after["status"] == "needs_review"
-        for field in ("concern", "closure_review", "related_record_ids", "bindings", "content"):
+        for field in (
+            "concern",
+            "closure_review",
+            "related_record_ids",
+            "evidence_refs",
+            "content",
+        ):
             assert after[field] == before[field]
-    assert correction.data["value"]["bindings"] == [binding]
+    assert correction.data["value"]["evidence_refs"] == [evidence["result_ref"]]
 
 
 @pytest.mark.parametrize(
@@ -212,9 +209,17 @@ def test_closure_does_not_replace_findings_but_explicit_revision_updates_consume
 
     ctx, store = active
     evidence = {
-        "status": "ok", "tool": "analysis.result", "result_ref": "result:stored-summary",
+        "status": "ok",
+        "tool": "code.artifact",
+        "result_ref": "result:stored-summary",
         "research_id": ctx.research_id,
-        "data": {"value": {"estimate": .107, "interval": [.020, .188]}},
+        "data": {
+            "value": {
+                "run_id": "original",
+                "name": "t.csv",
+                "rows": [{"estimate": 0.107, "lo": 0.020, "hi": 0.188}],
+            }
+        },
     }
     ctx.results[evidence["result_ref"]] = evidence
     assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=evidence)
@@ -298,7 +303,7 @@ def test_tentative_question_and_proposed_check_round_trip_without_claiming_work(
         ),
     ).data["value"]
     assert hypothesis["kind"] == "suggestion"
-    assert hypothesis["evidence_refs"] == hypothesis["bindings"] == []
+    assert hypothesis["evidence_refs"] == []
     proposed = call(
         tools,
         ctx,
@@ -467,7 +472,7 @@ def test_supported_classification_retains_original_evidence_identity(tools, acti
         ),
     ).data["value"]
     assert updated["evidence_refs"] == supported["evidence_refs"]
-    assert updated["bindings"] == supported["bindings"]
+    assert updated["evidence_refs"] == supported["evidence_refs"]
     assert updated["judgment_kind"] == judgment_kind
     assert updated["research_question"] is None
 
@@ -537,7 +542,6 @@ def test_expert_text_correction_preserves_tentative_classification_and_question(
             operation_id=str(uuid4()),
             expected_version=current.version,
             snapshot_token=current.snapshot_token,
-            discussion_target=None,
             entry_id=original["id"],
             action=action,
             text="Expert clarification of tentative idea.",
@@ -662,7 +666,6 @@ def test_expert_correction_preserves_concern_closure_objections_and_reopen_condi
         operation_id=str(uuid4()),
         expected_version=current.version,
         snapshot_token=current.snapshot_token,
-        discussion_target=None,
         entry_id=original["id"],
         action="correct",
         text="Expert narrows the explanation.",
@@ -714,15 +717,26 @@ def test_source_scope_follows_its_evidence_on_revision(tools, active):
     assert "not recorded" in directory([changed])[0]["evidence_scope_status"]
 
 
-def test_correction_keeps_the_subject_but_replaces_the_evidentiary_binding(tools, active):
+def test_correction_keeps_the_subject_but_replaces_its_evidence(tools, active):
     ctx, store = active
     fitted = "result:original-fitted-contrast"
     text = "result:source-definition"
-    binding = {"analysis_result": "frozen-run"}
     for ref, tool, data in [
-        (fitted, "analysis.result", {"binding": binding}),
-        (text, "literature.read", {"value": {"source": {"kind": "web", "url": "https://example.org"},
-                                             "content": {"text": "An original definition."}}}),
+        (
+            fitted,
+            "code.artifact",
+            {"value": {"run_id": "run", "name": "a.csv", "rows": [{"estimate": 4}]}},
+        ),
+        (
+            text,
+            "literature.read",
+            {
+                "value": {
+                    "source": {"kind": "web", "url": "https://example.org"},
+                    "content": {"text": "An original definition."},
+                }
+            },
+        ),
     ]:
         receipt = {"status": "ok", "tool": tool, "result_ref": ref,
                    "research_id": ctx.research_id, "data": data}
@@ -734,21 +748,21 @@ def test_correction_keeps_the_subject_but_replaces_the_evidentiary_binding(tools
             record_type="finding", basis="inference", **fields)).data["value"]
 
     original = save(evidence_refs=[fitted])
-    assert original["bindings"][0]["analysis_result"] == "frozen-run"
+    assert original["evidence_refs"] == [fitted]
     narrowed = save(action="correct", supersedes=original["id"])
-    assert narrowed["bindings"] == original["bindings"]
+    assert narrowed["evidence_refs"] == original["evidence_refs"]
     replaced = save(action="correct", supersedes=narrowed["id"], evidence_refs=[text])
     reread = call(tools, ctx, "research.record.read", record_id=replaced["id"]).data["value"]
-    assert reread["bindings"] == replaced["bindings"] == []
-    assert reread["evidence_refs"] == [text]
+    assert reread["evidence_refs"] == replaced["evidence_refs"] == [text]
     assert reread["supersedes"] == narrowed["id"]
     old = call(tools, ctx, "research.record.read", record_id=original["id"]).data["value"]
-    assert old["bindings"] == original["bindings"]
+    assert old["evidence_refs"] == original["evidence_refs"]
+
 
 def test_source_acquisition_survives_writing_a_judgment_and_receipt_rereads(tools, active):
     ctx, store = active
     root = "result:search-edition"
-    from tests.app.test_report_web_sources import web_receipt
+    from tests.fixtures.assistant.source_receipts import web_receipt
 
     selected = root + "#/data/value/content/summary"
     wrapper = "result:reread-edition"
@@ -776,102 +790,190 @@ def test_source_acquisition_survives_writing_a_judgment_and_receipt_rereads(tool
 
 
 def test_scientific_quantity_survives_fragment_reread_memory_correction_and_report(tools, active):
-    from types import SimpleNamespace
-
-    from research_methods.comparison import paired_elpd_difference
-
-    from grammosaic.app.report_narrative import ReportDraft, render_narrative
-    from grammosaic.app.report_quantities import quantity_text
-    from grammosaic.research.claims import Claim
-    from grammosaic.research.quantity_readings import cited_quantities
+    from grammosaic.app.reports import read_report
+    from tests.fixtures.assistant.report_author import draft
 
     ctx, store = active
-    before = [{"observation_key": k, "y": 0, "elpd_loo": -4} for k in ("one", "two")]
-    after = [dict(row, elpd_loo=v) for row, v in zip(before, [-2, -3], strict=True)]
-    paired = paired_elpd_difference(
-        before, after, old_task="x", new_task="x", observation_unit="language"
-    )
-    paired["old"] = {
-        "input": {"specification": {"terms": []}},
-        "loo": {"result": {"bad_pareto_k_count": 1, "pareto_k_threshold": 0.7}},
-    }
-    paired["new"] = {
-        "input": {
-            "specification": {"terms": [{"variable_id": "lineage"}]},
-            "measurements": [{"variable_id": "lineage", "name": "世系类型"}],
-        },
-        "loo": {"result": {"bad_pareto_k_count": 0, "pareto_k_threshold": 0.7}},
-    }
-    for row, k in zip(paired["pointwise"], (0.5, 0.7), strict=True):
-        row.update(old_pareto_k=k, new_pareto_k=0.3)
-    root = "result:saved-pair"
-    ref = root + "#/data/value/value/elpd_new_minus_old"
-    wrapper = "result:fragment-copy"
-    owned = {"left": {"result_id": "old"}, "right": {"result_id": "new"},
-             "value": {**paired, "comparable": True, "reasons": [], "limitations": []}}
-    for receipt in [
-        {"tool": "analysis.model_comparison", "result_ref": root, "data": {"value": owned}},
-        {"tool": "evidence.result", "result_ref": wrapper,
-         "input": {"result_ref": ref}, "data": {"value": 3}},
-    ]:
-        receipt.update(status="ok", research_id=ctx.research_id)
-        ctx.results[receipt["result_ref"]] = receipt
-        assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
+    run = call(
+        tools,
+        ctx,
+        "code.execute",
+        title="Compare scores",
+        language="python",
+        code=r"""
+from research_methods.results import save_results
+from pathlib import Path
 
+Path("outputs/scores.csv").write_text("case,delta\nall,3\none,2\ntwo,1\n")
+save_results("outputs/compare.science.json",title="Score differences",
+    items=[dict(key=name, kind="score", label=label, target=name, scope=scope,
+                contrast="增加世系类型后减去基线", method="逐例留出预测",
+                source=dict(file="scores.csv",rows=[i]), fields=dict(point="delta"),
+                diagnostics=([dict(affects="prediction", message="第二个对象的预测不可靠")] if i!=1 else []))
+           for i,(name,label,scope) in enumerate([("all","预测总分差","同一批两种语言"),
+               ("one","第一种语言的分差","仅限第一种语言"), ("two","第二种语言的分差","仅限第二种语言")])])
+""",
+    ).data["value"]
+    assert run["status"] == "succeeded", run
+    item = call(
+        tools,
+        ctx,
+        "code.artifact",
+        run_id=run["id"],
+        name="compare.science.json",
+        result_keys=["all", "one", "two"],
+    )
+    root = item.result_ref
+    ref = root + "#/data/value/results/items/0/values/point"
+    wrapper = call(tools, ctx, "evidence.result", result_ref=ref).result_ref
+    for receipt in list(ctx.results.values()):
+        assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
     returned = compact(ctx.results[wrapper], result_lookup=ctx.results.get)
-    assert returned["data"]["value"] == 3
-    assert returned["quantity_readings"][0]["semantics"]["observations"] == 2
+    assert returned["data"]["value"] == "3"
+    assert returned["quantity_readings"][0]["semantics"]["scope"] == "同一批两种语言"
 
     args = command(record_type="finding", evidence_refs=[wrapper])
     saved = call(tools, ctx, "research.record.save", **args).data["value"]
     expected = saved["quantity_readings"]
-    assert expected[0]["values"] == {"elpd_new_minus_old": 3.0}
-    assert expected[0]["semantics"]["aggregation"] == "sum"
-    assert expected[0]["context"] == {
-        "left": owned["left"], "right": owned["right"],
-        "predictors": {"left": [], "right": ["世系类型"]},
-        "unreliable_holdouts": {"left": 1},
-    }
+    assert expected[0]["values"] == {"point": "3"}
+    assert expected[0]["semantics"]["contrast"] == "增加世系类型后减去基线"
+    assert expected[0]["context"]["target"]["pointer"] == "/items/0"
+    assert expected[0]["context"]["diagnostics"][0]["affects"] == "prediction"
     memory = call(tools, ctx, "research.memory").data["value"]["entries"]
     assert next(r for r in memory if r["id"] == saved["id"])["quantity_readings"] == expected
 
     read = call(tools, ctx, "research.record.read", record_id=saved["id"])
     ref = read.result_ref + "#/data/value/content"
-    evidence = tools._report_evidence(ctx, ref)
-    exact = tools._report_evidence(
-        ctx, read.result_ref + "#/data/value/quantity_readings/0/values/elpd_new_minus_old"
+    exact = read.result_ref + "#/data/value/quantity_readings/0/values/point"
+    for pointer in (ref, exact):
+        evidence = tools._report_evidence(ctx, pointer)
+        assert [(t.id, t.pointer) for t in evidence.workbench_objects if t.kind == "code"] == [
+            (run["id"], "/items/0")
+        ]
+    brief = draft(ref)
+    brief["answer"].update(text="加入预测项后，总分比基线高。", qualification="同一批留出对象。")
+    generated = call(tools, ctx, "workspace.report.generate", report=brief)
+    report = read_report(
+        tools.service, ctx.owner, ctx.research_id, generated.data["value"]["report_id"]
     )
-    assert exact.quantity_readings == evidence.quantity_readings
-    draft = ReportDraft(title="预测比较", answer=Claim(
-        text="加入预测项后，总分比基线高。", basis="inference",
-        evidence_refs=[ref], qualification="同一批留出对象。",
-    ))
-    materials = SimpleNamespace(
-        narrative=draft, evidence=[evidence], analyses=[], code_artifacts=[],
-        records=[], research=SimpleNamespace(question="预测是否改善？"),
-    )
-    html = render_narrative(materials, {}, "today", "")
-    assert 'data-report-target="report-quantity-1"' in html and 'id="report-quantity-1"' in html
-    assert "2 种语言" in html and "预测总分差为 3" in html
-    assert "对照方案（世系类型）减原方案（无测量预测项）" in html
-    assert "原方案有 1 种语言的留出预测不够可靠" in html
-    assert "配对标准误为" not in html
+    (selected,) = report.materials.science.results
+    assert selected.item.position == 0
+    assert "预测总分差" in report.html and "增加世系类型后减去基线" in report.html
+    assert "第二个对象的预测不可靠" in report.html
+    assert "第一种语言的分差" not in report.html
 
-    point = root + "#/data/value/value/pointwise/0/elpd_new_minus_old"
+    point = root + "#/data/value/results/items/1/values/point"
     updated = call(tools, ctx, "research.record.save", **command(
         record_type="finding", action="correct", supersedes=saved["id"], evidence_refs=[point]
     )).data["value"]
     local = updated["quantity_readings"][0]
-    assert local["kind"] == "held_out_score_difference"
-    assert local["context"]["object_key"] == "one"
-    assert "unreliable_holdouts" not in local["context"]
-    flagged, = cited_quantities(
-        root, {"tool": "analysis.model_comparison", "data": {"value": owned}},
-        "/data/value/value/pointwise/1/elpd_new_minus_old",
-    )
-    assert flagged.context["unreliable_holdouts"] == {"left": 1}
-    assert "原方案对这门语言的留出预测不够可靠" in quantity_text(flagged)
-    assert local["values"] == {"elpd_new_minus_old": 2}
-    assert "aggregation" not in local["semantics"]
+    assert local["kind"] == "score"
+    assert local["semantics"]["target"] == "one"
+    assert local["context"]["diagnostics"] == []
+    assert local["values"] == {"point": "2"}
+    assert local["semantics"]["scope"] == "仅限第一种语言"
+    assert local["context"]["target"]["pointer"] == "/items/1"
     original = call(tools, ctx, "research.record.read", record_id=saved["id"])
     assert original.data["value"]["quantity_readings"] == expected
+
+
+def test_groups_keep_diagnostics_original_members_and_joint_report_addresses(tools, active):
+    """Large member lists stay addressable; equal values do not collapse different evidence."""
+    from grammosaic.app.reports import read_report
+    from tests.fixtures.assistant.report_author import draft
+
+    ctx, store = active
+    program = r"""
+from pathlib import Path
+from research_methods.results import save_results
+
+Path("outputs/members.csv").write_text("id,group\n"+"".join(f"case{i},{i%2}\n" for i in range(202)))
+Path("outputs/scores.csv").write_text("group,delta,total\nA,-2,101\nB,4,101\n")
+items = [dict(
+    key=group, label="预测检查 "+group, target="group "+group, kind="score", unit="language",
+    scope="SCOPE", contrast="替代模型减去基准模型", method="组外预测",
+    source=dict(file="scores.csv",rows=[i]), fields=dict(point="delta",denominator="total"),
+    relations=[dict(role="members",source=dict(file="members.csv",rows=list(range(i,202,2))))],
+    diagnostics=[dict(affects="prediction",message="未见语系外推不稳",
+                      source=dict(file="members.csv",rows=[1,3]))] if i else [])
+    for i,group in enumerate(["A","B"])]
+save_results("outputs/predictions.science.json", title="预测检查", items=ORDER)
+"""
+
+    def calculate(scope, order):
+        outcome = call(
+            tools,
+            ctx,
+            "code.execute",
+            language="python",
+            title="Group checks",
+            code=program.replace("SCOPE", scope).replace("ORDER", order),
+        ).data["value"]
+        assert outcome["status"] == "succeeded", outcome
+        return {"run_id": outcome["id"], "name": "predictions.science.json"}
+
+    previous = calculate("初始分析", "items")
+    current = calculate("更换对照范围", "items[::-1]")
+    guide = call(tools, ctx, "code.artifact", **current)
+    view = compact(ctx.results[guide.result_ref])["data"]["value"]
+    flagged, unaffected = view["results"]["items"]
+    assert flagged["key"] == "B" and flagged["restrictions"] == ["未见语系外推不稳"]
+    assert not unaffected["restrictions"]
+    assert "case1" not in str(view) and "row_indices" not in str(view)
+
+    def read(locator):
+        return call(tools, ctx, locator["tool"], **locator["arguments"]).data["value"]
+
+    detail = read(flagged["read"])["results"]["items"][0]
+    assert detail["values"] == {"point": "4", "denominator": "101"}
+    assert read(detail["diagnostics"][0]["evidence"]["read"])["selection"]["row_indices"] == [1, 3]
+    relation = detail["relations"][0]
+    assert relation["records"] == 101 and "row_indices" not in relation["mount"]
+    selected = read(relation["read"])["selection"]
+    assert [row[0] for row in selected["rows"]] == [f"case{i}" for i in range(1, 202, 2)]
+    large = call(tools, ctx, "code.artifact", run_id=current["run_id"], name="members.csv")
+    overview = compact(ctx.results[large.result_ref])["data"]["value"]
+    assert overview["row_count"] == 202 and "case1" not in str(overview)
+    repeated = call(
+        tools,
+        ctx,
+        "code.execute",
+        title="Check subset",
+        language="python",
+        files=[relation["mount"]],
+        code="""
+import csv
+rows = list(csv.DictReader(open('files/related_0')))
+assert [r["id"] for r in rows] == [f"case{i}" for i in range(1,202,2)]
+print(len(rows))
+""",
+    )
+    assert repeated.data["value"]["status"] == "succeeded", repeated
+
+    both = call(tools, ctx, "code.artifact", **current, compare_with=previous)
+    a, b = both.data["value"]["comparison"]["shared"]
+    assert not a["values_changed"] and not b["values_changed"]
+    assert b["definitions_changed"]["scope"] == {"before": "初始分析", "after": "更换对照范围"}
+    assert b["diagnostics_changed"] is False and b["related_evidence_changed"] is False
+    fragment = both.result_ref + "#/data/value/comparison/shared/1"
+    saved = tools._report_evidence(ctx, fragment)
+    assert [(x.id, x.pointer) for x in saved.workbench_objects] == [
+        (previous["run_id"], "/items/1"),
+        (current["run_id"], "/items/0"),
+    ]
+    for receipt in list(ctx.results.values()):
+        assert store.write(ctx.task_id, ctx.task_generation, "tool_completed", {}, artifact=receipt)
+    brief = draft(fragment)
+    brief["answer"].update(
+        text="B 组的两个分差相同，所声明的对照范围不同。", qualification="只比较 B 组。"
+    )
+    created = call(tools, ctx, "workspace.report.generate", report=brief)
+    report = read_report(
+        tools.service, ctx.owner, ctx.research_id, created.data["value"]["report_id"]
+    )
+    assert {(x.run_id, x.item.position) for x in report.materials.science.results} == {
+        (previous["run_id"], 1),
+        (current["run_id"], 0),
+    }
+    assert "初始分析" in report.html and "更换对照范围" in report.html
+    assert "预测检查 A" not in report.html

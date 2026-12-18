@@ -1,0 +1,28 @@
+/* Read a citation without losing the paragraph that gives it meaning. */
+.report-note-call[aria-expanded] {
+  display:inline-block; font:600 .82em/1.2 Inter,system-ui,sans-serif; color:#15645d;
+  margin-inline:.08em; padding:.12em .3em; border-radius:.3em;
+  background:#e8f3ee; text-decoration:none; vertical-align:.18em;
+}
+.report-note-call[aria-expanded]:is(:hover,:focus-visible),
+.report-note-call[aria-expanded=true] { background:#ffebc4; color:#794305; }
+.inline-note[hidden] {display:none;}
+.inline-note {
+  display:grid; gap:12px; min-width:0; margin:.8rem 0 1.4rem;
+  background:#f8f6ef; padding:14px 18px 16px;
+  border-left:3px solid #df8a26; border-radius:0 10px 10px 0;
+  font-size: .93rem; line-height:1.6; color:#213b36;
+}
+.inline-note > * {min-width:0;}
+.inline-note .note-title { display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+.inline-note .note-title strong { font-size:1rem; font-weight:570; }
+.inline-note :is(button,a) {
+  background:transparent; font:inherit; border:0; cursor:pointer; padding:0;
+  color:#10685f; text-decoration:none; text-align:left; overflow-wrap:anywhere;
+}
+.inline-note .workbench-evidence-link {margin:0; max-width:100%; white-space:normal;}
+.inline-note :is(button,a):hover {text-decoration:underline; text-underline-offset:3px;}
+.inline-note :is(button,a):focus-visible {outline:2px solid #dc8519;outline-offset:3px;}
+.inline-note .note-other {display:flex; gap:.45rem 1.15rem; flex-wrap:wrap;align-items:baseline;}
+.inline-note .note-other:not(:nth-child(2)) {border-top:1px solid #dddcd1;padding-top:10px;}
+.inline-note [data-checking] {background:#ffebc4;color:#794305;}

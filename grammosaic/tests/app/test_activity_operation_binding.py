@@ -15,7 +15,7 @@ def test_basis_free_ui_operation_is_retained_without_scientific_record(clients):
 
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     with service.database.session() as session:
         record = service.owned(session, owner, research["id"])
@@ -55,7 +55,7 @@ def test_ui_material_save_without_basis_has_exact_history_entry(clients, monkeyp
     from tests.fixtures.measurements import definition, install_definitions
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     research = create(client)
     root = "/api/researches/" + research["id"]
     owner = client.get("/api/auth/me").json()["id"]
@@ -95,7 +95,7 @@ def test_ui_material_save_without_basis_has_exact_history_entry(clients, monkeyp
 def test_scientific_reason_identity_and_conflict_remain_unchanged(clients):
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     with service.database.session() as session:
         record = service.owned(session, owner, research["id"])
@@ -103,7 +103,7 @@ def test_scientific_reason_identity_and_conflict_remain_unchanged(clients):
             operation_id="scientific-save",
             operation="analysis_configuration_saved",
             basis={"reason": "Control for family", "guidance": [], "records": []},
-            targets=[{"kind": "plan", "id": "plan-one"}],
+            targets=[{"kind": "analysis", "id": "first"}],
             origin={"actor": "user"},
             before={"version": 1},
             after={"version": 2},
@@ -127,7 +127,7 @@ def test_operation_uses_explicit_source_associations(clients, source):
 
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     groups = [
         activities.save(
@@ -209,7 +209,7 @@ def test_unsuccessful_operation_never_creates_history(clients, outcome):
 
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     with service.database.session() as session:
         record = service.owned(session, owner, research["id"])

@@ -12,18 +12,17 @@ from grammosaic.assistant.tasks.actions import read_discussion
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskStore
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import ConflictError
-from grammosaic.research.objects import ResearchTrial, WorkspacePlan
+from grammosaic.research.objects import ResearchTrial
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
-@pytest.fixture(params=["plan", "exploration"])
-def attached_study(tools, request):
+@pytest.fixture
+def attached_study(tools):
     research = tools.service.command(
         "alice", "create", CreateResearch(operation_id=str(uuid4()), question="Original question")
     )
     with tools.service.database.session() as session:
         record = session.get(ResearchRecord, research["id"])
-        plan = WorkspacePlan(id="plan", version=1, scope=None, question="Original question")
         trial = ResearchTrial.model_validate(
             dict(
                 id="trial",
@@ -41,21 +40,15 @@ def attached_study(tools, request):
         )
         record.payload = {
             **record.payload,
-            "plans": [plan.model_dump(mode="json")],
             "trial": trial.model_dump(mode="json"),
         }
         session.commit()
-    reference = (
-        dict(kind="plan", plan_id="plan")
-        if request.param == "plan"
-        else dict(kind="exploration", query=dict(variables=["draft:x"]))
-    )
+    reference = dict(kind="exploration", query=dict(variables=["draft:x"]))
 
     def change_workspace():
         with tools.service.database.session() as session:
             record = session.get(ResearchRecord, research["id"])
             payload = deepcopy(record.payload)
-            payload["plans"][0].update(version=2, question="Changed question")
             payload["trial"]["version"] += 1
             payload["trial"]["variables"][0]["scope"]["society_areas"] = ["Changed area"]
             record.payload = payload
@@ -119,7 +112,7 @@ def test_inherited_attachments_keep_original_values_after_workspace_changes(atta
         assert row.payload["session_context"]["references"] == original
         # A reply refreshes live workspace independently of the historical attachment.
         if action == "reply":
-            assert row.payload["input"]["plans"][0]["question"] == "Changed question"
+            assert row.payload["input"]["trial"]["variables"][0]["scope"]["society_areas"] == ["Changed area"]
     ctx = Invocation(
         "alice", study.research["id"], resumed["input"], references=resumed["references"]
     )

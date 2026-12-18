@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Study } from "../../shared/study";
+import { changesFor, type ReadingUpdate } from "../../shared/api/report";
+import { ReadingChanges } from "./ReadingChanges";
+import { reviewSummary } from "./reportMargins";
+
+vi.mock("../../shared/api/report", () => ({ changesFor: vi.fn() }));
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+const check = vi.mocked(changesFor);
+const prior = {
+  record_id: "a",
+  title: "两种语序",
+  statement: "差异较小",
+  scope: "所有语言",
+  chart: null,
+  report_id: "old",
+};
+const update: ReadingUpdate = {
+  id: "update-one",
+  question: "位置有差异吗？",
+  reason: "分母范围改变",
+  before: prior,
+  after: {
+    ...prior,
+    record_id: "b",
+    scope: "排除无主导顺序",
+    report_id: "new",
+    chart: { run_id: "b", artifact_name: "position.view.json" },
+  },
+};
+const rate = (label: string, n: number, d: number) => ({
+  label,
+  numerator: String(n),
+  denominator: String(d),
+  rate: n / d,
+});
+const detailed: ReadingUpdate = {
+  ...update,
+  matched: [
+    {
+      before: {
+        index: 0,
+        outcome: "后置比例",
+        scope: "所有语言",
+        focal: rate("SOV", 13, 21),
+        reference: rate("SVO", 12, 19),
+        difference: 13 / 21 - 12 / 19,
+      },
+      after: {
+        index: 1,
+        outcome: "后置比例",
+        scope: "有主导顺序",
+        focal: rate("SOV", 13, 19),
+        reference: rate("SVO", 12, 18),
+        difference: 13 / 19 - 12 / 18,
+      },
+    },
+  ],
+};
+const save = vi.fn(),
+  openEdition = vi.fn(),
+  openChart = vi.fn();
+const view = (reviewed: string[] = [], report_id = "old") => {
+  const study = {
+    server: { id: "study" },
+    context: { reading_place: { reviewed_changes: reviewed } },
+    updateContext: save,
+  } as unknown as Study;
+  return (
+    <ReadingChanges
+      study={study}
+      revision="q-3"
+      target={{ report_id }}
+      openEdition={openEdition}
+      openChart={openChart}
+    />
+  );
+};
+it("reads detail only on demand and marks only the version the researcher opened", async () => {
+  check.mockResolvedValueOnce([update]).mockResolvedValueOnce([detailed]).mockResolvedValue([]);
+  const rendered = render(view());
+  const action = await screen.findByRole("button", { name: "对照两次结果" });
+  expect(check).toHaveBeenCalledOnce();
+  expect(check.mock.calls[0][3]).toBeUndefined();
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(action);
+  expect(await screen.findByText("13 / 21")).toBeTruthy();
+  expect(screen.getByText("13 / 19")).toBeTruthy();
+  expect(screen.getByText("12 / 18")).toBeTruthy();
+  expect(screen.getByText("−1.3 个百分点")).toBeTruthy();
+  expect(screen.getByText("+1.8 个百分点")).toBeTruthy();
+  expect(check.mock.calls[1][3]).toBe(update.id);
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开相关报告" }));
+  expect(openEdition).toHaveBeenCalledExactlyOnceWith("new");
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    reading_place: { reviewed_changes: [update.id] },
+  });
+  rendered.rerender(view([update.id]));
+  expect(screen.getByRole("button", { name: "回看两次结果" })).toBeTruthy();
+  expect(screen.queryByText("同一问题有新比较")).toBeNull();
+  rendered.rerender(view([update.id], "elsewhere"));
+  expect(screen.queryByRole("button", { name: "回看两次结果" })).toBeNull();
+});
+it("lists incompatible comparisons separately and can open a chart before a report exists", async () => {
+  const chartOnly = { ...update, after: { ...update.after, report_id: null } };
+  const change = { ...chartOnly, before: { ...prior, separate: [detailed.matched![0].before] } };
+  check.mockResolvedValueOnce([chartOnly]).mockResolvedValueOnce([change]);
+  render(view());
+  fireEvent.click(await screen.findByRole("button", { name: "对照两次结果" }));
+  expect(await screen.findByText(/未能一一对应/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "打开相关报告" })).toBeNull();
+  expect(screen.queryByRole("columnheader", { name: /后来的范围/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看新图" }));
+  expect(openChart).toHaveBeenCalledExactlyOnceWith(update.after.chart);
+});
+it("keeps a failed check unread, and ignores notices arriving after leaving a report", async () => {
+  check.mockResolvedValueOnce([update]).mockRejectedValueOnce(new Error("网络中断"));
+  const rendered = render(view());
+  fireEvent.click(await screen.findByRole("button", { name: "对照两次结果" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("网络中断");
+  fireEvent.click(screen.getByRole("button", { name: "留在原处" }));
+  expect(save).not.toHaveBeenCalled();
+  check.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce([]);
+  rendered.rerender(view([], "other"));
+  rendered.rerender(view([], "last"));
+  await waitFor(() => expect(check.mock.calls[2][2].aborted).toBe(true));
+  expect(screen.queryByText("同一问题有新比较")).toBeNull();
+});
+it("counts repeated judgments once without merging unrelated passages", () => {
+  const reading = { status: "review" as const, path: "claim", label: "判断" };
+  const repeated = Array.from({ length: 3 }, () => ({ ...reading, judgments: ["one"] }));
+  expect(reviewSummary(repeated)).toBe("1 项判断有变化，涉及 3 处");
+  expect(reviewSummary([reading, ...repeated])).toBe("4 处待核对");
+  expect(reviewSummary(["a", "b"].map((id) => ({ ...reading, judgments: [id] })))).toBe(
+    "2 处待核对",
+  );
+});

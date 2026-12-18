@@ -51,19 +51,6 @@ def store_for(session):
     return MeasurementStore(session.connection().connection.driver_connection)
 
 
-def restore_material_adoptions(session, record, prior_materials):
-    """Match the execution reader to the material versions restored by an edit."""
-    before = {item["id"]: item.get("adoption") for item in prior_materials}
-    after = {item["id"]: item.get("adoption") for item in record.payload.get("materials", [])}
-    store = store_for(session)
-    for identity in before.keys() | after.keys():
-        ref = after.get(identity)
-        if ref != before.get(identity):
-            store.restore_current(
-                record.id, identity, ContentReference.model_validate(ref) if ref else None
-            )
-
-
 def shared_readings(store, reference):
     exists = store.db.execute(
         "SELECT 1 FROM measurement_definitions WHERE id=? AND digest=?",

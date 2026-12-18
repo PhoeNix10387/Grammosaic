@@ -10,10 +10,11 @@ requires-python = ">=3.12"
 dependencies = ["numpy>=2.3,<3", "pydantic>=2.13,<3"]
 
 [project.optional-dependencies]
-preparation = ["PyMuPDF>=1.24,<2", "beautifulsoup4>=4,<5", "markdown-it-py>=3,<5", "pycldf>=1.43,<2", "openai>=3.6,<4"]
+documents = ["PyMuPDF>=1.24,<2", "beautifulsoup4>=4,<5", "markdown-it-py>=3,<5", "pycldf>=1.43,<2"]
+preparation = ["research-literature[documents]", "openai>=3.6,<4"]
 parsing = ["psutil>=7,<8"]
 encoding = ["torch>=2.6", "transformers>=4.51"]
-test = ["pytest>=9.1,<10", "ruff>=0.16,<0.17"]
+test = ["pytest>=9.1,<10", "ruff>=0.16,<0.17", "research-literature[documents,parsing]"]
 
 [tool.setuptools.packages.find]
 include = ["research_literature*"]

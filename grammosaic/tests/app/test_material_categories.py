@@ -11,9 +11,9 @@ from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
-def test_category_selection_clone_history_receipt_and_plan(clients, monkeypatch):
+def test_category_selection_clone_history_receipt_and_reread(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     install_definitions(service, monkeypatch, {"grambank:GB001": definition("grambank:GB001")})
     research = create(client)
     root = "/api/researches/" + research["id"]
@@ -22,7 +22,6 @@ def test_category_selection_clone_history_receipt_and_plan(clients, monkeypatch)
     )
     assert response.status_code == 200, response.text
     original = response.json()["materials"][0]
-    plan = client.post(root + "/plans", json=op(variables=[original])).json()
     with service.database.session() as session:
         owner = session.get(ResearchRecord, research["id"]).owner_id
 
@@ -90,11 +89,7 @@ def test_category_selection_clone_history_receipt_and_plan(clients, monkeypatch)
     assert unchanged["changed_aspects"] == []
     assert unchanged["before"] == unchanged["after"]
     assert unchanged["adoption_change_record_id"] is None
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        refreshed = next(item for item in record.payload["plans"] if item["id"] == plan["id"])
-        assert refreshed["version"] == plan["version"] + 1
-        assert refreshed["variables"][0]["included_codes"] == ["a"]
+    assert service.get(owner, research["id"])["materials"][0]["included_codes"] == ["a"]
     scoped = scope_materials(
         service,
         owner,
@@ -124,27 +119,6 @@ def test_category_selection_clone_history_receipt_and_plan(clients, monkeypatch)
         select(included_codes=["not-a-category"])
 
 
-@pytest.mark.parametrize("saved_codes,requested_codes", [([True], [1]), ([1], [True]), (None, [])])
-def test_frozen_input_rejects_selection_override(monkeypatch, saved_codes, requested_codes):
-    from types import SimpleNamespace
-
-    from grammosaic.research import preparation_adoptions as module
-    from grammosaic.data.measurements.models import Adoption, ContentReference
-    from grammosaic.data.measurements.store import adoption_reference
-
-    adoption = Adoption(research_id="study", material_id="material",
-                        measurement=ContentReference(id="source", digest="a" * 64),
-                        scope={"kind": "language"}, included_codes=saved_codes)
-    monkeypatch.setattr(
-        module, "store_for", lambda session: SimpleNamespace(adoption=lambda *args: adoption)
-    )
-    material = {"id": "material", "measurement": {"id": "source"},
-                "adoption": adoption_reference(adoption).model_dump(),
-                "scope": {"kind": "language"}, "included_codes": requested_codes}
-    with pytest.raises(ConflictError):
-        module.freeze_preparation(None, SimpleNamespace(id="study"), "execution", [material], {})
-
-
 @pytest.mark.parametrize(
     "initial,reordered,changed",
     [
@@ -155,16 +129,15 @@ def test_frozen_input_rejects_selection_override(monkeypatch, saved_codes, reque
         (None, None, []),
     ],
 )
-def test_category_set_reorder_preserves_adoption_and_preparation_bindings(
+def test_category_set_reorder_preserves_adoption_and_original_content(
     clients, monkeypatch, initial, reordered, changed
 ):
-    from copy import deepcopy
 
     from grammosaic.data.measurements.models import Category
     from grammosaic.research.measurement_interpretations import store_for
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     measurement = definition("grambank:GB001")
     measurement.value_domain.categories.extend(
         [
@@ -187,23 +160,11 @@ def test_category_set_reorder_preserves_adoption_and_preparation_bindings(
     )
     assert response.status_code == 200, response.text
     selected = response.json()["materials"][0]
-    response = client.post(root + "/plans", json=op(variables=[selected]))
-    assert response.status_code == 200, response.text
-    plan = response.json()
+    from grammosaic.data.measurements.models import ContentReference
+
+    original = ContentReference.model_validate(selected["adoption"])
     with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        plans = deepcopy(record.payload["plans"])
-        saved = next(item for item in plans if item["id"] == plan["id"])
-        saved.update(
-            preparation_job_id="retained-preparation", analysis_plan_id="retained-analysis"
-        )
-        record.payload = {**record.payload, "plans": plans}
-        frozen = (
-            store_for(session)
-            .freeze_input(research["id"], "retained-execution", [selected["id"]])
-            .model_dump(mode="json")
-        )
-        session.commit()
+        frozen = store_for(session).adoption_content(research["id"], original)
 
     response = client.post(
         root + "/materials/categories",
@@ -212,11 +173,7 @@ def test_category_set_reorder_preserves_adoption_and_preparation_bindings(
     assert response.status_code == 200, response.text
     assert response.json()["materials"][0] == selected
     with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        saved = next(item for item in record.payload["plans"] if item["id"] == plan["id"])
-        assert saved["version"] == plan["version"]
-        assert saved["preparation_job_id"] == "retained-preparation"
-        assert saved["analysis_plan_id"] == "retained-analysis"
+        assert store_for(session).adoption_content(research["id"], original) == frozen
 
     response = client.post(
         root + "/materials/categories",
@@ -227,15 +184,11 @@ def test_category_set_reorder_preserves_adoption_and_preparation_bindings(
     assert updated["adoption"] != selected["adoption"]
     assert updated["included_codes"] == changed
     with service.database.session() as session:
-        record = session.get(ResearchRecord, research["id"])
-        saved = next(item for item in record.payload["plans"] if item["id"] == plan["id"])
-        assert saved["version"] == plan["version"] + 1
-        assert saved["preparation_job_id"] is None
-        assert saved["analysis_plan_id"] is None
-        assert saved["variables"] == [updated]
+        store = store_for(session)
+        assert store.adoption_content(research["id"], original) == frozen
         assert (
-            store_for(session)
-            .execution_input(research["id"], "retained-execution")
-            .model_dump(mode="json")
-            == frozen
+            store.adoption_content(
+                research["id"], ContentReference.model_validate(updated["adoption"])
+            )
+            != frozen
         )

@@ -8,8 +8,6 @@ from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.handlers.actions import (
     ACTION_COMMANDS,
     ACTION_WRITES,
-    ActionHandoff,
-    handed_off,
     operation_receipt,
 )
 from grammosaic.assistant.tools.types import ToolFailure, digest
@@ -56,109 +54,6 @@ def read_user_request(tools, ctx):
         return read_user_message(session, task)
 
 
-def recognized_start_context(message, target, plans=(), saved_plans=()):
-    """Bind an attached object or an explicitly named frozen plan; never guess a target."""
-    if message is None:
-        return None
-    from grammosaic.app.research.action_contracts import HostStartContext
-
-    inputs = [ref.request for ref in message.references if ref.kind == "input"]
-    attached = [ref.value for ref in message.references if ref.kind == "plan"]
-    if target is None:
-        if len(inputs) + len(attached) != 1:
-            return None
-    else:
-        inputs = [ref for ref in inputs if ref.input_job_id == target]
-    if len(inputs) == 1:
-        return HostStartContext(
-            task_id=message.task_id,
-            generation=message.generation,
-            user_message_event_id=message.event_id,
-            input_job_id=inputs[0].input_job_id,
-            input_id=inputs[0].input_id,
-        )
-
-    candidates = (
-        attached
-        if target is None
-        else [
-            plan
-            for plan in [*attached, *plans]
-            if (plan.id if hasattr(plan, "id") else plan["id"]) == target
-        ]
-    )
-    if not candidates:
-        return None
-    plan = candidates[0]
-    from grammosaic.research.objects import WorkspacePlan
-
-    if isinstance(plan, dict):
-        plan = WorkspacePlan.model_validate(plan)
-    saved = next((p for p in reversed(saved_plans) if p["id"] == plan.id), None)
-    if saved is not None:
-        plan = WorkspacePlan.model_validate(saved)
-    return HostStartContext(
-        task_id=message.task_id,
-        generation=message.generation,
-        user_message_event_id=message.event_id,
-        workspace_plan_id=plan.id,
-        workspace_plan_version=plan.version,
-    )
-
-
-def saved_plan_results(ctx, service=None):
-    """Actual plan revisions and exact proposal adoption targets from this invocation."""
-    plans = []
-    for result in ctx.results.values():
-        if result.get("status") != "ok":
-            continue
-        if result.get("tool") == "workspace.plan.save":
-            plans.append(result["data"]["value"])
-        elif service is not None and result.get("tool") == "workspace.plan.update_dependence":
-            receipt = result["data"]["value"]
-            plan = service.plan(ctx.owner, ctx.research_id, receipt["id"])
-            if plan["version"] == receipt["version"]:
-                plans.append(plan)
-        elif (
-            service is not None
-            and result.get("tool") == "workspace.proposal.resolve"
-            and result.get("input", {}).get("outcome") == "adopt"
-        ):
-            proposal = service.proposal(ctx.owner, ctx.research_id, result["input"]["proposal_id"])
-            if proposal["kind"] == "plan" and proposal["status"] == "adopted":
-                plans.extend(
-                    plan
-                    for plan in result["data"]["value"]["plans"]
-                    if (plan["id"], plan["version"])
-                    == (proposal["plan_id"], proposal["adopted_plan_version"])
-                )
-    return plans
-
-
-def check_start_binding(ctx, start, service=None, *, plans=None):
-    if start.input_job_id is not None:
-        if any(
-            ref["kind"] == "input"
-            and (ref["request"]["input_job_id"], ref["request"]["input_id"])
-            == (start.input_job_id, start.input_id)
-            for ref in ctx.references
-        ):
-            return
-        raise ToolFailure("invalid_reference", "Start must target the attached frozen input")
-    frozen_plans = [
-        *(ref["value"] for ref in ctx.references if ref["kind"] == "plan"),
-        *(ctx.research.get("plans", []) if plans is None else plans),
-        *saved_plan_results(ctx, service),
-    ]
-    if not any(
-        (plan["id"], plan["version"]) == (start.workspace_plan_id, start.workspace_plan_version)
-        for plan in frozen_plans
-    ):
-        raise ToolFailure(
-            "invalid_reference", "Start must target the original frozen workspace plan"
-        )
-
-
 def recover_actions(tools, ctx, row):
     service = getattr(tools.service, "actions", None)
     if service is None:
@@ -196,9 +91,7 @@ def recover_actions(tools, ctx, row):
             command = request.model_validate(
                 {
                     **args,
-                    "context": start.get("host_context")
-                    if name == "analysis.start"
-                    else {"task_id": row["id"], "generation": generation},
+                    "context": {"task_id": row["id"], "generation": generation},
                 },
                 strict=True,
             )
@@ -217,14 +110,11 @@ def recover_actions(tools, ctx, row):
             if command is not None:
                 ctx.unknown_requests[args["operation_id"]] = (command, action)
             continue
-        if handed_off(value):
-            raise ActionHandoff(value)
         data = {"value": value}
         result = c.ToolResult(
             input=args,
             tool=name,
             research_id=ctx.research_id,
-            evidence=ctx.research["evidence"],
             resource_versions=tools.resource_versions(),
             status="ok",
             result_ref="result:" + digest([ctx.research_id, ctx.research, name, data]),
@@ -245,28 +135,6 @@ def read_discussion(tools, ctx):
     from grammosaic.app.evidence.references import snapshot_location
     from grammosaic.assistant.tools.contracts import ToolResult
 
-    def result_seed(owned, result_id):
-        from grammosaic.modeling.methods.method_reading import method_reading
-
-        plan = owned["plan"]
-        return (
-            "analysis.result",
-            {"result_id": result_id},
-            {
-                "value": owned["value"],
-                "method": method_reading(plan["specification"]),
-                "binding": {
-                    "analysis_contract": plan["specification"]["version"],
-                    "analysis_plan": plan["id"],
-                    "analysis_revision": plan["revision"],
-                    "analysis_input_job": owned["input_job_id"],
-                    "analysis_input_id": owned["value"]["input"]["input_id"],
-                    "analysis_result": owned["id"],
-                    "analysis_content_result_id": owned["value"]["result_id"],
-                },
-            },
-        )
-
     results = []
     for reference in ctx.references:
         if (
@@ -278,15 +146,11 @@ def read_discussion(tools, ctx):
 
             reference = {**reference, "value": reader_report(reference["value"])}
         data = {"value": reference}
-        selected_result = reference["kind"] == "result" and reference["value"].get("scope") == "selection"
-        if selected_result:
-            data["binding"] = reference["value"]["binding"]
         ref = "result:" + digest([ctx.research_id, data])
         result = ToolResult(
             input={"reference": reference["request"]},
             tool="workspace.reference",
             research_id=ctx.research_id,
-            evidence=ctx.research["evidence"],
             status="ok",
             result_ref=ref,
             object_ref=snapshot_location(ref, data),
@@ -294,43 +158,4 @@ def read_discussion(tools, ctx):
         ).model_dump(mode="json")
         ctx.results[result["result_ref"]] = result
         results.append(result)
-        if selected_result or reference["kind"] not in {"comparison", "result"}:
-            continue
-        # Reader-shaped artifacts expose the captured original through existing evidence
-        # and schema consumers. No live read or calculation replaces the attachment.
-        seeds = []
-        if reference["kind"] == "result":
-            seeds.append(result_seed(reference["value"], reference["request"]["result_handle"]))
-        else:
-            seeds.append(
-                (
-                    "analysis.model_comparison",
-                    {
-                        key: {"result_id": reference["request"][key]["result_id"]}
-                        for key in ("left", "right")
-                    },
-                    {
-                        "value": {
-                            **{key: reference["request"][key] for key in ("left", "right")},
-                            "value": reference["value"],
-                        }
-                    },
-                )
-            )
-            for side in ("left", "right"):
-                seeds.append(result_seed(reference[side], reference["request"][side]["result_id"]))
-        for name, arguments, data in seeds:
-            ref = "result:" + digest([ctx.research_id, name, arguments, data])
-            observed = ToolResult(
-                input=arguments,
-                tool=name,
-                research_id=ctx.research_id,
-                evidence=ctx.research["evidence"],
-                status="ok",
-                result_ref=ref,
-                object_ref=snapshot_location(ref, data),
-                data=data,
-            ).model_dump(mode="json")
-            ctx.results[observed["result_ref"]] = observed
-            results.append(observed)
     return results

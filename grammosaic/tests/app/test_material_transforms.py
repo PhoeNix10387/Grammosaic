@@ -9,7 +9,7 @@ from tests.fixtures.workspace import create, op, seed_trial
 
 
 def adopt_originals(client, root, values, monkeypatch):
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     names = {value["measurement"]["id"]: value["name"] for value in values}
     definitions = {
         value["measurement"]["id"]: source_definition(
@@ -41,9 +41,8 @@ def test_reduction_component_keeps_original_input_materials(clients, monkeypatch
     from grammosaic.data.exploration.types import ReductionFit
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
-    monkeypatch.setattr(service.preparations.assets, "ready", lambda: None)
     monkeypatch.setattr(
         service,
         "exploration_assets",
@@ -128,9 +127,8 @@ def test_reduction_component_keeps_original_input_materials(clients, monkeypatch
 
 def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, monkeypatch):
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
-    monkeypatch.setattr(service.preparations.assets, "ready", lambda: None)
     monkeypatch.setattr(
         service,
         "exploration_assets",
@@ -196,6 +194,22 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
     assert {original["id"], scoped["id"], result["material"]["id"]} <= {
         item["id"] for item in saved["materials"]
     }
+    view = {
+        **saved["view"],
+        "center": "processing",
+        "processing_pages": [{
+            "id": "log", "title": "Log", "material_ids": [scoped["id"]],
+            "mode": "transform", "draft": {"output_material_id": result["material"]["id"]},
+        }],
+        "active_processing_id": "log",
+    }
+    command = op(expected_version=saved["view_version"], view=view)
+    client.put(root + "/view", json=command).raise_for_status()
+    restored = client.get(root).json()
+    output = restored["view"]["processing_pages"][0]["draft"]["output_material_id"]
+    assert output == result["material"]["id"]
+    assert restored["trial"] == trial
+    assert len(calls) == 1
     from grammosaic.research.materials import exploration_query
     from grammosaic.research.objects import ResearchExplorationQuery
 
@@ -206,7 +220,7 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
 
 def test_view_keeps_processing_drafts_per_operation(clients, monkeypatch):
     client, other, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
     study = create(client)
     root = "/api/researches/" + study["id"]

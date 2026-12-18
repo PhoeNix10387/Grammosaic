@@ -1,7 +1,6 @@
 """Assistant work uses the same explicit analysis directory as the workbench."""
 
 from copy import deepcopy
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -16,7 +15,6 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 @pytest.fixture
 def work(tools):
     tools.service.config = tools.config
-    tools.service.relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
     ctx = tools.begin("alice", study["id"])
     store = TaskStore(tools.service, tools.config)
@@ -38,32 +36,36 @@ def checked(tools, ctx, name, **arguments):
 
 
 def save_method(tools, ctx, title, analysis_id=None):
-    return checked(
+    result = checked(
         tools,
         ctx,
-        "workspace.plan.save",
-        operation_id=str(uuid4()),
+        "code.execute",
         title=title,
-        plan_id=None,
-        expected_version=None,
+        language="python",
+        code="print(1)",
         analysis_id=analysis_id,
     )
+    assert result.data["value"]["status"] == "succeeded", result.data["value"]["stderr"]
+    return result
 
 
 def test_methods_create_analysis_automatically_and_comparisons_continue_exact_one(work):
     tools, ctx = work
     first = save_method(tools, ctx, "Same label")
     second = save_method(tools, ctx, "Same label")
-    analysis = first.data["analysis"]
-    assert analysis["id"] != second.data["analysis"]["id"]
+    analysis = first.data["value"]["analysis"]
+    assert analysis["id"] != second.data["value"]["analysis"]["id"]
     comparison = save_method(tools, ctx, "Comparison", analysis["id"])
-    assert comparison.data["analysis"]["workspace_plan_ids"] == [
+    assert comparison.data["value"]["analysis"]["code_run_ids"] == [
         first.data["value"]["id"],
         comparison.data["value"]["id"],
     ]
-    original = checked(tools, ctx, "workspace.plan.read", plan_id=first.data["value"]["id"])
-    assert original.data["analysis"]["id"] == analysis["id"]
-    assert compact(original.model_dump(mode="json"))["data"]["analysis"]["id"] == analysis["id"]
+    original = checked(tools, ctx, "code.read", run_id=first.data["value"]["id"])
+    assert original.data["value"]["analysis"]["id"] == analysis["id"]
+    assert (
+        compact(original.model_dump(mode="json"))["data"]["value"]["analysis"]["id"]
+        == analysis["id"]
+    )
     directory = checked(tools, ctx, "workspace.read")
     assert len(directory.data["analyses"]) == 2
     assert directory.data["analyses"] == directory.data["value"]["analyses"]
@@ -76,19 +78,10 @@ def test_methods_create_analysis_automatically_and_comparisons_continue_exact_on
     assert frame["research_state"]["analyses"] == directory.data["analyses"]
 
 
-def test_code_receipts_and_original_reads_keep_exact_ownership_without_running_code(
-    work, monkeypatch
-):
+def test_code_receipts_and_original_reads_keep_exact_ownership(work):
     tools, ctx = work
-    # Exercise persistence and registered dispatch; substitute only the external process.
-    process = SimpleNamespace(returncode=0, poll=lambda: 0)
-    monkeypatch.setattr(
-        "grammosaic.research.code._sandbox", lambda *a: (["synthetic"], "synthetic")
-    )
-    monkeypatch.setattr("grammosaic.research.code.subprocess.Popen", lambda *a, **kw: process)
-    monkeypatch.setattr("grammosaic.research.code._kill", lambda *a: None)
     first = checked(
-        tools, ctx, "code.execute", title="Same label", language="python", code="# synthetic"
+        tools, ctx, "code.execute", title="Same label", language="python", code="print(1)"
     )
     analysis = first.data["value"]["analysis"]
     assert first.data["value"]["status"] == "succeeded"
@@ -99,7 +92,7 @@ def test_code_receipts_and_original_reads_keep_exact_ownership_without_running_c
         "code.execute",
         title="Comparison",
         language="python",
-        code="# synthetic",
+        code="print(1)",
         analysis_id=analysis["id"],
     )
     assert continued.data["value"]["analysis"]["code_run_ids"] == [
@@ -108,7 +101,7 @@ def test_code_receipts_and_original_reads_keep_exact_ownership_without_running_c
     ]
     original = checked(tools, ctx, "code.read", run_id=first.data["value"]["id"])
     assert original.data["value"]["analysis"]["id"] == analysis["id"]
-    assert original.data["value"]["analysis"]["id"] != unrelated.data["analysis"]["id"]
+    assert original.data["value"]["analysis"]["id"] != unrelated.data["value"]["analysis"]["id"]
 
 
 def test_independent_and_attached_views_preserve_user_trial_and_original_reference(
@@ -196,7 +189,7 @@ def test_independent_and_attached_views_preserve_user_trial_and_original_referen
         operation_id=str(uuid4()),
         title="Attached",
         material_ids=[material["id"]],
-        analysis_id=method.data["analysis"]["id"],
+        analysis_id=method.data["value"]["analysis"]["id"],
     )
     assert attached.data["value"]["analysis"]["visualization_ids"] == [attached.data["value"]["id"]]
     original = checked(
@@ -217,21 +210,15 @@ def test_independent_and_attached_views_preserve_user_trial_and_original_referen
     assert after["view"] == before["view"]
 
 
-def test_analysis_naming_updates_exact_saved_item_and_preserves_original_work(work, monkeypatch):
+def test_analysis_naming_updates_exact_saved_item_and_preserves_original_work(work):
     tools, ctx = work
-    process = SimpleNamespace(returncode=0, poll=lambda: 0)
-    monkeypatch.setattr(
-        "grammosaic.research.code._sandbox", lambda *a: (["synthetic"], "synthetic")
-    )
-    monkeypatch.setattr("grammosaic.research.code.subprocess.Popen", lambda *a, **kw: process)
-    monkeypatch.setattr("grammosaic.research.code._kill", lambda *a: None)
     first = checked(
         tools,
         ctx,
         "code.execute",
         title="核对完整输入格式与单位",
         language="python",
-        code="# synthetic",
+        code="print(1)",
     )
     original = first.data["value"]
     analysis_id = original["analysis"]["id"]
@@ -250,12 +237,11 @@ def test_analysis_naming_updates_exact_saved_item_and_preserves_original_work(wo
     analysis = saved.data["value"]
     assert analysis["id"] == analysis_id
     assert analysis["title"] == args["title"] and analysis["question"] == args["question"]
-    assert analysis["code_run_ids"] == [original["id"]]
-    assert analysis["workspace_plan_ids"] == [method.data["value"]["id"]]
+    assert analysis["code_run_ids"] == [original["id"], method.data["value"]["id"]]
     after = tools.service.get(ctx.owner, ctx.research_id)
-    assert next(a for a in after["analyses"] if a["id"] == other.data["analysis"]["id"]) == (
-        next(a for a in before["analyses"] if a["id"] == other.data["analysis"]["id"])
-    )
+    assert next(
+        a for a in after["analyses"] if a["id"] == other.data["value"]["analysis"]["id"]
+    ) == (next(a for a in before["analyses"] if a["id"] == other.data["value"]["analysis"]["id"]))
     assert {k: v for k, v in after.items() if k not in {"analyses", "updated_at"}} == {
         k: v for k, v in before.items() if k not in {"analyses", "updated_at"}
     }
@@ -271,7 +257,7 @@ def test_analysis_naming_requires_exact_target_and_respects_task_stop(work):
 
     tools, ctx = work
     first = save_method(tools, ctx, "Original")
-    analysis = first.data["analysis"]
+    analysis = first.data["value"]["analysis"]
     invalid = tools.call(
         ctx,
         "workspace.analysis.save",
@@ -303,9 +289,9 @@ def test_analysis_naming_requires_exact_target_and_respects_task_stop(work):
 
 def test_assistant_and_workbench_share_question_versions_and_actual_origin(work):
     tools, ctx = work
-    analysis = save_method(tools, ctx, "Explore").data["analysis"]
+    analysis = save_method(tools, ctx, "Explore").data["value"]["analysis"]
     path = checked(tools, ctx, "workspace.read", part="inquiry").data["inquiry"]
-    assert path["analyses"] == [{"id": analysis["id"], "title": "Explore", "tables": []}]
+    assert path["analyses"] == [{"id": analysis["id"], "title": analysis["title"], "tables": []}]
     body = dict(operation_id=str(uuid4()), content={
         "kind": "question", "text": "What changed?",
         "uses": [{"analysis_id": analysis["id"], "purpose": "Measure the difference"}],
@@ -404,3 +390,34 @@ def test_scoped_findings_tool_reads_and_revises_without_overriding_the_researche
         "user",
         "assistant",
     ]
+
+def test_comparison_describes_multiple_real_runs_without_reassigning_ownership(work):
+    tools, ctx = work
+    first, second = [
+        checked(tools, ctx, "code.execute", title="Coverage", language="python", code=f"print({n})")
+        .data["value"] for n in (4, 8)
+    ]
+    assert first["analysis"]["id"] != second["analysis"]["id"]
+
+    def save_subject(**content):
+        return checked(
+            tools, ctx, "workspace.inquiry.save", operation_id=str(uuid4()), content=content
+        ).data["value"]
+
+    question = save_subject(kind="question", text="How many original records are represented?")
+    comparison = save_subject(
+        kind="comparison", name="Data support", question_id=question["id"],
+        reason="Check whether the scope depends on the sampled families.",
+        target="Number of represented languages in the sampling frame",
+        baseline=dict(label="observed", sources=[dict(kind="code", id=first["id"])]),
+        alternatives=[dict(
+            label="balanced", changes={"weights": "Balance family contributions"},
+            sources=[dict(kind="code", id=second["id"], pointer="/stdout")],
+        )],
+    )
+    read = checked(tools, ctx, "workspace.read", part="inquiry")
+    data = compact(read.model_dump(mode="json"))["data"]["inquiry"]
+    assert data["items"][-1] == comparison
+    assert {(row["id"], row["analysis_id"]) for row in data["comparison_runs"]} == {
+        (r["id"], r["analysis"]["id"]) for r in [first, second]
+    }

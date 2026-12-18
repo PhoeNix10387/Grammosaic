@@ -10,16 +10,21 @@ from research_methods.imputation_validation import validate_imputation
 from research_methods.method_references import method_references
 
 from grammosaic.data.measurements.semantics import code_key
+from grammosaic.data.observation_units import SOCIETY
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
 from .imputation_population import read_imputation_population
+from .sample_validation_data import resolve_column
 
 Group = Literal["none", "family", "area", "family_area"]
 
 
 class ImputationRequest(Model):
-    mode: Literal["coverage", "analyze"] = "analyze"
+    mode: Literal["coverage", "analyze"] = Field(
+        default="coverage",
+        description="Coverage applies to any target. Analyze imputes society observations only.",
+    )
     sample_ref: str = Field(
         description="Frozen sample with target, auxiliaries and original target scope."
     )
@@ -33,14 +38,21 @@ class ImputationRequest(Model):
     )
     selection: Literal["prespecified", "training_ranked"] = Field(
         default="prespecified",
-        description="Use all nominated columns, or rank single candidates inside training folds "
-        "against a no-auxiliary baseline. The baseline may win.",
+        description="Use all nominated columns, or rank one optional addition to the "
+        "required predictors inside each training set. The baseline may win.",
+    )
+    required_predictors: list[str] = Field(
+        default_factory=list,
+        description="Keep these nominated support conditions in all donor recipes and folds, "
+        "even if they do not improve prediction on the observed cases.",
     )
     donor_group: Group = Field(
         default="none", description="Restrict donors to the same family, area, both, or neither."
     )
-    variance_cluster: Group | None = Field(
-        default=None, description="Dependence assumed for variance; defaults to donor_group."
+    variance_cluster: Group = Field(
+        default="none",
+        description="Separate dependence assumption for variance. None of the groups means "
+        "independent societies, regardless of donor restrictions."
     )
     imputations: int = Field(default=30, ge=2)
     seed: int = Field(default=0, ge=0)
@@ -128,6 +140,30 @@ def imputation(service, owner, study, args):
         "population": pop.summary,
         "details": details,
     }
+    if pop.predictors:
+        from .prediction_frames import support_for
+
+        support_profile = support_for(pop)
+        details["profile_by_unit"] = {
+            row["unit_id"]: row for row in support_profile.pop("units")
+        }
+        # The existing coverage includes provenance and unavailability reasons.
+        support_profile.pop("coverage")
+        result["profile_support"] = support_profile
+        result["method_references"] = method_references("mixed-distance", "prediction-leakage")
+    if pop.columns[pop.target]["unit"] != SOCIETY:
+        # Keep the useful coverage receipt even when a proposed analysis is out of scope.
+        result.update(
+            mode="coverage",
+            requested_mode=query.mode,
+            completion_available=False,
+            limitation=(
+                "Language targets are observation-only. No imputation was run. Keep gaps visible, "
+                "check sources, examine bounds or test predictions on recorded cases only."
+            ),
+        )
+        return result
+    result["completion_available"] = True
     if query.mode == "coverage":
         return result
 
@@ -163,6 +199,7 @@ def imputation(service, owner, study, args):
         event=query.event,
         donor_group=query.donor_group,
         selection=query.selection,
+        required_predictors=[resolve_column(pop, k) for k in query.required_predictors],
         seed=query.seed,
     )
     try:
@@ -183,9 +220,11 @@ def imputation(service, owner, study, args):
     result.update(
         method_references=method_references(
             "hot-deck", "blocked-validation",
+            *(["mixed-distance", "prediction-leakage"] if pop.predictors else []),
             *(["probability-score"] if kind(pop.target) == "categorical" else []),
             *(["bayesian-bootstrap"] if supported else []),
             *(["imputation-shift"] if supported and query.sensitivity_shift else []),
+            *(["delta-adjustment"] if supported and query.sensitivity_log_odds else []),
             *(["cluster-variance", "rubin-pooling", "finite-mi-df"] if any(
                 s["pooled"].get("uncertainty_status") == "estimated" for s in analysis["scenarios"]
             ) else []),
@@ -223,6 +262,8 @@ def imputation(service, owner, study, args):
             for scenario in analysis["scenarios"]
         ],
         prediction_check={
+            "scope": "Conditional on the nominated pool. "
+            "Exploratory when full outcomes informed nominations.",
             "tested_procedure": "reselect_within_each_outer_training_fold"
             if query.selection == "training_ranked"
             else "fixed_prespecified_auxiliaries",

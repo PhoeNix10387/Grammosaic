@@ -1,16 +1,16 @@
-"""Read historical source tables and persist checksum-bound evaluation bundles."""
+"""Read installed source tables and persist checksum-bound evaluation bundles."""
 
 import csv
 import hashlib
 import json
+import math
 import tempfile
 from pathlib import Path
 
-from grammosaic.data.samples.preparation import _identity
-from grammosaic.data.samples.readable_store import _encode
-from grammosaic.data.samples.readable_types import scalar_type
-from grammosaic.data.sources.database import SourceDatabase
+from research_data.access import open_database
+from research_data.tools import json_safe
 
+_NULL = "\\N"
 GLOBAL_AREA_VERSION = "global-paper-area-evaluation-v1"
 
 
@@ -22,20 +22,51 @@ def content_hash(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
 
 
+def scalar_type(value) -> str:
+    """Describe the actual source scalar, distinguishing bool from int."""
+    if value is None:
+        return "null"
+    if type(value) is str:
+        return "string"
+    if type(value) is bool:
+        return "boolean"
+    if type(value) is int:
+        return "integer"
+    if type(value) is float and math.isfinite(value):
+        return "number"
+    raise ValueError("Readable cells must be finite JSON scalars")
+
+
+def _encode(value) -> str:
+    actual = scalar_type(value)
+    if actual == "null":
+        return _NULL
+    if actual == "string":
+        return "\\" + value if value.startswith("\\") else value
+    if actual == "boolean":
+        return "true" if value else "false"
+    return str(value)
+
+
+def key(*parts):
+    return content_hash(parts)
+
+
 def read_source_tables(root, source, tables):
-    database = SourceDatabase(root / "databases/prepared" / source)
+    """Select only reviewed fields and preserve native names and row order."""
+    names = {"societies.csv": "societies", "Register": "register", "Definitions/Areas": "areas"}
     records = {}
-    with database.connect() as connection:
+    with open_database(source, root=root) as database:
         for table in tables:
-            rows = connection.execute(
-                "SELECT ordinal,payload FROM records WHERE table_name=? ORDER BY ordinal", (table,)
-            ).fetchall()
-            if [ordinal for ordinal, _ in rows] != list(range(1, len(rows) + 1)):
-                raise ValueError(
-                    "Pilot source locators require complete contiguous source ordinals"
-                )
-            records[table] = [json.loads(payload) for _, payload in rows]
-    identity = _identity(database.description()).model_dump(mode="json")
+            name = names[table]
+            fields = {
+                field: schema["name"] for field, schema in database.schema(name)["columns"].items()
+            }
+            records[table] = [
+                {fields[k]: json_safe(v) for k, v in row.items()}
+                for row in database.table(name, columns=list(fields))
+            ]
+        identity = {"source": source, "version": database.metadata["source"]["snapshot_commit"]}
     return records, {
         "identity": identity,
         "tables": {

@@ -32,14 +32,12 @@ class MemoryRead(Model):
     include_superseded: bool = False
 
 
-def snapshot(session, research, *, discussion_target=None, targets=()):
+def snapshot(session, research, *, targets=()):
     """Shared judgments only; calls, candidates and failed attempts stay in history."""
     return ResearchMemory(
         version=revision(session, research.id),
         research_id=research.id,
-        entries=read_record_relations(
-            session, research, targets=targets, discussion_target=discussion_target
-        ),
+        entries=read_record_relations(session, research, targets=targets),
     )
 
 
@@ -116,7 +114,7 @@ def select_entries(
     return [entry for entry in entries if entry.id in selected]
 
 
-def read_memory(session, research, query, *, discussion_target=None):
+def read_memory(session, research, query):
     tasks = set()
     if query.delegation_id is not None:
         if not any(d["id"] == query.delegation_id for d in research.payload.get("delegations", [])):
@@ -129,7 +127,7 @@ def read_memory(session, research, query, *, discussion_target=None):
                 )
             )
         )
-    memory = snapshot(session, research, targets=query.targets, discussion_target=discussion_target)
+    memory = snapshot(session, research, targets=query.targets)
     entries = select_entries(
         memory.entries,
         targets=query.targets,
@@ -149,7 +147,7 @@ def read_memory(session, research, query, *, discussion_target=None):
     )
 
 
-def directory(entries, *, include_superseded_content=False):
+def directory(entries, *, include_superseded_content=False, question_id=None):
     """One compact representation shared by initial context and the discovery tool."""
     fields = (
         "id",
@@ -176,7 +174,6 @@ def directory(entries, *, include_superseded_content=False):
         "evidence_scope",
         "qualification",
         "limitations",
-        "bindings",
         "targets",
         "related_record_ids",
         "challenges_record_ids",
@@ -195,6 +192,13 @@ def directory(entries, *, include_superseded_content=False):
     values = []
     for entry in entries:
         value = entry.model_dump(mode="json") if hasattr(entry, "model_dump") else entry
+        if question_id and value.get("question_uses"):
+            uses = [u for u in value["question_uses"] if u["question_id"] == question_id]
+            if not uses:
+                continue
+            # The same finding can be pending, current or replaced independently.
+            # Derive both its status and its reading role from the selected use.
+            value = {**value, "question_uses": uses, "scope_basis": uses[0]["scope_basis"]}
         item = {key: value[key] for key in fields if value.get(key) not in (None, [], "")}
         if item.get("source_readings"):
             item["source_readings"] = [
@@ -272,14 +276,12 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
         request = reference.get("request", reference)
         field = {
             "material": "material_id",
+            "analysis": "analysis_id",
+            "reduction": "calculation_id",
             "common_sample": "sample_ref",
-            "plan": "plan_id",
             "code": "run_id",
             "visualization": "visualization_id",
             "report": "report_id",
-            "input": "input_job_id",
-            "result": "result_handle",
-            "predictive": "result_handle",
         }.get(kind)
         identity = request.get(field) if field else None
         if kind == "code" and request.get("selection_ids"):
@@ -295,11 +297,6 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                     origin = binding.get("reference", binding)
                     if origin.get("run_id") and origin.get("artifact_name"):
                         targets.append(RecordTarget(kind="code", id=origin["run_id"], artifact_name=origin["artifact_name"], row_indices=origin.get("row_indices")))
-        if kind == "comparison":
-            for side in ("left", "right"):
-                original = request[side]
-                if original.get("result_id"):
-                    targets.append(RecordTarget(kind="result", id=original["result_id"]))
         if kind == "activity":
             value = reference.get("value", {})
             record_ids.update(value.get("record_ids", []))
@@ -312,14 +309,10 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             elif source.get("kind") in {
                 "material",
                 "analysis",
-                "plan",
                 "code",
                 "visualization",
                 "report",
                 "task",
-                "result",
-                "job",
-                "preparation",
                 "reduction",
             }:
                 targets.append(RecordTarget(kind=source["kind"], id=source["id"]))
@@ -335,7 +328,10 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                 nodes.append(value["node"])
             for node in nodes:
                 target = node.get("target") or {}
-                if target.get("kind") and target["kind"] != "comparison_group":
+                if target.get("kind") == "evidence":
+                    if target.get("location"):
+                        targets.append(RecordTarget.model_validate(target["location"]))
+                elif target.get("kind"):
                     targets.append(RecordTarget.model_validate({
                         key: value for key, value in target.items() if key in RecordTarget.model_fields
                     }))
@@ -343,23 +339,28 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                     targets.append(RecordTarget(kind="analysis", id=node["analysis_id"]))
                 if node.get("record_id"):
                     record_ids.add(node["record_id"])
-        if kind == "exploration":
+        if kind in {"exploration", "visualization"}:
             query = request.get("query", {})
             for material in [*query.get("variables", []), *(query.get("sample_variables") or [])]:
                 targets.append(RecordTarget(kind="material", id=material))
+            for material in reference.get("materials", []):
+                targets.append(RecordTarget(kind="material", id=material["id"]))
         if kind == "trial":
-            value = reference.get("value", {})
+            value = reference.get("value") or request.get("draft") or {}
             for variable in value.get("variables", []):
                 if variable.get("source_material_id"):
                     targets.append(RecordTarget(kind="material", id=variable["source_material_id"]))
         if identity:
             targets.append(
                 RecordTarget(
-                    kind={"input": "job", "predictive": "result"}.get(kind, kind),
+                    kind=kind,
                     id=identity,
                     artifact_name=request.get("artifact_name") if kind == "code" else None,
                     row_indices=request.get("row_indices") if kind == "code" else None,
                     selection_ids=request.get("selection_ids") if kind == "code" else None,
+                    sample_reading=request.get("sample_reading")
+                    if kind == "common_sample"
+                    else None,
                 )
             )
     for reading in object_readings:
@@ -367,7 +368,10 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
         # declares that relationship; the enclosing run is not a join key.
         if reading.get("kind") == "code" and reading.get("run_id"):
             source = (reading.get("encoding") or {}).get("source") or {}
-            if source.get("artifact_name"):
+            if source.get("artifact_name") and not any(
+                t.kind == "code" and t.id == (source.get("run_id") or reading["run_id"])
+                and t.artifact_name == source["artifact_name"] for t in targets
+            ):
                 targets.append(RecordTarget(
                     kind="code", id=source.get("run_id") or reading["run_id"],
                     artifact_name=source["artifact_name"],
@@ -442,11 +446,10 @@ def current_memory(
     *,
     activity_context=None,
     viewing=None,
-    focus_ids=None,
+    scope=None,
     object_readings=(),
 ):
     """Refresh related judgments, without storing a second research summary."""
-    from grammosaic.assistant.tools.handlers.context import memory_discussion_target
 
     with service.database.session() as session:
         research, task_found, predecessor, delegation_id, delegation_targets = _memory_inputs(
@@ -459,9 +462,12 @@ def current_memory(
             task_ids.add(task_id)
             if predecessor and predecessor != task_id:
                 task_ids.update(parent_links(session, research_id, predecessor, task_id))
-        targets, record_ids = discussion_targets(
-            references or ([viewing] if viewing else []), object_readings=object_readings
-        )
+        if scope is not None:
+            targets, record_ids = scope.targets, set(scope.record_ids)
+        else:
+            targets, record_ids = discussion_targets(
+                references or ([viewing] if viewing else []), object_readings=object_readings
+            )
         activity_ids, activity_records = activity_record_ids(activity_context)
         record_ids.update(activity_records)
         if delegation_id:
@@ -473,29 +479,34 @@ def current_memory(
                     )
                 )
             )
-            targets.extend(RecordTarget.model_validate(t) for t in delegation_targets)
+            for item in delegation_targets:
+                target = RecordTarget.model_validate(item)
+                if target not in targets:
+                    targets.append(target)
+                    if scope is not None:
+                        scope.identities.add(target.id)
+                        scope.use_question_analyses = False
         entries = read_record_relations(
             session,
             research,
             targets=targets,
-            discussion_target=memory_discussion_target(references),
         )
         from grammosaic.research.discussion import discussion_frame
 
         inquiry = discussion_frame(session, research, task_id, entries)
-        if focus_ids is not None:
+        if scope is not None:
+            scope.include_question(inquiry)
+            record_ids.update(scope.record_ids)
             record_ids.update(
                 entry.id
                 for entry in entries
-                if entry.record_type == "expert_guidance"
-                or (entry.origin and entry.origin.actor == "user")
-                or entry.status == "needs_review"
-                or (entry.concern and entry.concern.status == "open")
-                or any(t.id in focus_ids for t in entry.targets)
-                or any(
-                    identity in focus_ids
-                    for binding in entry.bindings
-                    for identity in binding.model_dump().values()
+                if not entry.id.startswith("requirement:") and (
+                    entry.record_type == "expert_guidance"
+                    or (entry.origin and entry.origin.actor == "user")
+                    or entry.status == "needs_review"
+                    or (entry.concern and entry.concern.status == "open")
+                    or any(t.id in scope.identities for t in entry.targets)
+                    or any(e.id in scope.identities for e in entry.evidence_objects)
                 )
             )
         # Current activity records can span several original turns. Their science
@@ -509,9 +520,22 @@ def current_memory(
             task_ids=task_ids if targets or record_ids or delegation_id or activity_ids else (),
             scoped=bool(activity_ids),
         )
+        context = {}
+        if scope is not None:
+            from grammosaic.research.reading import current_requirements
+
+            # Read current versions and their record links from the same research snapshot.
+            context["requirements"] = current_requirements(research.payload["requirements"])
+            relevant = [
+                entry for entry in relevant
+                if not entry.id.startswith("requirement:") or not entry.targets
+                or any(t.overlaps(ref) for t in entry.targets for ref in targets)
+                or entry.id in scope.record_ids
+            ]
         return {
+            **context,
             "updated_at": research.updated_at,
-            "entries": directory(relevant, include_superseded_content=False),
+            "entries": directory(relevant, question_id=inquiry.get("focus") if scope else None),
             "study_record_count": len(entries),
             **({"inquiry": inquiry} if inquiry else {}),
             **({"read": {"tool": "research.memory", "arguments": {}}} if entries else {}),

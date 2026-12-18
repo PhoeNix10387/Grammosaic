@@ -3,36 +3,6 @@
 from .analysis_evidence import evidence_read
 
 
-def candidate_card_summary(card):
-    """Source metadata for triage; operational definitions stay at the original card."""
-    if "variable_id" in card and "parameter" not in card:
-        # The normalized descriptor already contains exactly the issued source facts.
-        return dict(card)
-
-    from grammosaic.data.variables.definitions import measurement_semantics
-
-    parameter = card["parameter"]
-    documentation = card.get("documentation", {})
-    return {
-        **{
-            key: card[key]
-            for key in (
-                "database",
-                "source_snapshot",
-                "source_table",
-                "unit_of_record",
-                "field_role",
-            )
-            if key in card
-        },
-        "title": parameter.get("Name"),
-        "source_scale": measurement_semantics(card)["source_scale"],
-        "definition_status": documentation.get("definition_status"),
-        "code_count": len(card["codes"]) if "codes" in card else None,
-        **({"warnings": documentation["warnings"]} if documentation.get("warnings") else {}),
-    }
-
-
 def variable_read_view(receipt, *, directory=False):
     data, root = receipt["data"], receipt["result_ref"]
     view = {**data, "items": candidate_definition_summaries(
@@ -355,7 +325,13 @@ def exploration_feedback(result, data, value):
         "detail_reads": details,
         "reading_note": (
             "sample_column_ids identifies required adopted columns; sample_variables identifies source measurements. "
-            "Count original objects. Later adopted rules replace earlier rules for the same code; counts and reasons "
+            + (
+                "For paired data, common_units counts usable pairs out of pair_coverage.pairs. "
+                "candidate_units also includes unmatched objects from either side. "
+                if descriptive.get("pair_coverage")
+                else ""
+            )
+            + "Later adopted rules replace earlier rules for the same code; counts and reasons "
             "give actual value validity. Pair cells give weights and row/column proportions. Composition shares "
             "include unassigned units or weights in the denominator; the maxima can describe different groups. "
             "Family units are languages if language columns are present, otherwise societies; Area units are societies. "
@@ -371,6 +347,31 @@ def exploration_feedback(result, data, value):
     }
 
 
+def search_descriptor(card):
+    """Only the discovery descriptor belongs in the search index, never embedded sources."""
+    return {
+        key: card[key]
+        for key in (
+            "id",
+            "database",
+            "measurement_id",
+            "variable_id",
+            "name",
+            "description",
+            "object_kind",
+            "unit",
+            "source_type",
+            "source_version",
+            "dataset_id",
+            "category",
+            "sha256",
+            "read",
+            "codes",
+        )
+        if key in card
+    }
+
+
 def variable_search_feedback(result, data):
     return {
         **result,
@@ -379,7 +380,7 @@ def variable_search_feedback(result, data):
             "items": [
                 {
                     **item,
-                    "card": candidate_card_summary(item["card"]),
+                    **({"card": search_descriptor(item["card"])} if "card" in item else {}),
                     "card_evidence_ref": result["result_ref"] + f"#/data/items/{index}/card",
                 }
                 for index, item in enumerate(data["items"])
@@ -471,6 +472,11 @@ def selected_exploration_reading(snapshot, members_ref=None):
         )
     if (diagnosis := members.get("missing_diagnosis")) is not None:
         reading["missing_diagnosis"] = _missing_diagnosis_reading(diagnosis, members_ref)
+        if scope := diagnosis.get("displayed_comparison"):
+            reading["selected_missing_pattern"] = {
+                "reasons": members["missing_pattern"]["reasons"],
+                "units": scope["selected_in_group"],
+            }
         reading["member_examples"] = [
             {k: site[k] for k in ("language_key", "society_key", "name") if site.get(k)}
             for site in (members.get("sample_sites") or [])[:3]

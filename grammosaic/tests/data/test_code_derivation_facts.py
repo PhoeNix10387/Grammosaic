@@ -6,10 +6,9 @@ from pydantic import ValidationError
 from grammosaic.data.exploration.code_measurements import CodeMeasurement
 from grammosaic.data.exploration.reader import read_observations
 from grammosaic.errors import InvalidInputError
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
 from tests.fixtures.data.code_measurements import build, declaration
-from tests.fixtures.data.derived_preparation import derived_preparation as derived_preparation
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources  # noqa: F401
 
 
 def test_undeclared_facts_stay_unknown(exploration):
@@ -74,11 +73,11 @@ def test_fixed_rule_can_explicitly_declare_no_estimation(exploration):
         )
 
 
-def test_multi_input_estimation_can_include_nonoutput_domain(derived_preparation):
+def test_multi_input_estimation_can_include_nonoutput_domain(code_foundation):
     from grammosaic.data.exploration.code_measurements import build_code_measurement
     from tests.fixtures.data.code_measurements import frozen
 
-    assets, catalog, _ = derived_preparation
+    assets, catalog = code_foundation
     language = read_observations(assets, catalog, {"variables": ["grambank:Y1"]})
     society = read_observations(assets, catalog, {"variables": ["dplace:X1"]})
     fitting_key = language.observations[0].object_key

@@ -7,12 +7,9 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.app.evidence.navigation_contracts import NavigationRequest
-from grammosaic.app.storage import ArtifactRow, PreparationRow, TaskRow
+from grammosaic.app.storage import ArtifactRow, TaskRow
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.errors import ConflictError
-from tests.fixtures.assistant.frozen_reviews import frozen, sources
-from tests.fixtures.assistant.relationships import owned
-from tests.fixtures.modeling.additive_saved import saved
 from tests.fixtures.workspace import clients
 
 
@@ -48,194 +45,6 @@ def resolve(app, owner, research_id, task, artifact):
     )
 
 
-def test_plan_input_and_result_in_one_task_keep_distinct_original_bindings(owned):
-    o = owned
-    tools = ResearchTools(o.service.research, o.config)
-    try:
-        ctx = tools.begin(o.owner, o.research["id"])
-        reads = [
-            tools.call(ctx, "analysis.plan", {"plan_id": o.plan["id"], "revision": 1}),
-            tools.call(ctx, "analysis.input", {"input_job_id": "input-job"}),
-            tools.call(ctx, "analysis.result", {"result_id": "saved-result"}),
-        ]
-        measurement = tools.call(
-            ctx,
-            "analysis.measurement",
-            {
-                "input_job_id": "input-job",
-                "variable_id": "Y",
-            },
-        )
-        assert measurement.status == "ok", measurement
-        location = tools.call(
-            ctx,
-            "analysis.location",
-            {
-                "input_job_id": "input-job",
-                "location": measurement.data["value"]["source"],
-                "result_id": "saved-result",
-            },
-        )
-        reads.extend([measurement, location])
-        assert all(read.status == "ok" for read in reads), reads
-        artifacts = [read.model_dump(mode="json") for read in reads]
-        task = save_artifacts(o.a.app, o.owner, o.research["id"], artifacts)
-        targets = [
-            resolve(o.a.app, o.owner, o.research["id"], task, a)["target"] for a in artifacts
-        ]
-        assert [target["mode"] for target in targets] == [
-            "plan",
-            "input",
-            "result",
-            "measurement",
-            "location",
-        ]
-        assert targets[0]["focus"]["analysis_input_id"] is None
-        assert targets[1]["focus"]["analysis_input_id"] == o.input_id
-        assert targets[1]["focus"]["analysis_result"] is None
-        assert targets[2]["focus"]["analysis_content_result_id"] == o.result_id
-        with o.service.database.session() as session:
-            row = session.get(ArtifactRow, (task, artifacts[2]["result_ref"]))
-            changed = deepcopy(row.payload)
-            changed["data"]["binding"]["analysis_content_result_id"] = "other-content"
-            row.payload = changed
-            session.commit()
-        with pytest.raises(ConflictError):
-            resolve(o.a.app, o.owner, o.research["id"], task, artifacts[2])
-    finally:
-        tools.close()
-
-
-def test_preparation_options_and_source_resolve_without_task_page(frozen):
-    f = frozen
-    options = f.a.post(f.base + "/options", json={**f.ref, "variable_ids": ["dplace:X"]})
-    assert options.status_code == 200, options.text
-    location = options.json()["measurements"][0]["source"]
-    source = f.a.post(f.base + "/source-location", json={**f.ref, "location": location})
-    assert source.status_code == 200, source.text
-    artifacts = [
-        {
-            "research_id": f.research["id"],
-            "result_ref": name,
-            "status": "ok",
-            "tool": tool,
-            "input": {"preparation_job_id": f.payload["id"], **f.ref, **args},
-            "data": {"value": output},
-        }
-        for name, tool, args, output in (
-            ("options", "data.options", {"variable_ids": ["dplace:X"]}, options.json()),
-            ("source", "data.source", {"location": location}, source.json()),
-        )
-    ]
-    task = save_artifacts(f.a.app, f.owner, f.research["id"], artifacts)
-    for artifact in artifacts:
-        assert resolve(f.a.app, f.owner, f.research["id"], task, artifact)["status"] == "resolved"
-    with f.a.app.state.database.session() as session:
-        row = session.get(PreparationRow, f.payload["id"])
-        row.generation += 1
-        session.commit()
-    with pytest.raises(ConflictError):
-        resolve(f.a.app, f.owner, f.research["id"], task, artifacts[0])
-
-
-def test_support_review_targets_its_explicit_plan_and_preparation(frozen):
-    from tests.fixtures.assistant.frozen_reviews import save_plan, specification
-
-    f = frozen
-    plan = save_plan(f, specification(f.source.id))
-    tools = ResearchTools(f.a.app.state.relationships.research, f.config)
-    try:
-        ctx = tools.begin(f.owner, f.research["id"])
-        read = tools.call(
-            ctx,
-            "analysis.support",
-            {
-                "plan_id": plan["id"],
-                "revision": plan["revision"],
-                "preparation_job_id": f.payload["id"],
-                **f.ref,
-            },
-        )
-        assert read.status == "ok", read
-        artifact = read.model_dump(mode="json")
-        task = save_artifacts(f.a.app, f.owner, f.research["id"], [artifact])
-        assert resolve(f.a.app, f.owner, f.research["id"], task, artifact)["status"] == "resolved"
-        with f.a.app.state.database.session() as session:
-            row = session.get(ArtifactRow, (task, artifact["result_ref"]))
-            changed = deepcopy(row.payload)
-            changed["input"]["preparation_job_id"] = "other-preparation"
-            row.payload = changed
-            session.commit()
-        with pytest.raises(ConflictError):
-            resolve(f.a.app, f.owner, f.research["id"], task, artifact)
-    finally:
-        tools.close()
-
-
-def test_predictive_artifact_uses_original_input_and_result_request(owned):
-    o = owned
-    tools = ResearchTools(o.service.research, o.config)
-    try:
-        ctx = tools.begin(o.owner, o.research["id"])
-        read = tools.call(
-            ctx,
-            "analysis.predictive",
-            {
-                "input_job_id": "input-job",
-                "kind": "posterior",
-                "result_id": "saved-result",
-            },
-        )
-        assert read.status == "ok", read
-        artifact = read.model_dump(mode="json")
-        task = save_artifacts(o.a.app, o.owner, o.research["id"], [artifact])
-        assert resolve(o.a.app, o.owner, o.research["id"], task, artifact)["status"] == "resolved"
-        with o.service.database.session() as session:
-            row = session.get(ArtifactRow, (task, artifact["result_ref"]))
-            changed = deepcopy(row.payload)
-            changed["data"]["value"]["content_result_id"] = "other-result"
-            row.payload = changed
-            session.commit()
-        with pytest.raises(ConflictError):
-            resolve(o.a.app, o.owner, o.research["id"], task, artifact)
-    finally:
-        tools.close()
-
-
-@pytest.mark.parametrize("mutation", ["input_id", "contract", "result_id", "specification"])
-def test_shared_result_binding_check_rejects_tampered_values_before_memory_correction(
-    owned, mutation
-):
-    from grammosaic.app.evidence.frozen_reviews import original_relationship_focus
-
-    o = owned
-    tools = ResearchTools(o.service.research, o.config)
-    try:
-        ctx = tools.begin(o.owner, o.research["id"])
-        read = tools.call(ctx, "analysis.result", {"result_id": "saved-result"})
-        assert read.status == "ok", read
-        artifact = read.model_dump(mode="json")
-        with o.service.database.session() as session:
-            assert (
-                original_relationship_focus(
-                    session, o.research["id"], artifact
-                ).analysis_content_result_id
-                == o.result_id
-            )
-            changed = deepcopy(artifact)
-            value = changed["data"]["value"]
-            if mutation == "result_id":
-                value["result_id"] = "different-result"
-            elif mutation == "specification":
-                value["input"]["specification"]["scope"]["family_roots"] = ["changed-family"]
-            else:
-                value["input"][mutation] = "different-original-value"
-            with pytest.raises(ConflictError):
-                original_relationship_focus(session, o.research["id"], changed)
-    finally:
-        tools.close()
-
-
 @pytest.mark.parametrize(
     "tool, value, pointer, selected",
     [
@@ -251,7 +60,6 @@ def test_shared_result_binding_check_rejects_tampered_values_before_memory_corre
             {
                 "id": "report-original",
                 "research_id": "original",
-                "plan_id": None,
                 "title": "Original report",
                 "created_at": "then",
             },
@@ -265,16 +73,6 @@ def test_shared_result_binding_check_rejects_tampered_values_before_memory_corre
             12,
         ),
         (
-            "analysis.model_comparison",
-            {
-                "left": {"result_id": "left-original"},
-                "right": {"result_id": "right-original"},
-                "value": {"limitations": ["Original limit"]},
-            },
-            "/value/limitations/0",
-            "Original limit",
-        ),
-        (
             "workspace.reference",
             {
                 "kind": "report",
@@ -283,18 +81,6 @@ def test_shared_result_binding_check_rejects_tampered_values_before_memory_corre
             },
             "/value/html",
             "Original saved prose",
-        ),
-        (
-            "workspace.reference",
-            {
-                "kind": "comparison",
-                "request": {
-                    "left": {"result_id": "left-original"},
-                    "right": {"result_id": "right-original"},
-                },
-            },
-            "/request/left/result_id",
-            "left-original",
         ),
         (
             "workspace.reference",
@@ -338,8 +124,6 @@ def test_saved_object_evidence_opens_original_pointer_with_owned_return(
     def unexpected(*args, **kwargs):
         pytest.fail("Original evidence navigation called a live reader")
 
-    monkeypatch.setattr(a.app.state.navigation.relationships, "result", unexpected)
-    monkeypatch.setattr(a.app.state.navigation.relationships, "comparison", unexpected)
     monkeypatch.setattr(a.app.state.navigation.research, "reduction", unexpected)
     monkeypatch.setattr("grammosaic.app.reports.read_report", unexpected)
     navigation = a.app.state.navigation
@@ -378,7 +162,7 @@ def test_saved_object_evidence_opens_original_pointer_with_owned_return(
         navigation.resolve(owner, research["id"], command)
 
 
-def test_other_workspace_reference_kinds_keep_existing_navigation_behavior(clients):
+def test_variable_read_opens_the_saved_measurement_reference(clients):
     from grammosaic.app.storage import ResearchRecord
     from tests.fixtures.workspace import create
 
@@ -395,36 +179,79 @@ def test_other_workspace_reference_kinds_keep_existing_navigation_behavior(clien
     )
     task = save_artifacts(a.app, owner, research["id"], [artifact])
     result = resolve(a.app, owner, research["id"], task, artifact)
-    assert result["status"] == "unknown"
-    assert result["reason"] == "unsupported_original_target"
+    assert result["status"] == "resolved"
+    assert result["target"]["reference"] == artifact["result_ref"]
+    (location,) = result["origins"]
+    assert (location["kind"], location["id"], location["pointer"]) == (
+        "measurement",
+        artifact["result_ref"],
+        "/data",
+    )
 
 
-def test_evidence_trace_uses_owned_frozen_result_value_and_bound_input(owned):
-    from grammosaic.research.cited_objects import cited_objects
+def test_paragraph_excerpts_keep_row_offsets_file_versions_and_the_original_question(clients):
+    from grammosaic.app.report_narrative import report_evidence
+    from tests.fixtures.workspace import create
 
-    o = owned
-    tools = ResearchTools(o.service.research, o.config)
-    try:
-        ctx = tools.begin(o.owner, o.research["id"])
-        saved = tools.call(ctx, "analysis.result", {"result_id": "saved-result"})
-        pointer = "/data/value/parameters/0/posterior/mean"
-        target, = cited_objects(saved.model_dump(mode="json"), pointer)
-        assert target.pointer == pointer
-        url = f"/api/researches/{o.research['id']}/evidence/trace"
-        trace = o.a.post(url, json=target.model_dump(mode="json"))
-        trace.raise_for_status()
-        value = trace.json()
-        assert value["original"]["value"] == saved.data["value"]["parameters"][0]["posterior"]["mean"]
-        assert value["original"]["input_id"] == o.input_id
-        assert value["original"]["content_result_id"] == o.result_id
-        input_link, = [item for item in value["inputs"] if item["role"] == "bound"]
-        assert input_link["target"]["id"] == "input-job"
-        backward = o.a.post(url, json=input_link["target"])
-        backward.raise_for_status()
-        assert any(link["target"]["id"] == "saved-result" for link in backward.json()["uses"])
-        assert o.a.post(url, json={**target.model_dump(), "pointer": "/data/value/missing"}).status_code == 404
-    finally:
-        tools.close()
+    client, other, _ = clients
+    rid = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    path = f"/api/researches/{rid}/evidence"
+    rows = []
+    for identity, offset, cells in [("a", 30, ["a", "0"]), ("b", 5, ["b", ""])]:
+        rows.append({
+            "tool": "research.files", "research_id": rid,
+            "result_ref": "result:" + identity * 64, "status": "ok",
+            "data": {"value": {
+                "source": {"upload_id": identity, "sha256": identity * 64},
+                "file": {"id": identity, "filename": "same.csv", "sha256": identity * 64,
+                         "purpose": "data"},
+                "format": "csv", "offset": offset, "columns": ["code", "value"],
+                "rows": [["first", "a\\nb"], cells],
+            }},
+        })
+    rows[1]["data"]["value"]["row_numbers"] = [8, 26]
+    history = {"tool": "research.history", "research_id": rid, "result_ref": "result:" + "c"*64,
+               "status": "ok", "data": {"value": {"items": [{
+                   "event_id": 17, "kind": "message", "source": "user_request",
+                   "text": "请保留原值。", "at": "2026-12-13T10:00:00Z",
+               }]}}}
+    save_artifacts(client.app, owner, rid, [*rows, history])
+    first, second = [
+        {"kind": "passage", "id": r["result_ref"], "pointer": "/data/value/rows/1"}
+        for r in rows
+    ]
+    targets = [
+        first, {**first, "pointer": "/data/value/rows/7"}, second,
+        {"kind": "observation", "id": history["result_ref"], "pointer": "/data"},
+        {**first, "pointer": "/data/value/rows"}, {**first, "id": "result:" + "e"*64},
+    ]
+    response = client.post(path + "/excerpts", json=targets)
+    response.raise_for_status()
+    row, bad_index, selected, message, whole, missing = response.json()
+    assert row["row"]["number"] == 33 and row["row"]["cells"] == ["a", "0"]
+    assert selected["row"]["number"] == 26 and selected["row"]["cells"] == ["b", ""]
+    assert row["label"] == selected["label"] and row["row"]["file_id"] != selected["row"]["file_id"]
+    assert bad_index["unavailable"] and missing["unavailable"]
+    assert message["message_id"] == "17" and message["text"] == "请保留原值。"
+    assert not whole.get("row") and "first" not in str(whole)
+    assert other.post(path+"/excerpts", json=targets).status_code == 404
+    assert client.post(path+"/trace", json=first).json()["excerpt"]["row"] == row["row"]
+    cited = report_evidence(first["id"] + "#" + first["pointer"], rows[0], ["a", "0"])
+    assert cited.value["location"]["row"] == 33 and "cells" not in cited.value
+
+
+def test_a_saved_filtered_row_with_missing_source_numbers_never_uses_preview_offset():
+    from grammosaic.research.source_excerpts import selected_excerpt
+
+    value = {
+        "file": {"id": "a", "filename": "same.csv", "sha256": "x"},
+        "source": {"upload_id": "a", "sha256": "x"},
+        "format": "csv", "offset": 8, "columns": ["code"], "row_numbers": [3],
+    }
+    saved = {"tool": "research.files", "data": {"value": value}}
+    excerpt = selected_excerpt(saved, "/data/value/rows/1", ["q"])
+    assert excerpt.row is None and excerpt.unavailable
 
 
 def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clients):
@@ -450,6 +277,14 @@ def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clien
     result.raise_for_status()
     assert result.json()["original"]["source"] == source
     assert result.json()["original"]["reading"]["location"] == {"id": "b", "page": 19}
+    span, = cited_objects(original, "/data/value/units/1/text/@4:10")
+    excerpt = client.post(f"/api/researches/{rid}/evidence/trace", json=span.model_dump())
+    excerpt.raise_for_status()
+    selected = excerpt.json()["original"]
+    assert selected["source"] == source
+    assert selected["reading"]["location"]["page"] == 19
+    assert selected["reading"]["location"]["character_start"] == 4
+    assert selected["content"] == {"text": "second"}
     assert result.json()["original"]["content"]["text"] == "The second sample."
     assert "The first sample." not in result.text
     foreign = create(client)["id"]

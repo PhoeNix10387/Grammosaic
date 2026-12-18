@@ -3,14 +3,13 @@ export type Research = components["schemas"]["ResearchOut"];
 export type ResearchSummary = components["schemas"]["ResearchSummary"];
 export type Revision = components["schemas"]["RevisionOut"];
 export type Proposal = components["schemas"]["ProposalOut"];
-export type ViewState = components["schemas"]["ViewState-Output"];
+export type ViewState = components["schemas"]["ViewState"];
 export type User = components["schemas"]["UserOut"];
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
     public code?: string,
-    public issues?: components["schemas"]["PublicIssue"][],
     public collections?: components["schemas"]["Collection"][],
   ) {
     super(message);
@@ -54,7 +53,6 @@ export async function request<T>(
       response.status,
       typeof body?.detail === "string" ? body.detail : fallback,
       typeof body?.code === "string" ? body.code : undefined,
-      Array.isArray(body?.issues) ? body.issues : undefined,
       Array.isArray(body?.collections) ? body.collections : undefined,
     );
   }

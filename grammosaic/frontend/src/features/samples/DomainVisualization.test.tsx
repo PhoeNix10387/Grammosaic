@@ -117,7 +117,8 @@ const value = {
 } as unknown as Visualization;
 function dragged(label: string) {
   let raw = "";
-  fireEvent.dragStart(screen.getByText(label).closest(".research-element")!, {
+  const text = screen.getByText(label);
+  fireEvent.dragStart(text.closest(".cite-selection")?.querySelector("[draggable]") ?? text.closest("[draggable]")!, {
     dataTransfer: {
       setData: (_type: string, data: string) => {
         raw = data;

@@ -31,9 +31,7 @@ export function EvidenceLinks({
         ? "第 " + (rows[0] + 1) + " 行"
         : rows?.length
           ? "选中 " + rows.length + " 行"
-          : target.sample_reading?.weighting === "equal_language"
-            ? "每种语言等权"
-            : "";
+          : "";
     return (
       <button
         type="button"

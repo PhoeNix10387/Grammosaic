@@ -3,6 +3,8 @@
 import json
 from math import isfinite
 
+from pydantic import Field
+
 from grammosaic.data.exploration.types import ExplorationClassificationTopology
 from grammosaic.data.samples.classification_topology import classification_closure
 from grammosaic.errors import InvalidInputError
@@ -16,12 +18,17 @@ class DistributionPoint(Model):
     longitude: float
     latitude: float
     society: bool
+    row_indices: list[int] = Field(default_factory=list)
 
 
 class SampleDistribution(Model):
     records: int
     unidentified_records: int
+    table_coordinate_rows: list[int] = Field(default_factory=list)
     source_rows_by_language: dict[str, list[int]] | None = None
+    macroarea_by_row: dict[int, str] = Field(default_factory=dict)
+    language_sources: dict[str, str] = Field(default_factory=dict)
+    catalog_coordinate_rows: list[int] = Field(default_factory=list)
     points: list[DistributionPoint]
     topology: ExplorationClassificationTopology
 
@@ -35,7 +42,7 @@ def project_members(data_root, members):
         release = reader.metadata["source"]["snapshot_commit"]
     languages, points = {}, {}
     records = unidentified = 0
-    for language, code, name, site, site_name, lat, lon in members:
+    for index, language, code, name, site, site_name, lat, lon in members:
         records += 1
         if not language:
             unidentified += 1
@@ -47,14 +54,16 @@ def project_members(data_root, members):
             lat, lon = node.get("latitude"), node.get("longitude")
         if lat is not None and lon is not None:
             key = json.dumps([language, site, float(lat), float(lon)])
-            points[key] = DistributionPoint(
-                key=key,
-                language_id=language,
-                name=site_name or label,
-                latitude=lat,
-                longitude=lon,
-                society=bool(site),
-            )
+            if key not in points:
+                points[key] = DistributionPoint(
+                    key=key,
+                    language_id=language,
+                    name=site_name or label,
+                    latitude=lat,
+                    longitude=lon,
+                    society=bool(site),
+                )
+            points[key].row_indices.append(index)
     return SampleDistribution(
         records=records,
         unidentified_records=unidentified,
@@ -68,17 +77,50 @@ def project_members(data_root, members):
     )
 
 
-def table_distribution(service, owner, research_id, run_id, name, row_indices=None, *, glottocode_column="glottocode"):
+def table_distribution(
+    service,
+    owner,
+    research_id,
+    run_id,
+    name,
+    row_indices=None,
+    *,
+    glottocode_column="glottocode",
+    glottolog_only=False,
+    language_key_column=None,
+):
+    from research_data.access import open_database
+
     from grammosaic.research.code import open_table_records, read_artifact
 
     path, _ = read_artifact(service, owner, research_id, run_id, name)
     with open_table_records(path) as (columns, records):
-        if glottocode_column not in columns:
-            raise InvalidInputError(f"Glottocode column {glottocode_column!r} is missing. Available columns: {columns}")
+        if language_key_column and columns.count(language_key_column) != 1:
+            raise InvalidInputError("原表中没有唯一的语言来源键列。")
+        if not language_key_column and glottocode_column not in columns:
+            raise InvalidInputError(
+                f"Glottocode column {glottocode_column!r} is missing. Available columns: {columns}"
+            )
 
         wanted = None if row_indices is None else set(row_indices)
 
         source_rows = {}
+        table_coordinates = []
+        catalog_coordinates = []
+        areas, catalogs, releases = {}, {}, {}
+
+        def catalog_record(key):
+            database, _, identifier = key.partition(":")
+            if database not in {"wals", "grambank"} or not identifier:
+                return None
+            if database not in catalogs:
+                fields = ["language_id", "name", "macroarea", "glottocode", "latitude", "longitude"]
+                with open_database(database, root=service.config.research_data_root) as reader:
+                    catalogs[database] = {
+                        row["language_id"]: row for row in reader.languages(columns=fields)
+                    }
+                    releases[database] = reader.metadata["source"]["snapshot_commit"]
+            return catalogs[database].get(identifier)
 
         def members():
             for index, values in records:
@@ -88,22 +130,49 @@ def table_distribution(service, owner, research_id, run_id, name, row_indices=No
                     wanted.remove(index)
                 row = dict(zip(columns, values, strict=False))
                 code = row.get(glottocode_column, "").strip()
-                if code:
-                    source_rows.setdefault(code, []).append(index)
+                label = row.get("language") or row.get("name")
+                language = code
+                entry = None
+                area = row.get("macroarea", "").strip()
+                if language_key_column:
+                    key = row.get(language_key_column, "").strip()
+                    entry = catalog_record(key)
+                    # Keep distinct source languages even when they share one Glottocode.
+                    language = key if entry else ""
+                    code = (entry or {}).get("glottocode") or None
+                    label = label or (entry or {}).get("name")
+                    area = (entry or {}).get("macroarea")
+                if area:
+                    areas[index] = area
+                if language:
+                    source_rows.setdefault(language, []).append(index)
                 # Only a complete, valid pair locates a row at its own coordinates.
                 try:
                     lat, lon = float(row["latitude"]), float(row["longitude"])
                     valid = isfinite(lat) and isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180
                 except (KeyError, TypeError, ValueError):
                     valid = False
+                if valid and language:
+                    table_coordinates.append(index)
+                if (
+                    not valid
+                    and entry
+                    and entry["latitude"] is not None
+                    and entry["longitude"] is not None
+                ):
+                    lat, lon = float(entry["latitude"]), float(entry["longitude"])
+                    valid = isfinite(lat) and isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180
+                    if valid:
+                        catalog_coordinates.append(index)
                 yield (
+                    index,
+                    language,
                     code,
-                    code,
-                    row.get("language") or row.get("name"),
+                    label,
                     None,
                     None,
-                    lat if valid else None,
-                    lon if valid else None,
+                    lat if valid and not glottolog_only else None,
+                    lon if valid and not glottolog_only else None,
                 )
 
             if wanted:
@@ -111,27 +180,8 @@ def table_distribution(service, owner, research_id, run_id, name, row_indices=No
 
         sample = project_members(service.config.research_data_root, members())
         sample.source_rows_by_language = source_rows
+        sample.table_coordinate_rows = table_coordinates
+        sample.macroarea_by_row = areas
+        sample.language_sources = releases
+        sample.catalog_coordinate_rows = catalog_coordinates
         return sample
-
-
-def input_distribution(directory, expected_input_id, root):
-    from grammosaic.modeling.methods.additive_service import read_input
-
-    read_input(directory, expected_input_id=expected_input_id)
-    rows = json.loads((directory / "contributions.json").read_text())
-
-    def members():
-        for row in rows:
-            society = row["society_object_key"]
-            point = (row["society_point"] if society else row["language_native_point"]) or {}
-            yield (
-                row["language_object_key"],
-                row["language_glottocode"],
-                row["language_name"],
-                society,
-                row["society_name"],
-                point.get("latitude", row["latitude"]),
-                point.get("longitude", row["longitude"]),
-            )
-
-    return project_members(root, members())

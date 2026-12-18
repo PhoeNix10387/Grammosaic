@@ -31,7 +31,7 @@ def test_old_message_reference_keeps_original_selection_and_starts_in_its_activi
             },
         )
     )
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     with service.database.session() as session:
         record = session.get(ResearchRecord, rid)
         task = new_turn(
@@ -101,7 +101,7 @@ def test_activity_source_ownership_and_ungrouped_original_are_checked(clients):
     a, b, _ = clients
     study = create(a)
     root = "/api/researches/" + study["id"]
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     with service.database.session() as session:
         record = session.get(ResearchRecord, study["id"])
         task = new_turn(session, record, owner=record.owner_id, question="尚未归组", resources={})
@@ -147,7 +147,7 @@ def test_reorganization_between_reading_and_send_does_not_move_original_message(
     root = "/api/researches/" + study["id"]
     first = ok(a.post(root + "/activities", json=op(title="原议题")))
     second = ok(a.post(root + "/activities", json=op(title="另项议题")))
-    service = a.app.state.relationships.research
+    service = a.app.state.research
     with service.database.session() as session:
         record = session.get(ResearchRecord, study["id"])
         task = new_turn(
@@ -192,29 +192,17 @@ def test_reorganization_between_reading_and_send_does_not_move_original_message(
     assert frozen["value"]["activity"]["id"] == first["id"]
 
 
-def test_plan_discussion_keeps_working_and_numerical_sources_distinct_after_edit(clients):
-    from grammosaic.app.storage import RelationshipPlanRow
+def test_discussion_keeps_analysis_and_execution_distinct_after_edit(clients):
     from grammosaic.research.activities import read_source
+    from tests.fixtures.analysis_runs import executed
 
     a, _, _ = clients
     study = create(a)
     rid, root = study["id"], "/api/researches/" + study["id"]
-    plan = ok(a.post(root + "/plans", json=op(title="原共同方案")))
-    numerical = {
-        "id": "saved-numerical-plan",
-        "revision": 1,
-        "workspace_plan": plan,
-        "created_at": "2026-11-10T01:00:00+00:00",
-        "specification": {"original": True},
-    }
-    service = a.app.state.relationships.research
-    with service.database.session() as session:
-        session.add(
-            RelationshipPlanRow(id=numerical["id"], research_id=rid, revision=1, payload=numerical)
-        )
-        session.commit()
-    group = ok(a.post(root + "/activities", json=op(title="共同方法与冻结规格")))
-    refs = [dict(kind="plan", id=item["id"]) for item in (plan, numerical)]
+    analysis, run = executed(a, root)
+    service = a.app.state.research
+    group = ok(a.post(root + "/activities", json=op(title="分析与原始运行")))
+    refs = [dict(kind="analysis", id=analysis["id"]), dict(kind="code", id=run["id"])]
     associate(
         service,
         "user_a",
@@ -238,7 +226,7 @@ def test_plan_discussion_keeps_working_and_numerical_sources_distinct_after_edit
             session,
             record,
             owner=record.owner_id,
-            question="比较两份确切方案",
+            question="比较分析和原始运行",
             resources={},
             references=attachments,
             activity_id=group["id"],
@@ -255,16 +243,19 @@ def test_plan_discussion_keeps_working_and_numerical_sources_distinct_after_edit
         session.commit()
     changed = ok(
         a.patch(
-            root + "/plans/" + plan["id"],
-            json=op(title="后来的共同方案", expected_version=plan["version"]),
+            root + "/analyses/" + analysis["id"],
+            json=op(title="后来的标题"),
         )
     )
     before_discussion = ok(a.get(root))
     original = read_source(service, "user_a", rid, "message", str(event))
     assert original["data"]["references"] == attachments
-    assert all(item["value"]["source_title"] == "原共同方案" for item in attachments)
-    assert read_source(service, "user_a", rid, "plan", plan["id"]) == changed
-    assert read_source(service, "user_a", rid, "plan", numerical["id"]) == numerical
+    assert [item["value"]["source_title"] for item in attachments] == [
+        analysis["title"],
+        run["title"],
+    ]
+    assert read_source(service, "user_a", rid, "analysis", analysis["id"]) == changed
+    assert read_source(service, "user_a", rid, "code", run["id"]) == run
     discussion = ok(
         a.post(
             root + "/references/read",

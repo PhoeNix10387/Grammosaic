@@ -51,6 +51,7 @@ def test_only_consumers_of_a_failed_encoder_see_the_outage_and_exact_retry_recov
 
 
 def test_warmup_loads_existing_resources_once_and_reports_stages(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     service = retrieval(tmp_path)
     assert service.status() == {
         "state": "idle",
@@ -91,9 +92,41 @@ def test_warmup_loads_existing_resources_once_and_reports_stages(tmp_path, monke
     assert first_status["error"] is None
     assert calls == ["keyword", "check", "embedding", "reranker"]
     assert service._index is index
+    service.release()
+    assert service._index is service._encoder is service._reranker is None
+
+
+def test_shutdown_during_embedding_load_skips_gpu_transfer_and_reranker(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    service = retrieval(tmp_path)
+    monkeypatch.setattr(service, "_foundation_lexical", lambda: None)
+    monkeypatch.setattr(service, "check", lambda: None)
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def load(cache, *, reranker, on_stage, profile):
+        calls.append(reranker)
+        started.set()
+        assert release.wait(5)
+        on_stage("将模型传入 GPU")
+        pytest.fail("GPU transfer must not start after shutdown")
+
+    monkeypatch.setattr("research_literature.search.qwen.QwenEncoder", load)
+    with ThreadPoolExecutor(1) as pool:
+        warmup = pool.submit(service.warmup)
+        try:
+            assert started.wait(5)
+            service.stop_warmup()
+        finally:
+            release.set()
+        warmup.result(timeout=5)
+    assert calls == [False]
+    assert service._encoder is service._reranker is None
+    assert service.status()["error"] is None
 
 
 def test_model_failure_keeps_keyword_ready(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     service = retrieval(tmp_path)
 
     def keyword():
@@ -187,7 +220,7 @@ def test_runtime_warmup_shares_gpu_lock_and_future():
     runtime = AssistantRuntime.__new__(AssistantRuntime)
     runtime.lock = threading.RLock()
     runtime.gpu = threading.Lock()
-    runtime.pool = ThreadPoolExecutor(max_workers=1)
+    runtime.warmup_pool = ThreadPoolExecutor(max_workers=1)
     runtime._retrieval_warmup = None
     loaded = threading.Event()
 
@@ -207,7 +240,7 @@ def test_runtime_warmup_shares_gpu_lock_and_future():
         future.result(timeout=5)
         assert loaded.is_set()
     finally:
-        runtime.pool.shutdown()
+        runtime.warmup_pool.shutdown()
 
 
 def test_runtime_logs_and_propagates_failure(caplog):
@@ -222,6 +255,26 @@ def test_runtime_logs_and_propagates_failure(caplog):
         runtime._warmup_retrieval()
     assert "Retrieval resource warmup failed" in caplog.text
     assert not runtime.gpu.locked()
+
+
+def test_retrieval_wait_is_measured_separately_and_keyword_search_bypasses_it(monkeypatch):
+    from grammosaic.assistant.tasks import execution
+
+    tools = execution.DurableTools.__new__(execution.DurableTools)
+    gpu = threading.Lock()
+    tools.emit = lambda *args: True
+    tools.runtime = SimpleNamespace(gpu=gpu)
+    tools.check = lambda ctx: None
+    clock = iter([0.0, 0.8, 0.9, 1.2, 1.2, 1.3])
+    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    timing = {}
+    tools.execute_handler(None, "variables.semantic", {}, lambda *a: None, None, timing=timing)
+    assert timing == {"retrieval_wait_ms": 800, "retrieval_ms": 300}
+    assert not gpu.locked()
+    tools.runtime.gpu = None  # A keyword search cannot acquire the device.
+    timing = {}
+    tools.execute_handler(None, "literature.keyword", {}, lambda *a: None, None, timing=timing)
+    assert timing == {"retrieval_ms": 100}
 
 
 @pytest.mark.parametrize(("tool", "subject"), [("variables.semantic", "变量"), ("literature.hybrid", "文献")])
@@ -257,7 +310,7 @@ def test_gpu_wait_reports_only_changed_stages_and_checks_stop(tool, subject):
         ),
     )
     with pytest.raises(ToolFailure, match="stopped"):
-        tools.execute_handler(SimpleNamespace(), tool, {}, handler=None, parsed=None)
+        tools.execute_handler(SimpleNamespace(), tool, {}, handler=None, parsed=None, timing={})
     waits = [data["text"] for kind, data in events if kind == "progress"]
     assert events[0] == ("tool_started", {"tool": tool, "arguments": {}})
     assert waits == [f"正在准备查找{subject}"]
@@ -337,9 +390,12 @@ def test_variable_instruction_does_not_change_literature_profile():
 
 
 def test_optional_device_failure_keeps_keyword_lookup_ready(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     from research_literature.errors import SemanticRetrievalUnavailable
     service = retrieval(tmp_path)
-    monkeypatch.setattr(service, "_foundation_lexical", lambda: setattr(service, "_keyword_state", "ready"))
+    monkeypatch.setattr(
+        service, "_foundation_lexical", lambda: setattr(service, "_keyword_state", "ready")
+    )
     monkeypatch.setattr(service, "check", lambda: None)
     def no_device(*args):
         raise SemanticRetrievalUnavailable("No configured retrieval device.")
@@ -349,3 +405,16 @@ def test_optional_device_failure_keeps_keyword_lookup_ready(tmp_path, monkeypatc
     assert (status["state"], status["keyword_state"], status["semantic_state"]) == (
         "ready", "ready", "unavailable"
     )
+
+
+def test_planned_keyword_only_search_does_not_warm_an_encoder(tmp_path, monkeypatch):
+    service = retrieval(tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    monkeypatch.setattr(
+        service, "_foundation_lexical", lambda: setattr(service, "_keyword_state", "ready")
+    )
+    monkeypatch.setattr(service, "encoder", lambda *args: pytest.fail("Disabled encoder"))
+    monkeypatch.setattr(service, "check", lambda: pytest.fail("Disabled semantic index"))
+    service.warmup()
+    assert service.status()["state"] == "ready"
+    assert service.status()["semantic_state"] == "unavailable"

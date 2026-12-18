@@ -1,7 +1,8 @@
 """Exercise the actual sandbox, persisted directory and cross-run file handoff."""
 
 from grammosaic.research.code import pairing_directory
-from tests.fixtures.workspace import clients, create, op  # noqa: F401
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import create, op
 
 
 def test_external_pairing_is_persisted_as_values_and_pending_choices(clients):

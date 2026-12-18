@@ -1,7 +1,142 @@
-import { taskProgress, useGroupProgress } from "../analysis/groupProgress";
+import { formatNumberText } from "../../shared/formatNumberText";
+import { ResearchMarkdown } from "./ResearchMarkdown";
+import { useContext } from "react";
+import type { Study } from "../../shared/study";
+import { TraceButton } from "../evidence/EvidenceReader";
+import { WebReadings } from "../evidence/WebReadings";
+import { ReplyReading } from "./ReplyReading";
 import type { PathTarget } from "../../shared/api/workspace";
 import { Icon } from "../../shared/Icon";
-import { candidateGroupsForTask, comparisonDeliveryLabel, readableWorkLabel, type Task } from "./taskState";
+import {
+  candidateGroupsForTask,
+  readableWorkLabel,
+  type Task,
+} from "./taskState";
+
+/** An answer records a question version. Only the graph knows which findings
+ * still apply to that question, including when an analysis is shared. */
+export function ReplyEvidence({
+  task,
+  study,
+  text,
+  onOpenDirection,
+}: {
+  task: Task;
+  study: Study;
+  text?: string;
+  onOpenDirection?: (id: string) => void;
+}) {
+  const workspace = useContext(ReplyReading);
+  const inquiry =
+    workspace?.research === study.server.id ? workspace.inquiry : undefined;
+  const direction = task.result?.direction;
+  const item =
+    direction &&
+    inquiry?.items.find(
+      (i) => i.id === direction.id && i.content.kind === "question",
+    );
+  const updated = item && direction && item.version > direction.version;
+  const current =
+    item &&
+    inquiry?.findings?.some((f) =>
+      f.positions.some(
+        (p) => p.question_id === item.id && p.status === "current",
+      ),
+    );
+  const label = current ? "查看当前判断" : "在研究图中查看问题";
+  const claims = task.result?.claims;
+  return (
+    <div className="assistant-answer-evidence">
+      {updated && (
+        <details className="reply-revision">
+          <summary>此后研究问题有更新</summary>
+          <p>
+            答复时为第 {direction.version} 版，现在为第 {item.version} 版。
+          </p>
+          <p>{direction.text}</p>
+          {item.content.kind === "question" &&
+            item.content.text !== direction.text && (
+              <p>现问的是「{item.content.text}」</p>
+            )}
+        </details>
+      )}
+      {direction && onOpenDirection && (!inquiry || item) && (
+        <button
+          type="button"
+          className="assistant-direction"
+          title={direction.text}
+          aria-label={`${label}　${direction.text}`}
+          onClick={() => onOpenDirection(direction.id)}
+        >
+          <Icon name="locate" size={15} />
+          {label}
+        </button>
+      )}
+      {text &&
+        (/https?:\/\//i.test(text) ||
+          claims?.some((c) => c.basis === "source")) && (
+          <WebReadings
+            research={study.server.id}
+            literature={study.server.literature}
+            task={task.id}
+            text={text}
+            citations={claims?.flatMap((c) => c.evidence_refs)}
+          />
+        )}
+      {text &&
+        (task.has_citations ||
+          Object.keys(task.reply_links ?? {}).length > 0) && (
+          <TraceButton
+            research={study.server.id}
+            target={{ kind: "task", id: task.id }}
+            label="查看答复依据"
+          />
+        )}
+    </div>
+  );
+}
+
+export function ReplyFindings({
+  task,
+  answer,
+  historical,
+  onOpenDelivery,
+}: {
+  task: Task;
+  answer: boolean;
+  historical?: boolean;
+  onOpenDelivery?: (target: PathTarget) => void;
+}) {
+  const findings = task.result?.claims?.filter((c) => c.basis !== "operation");
+  if (!findings?.length) return null;
+  const content = findings.map((claim, index) => (
+    <div key={index} className="assistant-claim">
+      <ResearchMarkdown
+        text={claim.text}
+        task={task}
+        verbatim={historical}
+        onOpenDelivery={onOpenDelivery}
+      />
+      {claim.qualification && (
+        <small>
+          {historical
+            ? claim.qualification
+            : formatNumberText(claim.qualification)}
+        </small>
+      )}
+    </div>
+  ));
+  return answer && (historical || task.result?.direction) ? (
+    <details className="direction-findings">
+      <summary>
+        {historical ? "当时的判断及适用条件" : "查看判断及适用条件"}
+      </summary>
+      {content}
+    </details>
+  ) : (
+    <>{content}</>
+  );
+}
 
 export function AssistantPageLinks({
   task,
@@ -18,61 +153,107 @@ export function AssistantPageLinks({
   historical?: boolean;
   readingHistory?: boolean;
 }) {
-  const progress = taskProgress(useGroupProgress(), task);
-  const openCandidates = candidateGroupsForTask(task).length > 0 && onOpenCandidates;
+  const openCandidates =
+    candidateGroupsForTask(task).length > 0 && onOpenCandidates;
   const openCoverage = task.result?.sample_coverage && onOpenCoverage;
-  const group = task.products?.find(item => item.target.kind === "comparison_group");
-  const liveLabel = !historical && readableWorkLabel(task);
-  // A failed turn already shows the available comparison in its retry panel.
-  const productStatus = group
-    ? (historical || task.status !== "failed") && comparisonDeliveryLabel(task)
-    : liveLabel || (progress && `当前进展 · ${progress.label}`);
-  const memberIds = new Set(group?.comparison_progress?.result_ids);
-  const products = onOpenDelivery ? (task.products ?? []).filter(({ target }) =>
-    !(target.kind === "job" && target.result_id && memberIds.has(target.result_id)) &&
-    (target.kind !== "code" || target.artifact_name || task.status === "succeeded"),
-  ) : [];
-  const tables = products.filter(product => product.artifact_category === "table");
+  const productStatus =
+    (historical ? task.status === "failed" : task.status === "running") &&
+    readableWorkLabel(task);
+  const products = onOpenDelivery
+    ? (task.products ?? []).filter(
+        ({ target }) =>
+          target.kind !== "code" ||
+          target.artifact_name ||
+          task.status === "succeeded",
+      )
+    : [];
+  const tables = products.filter(
+    (product) => product.artifact_category === "table",
+  );
   const tableSet = new Set(tables);
-  const visibleProducts = [...products.filter(product => !tableSet.has(product)), ...tables.slice(0, 4)];
+  const otherProducts = products.filter((product) => !tableSet.has(product));
+  // A linked table remains in the inventory, even if its inline citation
+  // is in an unrendered part of a message. Other runs can reuse its name.
+  const linked = Object.values(task.reply_links ?? {});
+  const hasTableLink = tables.some(
+    ({ target }) =>
+      target.kind === "code" &&
+      target.artifact_name &&
+      linked.some(
+        (link) =>
+          link.kind === target.kind &&
+          link.id === target.id &&
+          link.artifact_name === target.artifact_name,
+      ),
+  );
+  const direct =
+    hasTableLink && task.status === "succeeded"
+      ? 0
+      : tables.length <= 1
+        ? tables.length
+        : otherProducts.length
+          ? 0
+          : 1;
+  const visibleProducts = [...otherProducts, ...tables.slice(0, direct)];
   const runLabel = historical ? "查看本轮计算结果" : "查看最近一次计算结果";
-  const productLink = ({ target, label, artifact_category }: (typeof products)[number]) => (
+  const productLink = ({
+    target,
+    label,
+    artifact_category,
+  }: (typeof products)[number]) => (
     <PageLink
       key={JSON.stringify(target)}
-      icon={target.kind === "report" ? "book" : artifact_category === "table" ? "table" : "chart"}
+      icon={
+        target.kind === "report"
+          ? "book"
+          : artifact_category === "table"
+            ? "table"
+            : "chart"
+      }
       label={target.kind === "code" && !target.artifact_name ? runLabel : label}
       open={() => onOpenDelivery?.(target)}
     />
   );
-  const onlyResult = progress?.results.length === 1 ? progress.results[0] : undefined;
-  const offerResult = onlyResult && !group && onOpenDelivery && !products.some(({target}) =>
-    target.id === onlyResult.id || target.result_id === onlyResult.result_handle);
-  if (!openCandidates && !openCoverage && !products.length && !progress) return null;
+  if (!openCandidates && !openCoverage && !products.length) return null;
   return (
-    <nav className="assistant-page-links" aria-label={historical ? "此前讨论页面" : "当前讨论页面"}>
+    <nav
+      className="assistant-page-links"
+      aria-label={historical ? "此前讨论页面" : "当前讨论页面"}
+    >
       {(readingHistory || productStatus) && (
         <small className="assistant-product-status">
           {readingHistory && <strong>本轮成果</strong>}
           {productStatus}
         </small>
       )}
-      <ul aria-label="本轮成果">
-        {offerResult && (
-          <PageLink icon="chart" label="查看已完成的结果" open={() =>
-            onOpenDelivery({kind: "job", id: onlyResult.id, result_id: onlyResult.result_handle})} />
-        )}
-        {openCandidates && (
-          <PageLink icon="search" label="查看候选测量" open={() => openCandidates(task)} />
-        )}
-        {openCoverage && (
-          <PageLink icon="chart" label="查看共同样本图" open={() => openCoverage(task.id)} />
-        )}
-        {visibleProducts.map(productLink)}
-      </ul>
-      {tables.length > 4 && <details>
-        <summary>其余 {tables.length - 4} 张数表</summary>
-        <ul>{tables.slice(4).map(productLink)}</ul>
-      </details>}
+      {(openCandidates || openCoverage || visibleProducts.length > 0) && (
+        <ul aria-label="本轮成果">
+          {openCandidates && (
+            <PageLink
+              icon="search"
+              label="查看候选测量"
+              open={() => openCandidates(task)}
+            />
+          )}
+          {openCoverage && (
+            <PageLink
+              icon="chart"
+              label="查看共同样本图"
+              open={() => openCoverage(task.id)}
+            />
+          )}
+          {visibleProducts.map(productLink)}
+        </ul>
+      )}
+      {tables.length > direct && (
+        <details>
+          <summary>
+            {direct ? "其余 " : "查看 "}
+            {tables.length - direct} 张数表
+          </summary>
+          <ul>{tables.slice(direct).map(productLink)}</ul>
+        </details>
+      )}
     </nav>
   );
 }

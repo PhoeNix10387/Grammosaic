@@ -3,18 +3,20 @@ import {
   explorationCoverageColumnId,
 } from "./explorationColumns";
 import { formatNumericText } from "../../shared/formatNumber";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
   visualizationsApi,
   type VisualizationDrawing as Visualization,
   type DomainView,
   type VisualizationReference,
 } from "../../shared/api/visualizations";
-import { dragSelectedMark, ResearchElement, requestResearchAttachment } from "../../shared/ResearchElement";
+import { CiteSelection, dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
 import { Modal } from "../../shared/Modal";
 import { CorrespondenceLens } from "./CorrespondenceLens";
 import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
-import { selectedCoverageSites, spatialOverview } from "./spatialOverview";
+import { CommonSampleDialog } from "./CommonSampleDialog";
+import { selectedSampleReading, selectedCoverageSites, spatialOverview } from "./spatialOverview";
+import { labelColumns, patternDimensions, patternFocus, type MissingScope } from "./patternComparison";
 import { ExplorationTopology } from "./ExplorationTopology";
 import { ExplorationDescription } from "./ExplorationDescription";
 import {
@@ -93,6 +95,7 @@ export function DomainVisualizationReading({
   objectKeys,
   initialCoverage,
   initialPattern,
+  initialScope,
   onSelection,
   onReference,
 }: {
@@ -103,6 +106,7 @@ export function DomainVisualizationReading({
   objectKeys?: string[] | null;
   initialCoverage?: GroupCoverageSelection | null;
   initialPattern?: Record<string,string> | null;
+  initialScope?: MissingScope | null;
   onSelection?: (keys: string[]) => void;
   onReference?: (reference: VisualizationReference | null) => void;
 }) {
@@ -133,6 +137,7 @@ export function DomainVisualizationReading({
       objectKeys={objectKeys}
       initialCoverage={initialCoverage}
       initialPattern={initialPattern}
+      initialScope={initialScope}
       onSelection={onSelection}
       onReference={onReference}
     />
@@ -148,6 +153,7 @@ export function DomainVisualization({
   objectKeys,
   initialCoverage,
   initialPattern,
+  initialScope,
   onSelection,
   onReference,
 }: {
@@ -157,11 +163,14 @@ export function DomainVisualization({
   objectKeys?: string[] | null;
   initialCoverage?: GroupCoverageSelection | null;
   initialPattern?: Record<string,string> | null;
+  initialScope?: MissingScope | null;
   onSelection?: (keys: string[]) => void;
   onReference?: (reference: VisualizationReference | null) => void;
 }) {
   const [view, setView] = useState<DomainView>(initialView ?? value.view);
+  const [audit, setAudit] = useState<ReturnType<typeof selectedSampleReading>>();
   const [selectionName, setSelectionName] = useState<string>();
+  const [scope, setScope] = useState(initialScope);
   const openingKeys = objectKeys ?? (initialPattern != null
     ? explorationPatternObjects(value.data.descriptive.sample_sites ?? [], initialPattern)
     : objectKeys === undefined ? value.initial_object_keys : null);
@@ -173,6 +182,7 @@ export function DomainVisualization({
     setSelected(openingKeys ?? []);
     setSelectionName(undefined);
     setSelectedPattern((current) => {
+      if (initialScope?.group && initialPattern) return initialPattern;
       if (initialPattern && !openingKeys?.length) return initialPattern;
       const pattern = initialPattern ?? current;
       if (!pattern || !openingKeys?.length) return null;
@@ -180,7 +190,8 @@ export function DomainVisualization({
       return keys.size === openingKeys.length && openingKeys.every((key) => keys.has(key)) ? pattern : null;
     });
     setSelectedCoverage(initialCoverage ?? null);
-  }, [JSON.stringify(openingKeys), JSON.stringify(initialCoverage), JSON.stringify(initialPattern)]);
+    setScope(initialScope);
+  }, [JSON.stringify(openingKeys), JSON.stringify(initialCoverage), JSON.stringify(initialPattern), JSON.stringify(initialScope)]);
   const [viewport, setViewport] = useState(worldViewport);
   const [usableOnly, setUsableOnly] = useState(false);
   const [mapSelectionMode, setMapSelectionMode] = useState<"dim" | "isolate">();
@@ -252,6 +263,7 @@ export function DomainVisualization({
     setMapSelectionMode(next.length ? mapMode : undefined);
     setSelected(next);
     setSelectedPattern(null);
+    setScope(undefined);
     setSelectedCoverage(null);
     onSelection?.(next);
   };
@@ -268,21 +280,30 @@ export function DomainVisualization({
       ?.column_name ??
     value.materials.find((m) => m.measurement.id === id)?.name ??
     id;
-  const selectionLabel = selectedPattern != null ? missingPatternLabel(data.descriptive, selectedPattern) : selectedCoverage
+  const comparisonName = useMemo(() => selectedPattern && scope
+    ? patternFocus(data.descriptive, patternDimensions(data.descriptive, data.observations),
+        scope, selectedPattern, labelColumns(data.descriptive, name)).label : null,
+    [selectedPattern, scope, data, value.materials]);
+  const selectionLabel = selectedPattern != null ? comparisonName ?? missingPatternLabel(data.descriptive, selectedPattern) : selectedCoverage
     ? `${data.descriptive.grouped_coverage?.find((d) => d.dimension === selectedCoverage.dimension)?.rows.find((r) => r.key === selectedCoverage.group_key)?.label ?? "所选组别"} · ${explorationCoverageColumnId(selectedCoverage) ? name(explorationCoverageColumnId(selectedCoverage)!) : "共同样本"}`
     : explorationSelectionLabel(selected, objects, selectionName, sites);
   const reference: VisualizationReference = {
     kind: "visualization",
     visualization_id: value.id,
     ...(selectedPattern != null ? {missing_pattern: selectedPattern} : {}),
+    ...(scope && {missing_scope: scope}),
     ...(selectionLabel ? { selection_label: selectionLabel } : {}),
     reading: view,
     ...(observationMaterialId && {
       observation_material_id: observationMaterialId,
     }),
   };
-  const referenceKey = JSON.stringify([reference, selected, selectedCoverage]);
-  useEffect(() => {
+  const currentSelection: VisualizationReference = {
+    ...reference, object_keys: selected.length ? selected : null,
+    ...(selectedCoverage && { coverage: selectedCoverage }),
+  };
+  const referenceKey = JSON.stringify(currentSelection);
+  useLayoutEffect(() => {
     onReference?.({
       ...reference,
       object_keys: selected.length ? selected : null,
@@ -290,8 +311,8 @@ export function DomainVisualization({
     });
   }, [referenceKey]);
   const spatialProjection = useMemo(
-    () => spatialOverview(data, variableId, "value", selected, usableOnly, selectedCoverageSites(data, selectedPattern, selectedCoverage)),
-    [data, variableId, selected, usableOnly, selectedPattern, selectedCoverage],
+    () => spatialOverview(data, variableId, "value", selected, usableOnly, selectedCoverageSites(data, selectedPattern, selectedCoverage, scope?.group ? selected : undefined), scope),
+    [data, variableId, selected, usableOnly, selectedPattern, selectedCoverage, scope],
   );
   const points = spatialProjection.points;
   const coverage = variableId
@@ -360,29 +381,10 @@ export function DomainVisualization({
   );
   const selectionBar = (!!selected.length || selectedCoverage || selectedPattern != null) && (
     <div className="domain-selection">
-      <ResearchElement
+      <CiteSelection
         researchId={value.research_id}
-        reference={{
-          ...reference,
-          object_keys: selected.length ? selected : null,
-          ...(selectedCoverage ? { coverage: selectedCoverage } : {}),
-        }}
-        label={selectionLabel ?? `所选原对象 · ${selected.length} 个`}
-        onOpen={() => requestResearchAttachment(value.research_id, {
-          ...reference,
-          object_keys: selected.length ? selected : null,
-          coverage: selectedCoverage,
-        })}
-        detail={
-          objects
-            .filter((row) => selected.includes(row.object_key))
-            .slice(0, 3)
-            .map(
-              (row) =>
-                `${row.unit === "original_language_record" ? "语言" : "社会"} ${row.name ?? row.object_id}`,
-            )
-            .join("、") || "拖入讨论"
-        }
+        reference={currentSelection}
+        summary={selectionLabel ?? `所选原对象 ${selected.length} 个`}
       />
       <button onClick={() => choose([])}>清除选择</button>
       <button
@@ -416,7 +418,7 @@ export function DomainVisualization({
       className={
         spatial ? "domain-visualization domain-spatial" : "domain-visualization"
       }
-      onMouseDownCapture={e => dragSelectedMark(e, value.research_id, selected.length || selectedCoverage || selectedPattern ? {...reference, object_keys: selected.length ? selected : null, coverage: selectedCoverage} : null)}
+      onMouseDownCapture={e => dragSelectedMark(e, value.research_id, selected.length || selectedCoverage || selectedPattern ? currentSelection : null)}
       aria-label="领域视图"
     >
       <header>
@@ -433,8 +435,15 @@ export function DomainVisualization({
               {viewNames[key]}
             </button>
           ))}
+          {data.descriptive.sample_ref && (view === "missing" || view === "sample") && (
+            <button className="text-button" onClick={()=>setAudit(selectedSampleReading(data,selectedPattern,selectedCoverage,scope?.group ? selected : undefined))}>
+              {selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
+            </button>
+          )}
         </nav>
       </header>
+      {audit && data.descriptive.sample_ref && <CommonSampleDialog research={value.research_id}
+        sampleRef={data.descriptive.sample_ref} paired={data.descriptive.basis === "language_equal_paired"} focus={audit} close={()=>setAudit(undefined)}/>}
       {!spatial && selectionBar}
       {spatial && (
         <div className={view === "linked" && data.topology.languages.length > 0 ? "domain-linked" : "domain-single"}>
@@ -443,6 +452,7 @@ export function DomainVisualization({
           <div className="spatial-canvas-overlay">
             {selectionBar}
             <div className="spatial-canvas-controls">
+              {spatialProjection.scopeLabel && <small>{spatialProjection.scopeLabel}</small>}
               <label className="spatial-usable-only" title="仅显示当前读法下可用的记录"><input type="checkbox" checked={usableOnly} onChange={event => setUsableOnly(event.target.checked)} />隐藏缺失值</label>
               <select
                 aria-label="地图与谱系观察测量"
@@ -474,6 +484,11 @@ export function DomainVisualization({
           value={data.descriptive}
           name={name}
           mode="missing"
+          patternContext={{observations:data.observations, scope, change: (pattern, next, keys) => {
+            choose(keys);
+            setScope(next);
+            setSelectedPattern(pattern);
+          }}}
           selectedPattern={selectedPattern}
           selectedObjects={selected}
           selectedCoverage={selectedCoverage}

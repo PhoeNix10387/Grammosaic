@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from grammosaic.app.research.action_contracts import ActionContext, PublishQuestion
 from grammosaic.app.research.actions import ResearchActionService
-from grammosaic.app.storage import CodeRunRow, RelationshipJobRow, RelationshipPlanRow
+from grammosaic.app.storage import CodeRunRow
 from grammosaic.assistant.tasks.followup import continuation_memory_frame
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand
@@ -94,11 +94,9 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
                 assert by_id[concern_record.id]["concern"]["status"] == "addressed"
                 assert by_id[closure_record.id]["closure_review"]["outcome"] == "evidence_limited"
                 assert set(frame["current_work"]) == {"pending_questions", "background_status"}
-                code, check = frame["current_work"]["background_status"]
+                [code] = frame["current_work"]["background_status"]
                 assert code["status"] == "queued"
                 assert code["read"] == {"tool": "code.read", "arguments": {"run_id": run_id}}
-                assert check["predictive"]["posterior"]["status"] == "running"
-                assert check["predictive"]["prior"]["error"] == "Prior simulations exceeded memory"
                 changed["record"] = save(
                     tools.service,
                     ctx.owner,
@@ -127,13 +125,6 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
                 with tools.service.database.session() as session:
                     run = session.get(CodeRunRow, run_id)
                     run.payload = {**run.payload, "status": "succeeded"}
-                    check = session.get(RelationshipJobRow, "original-run")
-                    check.status = "succeeded"
-                    check.payload = {
-                        **check.payload,
-                        "postprocessing_stage": None,
-                        "predictive": {"prior": "available", "posterior": "available"},
-                    }
                     session.commit()
                 return response(
                     {"step": {"kind": "tool", "name": "research.actions", "arguments": {}}}
@@ -165,22 +156,8 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
                 for link in prior_reply["research_record_links"]
             )
             assert frame["current_work"]["pending_questions"] == []
-            code, check = frame["current_work"]["background_status"]
+            [code] = frame["current_work"]["background_status"]
             assert code["status"] == "succeeded"
-            assert check["predictive"]["posterior"] == {
-                "status": "available",
-                "read": {
-                    "tool": "analysis.predictive",
-                    "arguments": {
-                        "input_job_id": "original-input-job",
-                        "kind": "posterior",
-                        "result_id": "original-result",
-                    },
-                },
-            }
-            assert check["input_id"] == "original-input-id"
-            assert check["fit"] == "available"
-            assert check["probability_production"] == "finished"
             assert "Old gap is not current work" not in json.dumps(frame["current_work"])
             assert any(item.get("tool") == "research.actions" and item.get("status") == "ok"
                        for item in tool_receipts(kwargs["input"]))
@@ -192,7 +169,7 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
             pass
 
     runtime = AssistantRuntime(tools.service, tools.config, lambda: Script())
-    tools.service.actions = ResearchActionService(tools.service, None, runtime)
+    tools.service.actions = ResearchActionService(tools.service, runtime)
     try:
         source = start(runtime, ctx, "Explain the qualified scope")
         assert runtime.store.write(source["id"], 1, "started", {}, status="running")
@@ -273,41 +250,6 @@ def test_runtime_refreshes_expert_correction_guidance_and_completed_work_between
         run_id = str(uuid4())
         with tools.service.database.session() as session:
             session.add(
-                RelationshipPlanRow(
-                    id="original-plan", research_id=ctx.research_id, revision=1, payload={}
-                )
-            )
-            session.flush()
-            session.add(
-                RelationshipJobRow(
-                    id="original-run",
-                    research_id=ctx.research_id,
-                    plan_id="original-plan",
-                    kind="run",
-                    status="running",
-                    generation=1,
-                    binding={
-                        "predictive_retry_contexts": {
-                            "posterior": {
-                                "task_context": {"task_id": current["id"], "generation": 1},
-                            }
-                        }
-                    },
-                    payload={
-                        "input_job_id": "original-input-job",
-                        "input_id": "original-input-id",
-                        "result_handle": "original-result",
-                        "content_result_id": "original-content",
-                        "postprocessing_stage": "predictive",
-                        "predictive": {
-                            "prior": "failed",
-                            "posterior": "running",
-                            "errors": {"prior": "Prior simulations exceeded memory"},
-                        },
-                    },
-                )
-            )
-            session.add(
                 CodeRunRow(
                     id=run_id,
                     research_id=ctx.research_id,
@@ -362,7 +304,7 @@ def test_real_question_reply_starts_with_actual_pending_state_not_original_gap(t
             pass
 
     runtime = AssistantRuntime(tools.service, tools.config, lambda: Script())
-    actions = ResearchActionService(tools.service, None, runtime)
+    actions = ResearchActionService(tools.service, runtime)
     tools.service.actions = actions
     try:
         source = start(runtime, ctx, "Which pronouns are in scope?")

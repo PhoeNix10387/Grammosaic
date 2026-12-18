@@ -233,3 +233,64 @@ def test_prepare_refuses_overwrite_and_source_locations(prepared, synthetic):
                 language_sources=["grambank"],
             )
     assert all(p.read_bytes() == data for p, data in synthetic[3].items())
+
+
+
+def _candidate(key, distance, relation="exact_glottocode"):
+    return dict(candidate_id=key, language_object_id="wals:" + key, relationship=relation,
+                eligible=relation in pairing.PRIORITIES, distance_km=distance, selected=False)
+
+
+def _select(candidates, seed=1):
+    society = {"object_id": "dplace:c:b", "exclusion_reason": None}
+    return pairing._select("wals:c", "wals", society, candidates, seed)
+
+
+def test_dateline_and_identity_precede_distance():
+    distance = pairing._distance(
+        {"latitude": 0, "longitude": -179}, {"latitude": 0, "longitude": 179}
+    )
+    assert distance == pytest.approx(222.39, abs=0.01)
+    later = _candidate("less-precise", 1, "language_to_dialect")
+    assert _select([later, _candidate("exact", distance)])["selected_candidate_id"] == "exact"
+    assert later["reason"] == "lower_qualification"
+
+
+@pytest.mark.parametrize("lat", [None, True, float("inf"), float("nan"), -91, "?", 91])
+def test_incomplete_top_layer_does_not_fall_back(lat):
+    distance = pairing._distance(
+        {"latitude": lat, "longitude": 0}, {"latitude": 1, "longitude": 0}
+    )
+    assert distance is None
+    top = [_candidate("missing", distance), _candidate("known", 10)]
+    later = _candidate("less-precise", 1, "language_to_dialect")
+    result = _select([*top, later])
+    assert result["state"] == "coordinate_unresolved" and result["language_object_id"] is None
+    assert not any(item["selected"] for item in [*top, later])
+    assert _select([top[0], later])["selected_candidate_id"] == "missing"
+
+
+def test_seeded_lottery_cannot_choose_farther_or_lower_layer_or_change_global_state():
+    import json
+    import random
+
+    candidates = [
+        _candidate("a", 10), _candidate("b", 10), _candidate("far", 11),
+        _candidate("less-precise", 1, "language_to_dialect"),
+    ]
+    before = random.getstate()
+    selected = set()
+    for seed in range(32):
+        left = _select(json.loads(json.dumps(candidates)), seed)
+        assert left == _select(deepcopy(candidates[::-1]), seed)
+        assert left["tie_count"] == 2
+        selected.add(left["selected_candidate_id"])
+    assert selected == {"a", "b"}
+    assert random.getstate() == before
+
+
+@pytest.mark.parametrize("seed", [-1, True, 2.5, "3", None])
+def test_invalid_lottery_seed_never_starts_preparation(tmp_path, seed):
+    with pytest.raises(ValueError, match="seed"):
+        pairing.prepare(tmp_path, seed=seed)
+    assert not list(tmp_path.iterdir())

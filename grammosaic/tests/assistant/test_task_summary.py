@@ -9,22 +9,28 @@ from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.store import StartTask, TaskOut, TaskStore, TaskSummary
 from grammosaic.errors import NotFoundError
-from grammosaic.research.objects import SaveWorkspacePlan
+from grammosaic.research.activities import SaveActivity, save
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
 def test_summary_keeps_delivery_and_reference_identity_without_execution_snapshots(tools):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))
-    plan = tools.service.save_plan(
-        "alice", study["id"], SaveWorkspacePlan(operation_id=uuid4().hex, title="Original plan")
+    activity = save(
+        tools.service,
+        "alice",
+        study["id"],
+        SaveActivity(operation_id=uuid4().hex, title="Original comparison"),
     )
     store = TaskStore(tools.service, tools.config)
     task = store.command(
-        "alice", study["id"], "start",
+        "alice",
+        study["id"],
+        "start",
         StartTask(
-            operation_id=uuid4().hex, expected_version=study["version"],
-            question="Explain this saved plan",
-            references=[{"kind": "plan", "plan_id": plan["id"]}],
+            operation_id=uuid4().hex,
+            expected_version=study["version"],
+            question="Explain this activity",
+            references=[{"kind": "activity", "activity_id": activity.id}],
         ),
     )
     large = "private frozen scientific input " * 10000
@@ -38,10 +44,6 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
                 "review": {"retry_of": "prior-review", "subject": "report", "facts": large},
             },
             "reviewer_initial": {"summary": "A concern remains", "facts": large},
-            "preparation_delivery_group": {"branches": [
-                {"preparation_job_id": "ready", "generation": 2, "status": "ready"},
-                {"preparation_job_id": "failed", "generation": 1, "status": "failed", "error": large},
-            ]},
             "session_context": large,
             "result": {"text": "Original answer", "gaps": ["Unresolved source definition"]},
             "partial_sources": [],
@@ -49,11 +51,9 @@ def test_summary_keeps_delivery_and_reference_identity_without_execution_snapsho
         session.commit()
     summary = TaskSummary.model_validate(store.list("alice", study["id"])[0])
     detail = TaskOut.model_validate(store.get("alice", study["id"], task["id"]))
-    assert summary.preparation_members == detail.preparation_members
-    assert [item.status for item in summary.preparation_members] == ["ready", "failed"]
     assert summary.result == detail.result
     assert summary.references[0].request == detail.references[0].request
-    assert summary.references[0].label == "Original plan"
+    assert summary.references[0].label == "Original comparison"
     assert summary.input_question == detail.input.question
     assert summary.worker["review"] == {"retry_of": "prior-review", "subject": "report"}
     assert summary.reviewer_initial == {"summary": "A concern remains"}
@@ -168,15 +168,18 @@ def test_deliveries_follow_the_actual_background_turn_and_latest_activity(tools)
     )
 
 
-@pytest.mark.parametrize(("updates", "discussion_only"), [
-    ([("analysis.model_comparison", "ok", False)], True),
-    ([("research.record.save", "error", False)], True),
-    ([("research.record.save", "ok", True), ("analysis.result", "ok", False)], False),
-    ([("workspace.requirement.save", "ok", True)], False),
-])
+@pytest.mark.parametrize(
+    ("updates", "discussion_only"),
+    [
+        ([("code.table", "ok", False)], True),
+        ([("research.record.save", "error", False)], True),
+        ([("research.record.save", "ok", True), ("code.artifact", "ok", False)], False),
+        ([("workspace.requirement.save", "ok", True)], False),
+    ],
+)
 def test_delivery_reflects_committed_changes_in_this_generation(tools, updates, discussion_only):
-    from grammosaic.assistant.tasks.session import new_turn
     from grammosaic.app.storage import ResearchRecord
+    from grammosaic.assistant.tasks.session import new_turn
 
     store = TaskStore(tools.service, tools.config)
     study = tools.service.command("alice", "create", CreateResearch(operation_id=uuid4().hex))
@@ -194,5 +197,5 @@ def test_delivery_reflects_committed_changes_in_this_generation(tools, updates, 
                            artifact={**data, "data": {}})
     assert store.write(identity, 2, "result", {"text": "The local contrast is different.",
                        "disposition": "answer"}, status="succeeded")
-    returned = store.summaries("alice", study["id"], workbench=True)[0].result
+    returned = store.summaries("alice", study["id"])[0].result
     assert returned.discussion_only is discussion_only

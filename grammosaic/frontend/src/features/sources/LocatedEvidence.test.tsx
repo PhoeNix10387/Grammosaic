@@ -24,12 +24,12 @@ const read = vi.mocked(request);
 const props = {
   research: "r",
   task: "original-task",
-  reference: "result:original#/data/value/a~1b/~0key",
+  reference: "read:original#/data/value/a~1b/~0key",
 };
 const returnTo = {
-  kind: "interpretation",
+  kind:"reference",
   task_id: "original-task",
-  pointer: "/result/result_interpretations/0/claims/0",
+  reference:"claim:original",
   scroll: 0,
 } as const;
 const response = (
@@ -123,18 +123,18 @@ it("aborts switched references and refuses delayed replies", async () => {
     )
     .mockResolvedValueOnce({
       ...response("new reference"),
-      reference: "result:another",
+      reference: "read:another",
       return_to: {
         kind: "reference",
         task_id: props.task,
-        reference: "result:another",
+        reference: "read:another",
         scroll: 0,
       },
     });
   const { container, rerender } = render(<LocatedEvidence {...props} />);
   await expand(container);
   const signal = read.mock.calls[0][1]?.signal;
-  rerender(<LocatedEvidence {...props} reference="result:another" />);
+  rerender(<LocatedEvidence {...props} reference="read:another" />);
   await screen.findByText("new reference");
   await act(async () => finish(response("obsolete")));
   expect(signal?.aborted).toBe(true);
@@ -166,29 +166,15 @@ it.each([
 );
 it("preserves the resolver's original focus, source and return position using Study.saveContinuity before navigation", async () => {
   const target: NavigationOut["target"] = {
-    kind: "relationship",
-    focus: {
-      analysis_contract: "wide-additive-binary-relationship-v3",
-      analysis_plan: "original-plan",
-      analysis_revision: 1,
-      analysis_input_job: "input-001",
-      analysis_input_id: "original-input",
-      analysis_result: "run-001",
-      analysis_content_result_id: "original-result",
-    },
-    mode: "location",
-    offset: 20,
-    limit: 10,
-    scroll: 17,
-    location: null,
-  };
+kind:"code",run_id:"run-001",artifact_name:"original.csv",row_indices:[20,21],scroll:17,
+ };
   const out = { ...response("original fact"), target, return_to: returnTo };
   read.mockResolvedValue(out);
   const saveContinuity = vi.fn().mockResolvedValue({});
   const updateContext = vi.fn();
   const study = {
     server: { id: "r" },
-    context: { center: "analysis", analysis_plan: "latest-plan" },
+    context: { center: "analysis", active_analysis_id:"latest" },
     saveContinuity,
     updateContext,
   } as unknown as Study;
@@ -265,7 +251,7 @@ it("retains the exact uncertain reading payload and never navigates after closin
 it("accepts semantically identical return positions with a different property order", async () => {
   const reordered = {
     scroll: returnTo.scroll,
-    pointer: returnTo.pointer,
+    reference:returnTo.reference,
     task_id: returnTo.task_id,
     kind: returnTo.kind,
   };
@@ -355,18 +341,8 @@ it("opens a real object with one click without showing fields and supports reope
   expect(saveContinuity).toHaveBeenCalledTimes(2);
 });
 
-it.each(["reference", "interpretation"] as const)(
-  "does not open a generic %s as a product",
-  async (kind) => {
-    const target =
-      kind === "reference"
-        ? response().target
-        : {
-            kind,
-            task_id: props.task,
-            pointer: "/result/result_interpretations/0",
-            scroll: 0,
-          };
+it("does not open a generic reference as a product",async()=>{
+ const target=response().target;
     read.mockResolvedValue({
       ...response({ field: "hidden technical value" }),
       target,

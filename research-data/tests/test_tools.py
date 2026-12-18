@@ -192,6 +192,23 @@ def test_missing_prepared_store_is_unavailable(tmp_path):
     assert result["error"]["code"] == "unavailable"
 
 
+def test_export_cannot_cross_source_boundary_using_a_symlink(tool_database, tmp_path):
+    _, path = tool_database
+    outside = tmp_path / "work"
+    outside.mkdir()
+    (path.parent / "linked").symlink_to(outside, target_is_directory=True)
+    (outside / "incoming").symlink_to(path.parent, target_is_directory=True)
+    for directory in (path.parent / "linked", outside / "incoming"):
+        target = directory / "selection.jsonl"
+        response = invoke(
+            path, "data_read", form="table", table="observations",
+            mode="export", output_path=str(target), output_format="jsonl",
+        )
+        assert not response["ok"]
+        assert not target.exists()
+        assert not target.with_name(target.name + ".metadata.json").exists()
+
+
 @pytest.mark.parametrize("output_format", ["jsonl", "csv"])
 def test_complete_exports_sidecars_and_readonly(tool_database, tmp_path, output_format):
     source, path = tool_database

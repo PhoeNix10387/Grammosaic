@@ -1,11 +1,10 @@
-"""Durable, owned preparation tasks. No fitting or implicit provider replay."""
+"""Durable research tasks and recovery of their audited operations."""
 
 import hashlib
 import json
 import logging
-import sqlite3
-import threading
 import zlib
+from contextlib import nullcontext
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
@@ -16,7 +15,6 @@ from sqlalchemy import (
     Text,
     func,
     literal_column,
-    null,
     select,
     text,
     type_coerce,
@@ -44,17 +42,13 @@ from grammosaic.app.storage import (
     ReceiptRecord,
     ResearchRecord,
     TaskRow,
+    WorkbenchRevisionRow,
 )
 from grammosaic.assistant.tasks.interjections import InterruptionDisposition, WorkResolution
-from grammosaic.assistant.tasks.preparation_overview import PreparationOverview
-from grammosaic.assistant.tasks.usage import ResearchUsage, is_codex_receipt
+from grammosaic.assistant.tasks.usage import is_codex_receipt
 from grammosaic.assistant.tools.contracts import (
-    FactExplanation,
     LiteratureSynthesis,
     MeasurementAssessment,
-    PlanReview,
-    ResultInterpretation,
-    ToolResult,
 )
 from grammosaic.assistant.workflows.contracts import (
     CandidateGroup,
@@ -92,6 +86,9 @@ class StartTask(Operation):
     )
     requested_output: Literal["report"] | None = None
     viewing: ResearchObjectReference | None = None
+    reading_cleared: bool = Field(
+        default=False, description="The user removed the reading subject from this message."
+    )
     references: list[ResearchObjectReference] = Field(default_factory=list)
     expected_version: int = Field(ge=1)
     question: str = Field(min_length=1, max_length=20000)
@@ -163,6 +160,9 @@ class ReportReviewWait(Model):
 
 
 class TaskResult(Model):
+    inline_links: dict[str, PathTarget] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     direction: QuestionLink | None = Field(default=None, exclude_if=lambda link: link is None)
     direction_notice: str | None = Field(default=None, exclude_if=lambda value: value is None)
     interrupted_work_disposition: InterruptionDisposition | None = None
@@ -174,15 +174,10 @@ class TaskResult(Model):
         Literal["continue", "answer", "wait_background", "wait_researcher", "blocked", "deliver"]
         | None
     ) = None
-    data_overview: PreparationOverview | None = None
     delivery: Delivery | None = None
     next_steps: list[NextStepRecommendation] = Field(default_factory=list)
     search_plan: SearchPlan | None = None
     candidate_groups: list[CandidateGroup] = Field(default_factory=list)
-    analysis_gaps: list[FactExplanation] = Field(default_factory=list)
-    result_interpretations: list[ResultInterpretation] = Field(default_factory=list)
-    plan_reviews: list[PlanReview] = Field(default_factory=list)
-    kind: Literal["preparation"] | None = None
     status: Literal["answered", "needs_clarification"] | None = None
     text: str | None = None
     question: str | None = None
@@ -193,29 +188,12 @@ class TaskResult(Model):
     sources: list[SourceReference] = Field(default_factory=list)
     proposals: list[ProposalOut] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
-    fit_executed: Literal[False] = False
-
-
-class PreparationMember(Model):
-    preparation_job_id: str | None = None
-    generation: int | None = None
-    status: str
-
-
-def preparation_members(branches):
-    return [
-        PreparationMember(
-            preparation_job_id=item.get("preparation_job_id"), generation=item.get("generation"),
-            status="failed" if item.get("error") and item.get("status") == "ready" else item["status"],
-        ).model_dump()
-        for item in branches or []
-    ]
-
-
 class TaskPresentation(Model):
+    recommendation_index: int | None = None
+    inquiry_id: str | None = None
+    viewing: ResearchObjectReference | None = None
     has_citations: bool | None = None
     requested_output: Literal["report"] | None = None
-    preparation_members: list[PreparationMember] = Field(default_factory=list)
     activity_ids: list[str] = Field(default_factory=list)
     primary_activity_id: str | None = None
     products: list[DeliveryArtifact] = Field(default_factory=list)
@@ -230,7 +208,6 @@ class TaskPresentation(Model):
     interrupted_work: ActionContext | None = None
     work_resolution: WorkResolution | None = None
     background_delivery: bool = False
-    partial_data_overview: PreparationOverview | None = None
     id: str
     research_id: str
     kind: Literal["assistant"]
@@ -251,7 +228,6 @@ class TaskPresentation(Model):
     created_at: str
     updated_at: str
     committed_proposals: list[ProposalOut] = Field(default_factory=list)
-    partial_delivery: Delivery | None = None
     partial_candidate_groups: list[CandidateGroup] = Field(default_factory=list)
     partial_search_plan: SearchPlan | None = None
     partial_sources: list[SourceReference] = Field(default_factory=list)
@@ -295,6 +271,16 @@ class TaskEvent(Model):
     data: dict
 
 
+def _reply_view(directory, result):
+    """Expose the resolved destinations once, alongside the visible answer."""
+    if not result:
+        return {}
+    visible = dict(result)
+    links = directory.reply_links(visible.get("text"))
+    links.update(visible.pop("inline_links", {}))
+    return {"result": visible, "reply_links": links}
+
+
 def task_output(row):
     return {
         k: v
@@ -302,7 +288,8 @@ def task_output(row):
             **row.payload,
             "has_citations": any((row.payload.get("citation_locations") or {}).values()),
             "requested_output": (row.payload.get("request") or {}).get("requested_output"),
-            "preparation_members": preparation_members((row.payload.get("preparation_delivery_group") or {}).get("branches")),
+            "viewing": (row.payload.get("request") or {}).get("viewing"),
+            "recommendation_index": (row.payload.get("request") or {}).get("recommendation_index"),
             "id": row.id,
             "research_id": row.research_id,
             "kind": row.kind,
@@ -314,44 +301,47 @@ def task_output(row):
     }
 
 
+def _task_directory(session, research, visualizations=None):
+    from grammosaic.research.activities import task_memberships
+    from grammosaic.research.delivery import delivery_origins, research_deliveries
+
+    origins = delivery_origins(session, research.id)
+    memberships = task_memberships(
+        session, research.id, parents={key: entry.parent_id for key, entry in origins.items()}
+    )
+    return memberships, research_deliveries(session, research, visualizations, origins=origins)
+
+
 class TaskStore:
     def __init__(self, service, config=None):
         self.config = config or ResourceConfig()
         self.service = service
         self.database = service.database
-        self.usage = ResearchUsage(self.database)
 
-        self._poll_lock = threading.Lock()
-        self._poll_reader = None
+        self._poll_epoch = uuid4().hex
 
-    def poll_tag(self, owner, research_id, *, view=None):
-        # data_version is comparable only on the same connection. This read-only
-        # observer never holds a transaction between requests.
-        path = self.database.sqlite_path
-        if path is None:
-            return None
-        with self._poll_lock:
-            if self._poll_reader is None:
-                self._poll_reader = sqlite3.connect(
-                    path.as_uri() + "?mode=ro", uri=True, check_same_thread=False
-                )
-                self._poll_epoch = uuid4().hex
-            version = self._poll_reader.execute("PRAGMA data_version").fetchone()[0]
-        key = json.dumps([self._poll_epoch, owner, research_id, version, view]).encode()
+    def _poll_tag(self, session, owner, research_id, view):
+        # Authorize even a conditional hit. Neither the study nor any
+        # task/event payload is loaded to determine whether it changed.
+        state = session.execute(
+            select(ResearchRecord.version, WorkbenchRevisionRow.revision)
+            .outerjoin(WorkbenchRevisionRow)
+            .where(ResearchRecord.id == research_id, ResearchRecord.owner_id == owner)
+        ).one_or_none()
+        if state is None:
+            raise NotFoundError
+        key = json.dumps([self._poll_epoch, owner, research_id, view, *state]).encode()
         return '"' + hashlib.sha256(key).hexdigest() + '"'
 
-    def close_poll_reader(self):
-        with self._poll_lock:
-            if self._poll_reader is not None:
-                self._poll_reader.close()
-                self._poll_reader = None
-
-    def check_poll_owner(self, owner, research_id, task_id=None):
+    def poll(self, owner, research_id, view, previous):
         with self.database.session() as session:
-            if task_id is None:
-                self.service.require_owner(session, owner, research_id)
-            else:
-                self._require_task_owner(session, owner, research_id, task_id)
+            if previous and previous == self._poll_tag(session, owner, research_id, view):
+                return previous, None
+            # SQLite's legacy driver does not start a snapshot on SELECT.
+            # Re-read the identifier and all parts of the changed view together.
+            session.execute(text("BEGIN"))
+            tag = self._poll_tag(session, owner, research_id, view)
+            return tag, self.summaries(owner, research_id, session=session)
 
     @staticmethod
     def _require_task_owner(session, owner, research_id, task_id):
@@ -389,10 +379,8 @@ class TaskStore:
             raise NotFoundError
         return row
 
-    def summaries(self, owner, research_id, *, workbench=False) -> list[TaskSummary]:
-        from grammosaic.app.research.user_messages import _user_message, latest_research_user_event
-        from grammosaic.research.activities import task_memberships
-        from grammosaic.research.delivery import research_deliveries
+    def summaries(self, owner, research_id, *, session=None) -> list[TaskSummary]:
+        from grammosaic.app.research.user_messages import latest_editable_input
 
         columns = ["id", "research_id", "kind", "status", "version", "generation"]
         generation_column = columns.index("generation")
@@ -400,12 +388,20 @@ class TaskStore:
             field
             for field in TaskPresentation.model_fields
             if field
-            not in {*columns, "has_citations", "worker", "reviewer_initial", "primary_activity_id", "activity_ids", "products", "preparation_members"}
+            not in {
+                *columns,
+                "has_citations",
+                "worker",
+                "reviewer_initial",
+                "primary_activity_id",
+                "activity_ids",
+                "products",
+            }
         ]
-        if workbench:
-            fields.remove("partial_data_overview")
         paths = [
-            "$.request.requested_output" if field == "requested_output" else f"$.{field}"
+            f"$.request.{field}"
+            if field in {"requested_output", "viewing", "recommendation_index"}
+            else f"$.{field}"
             for field in fields
         ]
         worker_fields = ("title", "parent_task_id", "parent_generation", "delegation_id", "role")
@@ -416,18 +412,10 @@ class TaskStore:
                 "$.reviewer_initial.summary",
                 *(f"$.worker.{field}" for field in worker_fields),
                 *(f"$.worker.review.{field}" for field in review_fields),
-                "$.preparation_delivery_group.branches",
                 "$.visualization_delivery",
             ]
         )
         values = func.json_extract(TaskRow.payload, *paths, type_=JSON)
-        if workbench:
-            # Keep the overview identity while leaving scientific receipts in the original task.
-            overview_path = f"$[{fields.index('result')}].data_overview"
-            values = func.json_remove(
-                values, *(f"{overview_path}.{field}" for field in ("wide_schema", "wide_summary", "availability")),
-                type_=JSON,
-            )
         entries = func.json_each(TaskRow.payload, "$.references").table_valued("value")
         reference = entries.c.value
         references = select(
@@ -441,7 +429,10 @@ class TaskStore:
                     func.coalesce(
                         func.json_extract(reference, "$.visual_selection.title"),
                         func.json_extract(reference, "$.value.title"),
+                        func.json_extract(reference, "$.value.filename"),
                         func.json_extract(reference, "$.value.name"),
+                        func.json_extract(reference, "$.value.source_title"),
+                        func.json_extract(reference, "$.value.activity.title"),
                         func.json_extract(reference, "$.value.node.title"),
                         func.json_extract(reference, "$.value.edge.label"),
                         func.json_extract(reference, "$.request.artifact_name"),
@@ -451,11 +442,9 @@ class TaskStore:
                 type_=JSON,
             )
         ).scalar_subquery()
-        with self.database.session() as s:
-            research = self.service.owned(s, owner, research_id)
-            event = s.get(EventRow, latest_research_user_event(s, research_id))
-            latest = _user_message(event) if event and event.payload.get("replacement_tracking") else None
-            memberships = task_memberships(s, research_id)
+        with (nullcontext(session) if session is not None else self.database.session()) as s:
+            research = self.service.delivery_index(s, owner, research_id)
+            latest = latest_editable_input(s, research_id)
             rows = s.execute(
                 select(
                     *(getattr(TaskRow, key) for key in columns),
@@ -476,7 +465,7 @@ class TaskStore:
                 if (delivery := row[len(columns)][-1]) is not None
                 and delivery.get("generation") == row[generation_column]
             }
-            directory = research_deliveries(s, research, deliveries)
+            memberships, directory = _task_directory(s, research, deliveries)
             result = []
             for row in rows:
                 projected = dict(zip(fields, row[len(columns)][: len(fields)], strict=True))
@@ -494,7 +483,7 @@ class TaskStore:
                     if row[-1] == "object":
                         worker["review"] = {
                             key: value
-                            for key, value in zip(review_fields, extras[7:-2], strict=True)
+                            for key, value in zip(review_fields, extras[7:-1], strict=True)
                             if value is not None
                         }
                 result.append(
@@ -503,7 +492,6 @@ class TaskStore:
                             **dict(zip(columns, row[: len(columns)], strict=True)),
                             **projected,
                             "has_citations": bool(row[-3]),
-                            "preparation_members": preparation_members(extras[-2]),
                             "input_question": extras[0] or "",
                             "reviewer_initial": {"summary": extras[1]}
                             if extras[1] is not None
@@ -512,15 +500,16 @@ class TaskStore:
                             "activity_ids": memberships.get(row[0], ([], None))[0],
                             "primary_activity_id": memberships.get(row[0], ([], None))[1],
                             "products": directory.by_task.get(row[0], []),
-                            "reply_links": directory.reply_links((projected.get("result") or {}).get("text")),
+                            **_reply_view(directory, projected.get("result")),
                             "references": row[len(columns) + 1],
                             "editable_message": (
                                 EditableUserMessage(
                                     event_id=latest.event_id,
                                     text=latest.text,
-                                    references=[ref.request for ref in latest.references],
+                                    references=latest.references,
                                 )
-                                if latest and latest.task_id == row[0] else None
+                                if latest and latest.task_id == row[0]
+                                else None
                             ),
                         }
                     )
@@ -531,25 +520,21 @@ class TaskStore:
         return [summary.model_dump(mode="json") for summary in self.summaries(owner, research_id)]
 
     def get(self, owner, research_id, task_id, *, include_products=False):
-        from grammosaic.research.activities import task_memberships
-        from grammosaic.research.delivery import research_deliveries
-
         with self.database.session() as s:
             row = self.owned(s, owner, research_id, task_id)
             output = task_output(row)
             if not include_products:
                 return output
-            research = self.service.owned(s, owner, research_id)
-            membership = task_memberships(s, research_id).get(task_id, ([], None))
-            directory = research_deliveries(s, research)
+            research = self.service.delivery_index(s, owner, research_id)
+            memberships, directory = _task_directory(s, research)
+            membership = memberships.get(task_id, ([], None))
             return {
                 **output,
-                "reply_links": directory.reply_links((output.get("result") or {}).get("text")),
+                **_reply_view(directory, output.get("result")),
                 "activity_ids": membership[0],
                 "primary_activity_id": membership[1],
                 "products": [
-                    item.model_dump(mode="json")
-                    for item in directory.by_task.get(task_id, [])
+                    item.model_dump(mode="json") for item in directory.by_task.get(task_id, [])
                 ],
             }
 
@@ -647,9 +632,10 @@ class TaskStore:
             self._require_task_owner(s, owner, research_id, task_id)
             query = select(ArtifactRow).where(ArtifactRow.task_id == task_id)
             if reusable_tools is not None:
-                query = query.where(literal_column("json_extract(payload, '$.tool')").in_(reusable_tools),
-                                    literal_column("json_extract(payload, '$.status')") == "ok",
-                                    text("""CASE WHEN json_extract(payload, '$.tool') = 'evidence.result' THEN json_type(payload, '$.data.predictive_selection') IS NULL ELSE 1 END"""))
+                query = query.where(
+                    literal_column("json_extract(payload, '$.tool')").in_(reusable_tools),
+                    literal_column("json_extract(payload, '$.status')") == "ok",
+                )
             saved = {r.ref: r.payload for r in s.scalars(query)}
         if reusable_tools is not None:
             return saved
@@ -676,6 +662,12 @@ class TaskStore:
 
     def command(self, owner, research_id, action, request, task_id=None):
         body = request.model_dump()
+        if not body.get("reading_cleared"):
+            body.pop("reading_cleared", None)
+        # Only a passive reading accompanies an unqualified question. A user
+        # selection wins over the canvas, even when it is deliberately empty.
+        if body.get("references") or body.get("reading_cleared"):
+            body.pop("viewing", None)
         for optional in ("viewing", "requested_output", "inquiry_id"):
             if body.get(optional) is None:
                 body.pop(optional, None)
@@ -700,8 +692,6 @@ class TaskStore:
             previous = previous_session.get(ReceiptRecord, (owner, body["operation_id"]))
             if previous is not None:
                 return saved_response(previous_session, previous)
-            if action != "stop":
-                self.usage.admit(research_id, previous_session)
 
         from grammosaic.app.research.discussions import freeze_reference
 
@@ -721,8 +711,6 @@ class TaskStore:
             receipt = s.get(ReceiptRecord, (owner, body["operation_id"]))
             if receipt:
                 return saved_response(s, receipt)
-            if action != "stop":
-                self.usage.admit(research_id, s)
             if action == "start":
                 if research.version != body["expected_version"]:
                     raise ConflictError("研究已变化，请重新发送。")
@@ -797,7 +785,6 @@ class TaskStore:
                     delegation = find(research, delegation_id) if delegation_id else None
                     if (
                         delegation is not None
-                        and delegation["deliverable"] == "research"
                         and delegation["status"]
                         in {"active", "delivering", "waiting", "needs_input"}
                         and delegation["task_id"] == parent.id
@@ -856,8 +843,7 @@ class TaskStore:
                         from grammosaic.research.delegations import find
 
                         delegation = find(research, row.payload["delegation_id"])
-                        ongoing_research = delegation["deliverable"] == "research"
-                        if ongoing_research and (
+                        if (
                             delegation["status"] in {"stopped", "completed"}
                             or delegation["task_id"] != row.id
                         ):
@@ -1006,11 +992,18 @@ class TaskStore:
         return True
 
     def write(
-        self, task_id, generation, kind, data, *, status=None, artifact=None, explained_fit=None,
-        issued=None, reply_direction=None, offer_repair=False,
+        self,
+        task_id,
+        generation,
+        kind,
+        data,
+        *,
+        status=None,
+        artifact=None,
+        issued=None,
+        reply_direction=None,
+        offer_repair=False,
     ):
-        if kind == "overview_evidence_reused":
-            artifact = ToolResult.model_validate(data).model_dump(mode="json")
         from grammosaic.assistant.tasks.web_sources import web_artifacts, web_index
         from grammosaic.research.delivery import visualization_delivery
 
@@ -1032,16 +1025,13 @@ class TaskStore:
         if web_results:
             with self.database.session() as snapshot:
                 task = snapshot.execute(
-                    select(
-                        TaskRow.research_id,
-                        TaskRow.payload["input"]["evidence"],
-                    ).where(TaskRow.id == task_id)
-                ).first()
+                    select(TaskRow.research_id).where(TaskRow.id == task_id)
+                ).scalar_one_or_none()
             if task is None:
                 web_results = []
             else:
                 for item in web_results:
-                    item.update(research_id=task[0], evidence=task[1])
+                    item["research_id"] = task
             if web_results:
                 data = {**data, "saved_web_sources": [web_index(item) for item in web_results]}
         web_encoded = [(item["result_ref"], json.dumps(item)) for item in web_results]
@@ -1057,7 +1047,7 @@ class TaskStore:
                 data = {key: value for key, value in data.items() if key not in fields}
                 data["request_archive"] = "zlib-json-v1"
         citation_index = {"citation_locations": {}, "citation_quantities": {}}
-        if kind == "result" and any(data.get(key) for key in ("claims", "result_interpretations", "plan_reviews")):
+        if kind == "result" and data.get("claims"):
             from grammosaic.research.records import task_citation_index
 
             with self.database.session() as snapshot:
@@ -1070,15 +1060,8 @@ class TaskStore:
             waiting_at = monotonic()
             s.execute(text("BEGIN IMMEDIATE"))
             locked_at = monotonic()
-            reads_review_progress = bool(
-                data.get("read_failure")
-                or artifact and artifact.get("tool") in ("analysis.predictive", "analysis.plan", "analysis.support")
-            )
-            requirement_field = TaskRow.payload["frozen_review_requirements"] if reads_review_progress else null()
-            row, frozen_requirements = s.execute(
-                select(TaskRow, requirement_field)
-                .options(defer(TaskRow.payload))
-                .where(TaskRow.id == task_id)
+            row = s.scalars(
+                select(TaskRow).options(defer(TaskRow.payload)).where(TaskRow.id == task_id)
             ).one()
             if row.generation != generation or row.status not in {"queued", "running"}:
                 return False
@@ -1123,11 +1106,14 @@ class TaskStore:
                     and not any(reply_findings(data))
                     and payload.get("history_change_generation") != generation
                     and data.get("disposition") in {"answer", "deliver"}
-                    and not any(data.get(key) for key in (
-                        "sample_coverage", "candidate_groups", "data_overview", "proposals",
-                        "result_interpretations", "plan_reviews",
-                    ))
-                    and not explained_fit
+                    and not any(
+                        data.get(key)
+                        for key in (
+                            "sample_coverage",
+                            "candidate_groups",
+                            "proposals",
+                        )
+                    )
                 )
                 data = {**data, "discussion_only": discussion_only}
                 event_payload = func.json_set(
@@ -1190,7 +1176,6 @@ class TaskStore:
                     artifact.get("tool")
                     in {
                         "research.record.save",
-                        "analysis.model_comparison",
                         "workspace.requirement.save",
                         "workspace.requirement.remove",
                     }
@@ -1213,11 +1198,6 @@ class TaskStore:
                                 **row.payload,
                                 "partial_sources": list(sources.values()),
                             }
-            if kind == "data_overview":
-                row.payload = {
-                    **row.payload,
-                    "partial_data_overview": PreparationOverview.model_validate(data).model_dump(),
-                }
             if kind == "search_plan":
                 row.payload = {
                     **row.payload,
@@ -1230,61 +1210,6 @@ class TaskStore:
                 }
                 groups[group["branch"]["id"]] = group
                 row.payload = {**row.payload, "partial_candidate_groups": list(groups.values())}
-            if kind == "requirements":
-                row.payload = {
-                    **row.payload,
-                    "frozen_review_requirements": {
-                        key: data[key] for key in ("plan_ids",) if key in data
-                    },
-                }
-            if kind == "tool_completed" and data.get("read_failure"):
-                failure = data["read_failure"]
-                failures = row.payload.get("frozen_review_failures", {})
-                key = json.dumps([failure["tool"], failure["input"]], sort_keys=True)
-                row.payload = {**row.payload, "frozen_review_failures": {**failures, key: failure}}
-            if kind == "requirements":
-                frozen_requirements = row.payload["frozen_review_requirements"]
-            if frozen_requirements:
-                from grammosaic.assistant.workflows.frozen_reviews import progress_items
-
-                prior = row.payload.get("partial_delivery") or {"items": []}
-                if artifact and artifact.get("result_ref") and artifact["tool"] == "analysis.predictive":
-                    progress = progress_items(frozen_requirements, {artifact["result_ref"]: artifact})
-                    updated = {item.id for item in progress}
-                    rest = [item for item in prior["items"] if item["id"] not in updated]
-                else:
-                    # Plan/support changes do not change the original predictive reading.
-                    saved = {
-                        a.ref: a.payload for a in s.scalars(select(ArtifactRow).where(
-                            ArtifactRow.task_id == task_id,
-                            literal_column("json_extract(payload, '$.tool')").in_(("analysis.plan", "analysis.support")),
-                        ))
-                    }
-                    saved.update(row.payload.get("frozen_review_failures", {}))
-                    rest = [item for item in prior["items"] if not item["id"].startswith(("facts:", "support:"))]
-                    if kind == "requirements":
-                        # Only bindings/status drive diagnostic progress, including inline legacy receipts.
-                        for ref, status_, kind_, state, scope, check_status, error in s.execute(text("""
-                            SELECT ref,json_extract(payload,'$.status'),json_extract(payload,'$.data.value.kind'),
-                                json_extract(payload,'$.data.value.status'),json_extract(payload,'$.data.value.value.model_scope'),
-                                json_extract(payload,'$.data.value.value.status'),json_extract(payload,'$.error')
-                            FROM workspace_task_artifacts WHERE task_id=:task AND json_extract(payload,'$.tool')='analysis.predictive'
-                        """), {"task": task_id}):
-                            saved[ref] = {"tool":"analysis.predictive", "result_ref":ref, "status":status_,
-                                "error":json.loads(error) if error else None,
-                                "data":{"value":{"kind":kind_, "status":state,
-                                    "value":{"status":check_status,"model_scope":scope}}}}
-                        rest = [item for item in rest if not item["id"].startswith("diagnostic:")]
-                    progress = progress_items(frozen_requirements, saved)
-                    updated = {item.id for item in progress}
-                    rest = [item for item in rest if item["id"] not in updated]
-                row.payload = {
-                    **row.payload,
-                    "partial_delivery": {
-                        "status": "partial",
-                        "items": rest + [item.model_dump() for item in progress],
-                    },
-                }
             if status:
                 from grammosaic.assistant.tasks.turn_changes import record_turn_changes
 
@@ -1294,25 +1219,15 @@ class TaskStore:
                 row.payload = {**row.payload, "updated_at": now()}
                 if kind == "result":
                     row.payload = {**row.payload, "result": data, **citation_index}
-                    if data.get("interrupted_work_disposition") and status == "succeeded":
+                    if row.payload.get("interrupted_work") and status == "succeeded":
                         from grammosaic.assistant.tasks.interjections import resolve
 
-                        resolve(self, s, row, data["interrupted_work_disposition"])
+                        resolve(self, s, row, data.get("interrupted_work_disposition"))
                 if kind == "error":
                     row.payload = {**row.payload, "error": data["message"]}
                 from grammosaic.research.delegations import update_from_task
 
                 update_from_task(s, self.service, row, status)
-                if (
-                    kind == "result"
-                    and status == "succeeded"
-                    and explained_fit
-                    and data.get("disposition") in {"answer", "deliver"}
-                    and (data.get("delivery") or {}).get("status") == "complete"
-                ):
-                    from grammosaic.research.delegations import complete_fit_in_discussion
-
-                    complete_fit_in_discussion(s, self.service, row, explained_fit)
             s.commit()
             wait = locked_at - waiting_at
             hold = monotonic() - locked_at
@@ -1363,8 +1278,11 @@ class TaskStore:
             s.commit()
 
     def recover(self):
+        from grammosaic.app.storage import TaskThreadRow
+        from grammosaic.assistant.tasks.code_continuation import can_resume_delivery
         from grammosaic.assistant.tasks.session import preserve_user_request
 
+        ready = []
         with self.database.session() as s:
             s.execute(text("BEGIN IMMEDIATE"))
             for row in s.scalars(
@@ -1376,6 +1294,7 @@ class TaskStore:
                         EventRow.payload["data"]["call_id"].as_string(),
                         EventRow.payload["data"]["name"].as_string(),
                         EventRow.payload["data"]["source"].as_string(),
+                        EventRow.payload["data"]["codex_thread_id"].as_string(),
                     ).where(
                         EventRow.task_id == row.id, EventRow.generation == row.generation,
                         EventRow.payload["kind"].as_string().in_(
@@ -1385,16 +1304,33 @@ class TaskStore:
                     ).order_by(EventRow.id)
                 )
                 starts, ends = [], []
-                for kind, call_id, name, source in calls:
+                for kind, call_id, name, source, thread in calls:
                     if kind == "model_started":
-                        starts.append((call_id, name, source))
+                        starts.append((call_id, name, source, thread))
                     else:
                         ends.append(call_id)
+                if not starts and not ends and can_resume_delivery(s, row):
+                    # A crash may separate claiming the CLI cursor from sending
+                    # the first request. Return its lease, retaining the same thread.
+                    cursor = s.get(TaskThreadRow, row.id)
+                    if cursor and cursor.generation == row.generation:
+                        cursor.token = ""
+                    if row.status != "queued":
+                        row.status = "queued"
+                        row.version += 1
+                        self.event(s, row, "queued", {"message": "已找回计算结果，等待解读。"})
+                    ready.append((row.payload["owner"], row.research_id, row.id))
+                    continue
                 completed = set(ends)
-                for index, (call_id, name, source) in enumerate(starts):
+                for index, (call_id, name, source, thread) in enumerate(starts):
                     if (call_id and call_id not in completed) or (
                         not call_id and index >= len(ends)
                     ):
+                        metrics = {}
+                        if source == "surrogate":
+                            metrics["codex_usage_incomplete"] = True
+                            if thread:
+                                metrics["codex_thread_id"] = thread
                         self.event(
                             s,
                             row,
@@ -1404,8 +1340,7 @@ class TaskStore:
                                 "name": name,
                                 "outcome": "unknown",
                                 "automatic_replay": False,
-                                **({"metrics": {"codex_usage_incomplete": True}}
-                                   if source == "surrogate" else {}),
+                                **({"metrics": metrics} if metrics else {}),
                             },
                         )
                 preserve_user_request(s, row)
@@ -1420,3 +1355,4 @@ class TaskStore:
                     s, row, "interrupted", {"message": "服务中断；已完成证据保留，未自动重放请求。"}
                 )
             s.commit()
+        return ready

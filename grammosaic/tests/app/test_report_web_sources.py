@@ -1,6 +1,5 @@
 """Normalized native web receipts use the report's ordinary source navigation."""
 
-from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +12,7 @@ from grammosaic.app.report_narrative import (
     report_source_reading,
 )
 from grammosaic.research.claims import Claim
+from tests.fixtures.assistant.source_receipts import web_receipt
 
 
 def test_method_citation_cannot_substitute_for_reading_an_empirical_source():
@@ -28,31 +28,6 @@ def test_method_citation_cannot_substitute_for_reading_an_empirical_source():
     evidence = list(cited_method_evidence(draft))
     assert not report_source_reading(evidence[0])
     assert report_source_issues(draft, evidence)[0]["claim_path"] == "answer"
-
-
-def web_receipt(url, *, scope="search_snippet", title="Typology overview"):
-    # Minimal faithful normalized receipt: provider transport fields stay outside source.
-    return {
-        "tool": "literature.web",
-        "input": {"url": url},
-        "data": {
-            "value": {
-                "source": {
-                    "kind": "web",
-                    "work_id": "web:" + sha256(url.encode()).hexdigest(),
-                    "title": title,
-                    "url": url,
-                    "authors": [],
-                },
-                "reading": {"scope": scope},
-                "content": {"snippet": "Observed search excerpt"}
-                if scope == "search_snippet"
-                else {},
-                "signature": "private-provider-signature",
-                "private_reasoning": "private-provider-reasoning",
-            }
-        },
-    }
 
 
 @pytest.mark.parametrize(
@@ -123,7 +98,7 @@ def test_web_report_lists_only_cited_sources_with_native_return_links():
         research=SimpleNamespace(question="Question"),
         code_artifacts=[],
     )
-    html = render_narrative(materials, {}, "today", "Appendix")
+    html = render_narrative(materials, "today")
     assert 'href="https://example.org/cited"' in html
     assert 'id="report-source-1"' in html
     assert 'href="#report-citation-1"' in html
@@ -161,7 +136,7 @@ def test_search_service_wording_remains_attributed_after_freezing_and_rendering(
     ))
     materials = SimpleNamespace(narrative=draft, evidence=[evidence], code_artifacts=[],
                                 research=SimpleNamespace(question="Question"))
-    html = render_narrative(materials, {}, "today", "")
+    html = render_narrative(materials, "today")
     assert "文献 1（检索服务概述）" in html
     assert f'href="{url}"' in html
 
@@ -257,7 +232,7 @@ def test_one_confirmed_work_has_separate_links_for_each_original_passage():
                    evidence_refs=[e.reference for e in entries])
     materials = SimpleNamespace(narrative=ReportDraft(title="A", answer=answer),
                                 evidence=entries, research=SimpleNamespace(question="Q"), code_artifacts=[])
-    html = render_narrative(materials, {}, "today", "Details")
+    html = render_narrative(materials, "today")
     assert html.count('id="report-source-1"') == 1
     assert html.count('href="https://example.org/grammar"') == 1
     assert 'target="_blank" rel="noopener noreferrer"' in html

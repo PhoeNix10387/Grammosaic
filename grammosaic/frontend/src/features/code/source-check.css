@@ -1,0 +1,97 @@
+.source-check {
+  margin-bottom: 18px;
+}
+.source-check h5 {
+  font-size: 1rem;
+  margin: 20px 0 8px;
+}
+.check-source,
+.check-fact {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.check-source span,
+.check-fact,
+.source-check small {
+  color: var(--color-text-secondary);
+  font-size: 0.92rem;
+}
+.source-check .check-option {
+  width: 100%;
+  height: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 44%);
+  text-align: left;
+  white-space: normal;
+  line-height: 1.5;
+  gap: 6px 16px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  padding: 10px 14px;
+  margin-bottom: 7px;
+  border-radius: 8px;
+  font: inherit;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.source-check .check-option:hover {
+  background: var(--color-surface-soft);
+  border-color: var(--color-primary);
+}
+.check-option small {
+  grid-column: 1/-1;
+}
+.check-outcome {
+  color: var(--color-text-secondary);
+  font-size: 0.9rem;
+  text-align: right;
+}
+.check-outcome[data-resolved="true"] {
+  color: var(--color-primary);
+  font-weight: 650;
+}
+.check-range {
+  display: block;
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--color-border);
+}
+.check-range i {
+  position: absolute;
+  top: 0;
+  height: 5px;
+  min-width: 3px;
+  background: var(--color-primary);
+  border-radius: 3px;
+}
+.check-range b {
+  position: absolute;
+  top: -5px;
+  height: 15px;
+  width: 2px;
+  background: var(--color-text-secondary);
+}
+.source-check ol {
+  padding-left: 20px;
+}
+.source-check li {
+  margin-block: 10px;
+}
+.source-check .check-guide {
+  font-size: 0.9rem;
+  color: var(--color-text-secondary);
+}
+.check-range + span {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.check-fact button {
+  margin-left: auto;
+}
+.check-source {
+  margin-block: 5px;
+}

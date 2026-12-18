@@ -145,7 +145,7 @@ function Harness({
       version={version}
       reader={reader}
       activityMode
-      catalog={{ activities, analyses: [], items }}
+      catalog={{ activities, runs: [], items }}
       selection={selection}
       onSelect={onSelect}
       onOpen={onOpen}
@@ -195,13 +195,12 @@ it("opens each named artifact and the exact result referenced by a finding", asy
     scope_basis: "unspecified",
     text: "保存判断",
     status: "active",
-    applicability: "not_checked",
     record_type: "finding",
     targets: [
       { kind: "code", id: "original-run" },
       { kind: "code", id: "original-run", artifact_name: "residual_split_by_level.csv" },
       { kind: "code", id: "original-run", artifact_name: "residual_vs_rest_slopes.csv" },
-      { kind: "result", id: "original-result" },
+      {kind:"code",id:"original-result",artifact_name:"coefficient.science.json"},
       { kind: "task", id: "source-task" },
     ],
     evidence_objects: [
@@ -230,8 +229,8 @@ it("opens each named artifact and the exact result referenced by a finding", asy
     id: "original-run",
     artifact_name: "residual_vs_rest_slopes.csv",
   });
-  fireEvent.click(screen.getByRole("button", { name: "打开原分析结果" }));
-  expect(openFinding).toHaveBeenLastCalledWith({ kind: "result", id: "original-result" });
+  fireEvent.click(screen.getByRole("button", { name: "打开 coefficient.science.json" }));
+  expect(openFinding).toHaveBeenLastCalledWith({kind:"code",id:"original-result",artifact_name:"coefficient.science.json"});
   expect(screen.queryByRole("button", { name: "打开原代码运行" })).toBeNull();
   expect(screen.queryByRole("button", { name: "打开 residual_split_by_level.csv" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "查看原图选区（1 项）" }));

@@ -39,6 +39,7 @@ class ResourceConfig(BaseSettings):
     extra_browser_origins: tuple[str, ...] = ()
     database_url_override: str | None = None
     web_provider: Literal["codex", "disabled"] = "codex"
+    calculation_slots: int = Field(default=2, ge=1, le=2)
 
     @property
     def web_available(self) -> bool:

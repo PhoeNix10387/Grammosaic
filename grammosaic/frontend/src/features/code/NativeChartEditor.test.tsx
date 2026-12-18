@@ -14,6 +14,32 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
+it("confirms the exact failed operation, then saves the current title as a distinct revision", async () => {
+  const a = {name:"a.view.json"} as CodeArtifact;
+  const b = {name:"b.view.json"} as CodeArtifact;
+  let resume!: (value: CodeArtifact) => void;
+  const save = vi.spyOn(codeApi,"saveChart").mockRejectedValueOnce(new TypeError("disconnect"))
+    .mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }))
+    .mockResolvedValueOnce(b);
+  const show = vi.fn(), close = vi.fn(), saved = vi.fn(async () => show);
+  render(<NativeChartEditor researchId="research" runId="run" columns={["c","y"]} rows={[["A","3"]]}
+    initial={{title:"甲", description:"", primary:false, chart:{kind:"bar",x:"c", y:"y",show_legend:false,source:{artifact_name:"src.csv"}}}}
+    onSaved={saved} close={close} renderPreview={() => null}/>);
+  fireEvent.click(screen.getByText("文字标注"));
+  fireEvent.click(screen.getByText("保存图形"));
+  fireEvent.click(await screen.findByText("核对上次保存"));
+  fireEvent.change(screen.getByLabelText("图形标题"),{target:{value:"乙"}});
+  resume(a);
+  await screen.findByText(/已保存「甲」，当前修改尚未保存/);
+  expect((screen.getByLabelText("图形标题") as HTMLInputElement).value).toBe("乙");
+  expect(close).not.toHaveBeenCalled();
+  expect(show).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("保存图形"));
+  await waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
+  expect(save.mock.calls[2][2].operation_id).not.toBe(save.mock.calls[0][2].operation_id);
+  expect(save.mock.calls[2][2]).toMatchObject({title:"乙",replaces:{run_id:"run",artifact_name:a.name}});
+});
 it.each([false, true])(
   "saves chart settings and resets category identity only for a new group column (%s)",
   async (changeGroup) => {

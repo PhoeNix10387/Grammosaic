@@ -132,7 +132,6 @@ def record_operation(
         )
     )
     label = {
-        "working_materials_saved": "已保存加工材料",
         "analysis_configuration_saved": "已保存分析配置",
         "material_scope_saved": "已保存材料范围",
         "material_categories_saved": "已更新材料纳入类别",
@@ -141,8 +140,6 @@ def record_operation(
         "execute_code": "已执行开放代码",
         "interpretation_updated": "已修正材料解释",
         "save_code_measurement": "已保存代码测量",
-        "preparation_requested": "已提交资料准备",
-        "analysis_requested": "已提交分析",
     }.get(operation, "已提交研究操作" if outcome == "submitted" else "已完成研究操作")
     explanation = basis.get("reason") or label
     item = MemoryEntry(

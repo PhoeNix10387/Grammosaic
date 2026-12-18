@@ -1,6 +1,5 @@
 """One persisted direction and scoped guidance shared by the workbench and assistant."""
 
-from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -22,7 +21,7 @@ def test_initial_interest_starts_one_bounded_turn_and_survives_a_goal_change(cli
     assert response.status_code == 200, response.text
     study = response.json()
     root = f"/api/researches/{study['id']}"
-    assert study["plans"] == [] and study["materials"] == []
+    assert study["analyses"] == [] and study["materials"] == []
     assert study["delegations"] == []
     assert not submitted[0][2].get("delegation_id")
     assert client.post("/api/researches", json=creation).json() == study
@@ -61,8 +60,8 @@ def test_scoped_guidance_is_corrected_withdrawn_and_read_from_persistence(client
     client, other, _ = clients
     study = create(client)
     root = f"/api/researches/{study['id']}"
-    plan = client.post(root + "/plans", json=op(title="待定分析")).json()
-    targets = [{"kind": "plan", "id": plan["id"]}]
+    analysis = client.post(root + "/analyses", json=op(title="待定分析")).json()
+    targets = [{"kind": "analysis", "id": analysis["id"]}]
     saved = client.post(
         root + "/requirements", json=op(text="这一分析中的居住类别需要区别解释", targets=targets)
     )
@@ -97,12 +96,14 @@ def test_scoped_guidance_is_corrected_withdrawn_and_read_from_persistence(client
 def test_guidance_cannot_silently_apply_another_studys_object(clients):
     client, _, _ = clients
     first, second = create(client), create(client)
-    plan = client.post(f"/api/researches/{second['id']}/plans", json=op(title="另一研究")).json()
+    analysis = client.post(
+        f"/api/researches/{second['id']}/analyses", json=op(title="另一研究")
+    ).json()
     root = f"/api/researches/{first['id']}"
     assert (
         client.post(
             root + "/requirements",
-            json=op(text="指导", targets=[{"kind": "plan", "id": plan["id"]}]),
+            json=op(text="指导", targets=[{"kind": "analysis", "id": analysis["id"]}]),
         ).status_code
         == 409
     )
@@ -118,9 +119,9 @@ def test_workbench_can_begin_ordinary_research_without_model_settings(clients, m
     command = op(request="查找居住组织资料，先解释可用测量")
     response = client.post(root + "/delegations", json=command)
     assert response.status_code == 200, response.text
-    assert response.json()["plans"] == []
+    assert response.json()["analyses"] == []
     delegation = response.json()["delegations"][0]
-    assert delegation["request"] == command["request"] and delegation["plan"] is None
+    assert delegation["request"] == command["request"]
     assert delegation["origin"] == "user_action"
     assert not submitted[0][2]["background_delivery"]
     assert client.post(root + "/delegations", json=command).json() == response.json()
@@ -135,17 +136,12 @@ def test_existing_report_read_accepts_planless_work_and_excludes_withdrawn_guida
     study = create(client)
     root = f"/api/researches/{study['id']}"
     started = client.post(root + "/delegations", json=op(request="先找资料")).json()
-    plan = client.post(root + "/plans", json=op(title="待定分析")).json()
     guidance = client.post(root + "/requirements", json=op(text="稍后撤回")).json()["requirements"][
         0
     ]
     client.post(root + f"/requirements/{guidance['id']}/remove", json=op(expected_version=1))
     service = client.app.state.actions.research
     owner = client.get("/api/auth/me").json()["id"]
-    relationships = SimpleNamespace(plans=lambda *args, **kwargs: [])
-    all_materials = collect_materials(service, relationships, owner, study["id"])
+    all_materials = collect_materials(service, owner, study["id"])
     assert all_materials.delegations[0].id == started["delegations"][0]["id"]
     assert all_materials.research.requirements == []
-    selected = collect_materials(service, relationships, owner, study["id"], plan["id"])
-    assert selected.delegations == []
-    assert selected.plans[0].id == plan["id"]

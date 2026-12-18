@@ -9,7 +9,8 @@ const choices: { placement: Placement; title: string; icon: IconName }[] = [
   { placement: "floating", title: "自由浮动", icon: "undock" },
 ];
 
-export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, onHide, detached, onDetach }: {
+export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, onHide, detached, onDetach, comparison }: {
+  comparison?: {label: string; run: () => void};
   placement: Placement;
   onPlace: (value: Placement) => void;
   onReset: () => void;
@@ -57,11 +58,17 @@ export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, on
         options[(options.indexOf(document.activeElement as HTMLButtonElement) + step + options.length) % options.length].focus();
       }
     }}>
-      <button className="study-tool" ref={trigger} type="button" aria-expanded={open}
+      <button className="study-tool" id="workspace-layout" ref={trigger} type="button" aria-expanded={open}
         aria-label="工作台布局" title="工作台布局" onClick={() => setOpen(!open)}>
         <Icon name="layout" size={16} /><span>布局</span><Icon name="chevron-down" size={12}/>
       </button>
-      {open && <div className="layout-options" role="group" aria-label="助手位置">
+      {open && <div className="layout-options" role="group" aria-label="工作台布局选项">
+        {comparison && <>
+          <small>并列阅读</small>
+          <button type="button" onClick={() => { comparison.run(); dismiss(); }}>
+            <Icon name="compare" size={17}/>{comparison.label}
+          </button>
+        </>}
         <small>为同类工作页记住位置</small>
         {choices.map(item => <button key={item.placement} type="button"
           aria-pressed={!detached && placement === item.placement}

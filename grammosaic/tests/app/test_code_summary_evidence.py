@@ -15,7 +15,7 @@ from tests.fixtures.workspace import create, op
 def summary(clients):
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     with service.database.session() as session:
         session.add_all([
@@ -63,7 +63,7 @@ def test_summary_supports_exact_source_and_keeps_actual_read_reference(summary, 
         saved = next(r for r in read_records(session, row) if r.id == entry.id)
     assert saved.evidence_refs == ["summary-read"]
     assert saved.targets[0].artifact_name == artifact
-    assert saved.bindings == []  # Code provenance does not become a domain-analysis binding.
+    assert "bindings" not in saved.model_dump()
 
 
 def test_finding_uses_exact_reported_reader_and_cites_its_saved_receipt(summary):

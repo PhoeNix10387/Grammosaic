@@ -59,6 +59,25 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
 });
+it("distinguishes input preparation, queueing and actual work inside the execution record", () => {
+  const timed = {
+    ...run,
+    created_at: "2026-12-16T08:00:00Z",
+    queued_at: "2026-12-16T08:00:00.125Z",
+    started_at: "2026-12-16T08:00:02.625Z",
+    finished_at: "2026-12-16T08:00:05.625Z",
+  };
+  const { rerender } = render(<CodeRunReading run={timed} />);
+  const timing = screen.getByLabelText("计算时间");
+  expect(timing.closest("details")?.open).toBe(false);
+  expect(timing.textContent).toContain("准备 125 毫秒");
+  expect(timing.textContent).toContain("等待 2.5 秒");
+  expect(timing.textContent).toContain("运行与保存 3 秒");
+  rerender(<CodeRunReading run={{ ...timed, started_at: null, status: "stopped" }} />);
+  expect(timing.textContent).not.toContain("开始计算");
+  expect(timing.textContent).not.toContain("运行与保存");
+  expect(timing.textContent).toContain("等待 5.5 秒");
+});
 it("allows plotting only after the table can be parsed, keeping a malformed source downloadable", async () => {
   vi.mocked(codeApi.text).mockResolvedValueOnce('language,value\n"unfinished');
   render(<SavedCodeArtifact artifact={run.artifacts![0]} researchId="study-1" runId={run.id}
@@ -227,7 +246,13 @@ it("shows resolved file scope and provenance only in on-demand execution details
         material_ids: ["material-original"],
       },
     ],
-    resolved_files: [file],
+    resolved_files: [file, {
+      ...file, name: "eligible", kind: "prediction_frame", rows: 51,
+      provenance: { population: "eligible", target_name: "婚后居处" },
+    }, {
+      ...file, name: "matched", kind: "prediction_frame", rows: 29,
+      provenance: { population: "joint", target_name: "婚后居处" },
+    }],
   });
   render(<CodeRunReading run={run}/>);
   expect(codeApi.read).not.toHaveBeenCalled();
@@ -247,8 +272,10 @@ it("shows resolved file scope and provenance only in on-demand execution details
     name: "执行使用的文件输入",
     hidden: true,
   });
-  expect(inputs.textContent).toContain("observations.json · json · 42 行观察");
+  expect(inputs.textContent).toContain("observations.json json，42 行观察");
   expect(inputs.textContent).toContain("已保存材料：词序材料");
+  expect(inputs.textContent).toContain("逐项预测资料，包含适用但缺少记录的对象（预测目标为婚后居处）");
+  expect(inputs.textContent).toContain("逐项预测资料，仅含共同样本中已有记录的对象");
   expect(inputs.closest("details")?.open).toBe(true);
   expect(screen.getByText(/original-file-digest/).textContent).toContain(
     "family-original",

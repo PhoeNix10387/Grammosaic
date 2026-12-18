@@ -5,6 +5,7 @@ from math import asin, cos, dist, radians, sin
 from pathlib import Path
 
 from research_data.access import open_database
+from research_data.linking.geographic_areas import open_geographic_areas
 from research_data.linking.language_society import EARTH_RADIUS_KM, open_language_society
 from research_data.tool_response import json_safe, next_offset, validate_page
 
@@ -70,12 +71,46 @@ def _classification(first, second):
     }
 
 
-def _endpoint(obj, node, *, time_value=None, time_field=None):
+def _area_assignments(stack, root, inputs, keys):
+    """Never transfer a society's assigned region to the language, or vice versa."""
+    path = Path(root) / "associations" / "geographic-areas" / "prepared" / "data.sqlite"
+    if not path.is_file():
+        return {}
+    atlas = stack.enter_context(open_geographic_areas(path=path))
+    sources = atlas.metadata["inputs"]
+    return {
+        row["object_id"]: {
+            "authority": "geographic-areas",
+            "reference": "autotyp",
+            "rule": atlas.metadata["rule"],
+            "coordinate_endpoint": row["object_id"],
+            **{
+                k: row.get(k)
+                for k in (
+                    "area",
+                    "source_area",
+                    "assignment_method",
+                    "coordinate_status",
+                    "reference_id",
+                    "distance_km",
+                    "tie_count",
+                )
+            },
+        }
+        for row in atlas.objects(object_ids=sorted(keys))
+        if row["source"] in inputs
+        and row["source"] in sources
+        and inputs[row["source"]]["source"] == sources[row["source"]]["source"]
+    }
+
+
+def _endpoint(obj, node, areas, *, time_value=None, time_field=None):
     point = _point(obj)
     return {
         **obj,
         "classification": {
             "authority": "glottolog",
+            "level": node["level"] if node else None,
             "root_glottocode": node["root_id"] if node else None,
             "lineage_glottocodes": _lineage(node),
         },
@@ -85,6 +120,7 @@ def _endpoint(obj, node, *, time_value=None, time_field=None):
             "latitude": point[0] if point else None,
             "longitude": point[1] if point else None,
         },
+        "area_assignment": areas.get(obj["object_id"]),
         "time": {
             "authority": obj["source"],
             "status": "published_focal_year" if time_value is not None else "unknown",
@@ -146,7 +182,8 @@ def read_pairing_evidence(
             {
                 node["glottocode"]: node
                 for node in glottolog.nodes(
-                    glottocodes=sorted(codes), columns=["glottocode", "root_id", "ancestors"]
+                    glottocodes=sorted(codes),
+                    columns=["glottocode", "root_id", "ancestors", "level"],
                 )
             }
             if glottolog and codes
@@ -161,6 +198,16 @@ def read_pairing_evidence(
             )
             if dplace
             else None
+        )
+        areas = _area_assignments(
+            stack,
+            root,
+            inputs,
+            {
+                society["object_id"],
+                *page,
+                *([selected["object_id"]] if selected else []),
+            },
         )
         society_node = nodes.get(society["glottocode"])
         candidates = []
@@ -179,7 +226,7 @@ def read_pairing_evidence(
             )
             candidates.append(
                 {
-                    "language": _endpoint(language, node),
+                    "language": _endpoint(language, node, areas),
                     "recorded_candidate": candidate,
                     "fixed_adoption": match["language_object_id"] == key,
                     "classification": _classification(society_node, node),
@@ -206,12 +253,15 @@ def read_pairing_evidence(
                 "society": _endpoint(
                     society,
                     society_node,
+                    areas,
                     time_value=original.get("main_focal_year") if original else None,
                     time_field="main_focal_year",
                 ),
                 "fixed_assignment": match,
                 "selected_language": (
-                    _endpoint(selected, nodes.get(selected["glottocode"])) if selected else None
+                    _endpoint(selected, nodes.get(selected["glottocode"]), areas)
+                    if selected
+                    else None
                 ),
                 "candidates": candidates,
                 "recorded_candidate_count": len(recorded),

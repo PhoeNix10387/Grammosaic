@@ -11,7 +11,6 @@ from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
 from tests.fixtures.data.exploration import exploration
-from tests.fixtures.data.preparation import sources
 from tests.fixtures.judgment_impacts import (
     change_interpretation,
     change_scope,
@@ -199,7 +198,6 @@ def test_derived_observations_require_explicit_material_ids(lab, monkeypatch, tm
 
 def test_public_observations_read_synthetic_source_without_research_access(exploration, tmp_path):
     assets, catalog = exploration
-    assets.connections = None
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Public observations must not consult the research shelf")
@@ -219,7 +217,7 @@ def test_public_observations_read_synthetic_source_without_research_access(explo
     assert all(row["source"] == "grambank" and row["object_key"] for row in rows)
     original = next(row for row in rows if row["object_id"] == "l1")
     assert original["raw_value"] == "0"
-    assert original["raw_record"]["Comment"] == "original"
+    assert original["raw_record"]["comment"] == "original"
     assert original["raw_code"] == "Y1-0"
     assert payload["variables"][0]["adopted_interpretations"] == []
     assert files[0].provenance["materials"] == []
@@ -237,11 +235,10 @@ def test_conflicting_adoptions_cannot_change_public_source_exports(
     from tests.fixtures.workspace import create
 
     client, _, _ = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     research = create(client)["id"]
     owner = client.get("/api/auth/me").json()["id"]
     assets, catalog = exploration
-    assets.connections = None
     monkeypatch.setattr(service, "exploration_assets", lambda: assets)
     service.evidence = catalog
     source = ObservationsInput(kind="observations", name="source", measurement_ids=["grambank:Y1"])

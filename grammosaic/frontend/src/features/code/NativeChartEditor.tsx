@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   codeApi,
   type NativeView,
@@ -6,13 +6,19 @@ import {
 } from "../../shared/api/code";
 
 import { Icon } from "../../shared/Icon";
-import { operationId } from "../../shared/api/client";
+import { ApiError, operationId } from "../../shared/api/client";
 
 type Definition = Omit<
   NativeView,
   "columns" | "rows" | "row_indices" | "x_offsets" | "derived_selections" |
   "generated_selection_ids" | "resolved_key_comparisons"
 >;
+
+export type ChartSaved = (artifact: CodeArtifact) => void | Promise<void | (() => void)>;
+type Attempt = {
+  definition: Definition;
+  body: Parameters<typeof codeApi.saveChart>[2];
+};
 
 /** Editing creates a new immutable view; original records and discussions stay intact. */
 export function NativeChartEditor({
@@ -32,14 +38,18 @@ export function NativeChartEditor({
   rows: string[][];
   initialOffsets?: number[] | null;
   initial: Definition;
-  onSaved: (artifact: CodeArtifact) => Promise<void> | void;
+  onSaved: ChartSaved;
   close: () => void;
   renderPreview: (draft: NativeView) => ReactNode;
 }) {
   const [value, setValue] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [id] = useState(operationId);
+  const [unknown, setUnknown] = useState<Attempt>();
+  const [stored, setStored] = useState<{ definition: Definition; artifact: CodeArtifact }>();
+  const latest = useRef(value);
+  useLayoutEffect(() => { latest.current = value; }, [value]);
+  const changed = !!stored && JSON.stringify(stored.definition) !== JSON.stringify(value);
   const [tab, setTab] = useState("数据映射");
   const form = useRef<HTMLFormElement>(null);
   useEffect(() => form.current?.focus(), []);
@@ -103,24 +113,43 @@ export function NativeChartEditor({
       ref={form}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || saving) return;
+        if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
-        close();
+        if (!saving && !unknown) close();
       }}
       onSubmit={async (e) => {
         e.preventDefault();
+        if (saving) return;
+        // An uncertain save is retried byte for byte. Never put later edits under
+        // the old operation id, even if only one label changed.
+        const attempt = unknown ?? {
+          definition: value,
+          body: { ...value, operation_id: operationId(), ...(stored && {
+            replaces: {run_id: runId, artifact_name: stored.artifact.name},
+          }) },
+        };
         setSaving(true);
         setError("");
+        let artifact = !unknown && !changed ? stored?.artifact : undefined;
         try {
-          const artifact = await codeApi.saveChart(researchId, runId, {
-            ...value,
-            operation_id: id,
-          });
-          await onSaved(artifact);
-          close();
+          artifact ??= await codeApi.saveChart(researchId, runId, attempt.body);
+          setUnknown(undefined);
+          setStored({definition: attempt.definition, artifact});
+          const show = await onSaved(artifact);
+          if (form.current && JSON.stringify(latest.current) === JSON.stringify(attempt.definition)) {
+            close();
+            show?.();
+          }
         } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "图形保存失败");
+          if (artifact) {
+            setError("图形已保存，刷新成果失败。可以重新打开已保存的图形。");
+          } else if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
+            setUnknown(undefined);
+            setError(cause.message);
+          } else {
+            setUnknown(attempt);
+          }
         } finally {
           setSaving(false);
         }
@@ -145,8 +174,11 @@ export function NativeChartEditor({
             value={value.chart.kind}
             onChange={(e) => {
               const kind = e.target.value as Definition["chart"]["kind"];
-              update(kind === "scatter" ? {kind} : {
-                kind, x_scale: null, x_jitter: 0, point_key: null,
+              update({
+                kind,
+                ...(kind !== "scatter" && {x_scale: null, x_jitter: 0, point_key: null}),
+                ...(value.chart.measure?.posterior_draws && kind !== "point_interval" &&
+                  {measure: {...value.chart.measure, posterior_draws: null}}),
               });
             }}
           >
@@ -204,6 +236,8 @@ export function NativeChartEditor({
               onChange={(e) =>
                 update({
                   [field]: e.target.value || null,
+                  ...(field === "y" && e.target.value !== value.chart.y
+                    ? {measure: null, contributions: null, y_label: null} : {}),
                   ...(field === "x"
                     ? {
                         category_order: categoryScatter && e.target.value
@@ -388,12 +422,14 @@ export function NativeChartEditor({
         )}
       </section>
       <footer>
+        {unknown ? <p role="status">尚未确认「{unknown.definition.title}」是否保存。核对时只补交当时的版本，保留之后的修改。</p>
+          : !saving && changed && <p role="status">已保存「{stored?.definition.title}」，当前修改尚未保存。</p>}
         {error && <p role="alert">{error}</p>}
-        <button type="submit" disabled={saving}>
-          {saving ? "正在保存…" : "保存图形"}
+        <button type="submit" disabled={saving} formNoValidate={!!unknown}>
+          {saving ? "正在保存…" : unknown ? "核对上次保存" : stored && !changed ? "打开已保存的图形" : "保存图形"}
         </button>
         <button type="button" disabled={saving} onClick={close}>
-          取消
+          {unknown ? "关闭编辑" : stored && changed ? "放弃后续修改" : "取消"}
         </button>
       </footer>
     </form>

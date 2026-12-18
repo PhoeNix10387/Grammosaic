@@ -35,7 +35,7 @@ def test_history_excerpt_preserves_decimal_comparisons_and_filenames():
 def test_normal_history_excludes_internal_worker_replies_and_operation_records(clients):
     a, _, _ = clients
     study = create(a)
-    database = a.app.state.relationships.research.database
+    database = a.app.state.research.database
     with database.session() as session:
         record = session.get(ResearchRecord, study["id"])
         internal = new_turn(
@@ -87,7 +87,7 @@ def test_normal_history_excludes_internal_worker_replies_and_operation_records(c
 
 
 def seed(client, research_id, *, activity_id=None):
-    database = client.app.state.relationships.research.database
+    database = client.app.state.research.database
     with database.session() as session:
         record = session.get(ResearchRecord, research_id)
         task = new_turn(
@@ -183,7 +183,7 @@ def test_all_original_words_stage_messages_records_and_safe_source_read(clients)
     group = ok(a.post(root + "/activities", json=op(title="测量核查", question="编码是否合适")))
     task, user_id, stage_id = seed(a, study["id"], activity_id=group["id"])
     statements = []
-    engine = a.app.state.relationships.research.database.engine
+    engine = a.app.state.research.database.engine
 
     def capture(connection, cursor, statement, parameters, context, executemany):
         statements.append(statement)
@@ -221,7 +221,7 @@ def test_all_original_words_stage_messages_records_and_safe_source_read(clients)
     original_user = ok(a.get(user["read"]))
     assert original_user["data"]["references"][0]["request"]["material_id"] == "old-material"
     # Later task generations and different attachments cannot rewrite the old event.
-    with a.app.state.relationships.research.database.session() as session:
+    with a.app.state.research.database.session() as session:
         row = session.get(TaskRow, task)
         row.generation = 2
         row.payload = {**row.payload, "references": [{"new": "current-selection"}]}
@@ -268,7 +268,7 @@ def test_graph_work_opens_each_saved_figure_from_its_own_activity(clients):
     root = "/api/researches/" + study["id"]
     activity = ok(a.post(root + "/activities", json=op(title="样本比较")))
     task, _, _ = seed(a, study["id"], activity_id=activity["id"])
-    with a.app.state.relationships.research.database.session() as session:
+    with a.app.state.research.database.session() as session:
         session.add(
             CodeRunRow(
                 id="figures",
@@ -328,152 +328,32 @@ def test_work_catalog_distinguishes_run_and_cited_table_even_with_no_analysis(cl
     assert catalog["research_path"]["findings"][0]["evidence"] == []
 
 
-def test_progress_uses_frozen_run_and_explicit_interpretation(clients):
-    from grammosaic.app.storage import (
-        RelationshipJobRow,
-        RelationshipPlanRow,
-        RelationshipResultRow,
-    )
+def test_history_tracks_each_execution_and_keeps_originals_on_analysis_edits(clients):
+    from tests.fixtures.analysis_runs import executed
+    from tests.fixtures.workspace import op
 
     a, _, _ = clients
-    rid = create(a)["id"]
-    endpoint = f"/api/researches/{rid}/history/work"
-    db = a.app.state.database
-
-    def progress():
-        return ok(a.get(endpoint))["analyses"]
-
-    with db.session() as session:
-        record = session.get(ResearchRecord, rid)
-        record.payload = {
-            **record.payload,
-            "plans": [
-                {
-                    "id": "method",
-                    "title": "社区婚姻组织",
-                    "version": 1,
-                    "analysis_plan_id": "frozen",
-                },
-            ],
-        }
-        session.add(
-            RelationshipPlanRow(
-                id="frozen",
-                research_id=rid,
-                revision=1,
-                payload={"workspace_plan": {"id": "method", "title": "社区婚姻组织"}},
-            )
-        )
-        session.commit()
-    assert progress()[0]["status"] == "已保存方案"
-    with db.session() as session:
-        session.add(
-            RelationshipJobRow(
-                id="first",
-                research_id=rid,
-                plan_id="frozen",
-                kind="run",
-                generation=1,
-                status="running",
-                binding={},
-                payload={"revision": 1, "created_at": "1"},
-            )
-        )
-        session.commit()
-    assert progress()[0]["status"] == "正在拟合"
-    with db.session() as session:
-        first = session.get(RelationshipJobRow, "first")
-        binding = {"input_job_id": "input", "input_id": "frozen-id", "content_result_id": "sealed"}
-        session.add(RelationshipJobRow(id="input", plan_id="frozen", research_id=rid, kind="input",
-                                       status="ready", generation=1, binding={}, payload={"input_id": "frozen-id"}))
-        first.payload = {**first.payload, **binding, "result_handle": "published"}
-        session.add(
-            RelationshipResultRow(id="published", run_id="first", payload={"generation": 1, **binding})
-        )
-        session.add(
-            RelationshipJobRow(
-                id="retry",
-                research_id=rid,
-                plan_id="frozen",
-                kind="run",
-                generation=1,
-                status="failed",
-                binding={},
-                payload={"revision": 1, "created_at": "2"},
-            )
-        )
-        session.commit()
-    (entry,) = progress()
-    assert (entry["id"], entry["status"], entry["target"]["id"]) == ("method", "结果可读", "first")
-    with db.session() as session:
-        session.add(
-            MemoryRow(
-                id="finding",
-                research_id=rid,
-                revision=1,
-                payload={
-                    "status": "active",
-                    "record_type": "finding",
-                    "id": "finding", "kind": "evidence", "text": "各组仍有重叠",
-                    "judgment_kind": "observation",
-                    "title": "各组仍有重叠",
-                    "targets": [{"kind": "result", "id": "published"}],
-                },
-            )
-        )
-        session.commit()
-    assert progress()[0]["status"] == "结果已有解读"
-    with db.session() as session:
-        finding = session.get(MemoryRow, "finding")
-        finding.payload = {**finding.payload, "status": "superseded"}
-        session.commit()
-    assert progress()[0]["status"] == "结果可读"
-
-
-def test_method_catalog_uses_each_runs_original_working_version(clients):
-    from grammosaic.app.storage import (
-        RelationshipPlanRow, RelationshipRevisionRow, RelationshipJobRow, RelationshipResultRow,
-    )
-    a, _, _ = clients
-    rid = create(a)["id"]
-    with a.app.state.database.session() as db:
-        study = db.get(ResearchRecord, rid)
-        method = {"id": "working", "title": "Case marking", "version": 2}
-        study.payload = {**study.payload, "plans": [method]}
-        for n, version in enumerate([1, 2, 2], start=1):
-            pid, jid, result_id = f"p{n}", f"j{n}", f"r{n}"
-            frozen = {"workspace_plan": {**method, "version": version}}
-            db.add(RelationshipPlanRow(id=pid, revision=1, research_id=rid, payload=frozen))
-            db.flush()
-            db.add(RelationshipRevisionRow(plan_id=pid, revision=1, payload=frozen))
-            binding = {"input_job_id": "input-" + jid, "input_id": "content-" + jid, "content_result_id": "sealed-" + jid}
-            db.add(RelationshipJobRow(id=binding["input_job_id"], plan_id=pid, research_id=rid, kind="input",
-                                      status="ready", generation=1, binding={}, payload={"input_id": binding["input_id"]}))
-            db.add(RelationshipJobRow(id=jid, plan_id=pid, research_id=rid, status="succeeded",
-                                      kind="run", generation=1, binding={},
-                                      payload={"revision": 1, "created_at": f"2026-12-0{n}",
-                                               "result_handle": result_id, **binding}))
-            db.flush()
-            db.add(RelationshipResultRow(id=result_id, run_id=jid, payload={"generation":1, **binding}))
-        db.commit()
-    endpoint = f"/api/researches/{rid}/history/work"
-    catalog = ok(a.get(endpoint))
-    entry, = catalog["analyses"]
-    assert entry["status"] == "2 份结果 · 最近一份可读"
-    assert entry["target"]["result_id"] == "r3"
-    assert {item["target"]["result_id"] for item in catalog["items"] if item["method_id"] == "working"} == {"r1","r2","r3"}
-    with a.app.state.database.session() as db:
-        study = db.get(ResearchRecord, rid)
-        study.payload = {**study.payload, "plans": [{**method, "version": 3}]}
-        db.commit()
-    revised = ok(a.get(endpoint))
-    assert revised["analyses"][0]["status"] == "已保存方案"
-    assert len([i for i in revised["items"] if i["method_id"] == "working"]) == 3
+    root = "/api/researches/" + create(a)["id"]
+    target = root + "/history/work"
+    assert not ok(a.get(target))["runs"]
+    analysis, earlier = executed(a, root)
+    analysis, newer = executed(a, root, "重新计算", analysis=analysis, status="running")
+    another, failed = executed(a, root, "另一次分析", status="failed")
+    progress = {s["id"]: s for s in ok(a.get(target))["runs"]}
+    assert set(progress) == {earlier["id"], newer["id"], failed["id"]}
+    for item, owner in [(earlier, analysis), (newer, analysis), (failed, another)]:
+        row = progress[item["id"]]
+        assert row["analysis_id"] == owner["id"]
+        assert (row["status"], row["title"]) == (item["status"], item["title"])
+        assert row["target"]["kind"] == "code" and row["target"]["id"] == item["id"]
+    ok(a.patch(root + "/analyses/" + analysis["id"], json=op(title="新标题")))
+    assert progress == {s["id"]: s for s in ok(a.get(target))["runs"]}
 
 
 def test_history_retains_distinct_delivered_readings_of_one_visualization(clients):
     from grammosaic.app.storage import VisualizationRow
     from grammosaic.research.path import PathTarget
+    from tests.fixtures.analysis_runs import executed
 
     a, _, _ = clients
     study = create(a)
@@ -507,6 +387,14 @@ def test_history_retains_distinct_delivered_readings_of_one_visualization(client
     assert [(s["ref"]["kind"], s["ref"]["id"]) for s in turn["sources"]
             if s["ref"]["kind"] == "visualization"] == [("visualization", "sample")]
 
+    # A shared view can precede later runs. Its activities do not own those runs.
+    analysis, run = executed(a, root)
+    mixed = ok(a.get(root + "/history/work"))
+    assert [(r["id"], r["analysis_id"]) for r in mixed["runs"]] == [(run["id"], analysis["id"])]
+    assert [
+        x["activity_ids"] for x in mixed["items"] if x["target"]["kind"] == "visualization"
+    ] == [[activity["id"]], [activity["id"]]]
+
 
 def test_overview_and_focused_memory_share_original_finding_and_selected_evidence(clients):
     from grammosaic.app.storage import CodeRunRow
@@ -515,7 +403,7 @@ def test_overview_and_focused_memory_share_original_finding_and_selected_evidenc
     client, _, _ = clients
     study = create(client)
     rid = study["id"]
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     chart = {"kind": "code", "id": "proportions", "artifact_name": "comparison.view.json"}
     selected = {**chart, "selection_ids": ["group-A"]}
     with service.database.session() as session:
@@ -625,12 +513,75 @@ def test_turns_search_includes_whole_exchange_not_private_model_payloads(clients
     assert other.get(path).status_code == 404
 
 
+def test_outcome_preserves_what_is_missing_and_later_interruption(clients):
+    client, _, _ = clients
+    study = create(client)
+    path = f"/api/researches/{study['id']}/history/turns"
+    database = client.app.state.research.database
+    with database.session() as session:
+        record = session.get(ResearchRecord, study["id"])
+        question = "已上传。请回查修订行。最后再比较。"
+        parent = new_turn(session, record, owner=record.owner_id, question=question, resources={})
+        initialize_turn(session, record, parent, source="user_request", message=question,
+                        operation_id=uuid4().hex)
+        message = session.get(EventRow, parent.payload["user_message_event_id"])
+        message.payload = {**message.payload, "at": "2026-11-17T01:00:00Z"}
+        parent.payload = {**parent.payload, "created_at": "2026-11-17T01:00:00Z"}
+        parent.status = "succeeded"
+        reply = EventRow(task_id=parent.id, generation=1, payload={
+            "kind": "result", "at": "2026-11-17T01:07:00Z",
+            "data": {
+                "text": "修订行已经找到。", "disposition": "deliver",
+                "delivery": {"status": "partial", "items": [
+                    {"id": "x", "description": "回查修订行", "state": "fulfilled"},
+                    {"id": "y", "description": "比较两轮的计数", "state": "missing"},
+                    {"id": "pending:z", "description": "internal-reference", "state": "blocked"},
+                ]},
+            },
+        })
+        session.add(reply)
+        session.flush()
+        reply_id, parent_id = reply.id, parent.id
+        session.commit()
+    turn, = ok(client.get(path))["turns"]
+    assert turn["sources"][0]["excerpt"] == "已上传。请回查修订行。"
+    assert "internal-reference" not in str(turn)
+    assert turn["outcome"] == {
+        "status": "partial", "outstanding": ["比较两轮的计数"], "reply_id": str(reply_id)
+    }
+
+    with database.session() as session:
+        record = session.get(ResearchRecord, study["id"])
+        reply = session.get(EventRow, reply_id)
+        reply.payload = {**reply.payload, "data": {
+            "text": "数据正在处理。", "disposition": "wait_background",
+        }}
+        continuation = new_turn(
+            session,
+            record,
+            owner=record.owner_id,
+            question="继续",
+            resources={},
+            origin="host_continuation",
+            parent_id=parent_id,
+            extra={
+                "session_context": {"continuation_from": {"task_id": parent_id, "generation": 1}}
+            },
+        )
+        continuation.status = "failed"
+        continuation.payload = {**continuation.payload, "created_at": "2026-11-17T01:08:00Z"}
+        session.commit()
+    continued, = ok(client.get(path))["turns"]
+    assert continued["id"] == turn["id"]
+    assert continued["outcome"] == {"status": "interrupted", "reply_id": str(reply_id)}
+
+
 def test_background_delivery_resumes_original_turn_but_follow_up_stays_independent(clients):
     client, _, _ = clients
     study = create(client)
     path = f"/api/researches/{study['id']}/history/turns"
     parent, user, _ = seed(client, study["id"])
-    with client.app.state.relationships.research.database.session() as session:
+    with client.app.state.research.database.session() as session:
         record = session.get(ResearchRecord, study["id"])
         follow = new_turn(session, record, owner=record.owner_id, question="为什么？",
                           resources={}, parent_id=parent)
@@ -660,7 +611,7 @@ def test_turns_bind_the_report_to_its_generation_and_omit_replaced_messages_and_
     study = create(client)
     path = f"/api/researches/{study['id']}/history"
     task_id, user, _ = seed(client, study["id"])
-    database = client.app.state.relationships.research.database
+    database = client.app.state.research.database
     with database.session() as session:
         task = session.get(TaskRow, task_id)
         task.generation = 2

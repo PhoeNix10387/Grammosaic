@@ -3,7 +3,6 @@
 from grammosaic.data.exploration.reader import explore_data
 from grammosaic.data.measurements.models import CategoryInterpretation
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
 
 
 def test_definition_interpretation_and_duplicate_codes(exploration):
@@ -18,8 +17,8 @@ def test_definition_interpretation_and_duplicate_codes(exploration):
     assert sum(r["count"] for r in variable.source_code_counts) == 5
     null = next(r for r in result.observations if r.observation_id == "null")
     assert null.physical_state == "null"
-    assert null.semantic == "uninterpreted"
-    repeated = [r for r in result.observations if r.observation_id == "repeated"]
+    assert null.semantic == "source_missing"
+    repeated = [r for r in result.observations if r.observation_id in ("repeated-a", "repeated-b")]
     assert len(repeated) == 2 and all(r.unit_usable is None for r in repeated)
     assert result.descriptive.variables[0].valid_units == 1
 
@@ -101,29 +100,24 @@ def test_original_cells_are_counted_separately_within_a_decoded_code(monkeypatch
 def test_multiple_measurements_read_source_tables_once(exploration, monkeypatch):
     from collections import Counter
 
-    from grammosaic.data.sources.database import SourceDatabase
-    from grammosaic.data.sources.read_assets import ReadAssets
+    from research_data.access import GrambankReader
 
-    source_reads, located_reads = Counter(), Counter()
-    original_rows = SourceDatabase.read_rows
-    original_located = ReadAssets.records
+    calls = Counter()
+    table = GrambankReader.table
 
-    def read_rows(source, table, **options):
-        source_reads[(source.path.parent.name, table)] += 1
-        yield from original_rows(source, table, **options)
+    def read(source, name, *args, **kwargs):
+        if name == "observations":
+            assert kwargs.get("filters"), "never scan an unselected population"
+            calls[kwargs["filters"]["variable_id"]] += 1
+        return table(source, name, *args, **kwargs)
 
-    def records(assets, database, table, identifiers, connection):
-        located_reads[(database, table)] += 1
-        yield from original_located(assets, database, table, identifiers, connection)
-
-    monkeypatch.setattr(SourceDatabase, "read_rows", read_rows)
-    monkeypatch.setattr(ReadAssets, "records", records)
+    monkeypatch.setattr(GrambankReader, "table", read)
     result = explore_data(*exploration, {"variables": ["grambank:Y1", "grambank:Y2"]})
     assert len(result.variables) == 2
-    assert located_reads[("grambank", "observations.csv")] == 1
-    assert source_reads[("grambank", "observations.csv")] == 0
-    assert source_reads[("grambank", "parameters.csv")] == 1
-    assert source_reads[("grambank", "codes.csv")] == 1
+    assert calls == {"Y1": 1, "Y2": 1}
+    originals = [o for o in result.observations if o.observation_id]
+    assert all(o.raw_record["_source_row"] == o.ordinal for o in originals)
+    assert all("source_missing" not in o.raw_record for o in originals)
 
 
 def test_source_code_counts_follow_scope_before_pagination(exploration):
@@ -157,7 +151,7 @@ def test_ordinal_measurement_does_not_treat_codebook_row_order_as_rank(explorati
         }
     )
     summary = distribution(
-        variable.definition,
+        variable.measurement,
         [("Y1-0", 1), ("Y1-1", 2)],
         measurement=measurement,
     )
@@ -216,7 +210,7 @@ def test_native_product_has_independent_definition_and_frozen_input_reading(expl
     )
     assert derived.variables[0].measurement == definition
     assert derived.variables[0].interpretation == product.interpretation
-    assert derived.variables[0].definition is None
+    assert "definition" not in derived.variables[0].model_dump()
     output = next(row for row in derived.observations if row.object_id == "l5")
     assert output.value == "1" and output.semantic == "substantive"
     assert output.physical_state == "present" and output.raw_code == "1"

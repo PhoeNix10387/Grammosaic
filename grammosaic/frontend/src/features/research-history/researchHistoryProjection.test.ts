@@ -48,40 +48,12 @@ it("displays source dates on the same local calendar days used by date filtering
   }
 });
 
-it("opens the exact working plan and does not route an unbound numerical definition into its editor", () => {
-  const source = {
-    ref: { kind: "plan" as const, id: "working" },
-    title: "Main analysis",
-    read: "original",
-    activity_ids: [],
-  };
-  expect(productNode({ ...source, details: { plan_type: "working" } })?.target).toEqual({
-    kind: "plan",
-    id: "working",
-  });
-  expect(
-    productNode({
-      ...source,
-      ref: { kind: "plan", id: "frozen" },
-      details: { plan_type: "numerical", workspace_plan_id: "working" },
-    })?.target,
-  ).toEqual({ kind: "plan", id: "working" });
-  expect(
-    productNode({
-      ...source,
-      ref: { kind: "plan", id: "frozen" },
-      details: { plan_type: "numerical" },
-    }),
-  ).toBeUndefined();
+it("opens the saved analysis without inferring ownership from the event details",()=>{
+ const source={ref:{kind:"analysis" as const,id:"working"},title:"Main analysis",read:"original",activity_ids:[]};
+ expect(productNode(source)?.target).toEqual({kind:"analysis",id:"working"});
+ expect(productNode({...source,ref:{kind:"task" as const,id:"another"}})).toBeUndefined();
 });
-
-it("opens the timeline result returned for this run without consulting the full graph", () => {
-  const source = {
-    ref: { kind: "result" as const, id: "saved-result" },
-    title: "比较结果",
-    details: { job_id: "run" },
-    activity_ids: [],
-    read: "original",
-  };
-  expect(productNode(source)?.target).toEqual({ kind: "job", id: "run", result_id: "saved-result" });
+it("opens the timeline calculation itself without consulting the full graph",()=>{
+ const source={ref:{kind:"code" as const,id:"saved-result"},title:"比较结果",read:"original",activity_ids:[]};
+ expect(productNode(source)?.target).toEqual({ kind:"code",id:"saved-result"});
 });

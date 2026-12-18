@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from grammosaic.app.storage import CodeRunRow, EventRow, TaskRow
+from grammosaic.app.storage import CodeExitRow, CodeRunRow, EventRow, TaskRow
 from grammosaic.research import code
 from tests.fixtures.workspace import ManualExecutor, clients, create
 
@@ -16,7 +16,7 @@ from tests.fixtures.workspace import ManualExecutor, clients, create
 def background(clients):
     client, _, _ = clients
     research = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     owner = client.get("/api/auth/me").json()["id"]
     executor = ManualExecutor()
     service.numerical_executor = executor
@@ -60,7 +60,7 @@ def test_queued_receipt_freezes_inputs_and_survives_successful_origin(background
     receipt = code.execute(service, owner, research, request, context)
     assert receipt.status == "queued"
     assert receipt.inputs == {"frozen": 12}
-    assert (code._root(service, receipt.id) / "script").read_text() == request.code
+    assert (code._root(service, research, receipt.id) / "script").read_text() == request.code
     assert code.execute(service, owner, research, request, context).id == receipt.id
     assert len(executor.jobs) == 1
     with service.database.session() as session:
@@ -84,6 +84,89 @@ def test_queued_receipt_freezes_inputs_and_survives_successful_origin(background
         assert all(event.payload["data"]["title"] == receipt.title for event in events)
 
 
+def test_snapshot_keeps_only_sealed_products_before_publication(background, monkeypatch, tmp_path):
+    from grammosaic.app.http import create_app
+    from scripts.ops.restore_workspace import restore_runtime
+
+    service, owner, study, context, executor = background
+    job = code.execute(service, owner, study, command(), context)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("after exit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "_publish", crash)
+        with pytest.raises(RuntimeError, match="after exit"):
+            executor.run()
+    folder = code._root(service, study, job.id) / "work/outputs"
+    (folder / "scratch").write_text("never registered")
+    (folder / "external").symlink_to(tmp_path)
+    target = tmp_path.with_name(tmp_path.name + "-restore")
+    restore_runtime(tmp_path, target, current=tmp_path)
+    assert [p.name for p in (target / folder.relative_to(tmp_path)).iterdir()] == ["data.csv"]
+    app = create_app(service.config.model_copy(update={"runtime_root": target}))
+    restored = app.state.research
+    try:
+        monkeypatch.setattr(code, "_invoke", lambda *_: pytest.fail("must not run saved script"))
+        code.recover(restored)
+        run = code.read_run(restored, owner, study, job.id)
+        assert run.status == "succeeded"
+        assert [item.name for item in run.artifacts] == ["data.csv"]
+    finally:
+        app.state.database.dispose()
+
+
+@pytest.mark.parametrize("after_exit", ["intact", "changed", "missing", "stop", "unconfirmed"])
+def test_exit_recovery_never_repeats_script_or_promotes_unconfirmed_output(
+    background, monkeypatch, after_exit
+):
+    service, owner, research, context, executor = background
+    service.code_completed = lambda *_: pytest.fail("Recovery must not schedule a live callback")
+    job = code.execute(service, owner, research, command(), context)
+    path = code._root(service, research, job.id) / "work/outputs/data.csv"
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("process lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "_finish" if after_exit == "unconfirmed" else "_publish", crash)
+        with pytest.raises(RuntimeError, match="process lost"):
+            executor.run()
+    assert path.read_text() == "x,y\na,2\n"
+    with service.database.session() as session:
+        proof = session.get(CodeExitRow, job.id)
+        assert (proof is None) == (after_exit == "unconfirmed")
+        finished_at = proof.payload["at"] if proof else None
+    assert code.read_run(service, owner, research, job.id).artifacts == []
+    if after_exit == "changed":
+        path.write_text("x,y\na,3\n")
+    elif after_exit == "missing":
+        path.unlink()
+    elif after_exit == "stop":
+        code.stop(service, owner, research, job.id)
+    monkeypatch.setattr(code, "_invoke", lambda *_: pytest.fail("Repeated calculation"))
+    code.recover(service, shutting_down=True)
+    code.recover(service)
+    code.recover(service)
+    assert not executor.jobs
+    result = code.read_run(service, owner, research, job.id)
+    with service.database.session() as session:
+        assert session.get(CodeExitRow, job.id) is None
+        statuses = [row.payload["data"]["status"] for row in session.scalars(
+            select(EventRow).where(EventRow.task_id == context["task_id"]).order_by(EventRow.id)
+        )]
+    if after_exit == "intact":
+        assert result.status == "succeeded" and result.exit_code == 0
+        assert result.finished_at == finished_at and finished_at
+        original, _ = code.read_artifact(service, owner, research, job.id, "data.csv")
+        assert original.read_text() == "x,y\na,2\n"
+    else:
+        assert result.status == "stopped" and not result.artifacts
+        if after_exit in {"changed", "missing"}:
+            assert "无法核对" in result.error
+    assert statuses == ["queued", "running", result.status]
+
+
 @pytest.mark.parametrize("action", ["stop_run", "stop_origin", "generation", "recover"])
 def test_queued_cancellation_never_starts_or_calls_back(background, action):
     service, owner, research, context, executor = background
@@ -105,7 +188,7 @@ def test_queued_cancellation_never_starts_or_calls_back(background, action):
     result = executor.run()
     assert result.status == "stopped"
     assert callbacks == []
-    assert not (code._root(service, receipt.id) / "stdout.txt").exists()
+    assert not (code._root(service, research, receipt.id) / "stdout.txt").exists()
 
 
 def test_wall_and_cpu_limits_are_consistent(background):
@@ -128,8 +211,10 @@ def test_direct_task_bound_code_reports_only_actual_execution_events(background)
         events = list(session.scalars(
             select(EventRow).where(EventRow.task_id == context["task_id"]).order_by(EventRow.id)
         ))
-    assert [event.payload["kind"] for event in events] == ["code_work", "code_work"]
+    assert run.created_at <= run.queued_at <= run.started_at <= run.finished_at
+    assert [event.payload["kind"] for event in events] == ["code_work"] * 3
     assert [event.payload["data"] for event in events] == [
+        {"run_id": run.id, "status": "queued", "background": False, "title": run.title},
         {"run_id": run.id, "status": "running", "background": False, "title": run.title},
         {"run_id": run.id, "status": "succeeded", "background": False, "title": run.title},
     ]
@@ -160,7 +245,6 @@ def test_stopped_mandate_prevents_queued_code_even_after_origin_turn_succeeds(ba
             id=uuid4().hex,
             request="Original synthetic computation",
             origin="user_action",
-            deliverable="research",
             status="active",
             task_id=context["task_id"],
             created_at=now(),
@@ -178,7 +262,7 @@ def test_stopped_mandate_prevents_queued_code_even_after_origin_turn_succeeds(ba
     control(service, owner, research, value["id"], Operation(operation_id=uuid4().hex))
     result = executor.run()
     assert result.status == "stopped"
-    assert not (code._root(service, receipt.id) / "stdout.txt").exists()
+    assert not (code._root(service, research, receipt.id) / "stdout.txt").exists()
 
 
 def test_ordinary_turn_pending_work_is_bound_to_its_actual_task_generation(background):
@@ -216,7 +300,6 @@ def test_existing_authorized_code_survives_same_mandate_expert_reply(background)
             id=uuid4().hex,
             request="Original synthetic computation",
             origin="user_action",
-            deliverable="research",
             status="active",
             task_id=context["task_id"],
             created_at=now(),

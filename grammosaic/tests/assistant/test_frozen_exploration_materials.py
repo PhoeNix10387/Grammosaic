@@ -20,9 +20,8 @@ from tests.fixtures.workspace import create, op, seed_trial
 @pytest.mark.parametrize("change", ["scope", "discard"])
 def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change):
     client, _, config = clients
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
-    monkeypatch.setattr(service.preparations.assets, "ready", lambda: None)
     research = create(client)
     identity = research["id"]
     root = "/api/researches/" + identity
@@ -120,7 +119,7 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
     }
     assert after_send["bag"] == before["bag"] == []
     assert after_send["trial"] == before["trial"]
-    assert after_send["plans"] == before["plans"]
+    assert after_send["analyses"] == before["analyses"]
     assert task["references"][0]["request"]["query"] == reference.query.model_dump(mode="json")
     assert task["references"][0]["read_query"] == preview["read_query"]
     # Retries reuse the same identities and do not publish or duplicate materials.
@@ -228,11 +227,7 @@ def test_explicit_exploration_keeps_send_time_scope(clients, monkeypatch, change
         )
         # A live scoped read and an unscoped formation-source read serve different stages.
         assert [(q.variables[0], q.family_roots, q.society_areas) for q in calls[3:]] == [
-            ("grambank:Y", [], None),
-            ("grambank:Y", None, None),
-            ("dplace:X", None, []),
-            ("dplace:X", None, None),
-            ("dplace:Z", None, []),
-            ("dplace:Z", None, None),
+            ("grambank:Y", [], None), ("dplace:X", None, []), ("dplace:Z", None, []),
+            ("grambank:Y", None, None), ("dplace:X", None, None), ("dplace:Z", None, None),
         ]
     assert service.get(owner, identity)["bag"] == []

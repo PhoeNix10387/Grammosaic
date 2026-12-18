@@ -254,6 +254,23 @@ class _TableReader:
         )
         return self._rows(name, sql, parameters, raw=raw)
 
+    def table_records(
+        self, name: str, filters: Mapping[str, Any] | None = None
+    ) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+        """Yield original cells and their decoded row together, in a single scan.
+
+        Both carry the same _source_row. Derived fields belong only to the
+        decoded row, never to the original record.
+        """
+        schema = self.schema(name)
+        original = [*schema["columns"], "_source_row"]
+        selected = [*original, *schema.get("derived_columns", {})]
+        decoding = self._decoding[name]
+        for row in self.table(name, columns=selected, filters=filters, raw=True):
+            yield {k: row[k] for k in original}, {
+                k: _decode(v, decoding[k]) if k in decoding else v for k, v in row.items()
+            }
+
     def _selection(
         self, values: Iterable[str] | None, table: str, field: str
     ) -> list[str] | None:

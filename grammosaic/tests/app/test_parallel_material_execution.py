@@ -1,237 +1,106 @@
-"""Parallel source readings retain the exact input of an already queued execution."""
+"""Queued work binds the precise selected reading. Another copy cannot replace it."""
 
-from copy import deepcopy
-from types import SimpleNamespace as NS
+import json
 
 import pytest
-from sqlalchemy import select
 
-from grammosaic.app.storage import PreparationRow, ResearchRecord
-from grammosaic.data.samples.frozen_review import FrozenPreparationReader
-from grammosaic.data.samples.frozen_review_types import FrozenBinding
-from grammosaic.research.materials import exploration_query
-from grammosaic.research.measurement_interpretations import exploration_readings, store_for
-from grammosaic.research.objects import ResearchExplorationQuery
-from tests.fixtures.measurements import preparation_foundation, source_materials
-from tests.fixtures.workspace import clients as clients  # noqa: F401
-from tests.fixtures.workspace import create, op
+from grammosaic.research import code
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
+from tests.fixtures.parallel_materials import adopt, duplicate, ok, unknown_present
+from tests.fixtures.research_journey import journey as journey
+from tests.fixtures.workspace import ManualExecutor, op
 
 
-@pytest.fixture
-def execution(clients, monkeypatch):
-    client, _, config = clients
-    study = create(client)
-    root = "/api/researches/" + study["id"]
-    service = client.app.state.preparations
-    assets = preparation_foundation(service, monkeypatch)
-    monkeypatch.setattr(service.research.evidence, "measurements", lambda values: None)
-    monkeypatch.setattr("grammosaic.research.material_scope._areas", lambda _: {"A"})
-    queued = []
-    monkeypatch.setattr(service, "dispatch", queued.append)
-    with service.database.session() as session:
-        record = session.get(ResearchRecord, study["id"])
-        selected = source_materials(session, record, ["grambank:Y", "dplace:X"], y_id="grambank:Y")
-        session.commit()
-    return NS(
-        client=client,
-        root=root,
-        service=service,
-        study=study,
-        selected=selected,
-        assets=assets,
-        config=config,
-        queued=queued,
-    )
-
-
-def parallel(f):
-    response = f.client.post(
-        f.root + "/materials/scope",
-        json=op(material_ids=[f.selected[1]["id"]], scope=f.selected[1]["scope"], save_as_new=True),
-    )
-    assert response.status_code == 200, response.text
-    return response.json()["materials"][0]
-
-
-def test_delayed_execution_uses_frozen_reading_after_parallel_current_edits(execution, monkeypatch):
-    f = execution
-    request = dict(
-        variables=["grambank:Y", "dplace:X"],
-        response_variable_id="grambank:Y",
-        material_ids=[m["id"] for m in f.selected],
-    )
-    response = f.client.post(f.root + "/preparations/current", json=op(**request))
-    assert response.status_code == 200, response.text
-    job = response.json()
-    old_input = deepcopy(job["input"])
-    with f.service.database.session() as session:
-        old_binding = deepcopy(session.get(PreparationRow, job["id"]).binding)
-
-    other = parallel(f)
-    assert other["id"] != f.selected[1]["id"]
-    url = f.root + "/materials/" + f.selected[1]["id"] + "/interpretation"
-    before = f.client.get(url).json()
-    response = f.client.put(
-        url,
+def _form(f, readings, **extra):
+    return f.a.post(
+        f.root + "/samples/form",
         json={
-            "measurement": before["measurement_ref"],
-            "expected_interpretations": before["interpretation_refs"],
-            "statement": "Treat the source unknown category as mixed",
-            "basis": "Synthetic expert evidence",
-            "category_rules": [
-                {
-                    "code": "b",
-                    "semantic": "mixed",
-                    "support": "project_interpreted",
-                    "basis": "Synthetic expert evidence",
-                }
+            "uses": [
+                {"label": "observations", "material_ids": [m["id"] for m in readings]},
+                {"label": "primary", "material_ids": [readings[0]["id"]]},
             ],
+            **extra,
         },
     )
-    assert response.status_code == 200, response.text
-    changed_refs = response.json()["interpretation_refs"]
-    response = f.client.post(
-        f.root + "/materials/scope",
-        json=op(
-            material_ids=[f.selected[1]["id"]], scope={"kind": "society", "society_areas": ["A"]}
-        ),
-    )
-    assert response.status_code == 200, response.text
 
-    exact = ResearchExplorationQuery(
-        variables=[f.selected[1]["id"]], input_materials=[f.selected[1]]
-    )
-    current = ResearchExplorationQuery(variables=[f.selected[1]["id"]])
-    with f.service.database.session() as session:
-        record = session.get(ResearchRecord, f.study["id"])
-        _, old_readings = exploration_readings(session, record.id, record.payload, exact)
-        _, new_readings = exploration_readings(session, record.id, record.payload, current)
-        assert old_readings["dplace:X"] != new_readings["dplace:X"]
-        assert new_readings["dplace:X"][-1].category_rules[0].semantic == "mixed"
-        assert exploration_query(record.payload, exact).society_areas is None
-        assert exploration_query(record.payload, current).society_areas == ["A"]
-        assert (
-            store_for(session).execution_input(record.id, job["id"]).model_dump(mode="json")
-            == old_input["execution_input"]
+
+def test_common_sample_cannot_silently_change_same_source_reading(journey):
+    f = journey
+    first = adopt(f, "grambank:Y1")
+    alternative = duplicate(f, first)
+    readings = [first, alternative]
+    preview = ok(_form(f, readings))
+    assert preview["joint"]["members"] == 4
+    unknown_present(f, alternative)
+    stale = _form(f, readings, mode="freeze", preview_id=preview["preview_id"])
+    assert stale.status_code == 409, stale.text
+    frozen = ok(_form(f, readings, mode="freeze"))
+    assert [u["members"] for u in frozen["uses"]] == [2, 4]
+    joint = ok(
+        f.a.post(
+            f.root + "/samples/read",
+            json={
+                "sample_ref": frozen["joint"]["sample_ref"],
+            },
         )
-    other_reading = f.client.get(f.root + "/materials/" + other["id"] + "/interpretation").json()
-    assert other_reading["interpretation_refs"] == before["interpretation_refs"]
-    assert other_reading["interpretation_refs"] != changed_refs
-
-    # The numerical producer is deliberately synthetic. Exercise the real queue/execute
-    # lifecycle and verify the producer receives the original scientific input.
-    captured, saved = [], []
-    catalog = NS(directory=f.config.runtime_root / "synthetic-catalog", check=lambda: None)
-    binding = FrozenBinding(
-        source_preparation_id="synthetic-wide",
-        source_version="analysis-wide-preparation-v1",
-        population_id="synthetic-population",
-        matching_id="synthetic-matching",
-        catalog_context_id="synthetic-catalog",
-        request={"mode": "explicit", "society_collection_id": "EA"},
-        actual_society_collection_id="EA",
-        actual_society_collection_name=None,
-        selection_method="explicit",
-        state="verified",
-        evidence=[],
-        issues=[],
     )
-    header = NS(
-        id=binding.source_preparation_id,
-        version=binding.source_version,
-        population_id=binding.population_id,
-        matching_id=binding.matching_id,
-        catalog_context_id=binding.catalog_context_id,
-    )
+    columns = joint["columns"]
+    left, right = (columns[m["id"]] for m in readings)
+    assert left["definition"] == right["definition"]
+    assert left["adoption"] != right["adoption"]
+    assert left["interpretations"] != right["interpretations"]
+    assert _form(f, [first, first]).status_code == 422
 
-    def prepare(assets, variables, **kwargs):
-        captured.append(
-            deepcopy({k: kwargs[k] for k in ("measurements", "interpretations", "execution_input")})
+
+@pytest.mark.parametrize("change_primary", [False, True])
+def test_delayed_execution_and_repeat_use_the_original_reading(journey, change_primary):
+    f = journey
+    first = adopt(f, "grambank:Y1")
+    other = duplicate(f, first)
+    before = ok(_form(f, [first]))
+    frozen = ok(_form(f, [first], mode="freeze", preview_id=before["preview_id"]))
+    service, owner, study = f.service, f.owner, f.research["id"]
+    service.numerical_executor = queue = ManualExecutor()
+    request = code.CodeCommand(
+        **op(
+            title="Read the exact sample",
+            language="python",
+            background=True,
+            files=[frozen["joint"]["mount"]],
+            code="""import json
+from pathlib import Path
+data = json.loads(Path(json.loads(Path('files.json').read_text())[0]['path']).read_text())
+Path('outputs/reading.json').write_text(json.dumps(dict(
+    count=len(data['members']), identity=data['sample_ref'], columns=data['columns'],
+    values=[m['values'] for m in data['members']]
+)))
+""",
         )
-        assert variables == old_input["variables"]
-        assert kwargs["measurements"] == old_binding["measurements"]
-        assert kwargs["interpretations"] == old_binding["interpretations"]
-        assert kwargs["execution_input"] == old_input["execution_input"]
-        assert kwargs["execution_input"]["materials"][1]["scope"]["society_areas"] is None
-        return header, [{"language_id": "synthetic-language", "dplace:X": 7.0}], catalog
-
-    def write(header, table, *args, **kwargs):
-        saved.append(deepcopy(table))
-
-    def open_frozen(*args, **kwargs):
-        assert kwargs["expected_preparation_id"] == header.id
-        reader = FrozenPreparationReader()
-        reader._binding, reader._guard, reader.catalog = binding, None, catalog
-        return reader
-
-    monkeypatch.setattr(
-        "grammosaic.data.samples.foundation_preparation.prepare_foundation_wide", prepare
     )
-    monkeypatch.setattr("grammosaic.data.samples.analysis_wide.write_analysis_wide", write)
-    monkeypatch.setattr(
-        "grammosaic.data.samples.analysis_wide_reader.AnalysisWideReader.open", open_frozen
-    )
-    monkeypatch.setattr("grammosaic.app.research.initial_analysis.resume", lambda *args: None)
-    monkeypatch.setattr(
-        "grammosaic.app.relationships.comparison.resume_common_sample", lambda *args: None
-    )
-    monkeypatch.setattr("grammosaic.research.delegations.feedback", lambda *args: None)
-    f.service._execute(job["id"], job["generation"], f.assets)
-    ready = f.client.get(f.root + "/preparations/" + job["id"]).json()
-    assert ready["status"] == "ready", ready
-    assert ready["input"] == old_input
-    assert len(captured) == 1
-    assert saved == [[{"language_id": "synthetic-language", "dplace:X": 7.0}]]
-    with f.service.database.session() as session:
-        frozen = session.get(PreparationRow, job["id"])
-        assert frozen.binding["measurements"] == old_binding["measurements"]
-        assert frozen.binding["interpretations"] == old_binding["interpretations"]
-    fresh = f.client.post(f.root + "/preparations/current", json=op(**request))
-    assert fresh.status_code == 200, fresh.text
-    assert fresh.json()["id"] != job["id"]
-    assert (
-        fresh.json()["input"]["execution_input"]["materials"]
-        != old_input["execution_input"]["materials"]
-    )
-    assert saved == [[{"language_id": "synthetic-language", "dplace:X": 7.0}]]
+    queued = code.execute(service, owner, study, request)
+    assert queued.status == "queued"
+    assert code.execute(service, owner, study, request).id == queued.id
+    assert len(queue.jobs) == 1
+    unknown_present(f, first if change_primary else other)
+    new = ok(_form(f, [first], mode="freeze"))
+    assert new["joint"]["members"] == (2 if change_primary else 4)
+    assert (new["joint"]["sample_ref"] != frozen["joint"]["sample_ref"]) == change_primary
+    assert queue.run().status == "succeeded"
 
+    def result(run_id):
+        saved, _ = code.read_artifact(service, owner, study, run_id, "reading.json")
+        return json.loads(saved.read_bytes())
 
-@pytest.mark.parametrize("select_both_readings", [False, True])
-def test_formal_preparation_rejects_ambiguous_readings_without_state_changes(
-    execution, select_both_readings
-):
-    f = execution
-    other = parallel(f)
-    before = f.client.get(f.root).json()
-    with f.service.database.session() as session:
-        old_rows = list(session.scalars(select(PreparationRow.id)))
-    request = dict(variables=["grambank:Y", "dplace:X"], response_variable_id="grambank:Y")
-    ambiguous = dict(request)
-    if select_both_readings:
-        ambiguous["material_ids"] = [m["id"] for m in [*f.selected, other]]
-    response = f.client.post(f.root + "/preparations/current", json=op(**ambiguous))
-    assert response.status_code == 400, response.text
-    assert f.client.get(f.root).json() == before
-    assert f.queued == []
-    with f.service.database.session() as session:
-        assert list(session.scalars(select(PreparationRow.id))) == old_rows
-    response = f.client.post(
-        f.root + "/preparations/current",
-        json=op(**request, material_ids=[m["id"] for m in f.selected]),
+    reading = result(queued.id)
+    assert reading["identity"] == frozen["joint"]["sample_ref"]
+    assert reading["count"] == len(reading["values"]) == 4
+    assert list(reading["columns"]) == [first["id"]]
+    assert reading["columns"][first["id"]]["adoption"] == first["adoption"]
+    again = code.execute(
+        service,
+        owner,
+        study,
+        code.CodeCommand(**op(title="Repeat", language="python", repeat_run_id=queued.id)),
     )
-    assert response.status_code == 200, response.text
-    assert [a["material_id"] for a in response.json()["input"]["execution_input"]["materials"]] == [
-        m["id"] for m in f.selected
-    ]
-
-
-def test_preview_resolves_only_unambiguous_supplied_material_copies(execution):
-    x = execution.selected[1]
-    source = x["measurement"]["id"]
-    q = ResearchExplorationQuery(variables=[source], sample_variables=[source], input_materials=[x])
-    assert q.variables == q.sample_variables == [x["id"]]
-    other = parallel(execution)
-    with pytest.raises(ValueError, match="intended material ID"):
-        ResearchExplorationQuery(variables=[source], input_materials=[x, other])
-    exact = ResearchExplorationQuery(variables=[other["id"]], input_materials=[x, other])
-    assert exact.variables == [other["id"]]
+    assert again.status == "succeeded" and again.id != queued.id
+    assert result(again.id) == reading == result(queued.id)

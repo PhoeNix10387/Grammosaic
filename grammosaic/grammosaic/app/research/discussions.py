@@ -1,252 +1,6 @@
 """Freeze owned scientific values and their exact query without adopting visual filters."""
 
-from grammosaic.app.research.discussion_contracts import (
-    InclusionDiscussionSnapshot,
-    PredictiveDiscussionSnapshot,
-    ResultDiscussionSnapshot,
-    WideDiscussionSnapshot,
-)
 from grammosaic.errors import ConflictError
-
-
-def selected_category_differences(scientific, selection):
-    availability = scientific.get("category_probabilities") or {}
-    probabilities = availability.get("result") or {}
-    term = next(
-        (
-            term for term in scientific["input"]["terms"]
-            if term["variable_id"] == selection.variable_id
-        ),
-        {},
-    )
-    codes = {level["code_id"] for level in term.get("levels", [])}
-    decomposition = scientific.get("family_decomposition") or {}
-    if (
-        availability.get("status") != "complete"
-        or probabilities.get("input_id") != scientific["input"]["input_id"]
-        or probabilities.get("result_id") != scientific["result_id"]
-        or len(codes) <= 2
-        or decomposition.get("focal_variable_id") == selection.variable_id
-    ):
-        raise ConflictError("原结果没有可供选择的类别概率差矩阵。")
-    indexed = {}
-    for item in probabilities["differences"]:
-        if item["variable_id"] == selection.variable_id:
-            pair = (item["from_code_id"], item["to_code_id"])
-            indexed.setdefault(pair, []).append(item)
-    selected = []
-    for cell in selection.cells:
-        pair = (cell.from_code_id, cell.to_code_id)
-        matches = indexed.get(pair, [])
-        if len(matches) != 1 or not codes.issuperset(pair):
-            raise ConflictError("所选单元格不能在原概率差矩阵中唯一定位。")
-        selected.append(matches[0])
-    return selected
-
-
-def freeze_discussion(researches, owner, research_id, request, view):
-    view = dict(view)
-    if request.kind in {"preparation", "missingness", "wide", "inclusion"}:
-        for key in tuple(view):
-            if key.startswith("analysis_"):
-                view[key] = None
-    if request.kind == "wide":
-        from grammosaic.app.preparations.wide import read
-        from grammosaic.app.preparations.wide_contracts import WideSummaryRequest
-
-        summary = WideSummaryRequest.model_validate(
-            request.read.model_dump(exclude={"offset", "limit"})
-        )
-        value = read(
-            researches.frozen_reviews,
-            owner,
-            research_id,
-            request.preparation_job_id,
-            summary,
-            "summary",
-        )
-        if request.row_ids is not None:
-            from grammosaic.app.preparations.wide_contracts import OwnedWidePage
-
-            rows = []
-            offset = 0
-            while True:
-                page = OwnedWidePage.model_validate(
-                    read(
-                        researches.frozen_reviews,
-                        owner,
-                        research_id,
-                        request.preparation_job_id,
-                        request.read.model_copy(update={"offset": offset, "limit": 500}),
-                        "page",
-                    )
-                )
-                rows.extend(page.value.rows)
-                if page.value.next_offset is None:
-                    break
-                offset = page.value.next_offset
-            selected = set(request.row_ids)
-            if selected - {row["row_id"] for row in rows}:
-                raise ConflictError("所选原观察行不属于原资料查询范围。")
-            rows = [row for row in rows if row["row_id"] in selected]
-            members = page.model_copy(
-                update={
-                    "value": page.value.model_copy(
-                        update={
-                            "rows": rows,
-                            "total": len(rows),
-                            "offset": 0,
-                            "limit": max(1, len(rows)),
-                            "next_offset": None,
-                        }
-                    )
-                }
-            )
-        else:
-            members = read(
-                researches.frozen_reviews,
-                owner,
-                research_id,
-                request.preparation_job_id,
-                request.read,
-                "page",
-            )
-        snapshot = WideDiscussionSnapshot(request=request, value=value, members=members)
-        view.update(center="preparation", preparation={"id": request.preparation_job_id})
-    elif request.kind == "inclusion":
-        from grammosaic.app.relationships.inclusion_contracts import InclusionPredictiveRequest
-
-        service = researches.inclusions
-        value = service.read(owner, research_id, request.job_id, request.read, "result")
-        members = service.read(owner, research_id, request.job_id, request.read, "members")
-        predictive = (
-            service.read(
-                owner,
-                research_id,
-                request.job_id,
-                InclusionPredictiveRequest(
-                    inclusion_input_id=request.read.inclusion_input_id,
-                    content_result_id=request.read.content_result_id,
-                    kind=request.prediction_kind,
-                ),
-                "predictive",
-            )
-            if request.prediction_kind
-            else None
-        )
-        snapshot = InclusionDiscussionSnapshot(
-            request=request, value=value, members=members, predictive=predictive
-        )
-        view.update(center="exploration", preparation=None)
-    elif request.kind == "predictive":
-        relationships = researches.relationships
-        original = relationships.input(owner, research_id, request.input_job_id, request.input_id)
-        value = relationships.predictive_review(
-            owner,
-            research_id,
-            request.input_job_id,
-            request.input_id,
-            request.prediction_kind,
-            request.result_handle,
-            request.content_result_id,
-        )
-        selected = None
-        if request.group is not None:
-            candidates = (
-                []
-                if value.value is None
-                else [
-                    i
-                    for i, group in enumerate(value.value.groups)
-                    if group.dimension == request.group.dimension
-                    and group.variable_id == request.group.variable_id
-                    and group.value == request.group.value
-                ]
-            )
-            if len(candidates) != 1:
-                raise ConflictError("所选分组不属于原预测检查，或不能唯一定位。")
-            selected = candidates[0]
-        if request.check_id is not None:
-            checks = () if value.value is None else value.value.checks
-            if sum(check.check_id == request.check_id for check in checks) != 1:
-                raise ConflictError("所选检查不属于原预测结果，或不能唯一定位。")
-        snapshot = PredictiveDiscussionSnapshot(
-            request=request,
-            value=value,
-            selected_group_index=selected,
-            selected_check_id=request.check_id,
-        )
-        view.update(
-            center="analysis",
-            analysis_plan=original["plan"]["id"],
-            analysis_revision=original["plan"]["revision"],
-            analysis_contract=original["plan"]["specification"]["version"],
-            analysis_input_job=request.input_job_id,
-            analysis_input_id=request.input_id,
-            analysis_result=request.result_handle,
-            analysis_content_result_id=request.content_result_id,
-        )
-    else:
-        value = researches.relationships.result(
-            owner, research_id, request.result_handle, request.input_id, request.content_result_id
-        )
-        if request.contrast_index is not None and request.contrast_index >= len(
-            value["value"]["contrasts"]
-        ):
-            raise ConflictError("选择的对比不属于原结果。")
-        family = (
-            researches.relationships.family_comparison(
-                owner,
-                research_id,
-                request.result_handle,
-                request.input_id,
-                request.content_result_id,
-                request.family_comparison,
-            )
-            if request.family_comparison is not None
-            else None
-        )
-        cells = (
-            selected_category_differences(value["value"], request.category_difference_selection)
-            if request.category_difference_selection is not None
-            else None
-        )
-        captured = value
-        if cells is not None or request.contrast_index is not None or family is not None:
-            from grammosaic.modeling.methods.result_semantics import adopted_definition, matched_probability_difference
-            from grammosaic.errors import GrammosaicError
-            from grammosaic.research.result_selection import select_result
-
-            scientific = value["value"]
-            if request.contrast_index is not None:
-                saved = (scientific.get("category_probabilities") or {}).get("result") or {}
-                matched = matched_probability_difference(saved, scientific["contrasts"][request.contrast_index]["definition"])
-                if matched:
-                    cells = [matched[1]]
-            outcome = scientific["input"]["outcome"]["variable_id"]
-            try:
-                definition = adopted_definition(researches.relationships.measurement(
-                    owner, research_id, value["input_job_id"], request.input_id, outcome
-                ))
-            except (GrammosaicError, FileNotFoundError):
-                definition = {"status": "unavailable"}
-            captured = select_result(value, request, cells or [], definition, family)
-        snapshot = ResultDiscussionSnapshot(
-            request=request, value=captured, family_comparison=family, category_differences=cells
-        )
-        view.update(
-            center="analysis",
-            analysis_plan=value["plan"]["id"],
-            analysis_revision=value["plan"]["revision"],
-            analysis_contract=value["plan"]["specification"]["version"],
-            analysis_result=request.result_handle,
-            analysis_input_job=value["input_job_id"],
-            analysis_input_id=request.input_id,
-            analysis_content_result_id=request.content_result_id,
-        )
-    if request.kind == "predictive":
-        snapshot.target = {key: value for key, value in view.items() if key.startswith("analysis_")}
-    return snapshot.model_dump(mode="json"), view
 
 
 def material_reading_reference(payload, identity, *, record=None):
@@ -429,17 +183,6 @@ def register_discussion_references(record, references):
             retained.extend(frozen)
             retained_readings.update(readings)
             continue
-        if reference["kind"] == "plan":
-            current = next(
-                (
-                    plan
-                    for plan in record.payload["plans"]
-                    if plan["id"] == reference["value"]["id"]
-                ),
-                None,
-            )
-            if current != reference["value"]:
-                raise ConflictError("附件方案在发送时已变化，请重新发送。")
         if reference["kind"] != "exploration":
             continue
         request = ResearchExplorationQuery.model_validate(reference["request"]["query"])
@@ -523,7 +266,10 @@ def selected_sample_sites(sites, object_keys):
 
 
 def missing_pattern_members(data, request, *, diagnose=False):
-    from grammosaic.data.exploration.missing_diagnosis import diagnose_missing_pattern
+    from grammosaic.data.exploration.missing_diagnosis import (
+        diagnose_missing_pattern,
+        pattern_comparison,
+    )
     from grammosaic.data.exploration.types import DescriptiveMissingPattern
 
     if request.coverage is not None or request.missing_pattern is None:
@@ -539,12 +285,19 @@ def missing_pattern_members(data, request, *, diagnose=False):
     else:
         sites = [site for site in data.descriptive.sample_sites if site.common_usable is True]
         pattern = DescriptiveMissingPattern(reasons={}, units=data.descriptive.common_units)
+    comparison = None
+    if scope := getattr(request, "missing_scope", None):
+        sites, comparison = pattern_comparison(data, scope, sites)
+        if not sites and pattern.units:
+            raise ConflictError("所选分组没有这一组合的成员，请回到完整范围。")
     keys = {key for site in sites for key in site.object_keys}
     if request.object_keys is not None and set(request.object_keys) != keys:
         raise ConflictError("所选对象与缺失组合不一致，请重新选择。")
     diagnosis = None
     if diagnose:
         diagnosis = diagnose_missing_pattern(data, request.missing_pattern, sites=sites)
+        if comparison:
+            diagnosis["displayed_comparison"] = comparison
     return dict(
         missing_pattern=pattern,
         missing_diagnosis=diagnosis,
@@ -618,8 +371,6 @@ def freeze_reference(researches, owner, research_id, request):
     from grammosaic.app.research.discussion_contracts import (
         ExplorationSelection,
         ExplorationSnapshot,
-        InputSnapshot,
-        PlanSnapshot,
         VariableSnapshot,
     )
 
@@ -778,6 +529,7 @@ def freeze_reference(researches, owner, research_id, request):
                     request.artifact_name,
                     request.selection_ids,
                 )
+                visual_selection.verify_focus(request.member_focus)
         if selection is not None or visual_selection is not None:
             value = SelectedCodeRun(
                 id=value.id, title=value.title, status=value.status,
@@ -787,6 +539,22 @@ def freeze_reference(researches, owner, research_id, request):
         return CodeSnapshot(
             request=request, value=value, selection=selection, visual_selection=visual_selection
         ).model_dump(mode="json")
+    if request.kind == "upload":
+        from grammosaic.app.research.discussion_contracts import UploadSnapshot
+        from grammosaic.research.files import read_content, verified_original
+
+        if request.sheet is None:
+            item, _ = verified_original(researches, owner, research_id, request.file_id)
+        else:
+            read = read_content(
+                researches, owner, research_id, request.file_id, sheet=request.sheet, limit=1
+            )
+            if read.get("sheet") != request.sheet:
+                raise ConflictError("所选工作表不在这份文件里，请重新选择。")
+            item = read["file"]
+        if item["sha256"] != request.sha256:
+            raise ConflictError("这份文件与选择时的版本不符，请重新选择。")
+        return UploadSnapshot(request=request, value=item).model_dump(mode="json")
     if request.kind == "report":
         from grammosaic.app.reports import read_report_preview
         from grammosaic.app.research.discussion_contracts import ReportSnapshot
@@ -833,30 +601,10 @@ def freeze_reference(researches, owner, research_id, request):
         }:
             raise ConflictError("所选轴不属于原降维计算。")
         return ReductionSnapshot(request=request, value=value).model_dump(mode="json")
-    if request.kind == "comparison":
-        from grammosaic.app.relationships.comparison import ModelComparisonRequest
-        from grammosaic.app.research.discussion_contracts import ComparisonSnapshot
-
-        command = ModelComparisonRequest(left=request.left, right=request.right)
-        comparison = researches.relationships.comparison(owner, research_id, command)
-        originals = {
-            side: researches.relationships.result(
-                owner,
-                research_id,
-                reference.result_id,
-                reference.input_id,
-                reference.content_result_id,
-            )
-            for side, reference in (("left", request.left), ("right", request.right))
-        }
-        return ComparisonSnapshot(
-            request=request, value=comparison["value"], **originals
-        ).model_dump(mode="json")
     if request.kind == "literature":
         from grammosaic.app.research.discussion_contracts import LiteratureSnapshot
-        from grammosaic.research.objects import AddLiterature
-
         from grammosaic.research.bibliography import selected_work
+        from grammosaic.research.objects import AddLiterature
 
         reading = researches.read_literature(
             owner, research_id,
@@ -871,13 +619,6 @@ def freeze_reference(researches, owner, research_id, request):
             reading = next((work for work in works if work["work_id"] == request.work_id
                             and work.get("release") == request.release), reading)
         return LiteratureSnapshot(request=request, value=reading).model_dump(mode="json")
-    if request.kind == "input":
-        return InputSnapshot(
-            request=request,
-            value=researches.relationships.input(
-                owner, research_id, request.input_job_id, request.input_id
-            ),
-        ).model_dump(mode="json")
     if request.kind == "material":
         from grammosaic.app.research.discussion_contracts import MaterialSnapshot
 
@@ -966,16 +707,6 @@ def freeze_reference(researches, owner, research_id, request):
             record = researches.owned(session, owner, research_id)
             researches.validate_measurements(record, [request.measurement.model_dump(mode="json")])
         return VariableSnapshot(request=request, value=request.measurement).model_dump(mode="json")
-    if request.kind == "plan":
-        value = researches.plan(owner, research_id, request.plan_id)
-        analysis_plan = (
-            researches.relationships.plan(owner, research_id, value["analysis_plan_id"])
-            if value.get("analysis_plan_id")
-            else None
-        )
-        return PlanSnapshot(request=request, value=value, analysis_plan=analysis_plan).model_dump(
-            mode="json"
-        )
     if request.kind == "exploration":
         with researches.database.session() as session:
             record = researches.owned(session, owner, research_id)
@@ -1075,63 +806,4 @@ def freeze_reference(researches, owner, research_id, request):
                 )
             },
         ).model_dump(mode="json")
-    snapshot, _ = freeze_discussion(researches, owner, research_id, request, {})
-    return snapshot
-
-
-def freeze_plan_bindings(session, research_id, plans):
-    """Retain numerical revisions for named workspace objects at the user boundary."""
-    from grammosaic.app.relationships.contracts import PlanOut
-    from grammosaic.app.storage import RelationshipPlanRow
-    from grammosaic.errors import NotFoundError
-
-    bindings = {}
-    for plan in plans:
-        if plan["analysis_plan_id"] is None:
-            continue
-        scientific = session.get(RelationshipPlanRow, plan["analysis_plan_id"])
-        if scientific is None or scientific.research_id != research_id:
-            raise NotFoundError("Workspace plan analysis not found")
-        bindings[plan["id"]] = PlanOut.model_validate(scientific.payload).model_dump(mode="json")
-    return bindings
-
-
-def artifact_binding(artifact):
-    """Read only the original saved reader's numerical identity, never a browser target."""
-    if not artifact or artifact.get("status") != "ok":
-        return {}
-    data = artifact.get("data") or {}
-    if not isinstance(data, dict):
-        return {}
-    if data.get("binding") is not None:
-        return dict(data["binding"]) if isinstance(data["binding"], dict) else {}
-    if artifact.get("tool") not in {"analysis.plan", "analysis.input", "analysis.support"}:
-        return {}
-    value = data.get("value") or {}
-    if not isinstance(value, dict):
-        return {}
-    plan = value.get("plan")
-    if not isinstance(plan, dict) or not plan:
-        return {}
-    job = value.get("job") or {}
-    original_input = value.get("input_binding") or {}
-    if not isinstance(job, dict) or not isinstance(original_input, dict):
-        return {}
-    specification = plan.get("specification")
-    binding = {
-        "analysis_contract": specification.get("version")
-        if isinstance(specification, dict)
-        else None,
-        "analysis_plan": plan.get("id"),
-        "analysis_revision": plan.get("revision"),
-        "analysis_result": None,
-        "analysis_content_result_id": None,
-    }
-    # Missing metadata remains visibly incomplete to memory applicability checks.
-    # An absent saved input declaration cannot be treated as an explicit null pair.
-    if job or "input_binding" in value:
-        binding.update(
-            analysis_input_job=job.get("id") or original_input.get("input_job_id"),
-            analysis_input_id=job.get("input_id") or original_input.get("input_id"),
-        )
-    return binding
+    raise ValueError(f"Unknown research reference {request.kind}")

@@ -2,11 +2,9 @@
 
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 
-from grammosaic.app.storage import TaskRow
-
-_BINDING = "_surrogate_thread"
+from grammosaic.app.storage import ResearchRecord, TaskRow, TaskThreadRow
 
 
 class ResearchThreadClaimRejected(RuntimeError):
@@ -25,148 +23,203 @@ class ResearchThreadBinding:
         self.prompt_state = {}
         self.tool_catalog = None
 
-    def _scoped(self, row):
-        return (
-            row is not None
-            and row.research_id == self.research_id
-            and row.payload.get("owner") == self.owner
-            and not row.payload.get("withdrawn")
-            and not row.payload.get("withdrawn_from_generation")
+    def _task(self, task_id):
+        return select(TaskRow.id).join(ResearchRecord).where(
+            TaskRow.id == task_id,
+            TaskRow.research_id == self.research_id,
+            ResearchRecord.owner_id == self.owner,
         )
 
-    def _current(self, session):
-        row = session.get(TaskRow, self.task_id)
-        if self._scoped(row) and row.generation == self.generation and row.status == "running":
-            return row
-        return None
+    def _branch(self, session, task_id, *, running_generation=None):
+        """Read the transfer decision without bringing frozen inputs into the writer."""
+        data = TaskRow.payload
+        context = data["session_context"]
+        query = self._task(task_id).add_columns(
+            TaskRow.generation,
+            TaskRow.kind,
+            TaskRow.status,
+            data["worker"].as_string().is_not(None).label("restricted"),
+            data["parent_id"].as_string().label("parent_id"),
+            data["origin"].as_string().label("origin"),
+            context["source"].as_string().label("source"),
+            context["continuation_from"].label("continuation"),
+            data["interrupted_work"].label("interrupted_work"),
+            data["background_from"].label("background_from"),
+            data["work_resolution"].label("resolution"),
+        ).where(
+            data["owner"].as_string() == self.owner,
+            data["withdrawn"].as_boolean().is_not(True),
+            data["withdrawn_from_generation"].as_integer().is_(None),
+        )
+        if running_generation is not None:
+            query = query.where(
+                TaskRow.generation == running_generation, TaskRow.status == "running"
+            )
+        return session.execute(query).one_or_none()
+
+    def _update(self, task_id, generation):
+        # Revocation advances the attempt or stops it. Do not load the original
+        # request, frozen inputs or the previous catalogue for each checkpoint.
+        live = self._task(task_id).where(
+            TaskRow.generation == generation, TaskRow.status == "running"
+        ).exists()
+        return update(TaskThreadRow.__table__).where(
+            TaskThreadRow.task_id == task_id, TaskThreadRow.generation == generation, live,
+        )
+
+    @staticmethod
+    def _resume(binding):
+        return {
+            "thread_id": binding.thread_id,
+            "prompt_state": binding.prompt_state,
+            "tool_catalog": binding.tool_catalog,
+        }
 
     def _take_parent(self, session, row):
-        context = row.payload.get("session_context") or {}
-        continuation = context.get("continuation_from") or {}
-        parent_id = row.payload.get("parent_id")
-        background = (context.get("source") == "host_continuation"
-                      and continuation.get("reason") == "background_work")
-        user_reply = context.get("source") == "user_request" and continuation.get("reason") in {
+        continuation = row.continuation or {}
+        parent_id = row.parent_id
+        background = (
+            row.source == "host_continuation" and continuation.get("reason") == "background_work"
+        )
+        user_reply = row.source == "user_request" and continuation.get("reason") in {
             "start", "research_action", "replace_user_message",
         }
         if (
             row.generation != 1
             or row.kind != "assistant"
-            or row.payload.get("worker")
+            or row.restricted
             or not (user_reply or background)
             or not parent_id
             or continuation.get("task_id") != parent_id
         ):
             return None
-        parent = session.get(TaskRow, parent_id)
+        parent = self._branch(session, parent_id)
         if (
-            not self._scoped(parent)
+            parent is None
             or continuation.get("generation") != parent.generation
-            or (parent.payload.get("work_resolution") or {}).get("generation") == parent.generation
+            or (parent.resolution or {}).get("generation") == parent.generation
             or parent.status not in {"succeeded", "waiting_for_input"}
             or parent.kind != "assistant"
-            or parent.payload.get("worker")
-            or parent.payload.get("origin") not in {"user", "initial_question", "host_continuation"}
+            or parent.restricted
+            or parent.origin not in {"user", "initial_question", "host_continuation"}
         ):
             return None
-        if background and row.payload.get("background_from") != {
+        if background and row.background_from != {
             "task_id": parent.id, "generation": parent.generation
         }:
             return None
-        binding = parent.payload.get(_BINDING) or {}
-        loan = binding.get("borrowed_from")
+        binding = session.get(TaskThreadRow, parent.id)
+        if not binding or binding.generation != parent.generation or binding.consumed:
+            return None
+        if not binding.thread_id:
+            return None
+        loan = binding.borrowed_from
         if loan:
             # A side question is a point in the still-evolving original thread.
             # A later branch from it must not consume the original's newer history.
-            original = session.get(TaskRow, loan["task_id"])
-            resolution = (original.payload.get("work_resolution") or {}) if original else {}
+            original = self._branch(session, loan["task_id"])
+            resolution = (original.resolution or {}) if original else {}
             transferred = (
                 resolution.get("generation") == loan["generation"]
                 and resolution.get("by") == {"task_id": parent.id, "generation": parent.generation}
             )
             if not transferred:
                 return None
-        thread_id = binding.get("thread_id")
-        if binding.get("generation") != parent.generation or binding.get("consumed") or not thread_id:
-            return None
-        # Only the live branch needs the incremental cursor and alias map. The
-        # original requests, tool outputs and user-visible deliveries stay in the journal.
-        parent.payload = {**parent.payload, _BINDING: {
-            "generation": parent.generation, "thread_id": thread_id, "consumed": True,
-        }}
-        return binding
+        # A transferred cursor cannot be claimed by a sibling branch.
+        state = self._resume(binding)
+        binding.consumed = True
+        binding.prompt_state = {}
+        binding.tool_catalog = None
+        return state
 
-    def _loan_source(self, session, link):
-        if not link:
+    def _loan_source(self, session, borrower, link):
+        if not link or borrower.kind != "assistant" or borrower.restricted:
             return None
-        parent = session.get(TaskRow, link["task_id"])
-        if (self._scoped(parent) and parent.status == "running"
-                and parent.generation == link["generation"]
-                and (parent.payload.get(_BINDING) or {}).get("lending")):
-            return parent
+        parent = self._branch(session, link["task_id"])
+        if (
+            parent is None or parent.kind != "assistant" or parent.restricted
+            or parent.generation != link["generation"]
+            or parent.status not in {"running", "succeeded"}
+            or (parent.resolution or {}).get("generation") == parent.generation
+        ):
+            return None
+        if parent.status == "succeeded":
+            from grammosaic.assistant.tasks.interjections import remaining_work
+
+            if not remaining_work(session, self.research_id, link):
+                return None
+        cursor = session.get(TaskThreadRow, parent.id)
+        if (cursor and (cursor.lending or parent.status == "succeeded") and not cursor.consumed
+                and cursor.generation == parent.generation):
+            return cursor
         return None
 
     def lending(self, enabled):
         """Only the serial executor, between CLI calls, may lend its cursor."""
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            row = self._current(session)
-            cursor = (row.payload.get(_BINDING) or {}) if row else {}
-            if cursor.get("token") != self.token:
-                return None
-            updated = {**cursor, "lending": enabled}
-            row.payload = {**row.payload, _BINDING: updated}
+            result = session.execute(
+                self._update(self.task_id, self.generation)
+                .where(TaskThreadRow.token == self.token)
+                .values(lending=enabled)
+                .returning(
+                    TaskThreadRow.thread_id, TaskThreadRow.prompt_state, TaskThreadRow.tool_catalog
+                )
+            ).mappings().one_or_none()
             session.commit()
-            return updated
+            return dict(result) if result else None
 
     def claim(self) -> str | None:
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            row = self._current(session)
+            row = self._branch(session, self.task_id, running_generation=self.generation)
             if row is None:
                 raise ResearchThreadClaimRejected("Surrogate task attempt is no longer active")
-            if (row.payload.get(_BINDING) or {}).get("generation") == self.generation:
-                raise ResearchThreadClaimRejected("Surrogate task attempt already claimed")
-            link = row.payload.get("interrupted_work")
-            source = self._loan_source(session, link)
-            parent = source.payload[_BINDING] if source else self._take_parent(session, row) or {}
-            thread_id = parent.get("thread_id")
-            catalog = parent.get("tool_catalog")
-            row.payload = {
-                **row.payload,
-                _BINDING: {
-                    "generation": self.generation,
-                    "token": self.token,
-                    "thread_id": thread_id,
-                    "prompt_state": parent.get("prompt_state", {}),
-                    "tool_catalog": catalog,
-                    **({"borrowed_from": link} if source else {}),
-                },
-            }
+            cursor = session.get(TaskThreadRow, row.id)
+            if cursor and cursor.generation == self.generation:
+                if cursor.token:
+                    raise ResearchThreadClaimRejected("Surrogate task attempt already claimed")
+                cursor.token = self.token
+                session.commit()
+                self.prompt_state = cursor.prompt_state
+                self.tool_catalog = cursor.tool_catalog
+                return cursor.thread_id
+            link = row.interrupted_work
+            source = self._loan_source(session, row, link)
+            parent = self._resume(source) if source else self._take_parent(session, row) or {}
+            if cursor is None:
+                cursor = TaskThreadRow(task_id=row.id)
+                session.add(cursor)
+            cursor.generation = self.generation
+            cursor.token = self.token
+            cursor.thread_id = parent.get("thread_id")
+            cursor.prompt_state = parent.get("prompt_state", {})
+            cursor.tool_catalog = parent.get("tool_catalog")
+            cursor.borrowed_from = link if source else None
+            cursor.consumed = cursor.lending = False
             session.commit()
-            self.prompt_state = parent.get("prompt_state", {})
-            self.tool_catalog = catalog
-            return thread_id
+            self.prompt_state = cursor.prompt_state
+            self.tool_catalog = cursor.tool_catalog
+            return cursor.thread_id
 
     def save(self, thread_id: str, *, prompt_state=None, tool_catalog=None) -> None:
+        changes = {"thread_id": thread_id}
+        if prompt_state is not None:
+            changes["prompt_state"] = prompt_state
+        if tool_catalog is not None:
+            changes["tool_catalog"] = tool_catalog
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            row = self._current(session)
-            if row is None:
-                return
-            binding = row.payload.get(_BINDING) or {}
-            if binding.get("token") != self.token:
-                return
-            updated = {**binding, "thread_id": thread_id}
-            if prompt_state is not None:
-                updated["prompt_state"] = prompt_state
-            if tool_catalog is not None:
-                updated["tool_catalog"] = tool_catalog
-            row.payload = {**row.payload, _BINDING: updated}
-            source = self._loan_source(session, binding.get("borrowed_from"))
-            if source:
-                source.payload = {**source.payload, _BINDING: {
-                    **source.payload[_BINDING],
-                    **{key: updated.get(key) for key in ("thread_id", "prompt_state", "tool_catalog")},
-                }}
+            loan = session.scalar(
+                self._update(self.task_id, self.generation)
+                .where(TaskThreadRow.token == self.token)
+                .values(**changes)
+                .returning(TaskThreadRow.borrowed_from)
+            )
+            if loan:
+                session.execute(
+                    self._update(loan["task_id"], loan["generation"])
+                    .where(TaskThreadRow.lending.is_(True))
+                    .values(**changes)
+                )
             session.commit()

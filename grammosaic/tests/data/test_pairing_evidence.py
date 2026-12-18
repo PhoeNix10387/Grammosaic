@@ -1,7 +1,6 @@
 """Exercise focused evidence against the prepared public association snapshot."""
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -16,8 +15,8 @@ UNRECORDED_ALTERNATIVE = "grambank:abad1241"
 
 
 @pytest.fixture
-def root():
-    root = Path(__file__).resolve().parents[3] / "research-data"
+def root(public_data_root):
+    root = public_data_root
     paths = [
         STORE,
         *(f"databases/{source}/prepared/data.sqlite" for source in ("dplace", "glottolog")),
@@ -80,3 +79,25 @@ def test_missing_supplemental_sources_leave_time_and_classification_unknown(root
     assert selected["geography"]["basis"] == "recorded_pairing_distance"
     assert evidence["society"]["time"]["status"] == "unknown"
     assert evidence["society"]["time"]["value"] is None
+
+
+def test_geographic_reading_preserves_both_coordinate_endpoints(root):
+    if not (root / "associations/geographic-areas/prepared/data.sqlite").exists():
+        pytest.skip("Area snapshot unavailable")
+    evidence = read_pairing_evidence(
+        root, "grambank:dplace-dataset-ea", "dplace:dplace-dataset-ea:Na3"
+    )
+    assert evidence["society"]["area_assignment"]["area"] == "Alaska-Oregon"
+    assert evidence["selected_language"]["area_assignment"]["area"] == "E North America"
+    for side in ("society", "selected_language"):
+        obj = evidence[side]
+        assert obj["area_assignment"]["coordinate_endpoint"] == obj["object_id"]
+        assert obj["area_assignment"]["reference"] == "autotyp"
+    javanese = read_pairing_evidence(root, PROFILE, SOCIETY)
+    assert javanese["society"]["classification"]["level"] == "language"
+    assert javanese["society"]["time"]["value"] == 1954
+    assert {item["language"]["classification"]["level"] for item in javanese["candidates"]} == {
+        "language",
+        "dialect",
+    }
+    assert all(item["language"]["time"]["value"] is None for item in javanese["candidates"])

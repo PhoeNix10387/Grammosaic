@@ -1,0 +1,22 @@
+.action-hint {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: var(--text-small);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+.action-hint .icon-button {
+  flex-shrink: 0;
+  color: inherit;
+  height: 28px;
+  min-width: 28px;
+  padding: 3px;
+}
+.candidate-list-heading:has(.action-hint) {
+  flex-wrap: wrap;
+}
+.candidate-list-heading .action-hint:has(> span) {
+  width: 100%;
+}

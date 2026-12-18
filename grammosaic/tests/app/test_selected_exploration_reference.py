@@ -10,7 +10,6 @@ from grammosaic.app.research.discussions import freeze_reference
 from grammosaic.data.exploration import explore_data
 from grammosaic.errors import ConflictError
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
 
 
 def test_selection_reads_sample_only_records_and_preserves_original_identity(exploration):
@@ -88,16 +87,9 @@ def test_selection_reads_sample_only_records_and_preserves_original_identity(exp
 def test_selected_reference_requires_unique_nonempty_original_members(members):
     from pydantic import ValidationError
 
-    from grammosaic.app.research.contracts.data_discussions import WideDiscussion
 
     with pytest.raises(ValidationError):
         ExplorationReference(query={"variables": ["grambank:Y1"]}, object_keys=members)
-    with pytest.raises(ValidationError):
-        WideDiscussion(
-            preparation_job_id="original-job",
-            read={"source_preparation_id": "original", "expected_generation": 1},
-            row_ids=members,
-        )
 
 
 def test_selected_complementary_missing_connection_keeps_joint_context(exploration):

@@ -1,13 +1,9 @@
 """Foundation projections preserve original observation identities and nulls."""
 
-from pathlib import Path
-
 import pytest
 
 from grammosaic.data.measurements.foundation import FoundationMeasurementSource
 from grammosaic.data.measurements.models import SourceLocation
-
-ROOT = Path(__file__).resolve().parents[2] / "research-data"
 
 
 @pytest.mark.parametrize(
@@ -19,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[2] / "research-data"
         ("wals", "81A"),
     ],
 )
-def test_real_source_projection(database, variable):
+def test_real_source_projection(database, variable, public_data_root):
     access = pytest.importorskip("research_data.access")
     if not hasattr(access, "open_database"):
         pytest.skip("requires research-data 0.2 on development PYTHONPATH")
-    if not (ROOT / "databases" / database / "prepared" / "data.sqlite").exists():
+    if not (public_data_root / "databases" / database / "prepared" / "data.sqlite").exists():
         pytest.skip("prepared development sources unavailable")
-    with access.open_database(database, root=ROOT) as reader:
+    with access.open_database(database, root=public_data_root) as reader:
         source = FoundationMeasurementSource(reader)
         definition = source.definition(variable)
         observations = list(source.observations(definition))
@@ -96,6 +92,13 @@ class DuplicateReader:
             },
             "derived_columns": {"source_missing": {}},
         }
+
+    def table_records(self, table, filters=None):
+        return zip(
+            self.table(table, filters=filters, raw=True),
+            self.table(table, filters=filters),
+            strict=True,
+        )
 
     def table(self, table, columns=None, filters=None, raw=False):
         if table == "variables":

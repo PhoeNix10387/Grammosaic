@@ -6,7 +6,7 @@ from pydantic import Field
 from sqlalchemy import func, select, text
 
 from grammosaic.app.research.action_contracts import ActionContext
-from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow, TurnChangeRow
+from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow, TaskThreadRow, TurnChangeRow
 from grammosaic.platform.contracts import Model
 
 InterruptionDisposition = Literal["continue", "fulfilled", "superseded", "stopped"]
@@ -22,8 +22,23 @@ def work_ended(row):
     return (row.payload.get("work_resolution") or {}).get("generation") == row.generation
 
 
+def _waiting_on_results(row):
+    from grammosaic.research.background_work import pending_delivery_ids
+
+    return row.status == "succeeded" and (
+        (row.payload.get("result") or {}).get("disposition") == "wait_background"
+        or bool(pending_delivery_ids(row))
+    )
+
+
 def foreground_target(session, research_id, parent):
-    if parent is None:
+    if parent is not None and _waiting_on_results(parent):
+        # An explicit reply to a waiting message applies to its current delivery.
+        # An unrelated new question has no such authority.
+        from grammosaic.research.background_work import latest_background_turn
+
+        parent = latest_background_turn(session, parent)
+    elif parent is None:
         # Several questions can arrive before the executor starts the first one.
         # Bind them to the original work, even when previous questions are queued.
         parent = session.scalar(
@@ -51,13 +66,14 @@ def foreground_target(session, research_id, parent):
         if (
             original
             and original.generation == linked["generation"]
-            and original.status in {"queued", "running"}
+            and (original.status in {"queued", "running"} or _waiting_on_results(original))
         ):
             parent = original
     if (
         parent
         and parent.research_id == research_id
-        and parent.status in {"queued", "running"}
+        and (parent.status in {"queued", "running"} or _waiting_on_results(parent))
+        and not work_ended(parent)
         and not parent.payload.get("worker")
         and not parent.payload.get("withdrawn")
     ):
@@ -76,9 +92,9 @@ def remaining_work(session, research_id, link):
         or work_ended(original)
     ):
         return None
-    if original.status in {"queued", "running", "waiting_for_input", "stopping"} or (
-        original.status == "succeeded"
-        and (original.payload.get("result") or {}).get("disposition") == "wait_background"
+    if (
+        original.status in {"queued", "running", "waiting_for_input", "stopping"}
+        or _waiting_on_results(original)
     ):
         return original
     return None
@@ -93,12 +109,29 @@ def resolve(store, session, question, disposition):
     from grammosaic.research.workspace import now
 
     link = question.payload.get("interrupted_work")
-    if not link or disposition not in {"fulfilled", "superseded", "stopped"}:
+    if not link:
         return
     original = remaining_work(session, question.research_id, link)
     if original is None:
         return
     waiting_on_background = original.status == "succeeded"
+    if disposition in {None, "continue"}:
+        if waiting_on_background:
+            _remember_reply(session, original, question)
+            # Only an accepted follow-up advances the waiting lineage's cursor.
+            cursor = session.get(TaskThreadRow, question.id)
+            source = session.get(TaskThreadRow, original.id)
+            if (
+                cursor and source and cursor.borrowed_from == link
+                and cursor.generation == question.generation and cursor.thread_id
+                and source.generation == original.generation and not source.consumed
+            ):
+                source.thread_id = cursor.thread_id
+                source.prompt_state = cursor.prompt_state
+                source.tool_catalog = cursor.tool_catalog
+        return
+    if disposition not in {"fulfilled", "superseded", "stopped"}:
+        return
     fulfilled = disposition == "fulfilled"
     research = session.get(ResearchRecord, question.research_id)
     message = bound_user_message(session, original)
@@ -116,22 +149,20 @@ def resolve(store, session, question, disposition):
             continue
         if fulfilled and delegation["task_id"] != original.id:
             continue
-        if fulfilled and delegation["deliverable"] == "research":
+        if fulfilled:
             # This turn has an answer. The wider mandate follows its own closure workflow.
-            put(research, {**delegation, "status": "active", "waiting": None,
+            put(research, {**delegation, "status": "active",
                            "feedback": "本轮已在追问中交付，研究委托仍有效。"})
             continue
         put(
             research,
             {
                 **delegation,
-                "status": "completed" if fulfilled else "stopped",
-                "waiting": None,
-                "feedback": "本次交付已在追问中完成。" if fulfilled else "研究者已结束这项工作的后续步骤。",
+                "status": "stopped",
+                "feedback": "研究者已结束这项工作的后续步骤。",
             },
         )
-        if not fulfilled:
-            background_work.stop(session, store.service, research, delegation["id"])
+        background_work.stop(session, store.service, research, delegation["id"])
     if not fulfilled:
         background_work.stop_for_task(
             session, store.service, research, original.id, original.generation
@@ -167,6 +198,20 @@ def resolve(store, session, question, disposition):
     )
 
 
+def _remember_reply(session, parent, reply):
+    # A later edit keeps the original's earlier operations, including its own question.
+    parent.payload = {
+        **parent.payload,
+        "resumed_after": {
+            "task_id": reply.id,
+            "generation": reply.generation,
+            "parent_generation": parent.generation,
+            "through_event": session.scalar(select(func.max(EventRow.id))),
+            "through_change": session.scalar(select(func.max(TurnChangeRow.id))) or 0,
+        },
+    }
+
+
 def take_reply(store, research_id, link, question):
     """Mark exactly when a returning task first consumes an intervening answer."""
     with store.database.session() as session:
@@ -180,17 +225,7 @@ def take_reply(store, research_id, link, question):
             or reply.payload.get("interrupted_work") != link
         ):
             return None
-        # A later edit keeps the original's earlier operations, including its own question.
-        parent.payload = {
-            **parent.payload,
-            "resumed_after": {
-                "task_id": reply.id,
-                "generation": reply.generation,
-                "parent_generation": parent.generation,
-                "through_event": session.scalar(select(func.max(EventRow.id))),
-                "through_change": session.scalar(select(func.max(TurnChangeRow.id))) or 0,
-            },
-        }
+        _remember_reply(session, parent, reply)
         result = reply.payload.get("result") or {}
         value = {
             "task_id": reply.id,
@@ -198,5 +233,21 @@ def take_reply(store, research_id, link, question):
             "status": reply.status,
             "reply": result.get("text") or result.get("question"),
         }
+        cursor = session.get(TaskThreadRow, reply.id)
+        if (cursor and cursor.generation == reply.generation
+                and cursor.borrowed_from == link and cursor.thread_id
+                and value["reply"] and reply.payload.get("user_message_event_id")):
+            from grammosaic.assistant.tasks.session import history_read_link
+
+            event = session.scalar(select(func.max(EventRow.id)).where(
+                EventRow.task_id == reply.id,
+                EventRow.generation == reply.generation,
+                EventRow.payload["kind"].as_string() == "result",
+            ))
+            if event:
+                value["question_read"] = history_read_link(
+                    reply.payload["user_message_event_id"], reply.id
+                )
+                value["reply_read"] = history_read_link(event, reply.id)
         session.commit()
         return value

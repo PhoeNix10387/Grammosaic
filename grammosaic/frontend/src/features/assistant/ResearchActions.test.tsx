@@ -77,7 +77,6 @@ const state = (
   applicable: true,
   questions,
   choices: [],
-  receipts: [],
 });
 const choice = (body: Schema["UserChoice"]): Schema["ChoiceOut"] => ({
   version: "research-choice-v1",
@@ -107,7 +106,7 @@ it("keeps a requested upload pending until the researcher submits that file to t
     options: [],
   };
   const upload = vi.spyOn(filesApi, "upload").mockResolvedValue({
-    id: "uploaded-dataset",
+    id: "uploaded-dataset", sha256: "f".repeat(64), created_at: "2026-12-17", size: 5,
     filename: "data.csv",
   } as Schema["ResearchFile"]);
   const reply = vi.fn();
@@ -124,204 +123,58 @@ it("keeps a requested upload pending until the researcher submits that file to t
   const { rerender } = render(
     <ResearchActions
       {...props}
-      actions={{
-        state: state([uploadQuestion, { ...question, id: "other", question: "如何检查来源？" }]),
-        reply,
-      } as never}
+      actions={
+        {
+          state: state([
+            uploadQuestion,
+            { ...question, id: "other", question: "如何检查来源？" },
+          ]),
+          reply,
+        } as never
+      }
     />,
   );
   expect(screen.getByRole("region", { name: "待你处理" })).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: "上传文件" })).toHaveLength(1);
-  const otherCard = screen.getAllByRole("region", { name: "助手的正式问题" }).find(
-    (card) => within(card).queryByRole("heading", { name: "如何检查来源？" }),
-  )!;
+  expect(screen.getAllByRole("button", { name: "上传或选择文件" })).toHaveLength(1);
+  const otherCard = screen
+    .getAllByRole("region", { name: "助手的正式问题" })
+    .find((card) =>
+      within(card).queryByRole("heading", { name: "如何检查来源？" }),
+    )!;
   fireEvent.click(within(otherCard).getByRole("button", { name: "填写回答" }));
   expect(props.onWriteReply).toHaveBeenCalledWith("other");
+  fireEvent.click(screen.getByRole("button", {name: "上传或选择文件"}));
   fireEvent.change(screen.getByLabelText("选择上传文件"), {
     target: { files: [new File(["a\n1"], "data.csv")] },
   });
   fireEvent.click(screen.getByRole("button", { name: "确认上传" }));
-  const submit = await screen.findByRole("button", { name: /提交文件作为回答/ });
+  const selected = await screen.findByRole("checkbox", { name: /data\.csv/ });
   expect(upload).toHaveBeenCalledTimes(1);
+  expect((selected as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(selected);
+  fireEvent.click(screen.getByRole("button",{name: "附到回答"}));
   expect(reply).not.toHaveBeenCalled();
-  fireEvent.click(submit);
-  expect(reply).toHaveBeenCalledWith({
-    outcome: "free_text",
-    question_id: question.id,
-    text: "已上传本问题所需文件：data.csv（文件 ID：uploaded-dataset）",
+  expect(props.onWriteReply).toHaveBeenLastCalledWith(question.id, {
+    references: [{kind: "upload", file_id: "uploaded-dataset", sha256: "f".repeat(64)}],
   });
+  const answered = choice({outcome: "free_text", text: "这里是 data.csv", question_id: question.id, operation_id: "test-answer"});
   rerender(
     <ResearchActions
       {...props}
-      actions={{
-        state: {
-          ...state([uploadQuestion]),
-          choices: [choice(reply.mock.calls[0][0])],
-        },
-        reply,
-      } as never}
+      actions={
+        {
+          state: {
+            ...state([uploadQuestion]),
+            choices: [answered],
+          },
+          reply,
+        } as never
+      }
     />,
   );
   expect(screen.queryByRole("region", { name: "待你处理" })).toBeNull();
   expect(screen.queryByRole("button", { name: "上传文件" })).toBeNull();
   expect(screen.getByRole("status").textContent).toContain("data.csv");
-});
-
-it("waits for a slow job read before polling and leaves failures for manual retry", async () => {
-  vi.useFakeTimers();
-  const job = {
-    version: "owned-wide-relationship-job-v1",
-    id: "run",
-    research_id: "r",
-    plan_id: "plan",
-    revision: 1,
-    kind: "run",
-    status: "queued",
-    generation: 4,
-  };
-  const receipt = {
-    id: "receipt",
-    origin,
-    action: "execute",
-    plan: {
-      id: "plan",
-      revision: 1,
-      specification: {
-        version: "wide-additive-binary-relationship-v3",
-        y_id: "Y",
-        y_codes: { present: 1, absent: 0 },
-        terms: [{ variable_id: "X", kind: "nominal", levels: [] }],
-      },
-    },
-    job,
-  };
-  const reads: { signal: AbortSignal; finish: (value: Response) => void }[] =
-    [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string, init: RequestInit) => {
-      if (path.endsWith("/context"))
-        return response({ ...state([]), receipts: [receipt] });
-      if (path.endsWith("/jobs/run"))
-        return new Promise<Response>((finish) =>
-          reads.push({ signal: init.signal as AbortSignal, finish }),
-        );
-      throw Error(path);
-    }),
-  );
-  function View() {
-    const actions = useResearchActions("r", task);
-    return (
-      <ResearchActions
-        study={{ server: { id: "r" } } as Study}
-        task={task}
-        actions={actions}
-        onFollow={vi.fn()}
-      />
-    );
-  }
-  await act(async () => {
-    render(<View />);
-  });
-  expect(reads).toHaveLength(1);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(5000);
-  });
-  expect(reads).toHaveLength(1);
-  expect(reads[0].signal.aborted).toBe(false);
-  await act(async () => {
-    reads[0].finish(response(job));
-  });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1500);
-  });
-  expect(reads).toHaveLength(2);
-  await act(async () => {
-    reads[1].finish(response({ detail: "状态读取失败" }, 503));
-  });
-  expect(screen.getByRole("alert").textContent).toContain("状态读取失败");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(6000);
-  });
-  expect(reads).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
-  expect(reads).toHaveLength(3);
-});
-
-it("reads a start receipt and follows its original continuation once", async () => {
-  const job = {
-    version: "owned-wide-relationship-job-v1",
-    id: "input",
-    research_id: "r",
-    plan_id: "plan",
-    revision: 1,
-    kind: "input",
-    status: "ready",
-    generation: 4,
-    run_requested: true,
-  };
-  const receipt = {
-    id: "start-receipt",
-    origin,
-    action: "start",
-    user_message_event_id: "original-user-message",
-    continuation_task_id: "original-child",
-    plan: {
-      id: "plan",
-      revision: 1,
-      specification: {
-        version: "wide-additive-binary-relationship-v3",
-        y_id: "Y",
-        y_codes: { present: 1, absent: 0 },
-        terms: [{ variable_id: "X", kind: "nominal", levels: [] }],
-      },
-    },
-    job: { ...job, status: "queued" },
-  };
-  const fetch = vi.fn(async (path: string) => {
-    if (path.endsWith("/context"))
-      return response({ ...state([]), receipts: [receipt] });
-    if (path.endsWith("/jobs/input")) return response(job);
-    throw Error(path);
-  });
-  vi.stubGlobal("fetch", fetch);
-  const follow = vi.fn(async () => {}),
-    openJob = vi.fn();
-  const deliveryActions = document.createElement("div");
-  document.body.append(deliveryActions);
-  function View() {
-    const actions = useResearchActions("r", task);
-    return (
-      <ResearchActions
-        deliveryActions={deliveryActions}
-        study={{ server: { id: "r" } } as Study}
-        task={task}
-        actions={actions}
-        followTaskId={task.id}
-        onFollow={follow}
-        onOpenJob={openJob}
-      />
-    );
-  }
-  const view = render(<View />);
-  await screen.findByText("分析已提交");
-  const open = await screen.findByRole("button", { name: "查看此分析输入" });
-  expect(deliveryActions.contains(open)).toBe(true);
-  expect(view.container.contains(open)).toBe(false);
-  fireEvent.click(open);
-  expect(openJob).toHaveBeenCalledWith(job);
-  await waitFor(() => expect(follow).toHaveBeenCalledWith("original-child"));
-  view.rerender(<View />);
-  expect(follow).toHaveBeenCalledTimes(1);
-  expect(
-    fetch.mock.calls.every(
-      ([path]) => path.endsWith("/context") || path.endsWith("/jobs/input"),
-    ),
-  ).toBe(true);
-  expect(screen.queryByRole("checkbox")).toBeNull();
-  view.unmount();
-  expect(deliveryActions.children).toHaveLength(0);
-  deliveryActions.remove();
 });
 
 it("recovers an unknown choice from its original operation before any changed reply", async () => {
@@ -635,16 +488,13 @@ it("disables stale choices after a 409 without an inline reply form", async () =
   );
 });
 
-it("uses the actual execute choice as one run request, follows once, and never asks for a second authorization", async () => {
+it("submits the selected proposal only once and follows only its own continuation", async () => {
   const option = {
     ...question.options[0],
     id: "run",
     label: "当前分析",
-    action: "execute" as const,
-    target: {
-      workspace_plan_id: "workspace-plan",
-      workspace_plan_version: 3,
-    },
+    action: "adopt_proposal" as const,
+    target: { proposal_id: "measurements" },
   };
   const executable = { ...question, options: [option] };
   const paths: string[] = [],
@@ -662,8 +512,6 @@ it("uses the actual execute choice as one run request, follows once, and never a
         const actual = {
           ...choice(body),
           selected: option,
-          execution_authorized: true,
-          authorization_id: "grant-original",
         };
         saved.push(actual);
         return response(actual);
@@ -685,7 +533,7 @@ it("uses the actual execute choice as one run request, follows once, and never a
   }
   const view = render(<View />);
   const button = await screen.findByRole("button", {
-    name: "开始分析：当前分析",
+    name: "采用方案：当前分析",
   });
   fireEvent.click(button);
   fireEvent.click(button);
@@ -701,9 +549,9 @@ it("uses the actual execute choice as one run request, follows once, and never a
     text: "",
   });
   expect(
-    screen.queryByRole("button", { name: "开始分析：当前分析" }),
+    screen.queryByRole("button", { name: "采用方案：当前分析" }),
   ).toBeNull();
-  expect(screen.queryByRole("button", { name: /开始分析：/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /采用方案：/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "原建议与选项" })).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByLabelText("本次执行授权说明")).toBeNull();
@@ -718,12 +566,8 @@ it("keeps a named input discussion free of a separate authorization checklist", 
     input: {
       view: {
         center: "analysis",
-        analysis_contract: "wide-additive-binary-relationship-v3",
-        analysis_plan: "plan",
-        analysis_revision: 3,
-        analysis_input_job: "input-job",
-        analysis_input_id: "input-original",
-        analysis_result: null,
+        analysis: "a",
+        code_reading: { run_id: "run", artifact_name: "data.csv" },
       },
     },
   } as unknown as Task;
@@ -755,7 +599,7 @@ it("keeps a named input discussion free of a separate authorization checklist", 
   ).toBeNull();
 });
 
-it("keeps an adoption reply unsent when current plan edits cannot be saved", async () => {
+it("keeps an adoption reply unsent when current study edits cannot be saved", async () => {
   const paths: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -766,7 +610,7 @@ it("keeps an adoption reply unsent when current plan edits cannot be saved", asy
     }),
   );
   const beforeReply = vi.fn(async () => {
-    throw new Error("方案编辑尚未保存");
+    throw new Error("研究改动尚未保存");
   });
   const { result } = renderHook(() =>
     useResearchActions("r", task, beforeReply),
@@ -780,67 +624,39 @@ it("keeps an adoption reply unsent when current plan edits cannot be saved", asy
         option_id: question.options[0].id,
         text: "",
       }),
-    ).rejects.toThrow("方案编辑尚未保存");
+    ).rejects.toThrow("研究改动尚未保存");
   });
   expect(beforeReply).toHaveBeenCalledOnce();
-  expect(result.current.error).toBe("方案编辑尚未保存");
+  expect(result.current.error).toBe("研究改动尚未保存");
   expect(result.current.unknown).toBe(false);
   expect(paths.some((path) => path.endsWith("/choices"))).toBe(false);
 });
-it("opens the current saved plan identified by the suggestion without adopting or executing it", async () => {
+it("shows the reason and scope before a choice, without applying it on open", () => {
   const suggested = {
     ...question,
     options: [
       {
         ...question.options[0],
-        gaps: [],
-        target: { workspace_plan_id: "saved-plan", workspace_plan_version: 2 },
+        target: { proposal_id: "saved" },
+        action: "adopt_proposal" as const,
       },
     ],
   };
-  const calls: string[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string, init?: RequestInit) => {
-      calls.push(path);
-      if (path.endsWith("/references/read")) {
-        expect(JSON.parse(init!.body as string)).toEqual({
-          kind: "plan",
-          plan_id: "saved-plan",
-        });
-        return response({
-          kind: "plan",
-          request: { kind: "plan", plan_id: "saved-plan" },
-          value: {
-            title: "Current saved plan",
-            question: "Current question",
-            definition: { y_id: null, terms: [], y_codes: {}, parameters: {} },
-            scope: {},
-          },
-        });
-      }
-      throw Error(path);
-    }),
-  );
+  const reply = vi.fn();
   render(
     <ResearchActions
       study={{ server: { id: "r" } } as Study}
       task={task}
-      actions={
-        { state: state([suggested]), busy: false, unknown: false } as never
-      }
+      actions={{ state: state([suggested]), reply } as never}
       onFollow={vi.fn()}
     />,
   );
-  expect(screen.queryByRole("button", { name: "原目标与版本" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /依据与详情/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "阅读当前保存方案" }));
-  expect(
-    await screen.findByRole("heading", { name: "Current saved plan" }),
-  ).toBeTruthy();
-  expect(calls).toHaveLength(1);
+  expect(screen.getByText("检查实际采用依据")).toBeTruthy();
+  expect(screen.getByText("来源尚待审阅")).toBeTruthy();
+  expect(screen.getByText(/接续原资料讨论/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: /采用方案/ })).toBeTruthy();
+  expect(reply).not.toHaveBeenCalled();
 });
-
 it("keeps the scientific question and answer without generic workflow explanations", () => {
   const asked = {
     ...question,
@@ -934,10 +750,12 @@ it("offers a refusal only for a single saved proposal and keeps skipped clarific
   rerender(
     <ResearchActions
       {...props}
-      actions={{
-        state: state([{ ...question, options: [proposal] }]),
-        reply,
-      } as never}
+      actions={
+        {
+          state: state([{ ...question, options: [proposal] }]),
+          reply,
+        } as never
+      }
     />,
   );
   expect(screen.getByRole("button", { name: "填写回答" })).toBeTruthy();
@@ -1003,13 +821,50 @@ it("reads action context again only when the observed database changes", async (
   const fetch = vi.fn().mockImplementation(async () => response(state([])));
   vi.stubGlobal("fetch", fetch);
   const current = { ...task, status: "running" } as Task;
-  const hook = renderHook(({ tag }) => useResearchActions("r", current, undefined, tag),
-    { initialProps: { tag: "original" } });
+  const hook = renderHook(
+    ({ tag }) => useResearchActions("r", current, undefined, tag),
+    { initialProps: { tag: "original" } },
+  );
   await act(async () => {});
-  await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(6100);
+  });
   expect(fetch).toHaveBeenCalledTimes(1);
   hook.rerender({ tag: "changed" });
-  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1500);
+  });
   expect(fetch).toHaveBeenCalledTimes(2);
   hook.unmount();
+});
+
+it("selects the exact members of an archive for a question draft without submitting it", async () => {
+  const onWriteReply = vi.fn();
+  const reply = vi.fn();
+  const request = { ...question, researcher_action: "upload_file", options: [] } as Schema["QuestionOut"];
+  const archive = { id: "import-id", filename: "资料.zip", sha256: "digest" };
+  const files = ["甲", "乙"].map((name) => ({
+    id: name, filename: "data.csv", sha256: "e".repeat(64), created_at:"2026-12-17",size: 5, purpose: "data", archive: { ...archive, path: name + "/data.csv" },
+  } as Schema["ResearchFile"]));
+  vi.spyOn(filesApi, "uploadArchive").mockResolvedValue({ files, skipped: [] });
+  render(
+    <ResearchActions
+      study={{ server: { id: "r" }, flush: vi.fn(), refresh: vi.fn() } as unknown as Study}
+      task={task}
+      actions={{ state: state([request]), reply } as never}
+      onWriteReply={onWriteReply}
+      onFollow={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", {name:"上传或选择文件"}));
+  fireEvent.change(screen.getByLabelText("选择上传文件"), {
+    target: { files: [new File(["archive"], "资料.zip")] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "导入压缩包" }));
+  fireEvent.click(await screen.findByRole("button", {name: "选中刚上传的 2 份"}));
+  fireEvent.click(screen.getByRole("button", {name: "附到回答"}));
+  expect(reply).not.toHaveBeenCalled();
+  expect(onWriteReply).toHaveBeenCalledWith(question.id, {
+    references: files.map(f => ({kind:"upload", file_id: f.id, sha256:f.sha256})),
+  });
 });

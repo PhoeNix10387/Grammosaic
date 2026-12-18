@@ -7,7 +7,7 @@ import pytest
 
 from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.app.research.user_messages import read_user_message
-from grammosaic.app.storage import ResearchRecord, TaskRow
+from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.session import (
@@ -20,7 +20,6 @@ from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut, Ta
 from grammosaic.assistant.workflows.delivery import NextStepDraft, Report
 from grammosaic.assistant.workflows.runner import ResearchAgent
 from grammosaic.errors import ConflictError, NotFoundError
-from grammosaic.research.objects import WorkspacePlan
 from tests.fixtures.assistant.native import current_frame, native_parameters, response
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -61,6 +60,43 @@ def recommendation(references=()):
     }
 
 
+def test_discussion_keeps_order_and_scope_when_the_later_option_is_preferred(tools):
+    research = tools.service.command("alice", "create", CreateResearch(**operation()))
+    ctx = tools.begin("alice", research["id"])
+    agent = ResearchAgent(tools, ctx)
+    broad = {
+        **recommendation(),
+        "title": "看有无",
+        "message": "先讨论有无，不计算。",
+        "sketch": {"scope": "两项都有记录的语言", "groups": ["两种都有", "只见一种", "两种都没有"]},
+    }
+    narrow = {
+        **recommendation(),
+        "title": "看形式",
+        "message": "只讨论形式。",
+        "sketch": {"scope": "两种冠词都存在的语言", "from_group": "两种都有", "preferred": True},
+    }
+    reply = TaskResult.model_validate(
+        asyncio.run(
+            agent.run(
+                None,
+                {},
+                saved=[
+                    finish(
+                        text="看有无和看形式的范围不同。",
+                        next_steps=[broad, narrow],
+                    )
+                ],
+            )
+        )
+    )
+    first, second = reply.next_steps
+    assert first.title == "看有无" and first.sketch.groups == broad["sketch"]["groups"]
+    assert second.sketch.from_group == first.sketch.groups[0] and second.sketch.preferred
+    assert second.message == narrow["message"]
+    assert reply.direction is None and not reply.claims
+
+
 def test_initial_interest_delivers_editable_advice_without_discovery_or_a_followup_task(
     tools, monkeypatch
 ):
@@ -99,6 +135,9 @@ def test_initial_interest_delivers_editable_advice_without_discovery_or_a_follow
         assert saved.result.next_steps[0].model_dump(mode="json") == advice
         assert saved.result.candidate_groups == []
         assert len(calls) == 1
+        finish_tool = next(t for t in calls[0]["tools"] if t["name"] == "finish")
+        offered = list(finish_tool["parameters"]["properties"])
+        assert offered.index("next_steps") < offered.index("text")
         assert not submitted
         assert len(runtime.store.list("alice", research["id"])) == 1
         assert tools.service.get("alice", research["id"])["delegations"] == []
@@ -115,19 +154,20 @@ def test_initial_interest_delivers_editable_advice_without_discovery_or_a_follow
 def test_native_finish_restores_original_references_and_send_preserves_user_edits(tools):
     research = tools.service.command("alice", "create", CreateResearch(**operation()))
     research_id = research["id"]
-    refs = [{"kind": "plan", "plan_id": identity} for identity in ("original", "comparison")]
-    with tools.service.database.session() as session:
-        row = session.get(ResearchRecord, research_id)
-        row.payload = {
-            **row.payload,
-            "plans": [
-                WorkspacePlan(id=ref["plan_id"], version=1, scope=None).model_dump() for ref in refs
-            ],
+    refs = [
+        {
+            "kind": "variable",
+            "concept": None,
+            "measurement": {
+                "id": identity,
+                "sha256": tools.service.evidence.cards[identity]["sha256"],
+            },
         }
-        session.commit()
+        for identity in ("grambank:GB059", "grambank:GB020")
+    ]
 
     store = TaskStore(tools.service, tools.config)
-    original = start(store, research, "Read this design", references=[refs[0]])
+    original = start(store, research, "Read this measurement", references=[refs[0]])
     receipt = {
         "status": "ok",
         "tool": "workspace.reference",
@@ -175,6 +215,13 @@ def test_native_finish_restores_original_references_and_send_preserves_user_edit
         )
     )
     followup = store.command("alice", research_id, "start", body)
+    assert followup["recommendation_index"] == 1
+    assert (
+        next(t for t in store.list("alice", research_id) if t["id"] == followup["id"])[
+            "recommendation_index"
+        ]
+        == 1
+    )
     assert store.command("alice", research_id, "start", body)["id"] == followup["id"]
     assert len(store.list("alice", research_id)) == 2
     with store.database.session() as session:

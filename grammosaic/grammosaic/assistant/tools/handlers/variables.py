@@ -5,11 +5,11 @@ from pydantic import model_validator
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.variables.search import candidate_identity
-from grammosaic.assistant.workflows.contracts import VariableRead
+from grammosaic.assistant.workflows.contracts import VariableRead, VariableSelection
 from grammosaic.errors import StaleVersionError
 
 
-class VariableSourceRead(VariableRead):
+class VariableSourceRead(VariableSelection):
     document_id: str | None = None
     section_id: str | None = None
 
@@ -50,7 +50,7 @@ class VariablesTools:
             raise StaleVersionError("Variable search and public evidence differ")
         return {
             "measurement": {"id": descriptor["id"], "sha256": ref["sha256"]},
-            "card": descriptor,
+            "card": {**descriptor, "measurement_id": descriptor["id"]},
         }
 
     def search_hit(self, hit):
@@ -93,7 +93,7 @@ class VariablesTools:
             ]
         }
 
-    def read_variables(self, ctx, a):
+    def read_variables(self, ctx, a: VariableRead):
         ids = list(dict.fromkeys(a.ids))
         unknown = [i for i in ids if i not in self.evidence.cards]
         if unknown:
@@ -116,15 +116,19 @@ class VariablesTools:
         if a.for_table or a.lookup_objects:
             from grammosaic.data.sources.domain_files import source_schema
 
-            sources = dict.fromkeys(identity.split(":", 1)[0] for identity in ids)
+            sources = {}
+            for identity in ids:
+                sources.setdefault(identity.partition(":")[0], []).append(identity)
             assets = self.service.exploration_assets()
             result["source_tables"] = []
-            for source in sources:
-                directory = source_schema(assets, source)
+            for source, measurements in sources.items():
+                directory = source_schema(assets, source) if a.for_table else {"source": source}
                 if a.lookup_objects:
                     from grammosaic.research.data_connections import lookup_object_keys
 
-                    directory["object_lookup"] = lookup_object_keys(assets, source, a.lookup_objects)
+                    directory["object_lookup"] = lookup_object_keys(
+                        assets, source, a.lookup_objects, measurement_ids=measurements
+                    )
                 result["source_tables"].append(directory)
         return result
 
@@ -148,7 +152,7 @@ class VariablesTools:
             }
         }
 
-    def read_variable_sources(self, ctx, a):
+    def read_variable_sources(self, ctx, a: VariableSourceRead):
         """List source locations, or read one explicitly selected original body."""
         items = []
         for identity in dict.fromkeys(a.ids):

@@ -9,6 +9,23 @@ def overview(value, base):
         "tool": "evidence.result",
         "arguments": {"result_ref": base + "/details"},
     }
+    if "profile_support" in value:
+        summary["profile_support"] = {
+            **value["profile_support"],
+            "profiles_ref": base + "/details/profile_by_unit",
+        }
+    if "profile_support" in value or value.get("evaluation_population") and "protocols" in value:
+        source = value.get("source", value)
+        binding = "scenario_ref" if source.get("scenario_ref") else "sample_ref"
+        predictors = value.get("auxiliaries", value.get("predictors", []))
+        summary["prediction_input"] = dict(
+            kind="prediction_frame",
+            name="records",
+            population="eligible" if "profile_support" in value else "joint",
+            target_column=value["target"]["column"],
+            predictor_columns=[x["column"] for x in predictors],
+            **{binding: source[binding]},
+        )
     if value.get("method") == "sample_multiple_imputation":
         if value.get("mode") == "analyze":
             summary["support"] = dict(value["support"])
@@ -93,7 +110,7 @@ def _imputation_detail(value, parts, base, path):
         part = encoded.replace("~1", "/").replace("~0", "~")
         node = node[int(part)] if isinstance(node, list) else node[part]
     location = base + path
-    if parts == ["population", "units"]:
+    if parts in (["population", "units"], ["profile_by_unit"]):
         return {
             "count": len(node),
             "unit_ref_template": location + "/UNIT_ID",

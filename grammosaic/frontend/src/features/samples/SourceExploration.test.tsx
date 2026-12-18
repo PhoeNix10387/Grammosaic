@@ -29,8 +29,8 @@ const mapRenderer = vi.hoisted(() =>
   vi.fn(() => <svg data-testid="shared-map" />),
 );
 const treeRenderer = vi.hoisted(() => vi.fn(() => null));
-vi.mock("../analysis/useRelationships", () => ({
-  useRelationshipRead: reader,
+vi.mock("../../shared/useObjectRead", () => ({
+  useObjectRead: reader,
 }));
 vi.mock("../../shared/api/workspace", () => ({
   workspaceApi: {
@@ -139,6 +139,7 @@ const result = {
   conditions: [],
   descriptive: {
     basis: "language_equal_paired",
+    common_units: 0, language_count: 0, society_count: 0,
     variables: [],
     sample_variables: [],
     sample_sites: [],
@@ -174,6 +175,7 @@ it("keeps a conditional proportion on a map round trip, scoped to the original c
     descriptive: {
       ...result.descriptive,
       total_weight: 4,
+      common_units: 4, language_count: 4, society_count: 4,
       sample_variables: result.query.variables,
       variables: result.query.variables.map(variable_id => ({
         variable_id, kind: "nominal", categories: [], valid_units: 4, excluded_units: 0,
@@ -325,6 +327,7 @@ it("defaults multi-variable map and tree to server-labelled common members", () 
       basis: "language_equal_paired",
       sample_variables: ["grambank:Y", "dplace:X"],
       common_member_keys: ["language:ok", "society:ok", "society:two"],
+      common_units: 2, language_count: 1, society_count: 2,
       variables: [],
       sample_sites: [
         {
@@ -566,6 +569,7 @@ it("restores externally supplied selections and publishes distribution selection
       excluded_units: 0,
     })),
     common_units: 1,
+    language_count: 1, society_count: 1,
     candidate_unit: "fixed_link_or_unlinked_original",
     sample_variables: measurementIds,
     missing_patterns: [],
@@ -655,6 +659,7 @@ it("pairs domain measurement axes using exact material IDs while retaining the g
   const group = [language, society, third];
   const descriptive = {
     basis: "language_equal_paired",
+    common_units: 0, language_count: 0, society_count: 0,
     variables: group.map(({ measurement }) => ({
       variable_id: measurement.id,
       kind: "nominal",
@@ -823,7 +828,7 @@ it("restores and attaches the exact parallel material column while retaining mea
   expect(selector.value).toBe(`variable:${alternative.id}`);
   expect(
     screen.getByRole("option", {
-      name: "Alternative language reading · 单变量",
+      name: "Alternative language reading（单变量）",
     }),
   ).toBeTruthy();
   fireEvent.change(selector, { target: { value: `variable:${language.id}` } });
@@ -846,10 +851,10 @@ it("restores and attaches the exact parallel material column while retaining mea
   ).toBe(alternative.id);
   fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
   fireEvent.click(screen.getByRole("button", { name: "覆盖与缺失" }));
-  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Alternative language reading 来源缺失/ }));
   const attachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "讨论选区" }));
+  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
   expect(attachment.mock.calls[0][0].detail.references).toEqual([
     expect.objectContaining({
       query: expect.objectContaining({ variables: columns }),
@@ -941,7 +946,7 @@ it("discusses a selected missing pattern with its exact material and keeps joint
     />,
   );
   fireEvent.change(screen.getByLabelText("完整性读法"), { target: { value: "joint" } });
-  fireEvent.click(screen.getByRole("button", { name: "组合 1" }));
+  fireEvent.click(screen.getByRole("button", { name: /^来源缺失，/ }));
   fireEvent.click(screen.getByRole("button", { name: "地图与谱系" }));
   expect(screen.getByLabelText("地图着色变量")).toHaveProperty("value", "__common__");
   expect(treeRenderer).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -950,7 +955,7 @@ it("discusses a selected missing pattern with its exact material and keeps joint
   }), undefined);
   const attachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "讨论选区" }));
+  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
   expect(attachment.mock.calls[0][0].detail.references).toEqual([
     expect.objectContaining({
       kind: "exploration",

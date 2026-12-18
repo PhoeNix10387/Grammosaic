@@ -21,7 +21,6 @@ from grammosaic.research.measurement_interpretations import (
 )
 from grammosaic.research.objects import ResearchExplorationQuery
 from tests.fixtures.data.exploration import exploration as exploration
-from tests.fixtures.data.preparation import sources as sources
 from tests.fixtures.measurements import adopt_frozen_materials
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, seed_trial, trial_item
@@ -56,8 +55,7 @@ def definition():
 
 def setup(client, monkeypatch):
     study = create(client)
-    service = client.app.state.relationships.research
-    service.preparations = SimpleNamespace(assets=SimpleNamespace(ready=lambda: object()))
+    service = client.app.state.research
     monkeypatch.setattr(service.evidence.foundation, "definition", lambda *args: definition())
     root = f"/api/researches/{study['id']}"
     seed_trial(
@@ -195,7 +193,7 @@ def test_exploration_http_and_agent_apply_same_persisted_interpretation(
 
     client, _, _ = clients
     study = create(client)
-    service = client.app.state.relationships.research
+    service = client.app.state.research
     service.evidence = exploration[1]
     from grammosaic.data.exploration.measurement_reading import load_measurement
 
@@ -203,7 +201,6 @@ def test_exploration_http_and_agent_apply_same_persisted_interpretation(
         definition=lambda identity: load_measurement(exploration[0], identity)
     )
     monkeypatch.setattr(service, "exploration_assets", lambda: exploration[0])
-    service.preparations = SimpleNamespace(assets=SimpleNamespace(ready=lambda: exploration[0]))
     root = f"/api/researches/{study['id']}"
     source = service.evidence.cards["grambank:Y1"]
     trial = seed_trial(
