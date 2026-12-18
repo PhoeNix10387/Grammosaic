@@ -40,7 +40,11 @@ def test_code_basis_frozen_before_execution_and_only_success_linked(
     captured = []
     monkeypatch.setattr("grammosaic.research.code_views.attach_views", lambda *args: None)
 
-    def work(service, owner, research_id, run, args, context):
+    def work(service, owner, research_id, run, args, context, executable):
+        assert executable and run.environment["invocation_sha256"]
+        assert run.resolved_operation_basis["reason"] == (
+            command.operation_basis.reason if with_basis else ""
+        )
         captured.append(run)
         if status == "running":
             return run
