@@ -1,3 +1,4 @@
+import { chapterLabel, PublicationTable, type Chapter, type PublishedTable } from "../sources/PublicationReading";
 import { samplingDesignText } from "../../shared/samplingArtifacts";
 import {
   RecordIdentity,
@@ -29,7 +30,7 @@ export type Location = S["RecordTarget"];
 type Link = S["EvidenceLink"];
 type Trace = S["EvidenceTrace"];
 
-export const VisitOriginal = createContext<((target: Location) => void) | null>(
+export const VisitOriginal = createContext<((target: Location, source?: S["SourceReference"]) => void) | null>(
   null,
 );
 
@@ -168,6 +169,15 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
     <p className="evidence-text">{value.excerpt.text}</p>
     <details><summary>原始读数</summary><Reading value={original.value}/></details>
   </>;
+  const passages = original.passages as { text?: string; table?: PublishedTable }[] | undefined;
+  if (value.publication && passages?.length) return (
+    <section className="evidence-publication" lang="und">
+      {passages.map((part, index) => part.table
+        ? <PublicationTable key={index} value={part.table} />
+        : <p key={index} className="evidence-text">{part.text}</p>)}
+      <details><summary>原始读件</summary><Reading value={detail} /></details>
+    </section>
+  );
   if (original.masking && value.target.kind === "observation") {
     return (
       <MaskedPrediction
@@ -452,7 +462,19 @@ function Relations({
 }
 
 function passageHeading(trace?: Trace) {
+  const link = trace?.publication;
+  const chapter = link?.chapter as Chapter | undefined;
+  if (chapter?.title) {
+    return {
+      title: chapter.title,
+      subtitle: [chapterLabel(chapter), link?.year, link?.section?.replace(/^\*\*(.+)\*\*$/, "$1")].filter(Boolean).join("　"),
+    };
+  }
   if (trace?.target.kind !== "passage") return;
+  if (link?.title) return {
+    title: link.title,
+    subtitle: [link.year, link.page && `第 ${link.page} 页`].filter(Boolean).join("　"),
+  };
   const source = trace.original?.source as
     | { title?: string; year?: number }
     | undefined;
@@ -508,7 +530,7 @@ export function EvidenceReader({
       ? trace?.title
       : item.artifact_name === title
         ? "运行产物"
-        : trace?.excerpt && item.kind==="measurement" ? "来源原文" : passage?.subtitle || describe(item);
+        : passage?.subtitle || (trace?.excerpt && item.kind==="measurement" ? "来源原文" : describe(item));
   const available = inputs.filter((link) => link.role === "available");
   return (
     <ModalAssistantContext.Provider value={null}>
@@ -548,6 +570,12 @@ export function EvidenceReader({
                   {subtitle !== title && <small>{subtitle}</small>}
                   <h2>{title}</h2>
                 </div>
+                {visit && trace.publication && (
+                  <button type="button" className="text-button" onClick={() => {
+                    close();
+                    visit(item, trace.publication!);
+                  }}>查看原文 →</button>
+                )}
                 {visit && direct[item.kind] && (
                   <button
                     type="button"

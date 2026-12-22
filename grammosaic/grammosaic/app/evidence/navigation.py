@@ -54,7 +54,7 @@ class NavigationService:
                 "identity",
             }:
                 raise ConflictError("Invalid original source identity")
-            from grammosaic.assistant.tasks.store import located_source
+            from grammosaic.research.source_locations import located_source
 
             matches = []
             for row in session.scalars(select(ArtifactRow).where(ArtifactRow.task_id == task.id)):
@@ -147,7 +147,7 @@ class NavigationService:
         if artifact is None:
             raise ConflictError("Use the permanent reference for this observation")
         if isinstance(position, SourcePosition):
-            target = self._target(session, owner, research_id, task, artifact)
+            target = self._target(session, owner, research_id, task, artifact, position.reference)
             if not isinstance(target, SourcePosition) or any(
                 getattr(target, field) != getattr(position, field)
                 for field in ("document_id", "release", "identity")
@@ -159,17 +159,16 @@ class NavigationService:
         from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
         try:
-            with (
-                LiteratureKnowledgeBase(self.config.literature_root) as library,
-                library.reader(position.document_id) as reader,
-            ):
-                document = reader.get("documents", position.document_id)
-                if position.page > len(document["pages"]):
+            with LiteratureKnowledgeBase(self.config.literature_root) as library:
+                pages = library.page_count(position.document_id)
+                # Native readings use the immutable passage identity already checked
+                # above. Page 1 is only the unused default of the PDF viewer.
+                if position.page > (pages if pages is not None else 1):
                     raise ValueError("Source page outside original document")
         except (KeyError, ValueError, FileNotFoundError) as error:
             raise ConflictError("Original source reading position is unavailable") from error
 
-    def _target(self, session, owner, research_id, task, artifact):
+    def _target(self, session, owner, research_id, task, artifact, reference=None):
         tool = artifact.get("tool")
         value = artifact.get("data", {}).get("value")
 
@@ -208,19 +207,19 @@ class NavigationService:
             )
             self.validate_position(session, owner, research_id, target)
             return target
-        if tool == "literature.read":
-            from grammosaic.assistant.tasks.store import located_source
+        if tool in {"literature.read", "literature.contents", "literature.quote", "literature.keyword", "literature.hybrid", "variables.source"}:
+            from grammosaic.research.source_locations import located_source
 
-            source = located_source(artifact)
+            source = located_source(artifact, reference)
             if not source:
                 return ReferencePosition(task_id=task.id, reference=artifact["result_ref"])
             target = SourcePosition(
                 task_id=task.id,
-                reference=artifact["result_ref"],
+                reference=reference or artifact["result_ref"],
                 document_id=source["document_id"],
                 release=source["release"],
                 identity=source["identity"],
-                page=source["page"],
+                page=source["page"] or 1,  # PDF viewer's initial page; HTML follows identity.
             )
             try:
                 resolve_source(source_reference(target.model_dump()), self.config)
@@ -246,7 +245,7 @@ class NavigationService:
                     reason="unknown_alias_mapping",
                     return_to=command.return_to,
                 ).model_dump(mode="json")
-            target = self._target(session, owner, research_id, task, artifact)
+            target = self._target(session, owner, research_id, task, artifact, command.reference)
             if isinstance(target, ReferencePosition):
                 target = target.model_copy(update={"reference": command.reference})
             from grammosaic.research.cited_objects import cited_objects

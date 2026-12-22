@@ -133,7 +133,8 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
             return [
                 item["data"]
                 for item in runtime.store.events(ctx.owner, ctx.research_id, attempt["id"])
-                if item["kind"] == "evidence_reused" and item["generation"] == attempt["generation"]
+                if item["kind"] == "evidence_inherited"
+                and item["generation"] == attempt["generation"]
             ]
 
         def get(*args):
@@ -147,7 +148,7 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
         monkeypatch.setattr(runtime.store, "get", get)
         monkeypatch.setattr(runtime, "_assist", assist)
         runtime._execute(ctx.owner, ctx.research_id, current)
-        expected = [{"from_task": prior["id"], "result_ref": evidence["result_ref"]}]
+        expected = [{"from_task": prior["id"], "result_refs": [evidence["result_ref"]]}]
         assert inherited(current) == expected
         assert gets == [(ctx.owner, ctx.research_id, prior["id"])]
         failed = original_get(ctx.owner, ctx.research_id, current["id"])

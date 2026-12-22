@@ -1,4 +1,4 @@
-"""Build an isolated 9019 release, back up SQLite and switch the internal PM2 service.
+"""Build an isolated release, back up SQLite and switch the internal PM2 service.
 
 With --if-idle the handover is deferred while research work is active.
 Credentials remain in the external secrets file loaded by the process launcher.
@@ -7,6 +7,7 @@ Credentials remain in the external secrets file loaded by the process launcher.
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -108,8 +109,16 @@ def main():
         help="Save a verified private workspace snapshot outside the installation while stopped",
     )
     parser.add_argument("--verification-root", type=Path, help="Initialize a new isolated runtime for a verification build")
-    parser.add_argument("--frontend-port", type=int, default=FRONTEND_PORT)
-    parser.add_argument("--backend-port", type=int, default=BACKEND_PORT)
+    # The installation owns the service ports. CLI overrides are isolated builds only.
+    try:
+        frontend = int(os.environ.get("GRAMMOSAIC_FRONTEND_PORT", FRONTEND_PORT))
+        backend = int(os.environ.get("GRAMMOSAIC_BACKEND_PORT", BACKEND_PORT))
+    except ValueError:
+        parser.error("Service ports must be integers")
+    if frontend == backend or not all(1024 <= p <= 65535 for p in (frontend, backend)):
+        parser.error("Set two distinct service ports between 1024 and 65535")
+    parser.add_argument("--frontend-port", type=int, default=frontend)
+    parser.add_argument("--backend-port", type=int, default=backend)
     args = parser.parse_args()
     config = ResourceConfig()
     if args.recovery_target:
@@ -119,7 +128,7 @@ def main():
                 or args.recovery_target.resolve().is_relative_to(config.runtime_root.resolve())):
             parser.error("Choose a new private recovery directory outside the runtime")
     ports = {args.frontend_port, args.backend_port}
-    service_ports = {FRONTEND_PORT, BACKEND_PORT}
+    service_ports = {frontend, backend}
     if args.verification_root:
         if (not args.build_only or args.if_idle or len(ports) != 2
                 or ports & service_ports or not all(1024 <= port <= 65535 for port in ports)):
@@ -140,7 +149,7 @@ def main():
         })
         root.mkdir(parents=True)
         initialize(config)
-    elif (args.frontend_port, args.backend_port) != (FRONTEND_PORT, BACKEND_PORT):
+    elif (args.frontend_port, args.backend_port) != (frontend, backend):
         parser.error("Alternate ports require --verification-root")
     releases = config.runtime_root / "releases"
     releases.mkdir(parents=True, exist_ok=True)

@@ -180,6 +180,11 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
   );
   const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
   const bar = mark.querySelector("rect")!;
+  const plot = mark.closest("svg")!;
+  expect(plot.getAttribute("height")).toBe(plot.getAttribute("viewBox")!.split(" ")[3]);
+  const caption = plot.closest("figure")!.querySelector("figcaption")!;
+  expect(caption.textContent).toContain("真实表");
+  expect(caption.compareDocumentPosition(plot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const dataColor = bar.getAttribute("fill");
   expect(mark.querySelector("[data-row-wash]")?.getAttribute("pointer-events")).toBe("all");
   expect(screen.queryByRole("button", { name: "A，one: 0.25" })).toBeNull();
@@ -192,7 +197,7 @@ it("plots actual table rows and selects only explicitly bound source rows", asyn
   expect(screen.getByText(/A，two\s+0.75/)).toBeTruthy();
   const ask = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, ask, { once: true });
-  fireEvent.click(screen.getByRole("button", {name: "引用所选"}));
+  fireEvent.click(screen.getByRole("button", {name: "就此提问"}));
   expect(ask.mock.calls[0][0].detail).toEqual({
     researchId: "study", intent: "ask", selectionLabel: "A，two　0.75",
     references: [{kind: "code", run_id: "run", artifact_name: artifact.name, selection_ids: ["original"]}],
@@ -509,7 +514,7 @@ it("brushes visible marks and attaches the same durable selection by click or dr
       selection_ids: ["row:4", "original"],
     };
     expect(onReference).toHaveBeenLastCalledWith(reference);
-    fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
+    fireEvent.click(screen.getByRole("button", { name: "就此提问" }));
     expect(attachment.mock.calls[0][0].detail).toEqual({
       researchId: "study", references: [reference], intent: "ask", selectionLabel:"已选 2 个对象",
     });
@@ -597,8 +602,13 @@ it("preserves the one traceable mark without implying every bar is selectable", 
   const plot = await screen.findByRole("group", {name: value.title});
   expect(plot.getAttribute("aria-description")).toBe("仅关联到原表行的图形可选。");
   expect(screen.queryByRole("button", {name: "A，one: 0.25"})).toBeNull();
+  const table = screen.getByRole("button", {name: "查看原始数表"});
+  const cite = screen.getByRole("button", {name: "引用整表"});
   fireEvent.click(screen.getByRole("button", {name: "A，two: 0.75"}));
   expect(screen.getByRole("button", {name: "清除选择"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "就此提问"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "查看原始数表"})).toBe(table);
+  expect(screen.getByRole("button", {name: "引用整表"})).toBe(cite);
 });
 
 it("shows the native selection tip once when the figure becomes active", async () => {
@@ -607,14 +617,14 @@ it("shows the native selection tip once when the figure becomes active", async (
   vi.mocked(codeApi.view).mockResolvedValue({ ...value, selections: [both] });
   const view = render(<NativeCodeView run={run} artifact={artifact} showSelectionHint={false} />);
   await screen.findByRole("group", { name: value.title });
-  expect(screen.queryByText("点选或框选图中对象，可以带入讨论。")).toBeNull();
+  expect(screen.queryByText("点选或框选图中对象，直接就此提问。")).toBeNull();
   view.rerender(<NativeCodeView run={run} artifact={artifact} showSelectionHint />);
-  await screen.findByText("点选或框选图中对象，可以带入讨论。");
+  await screen.findByText("点选或框选图中对象，直接就此提问。");
   fireEvent.click(screen.getByRole("button", { name: "关闭图形操作提示" }));
   view.unmount();
   render(<NativeCodeView run={run} artifact={artifact} showSelectionHint />);
   await screen.findByRole("group", { name: value.title });
-  expect(screen.queryByText("点选或框选图中对象，可以带入讨论。")).toBeNull();
+  expect(screen.queryByText("点选或框选图中对象，直接就此提问。")).toBeNull();
 });
 
 it("brushes scatter points by their centers", async () => {
@@ -1398,7 +1408,7 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
     fireEvent.click(screen.getByRole("button", { name: "← 返回数表" }));
     await waitFor(() => expect(document.activeElement).toBe(explore));
     expect((screen.getByRole("checkbox", {name: "选择第 3 条记录"}) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole("button", {name: "引用所选"}));
+    fireEvent.click(screen.getByRole("button", {name: "就此提问"}));
     fireEvent.click(screen.getByRole("checkbox", {name: "选择第 1 条记录"}));
     expect(attach.mock.lastCall?.[0].detail).toEqual({
       researchId: "study", intent: "ask", selectionLabel: "原表第 3 行",

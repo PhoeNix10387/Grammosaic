@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { SessionPaused } from "../../shared/session";
-import { codeApi, type CodeRunSummary } from "../../shared/api/code";
+import { codeApi, type CodeArtifact, type CodeRunSummary } from "../../shared/api/code";
 
 /** One workspace reader; task feedback refreshes even an empty or completed list. */
 export function useCodeRuns(
@@ -11,6 +11,7 @@ export function useCodeRuns(
 ) {
   const paused = useContext(SessionPaused);
   const pending = useRef(new Set<string>());
+  const listing = useRef<AbortController | null>(null);
   const [runs, setRuns] = useState<CodeRunSummary[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,6 +24,7 @@ export function useCodeRuns(
   useEffect(() => {
     if (paused) return;
     const controller = new AbortController();
+    listing.current = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function refresh() {
       setBusy(true);
@@ -57,7 +59,20 @@ export function useCodeRuns(
       clearTimeout(timer);
     };
   }, [research, taskVersion, retry, visible, onSettled, paused]);
+  // The save receipt is already a committed artifact. Make it available to
+  // every reader before navigation, even if a pre-save listing arrives late.
+  const onArtifactSaved = (runId: string, artifact: CodeArtifact) => {
+    listing.current?.abort();
+    setRuns(current => current.map(run => {
+      if (run.research_id !== research || run.id !== runId) return run;
+      const artifacts = run.artifacts ?? [];
+      if (artifacts.some(item => item.name === artifact.name)) return run;
+      return { ...run, artifacts: [...artifacts, artifact] };
+    }));
+    setRetry(value => value + 1);
+  };
   return {
+    onArtifactSaved,
     runs: runs.filter((run) => run.research_id === research),
     error,
     busy,

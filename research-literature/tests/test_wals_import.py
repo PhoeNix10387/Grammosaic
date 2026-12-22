@@ -91,7 +91,8 @@ def test_complete_book_uses_common_assets_and_exact_quotes(tmp_path):
     assert 'href="#chapter-1"' in native and 'id="chapter-1"' in native
     assert 'href="#chapter-s4"' in native and 'id="chapter-s4"' in native
     assert 'id="chapter-1-local"' in native and 'href="#chapter-1-local"' in native
-    assert "sources/wals-online-2013/sources.bib" in result["document"]["files"]
+    assert "sources.bib" in result["document"]["source_provenance"]["inputs"]
+    assert not (output / "sources").exists()
     assert "Smith, Jane" in native and "Sounds" in native
     shard = output / "chunks" / result["chunk"]["relative_path"]
     assert verify_shard(shard, result["document"]["document_id"], result["chunk"]["plan_id"])
@@ -108,9 +109,9 @@ def test_complete_book_uses_common_assets_and_exact_quotes(tmp_path):
     assert any(u["kind"] == "ref_text" and "Sounds" in u["text"] for u in units)
     assert any("complete final paragraph" in u["text"] for u in units)
     assert any("All source text is retained" in u["text"] for u in units)
-    assert (output / "sources/wals-online-2013/original-chapters/chapter_s4.md").read_bytes() == (
-        source / "docs/chapter_s4.md"
-    ).read_bytes()
+    from research_literature.reading.identity import sha256
+
+    assert result["source_inputs"]["docs/chapter_s4.md"] == sha256(source / "docs/chapter_s4.md")
     with pytest.raises(FileExistsError):
         build_book(source, output, expected_chapters=2)
 

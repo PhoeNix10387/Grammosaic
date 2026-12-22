@@ -1203,3 +1203,191 @@ def test_restart_resumes_only_unsent_confirmed_delivery(continuation, stage, tmp
             )
             assert resumed["delegated_request"]["text"] == source["question"]
             assert store.recover() == []
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_live_reconciliation_recovers_notice_before_and_after_child_commit(
+    continuation, monkeypatch, after_commit
+):
+    import time
+
+    from grammosaic.assistant.tasks import code_continuation
+    from grammosaic.research.completion_retry import CompletionRetry
+
+    runtime, service, owner, study, source, context, pool, submitted, status, new_run = continuation
+    identity = new_run()
+    status("succeeded")
+    service.completion_retry = CompletionRetry(delay=0.15)
+
+    def fault(*args, **kwargs):
+        raise RuntimeError("transient")
+
+    try:
+        with monkeypatch.context() as first:
+            if after_commit:
+                first.setattr(runtime, "submit", fault)
+            else:
+                first.setattr(code_continuation, "_deliver", fault)
+            service.code_completed(owner, study["id"], identity, context)
+            pool.drain()
+            assert not submitted
+        deadline = time.monotonic() + 8
+        while not submitted and time.monotonic() < deadline:
+            pool.drain()
+            time.sleep(0.02)
+        assert len(submitted) == 1
+        service.code_completed(owner, study["id"], identity, context)
+        pool.drain()
+        assert len(submitted) == 1
+        with service.database.session() as db:
+            assert db.query(TaskRow).count() == 2
+            child_id = db.get(CodeRunRow, identity).payload["continuation_task_id"]
+            assert child_id == submitted[0][2]["id"]
+    finally:
+        service.completion_retry.close()
+
+
+@pytest.mark.parametrize("kind", ["all", "dependencies", "independent", "failure", "stop"])
+def test_delivery_groups_cover_races_failures_stops_and_declared_dependencies(continuation, kind):
+    from grammosaic.research import code
+
+    runtime, service, owner, research, source, context, pool, submitted, _, run = continuation
+    rid = research["id"]
+    first, second = run("running"), run("running")
+    third = run("running") if kind == "independent" else None
+    if kind == "dependencies":
+        with service.database.session() as session:
+            row = session.get(CodeRunRow, second)
+            row.payload = {**row.payload, "dependency_ids": [first]}
+            session.commit()
+
+    def finish(identity, state="succeeded"):
+        with service.database.session() as session:
+            row = session.get(CodeRunRow, identity)
+            row.payload = {**row.payload, "status": state}
+            session.commit()
+        service.code_completed(owner, rid, identity, context)
+
+    class Reply:
+        client = None
+
+        async def respond(self, **kwargs):
+            work = current_frame(kwargs["input"])["current_work"]["background_status"]
+            assert {first, second} <= {w["id"] for w in work}
+            # A changes state while the response is still being generated.
+            finish(first, "failed" if kind == "failure" else "succeeded")
+            return response({"step": {
+                "kind": "finish", "disposition": "wait_background", "text": "等待计算完成。",
+                "wait_groups": None if kind == "dependencies" else (
+                    [[first, second]] if third else "all"
+                ),
+            }}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Reply
+    runtime._execute(owner, rid, source)
+    pool.drain()
+    with service.database.session() as session:
+        task = session.get(TaskRow, source["id"])
+        assert task.status == "succeeded", task.payload.get("error")
+        policy = task.payload["result"]["delivery"].get("wait_groups", [])
+        assert policy == ([] if kind == "dependencies" else [sorted([first, second])])
+    if kind == "failure":
+        expected = {first}
+    else:
+        assert not submitted
+        if kind == "stop":
+            code.stop(service, owner, rid, second)
+            expected = {first}
+        elif third:
+            finish(third)
+            expected = {third}
+        else:
+            finish(second)
+            expected = {first, second}
+        pool.drain()
+    assert len(submitted) == 1
+    for _ in range(2):
+        after_turn(runtime, owner, rid, source["id"], source["generation"])
+        service.code_completed(owner, rid, first, context)
+    pool.drain()
+    assert len(submitted) == 1
+    with service.database.session() as session:
+        reads = completed_run_reads(session, rid, submitted[0][-1]["id"])
+        assert {r["run_id"] for r in reads} == expected
+
+
+@pytest.mark.parametrize("delegated", [True, False])
+def test_grouped_wait_survives_missing_and_duplicate_notifications(continuation, delegated):
+    from grammosaic.assistant.tasks.code_continuation import recover_notices
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    if delegated:
+        research_scope(continuation)
+    first, second = run(), run("queued")
+    status("succeeded")
+    with service.database.session() as session:
+        task = session.get(TaskRow, source["id"])
+        current = task.payload["result"]
+        task.payload = {**task.payload, "result": {**current, "delivery": {
+            **current["delivery"], "wait_groups": [[first, second]],
+        }}}
+        session.commit()
+    recover_notices(runtime)
+    service.code_completed(owner, research["id"], first, context)
+    pool.drain()
+    assert not submitted
+    with service.database.session() as session:
+        assert not session.get(CodeRunRow, first).payload.get("continuation_task_id")
+        row = session.get(CodeRunRow, second)
+        row.payload = {**row.payload, "status": "succeeded"}
+        session.commit()
+    for _ in range(2):
+        service.code_completed(owner, research["id"], second, context)
+    pool.drain()
+    assert len(submitted) == 1
+    with service.database.session() as session:
+        reads = completed_run_reads(session, research["id"], submitted[0][-1]["id"])
+        assert {r["run_id"] for r in reads} == {first, second}
+
+
+def test_grouped_wait_joins_inherited_and_new_runs_only_on_this_branch(continuation):
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    # First result asks for an extra check while another run continues.
+    initial, inherited = run(), run("running")
+    status("succeeded")
+    service.code_completed(owner, rid, initial, context)
+    pool.drain()
+    child = submitted[0][-1]
+    child_ctx = {"task_id": child["id"], "generation": child["generation"]}
+    fresh = run("running")
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, fresh)
+        row.payload = {**row.payload, "task_context": child_ctx}
+        task = session.get(TaskRow, child["id"])
+        task.status = "succeeded"
+        task.payload = {**task.payload, "result": {
+            "disposition": "wait_background",
+            "delivery": {"status": "partial", "wait_groups": [[inherited, fresh]],
+                         "items": [
+                             {"id": "pending:" + i, "state": "blocked"} for i in (inherited, fresh)
+                         ]},
+        }}
+        session.commit()
+    for identity, origin in ((inherited, context), (fresh, child_ctx)):
+        with service.database.session() as session:
+            row = session.get(CodeRunRow, identity)
+            row.payload = {**row.payload, "status": "succeeded"}
+            session.commit()
+        service.code_completed(owner, rid, identity, origin)
+        pool.drain()
+        if identity == inherited:
+            assert len(submitted) == 1
+    assert len(submitted) == 2
+    assert submitted[1][-1]["parent_id"] == child["id"]
+    with service.database.session() as session:
+        reads = completed_run_reads(session, rid, submitted[1][-1]["id"])
+        assert {r["run_id"] for r in reads} == {fresh, inherited}

@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import time
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -155,12 +156,27 @@ def _fold(root, run, records, partition, seed, invoke):
     return dict(**metadata, failure=failure, summary=summarize(study, cases)), cases
 
 
+def _progress(root, marker, data):
+    # Unlike training inputs, the live view is replaced after every fold.
+    path = root / "work" / marker
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+    except OSError:
+        pass  # An optional display update cannot invalidate a fold.
+
+
 def evaluate(root, run, invoke):
     """One original program and model inventory. Never feed any held-out score into another fit."""
     scheme = run.assessment
     records = _frame(root, run)
     plans = []
-    for design in scheme.designs:
+    started = time.monotonic()
+    for position, design in enumerate(scheme.designs, 1):
+        if len(scheme.designs) > 1:
+            _progress(root, ".calculation-progress.json", {"stage": "prepare"})
+            _progress(root, ".current-case.json", [position, len(scheme.designs)])
         split = split_records(
             records,
             unit=scheme.unit,
@@ -172,6 +188,9 @@ def evaluate(root, run, invoke):
         folds = []
         cases = []
         for i, part in enumerate(split.partitions):
+            _progress(root, ".calculation-progress.json", {
+                "stage": "validate", "completed": i, "total": len(split.partitions),
+            })
             report, predicted = _fold(root, run, records, part, scheme.seed + i, invoke)
             folds.append(report)
             for row in predicted:
@@ -179,6 +198,11 @@ def evaluate(root, run, invoke):
                 row["shared"] = [k for k, v in part.shared.items() if row["position"] in v]
             cases.extend(predicted)
         summary = summarize(scheme, cases)
+        if folds:
+            _progress(root, ".calculation-progress.json", dict(
+                stage="validate", completed=len(folds), total=len(folds),
+                elapsed_ms={"validate": round((time.monotonic() - started) * 1000)},
+            ))
         shared = Counter(k for c in cases for k in c["shared"])
         summary.update(
             units=len(records),

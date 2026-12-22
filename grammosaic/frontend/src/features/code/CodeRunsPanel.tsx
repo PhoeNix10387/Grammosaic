@@ -28,7 +28,7 @@ import "./code.css";
 import { FigureTitle, FigureTools } from "./FigureTools";
 import { NativeChartPreview, NativeCodeView } from "./NativeCodeView";
 import { Icon } from "../../shared/Icon";
-import { runStatus } from "./runStatus";
+import { calculationProgress, calculationState } from "./runStatus";
 import { CalculationInputs, CalculationChoices } from "./CalculationReading";
 
 function elapsed(start?: string | null, end?: string | null) {
@@ -380,7 +380,7 @@ export function CodeRunReading({
   memberFocus?: FigureReference["member_focus"];
   selectionRequest?: object;
   onOpenArtifact?: (name: string) => void;
-  onSaved?: () => Promise<void> | void;
+  onSaved?: (artifact?: CodeArtifact) => Promise<void> | void;
   measurementVersion?: string;
 }) {
   const artifacts = run.artifacts ?? [];
@@ -668,7 +668,7 @@ export function CodeRunReading({
             onObjects={onObjects}
             onReference={onReference}
             onSaved={async (artifact) => {
-              await onSaved?.();
+              await onSaved?.(artifact);
               return () => onOpenArtifact?.(artifact.name);
             }}
           />
@@ -688,7 +688,7 @@ export function CodeRunReading({
               runId={run.id}
               rowIndices={rowIndices}
               onChartSaved={async (artifact) => {
-                await onSaved?.();
+                await onSaved?.(artifact);
                 return () => onOpenArtifact?.(artifact.name);
               }}
             />
@@ -705,10 +705,36 @@ export function CodeRunReading({
           <summary onClick={onInspectExecution}>文件、代码与运行记录</summary>
           {executionHistory}
           <p>
-            {run.title}（{run.language === "python" ? "Python" : "R"}，{runStatus[run.status]}）
+            {run.title}（{run.language === "python" ? "Python" : "R"}，{calculationState(run)}）
           </p>
           <RunTiming run={run} />
+          {execution?.cases?.length ? (
+            <details className="calculation-cases">
+              <summary>查看 {execution.cases.length} 组计算的参数和结果</summary>
+              <ol>
+                {execution.cases.map((item) => {
+                  const result = run.case_results?.find((entry) => entry.key === item.key);
+                  return <li key={item.key}>
+                    <strong>{item.key}</strong>
+                    {result ? {succeeded: "已完成", failed: "失败", interrupted: "未完成", not_run: "未开始"}[result.status] : calculationState(run)}
+                    {result?.elapsed_ms != null && `，用时 ${(result.elapsed_ms / 1000).toFixed(1)} 秒`}
+                    {item.seed != null && `，随机种子 ${item.seed}`}
+                    <code>{item.parameters_json}</code>
+                  </li>;
+                })}
+              </ol>
+            </details>
+          ) : null}
           {run.error && <p role="alert">{run.error}</p>}
+          {execution?.status === "failed" && execution.recovery_files?.length ? (
+            <details>
+              <summary>有 {execution.recovery_files.length} 个文件可供核验</summary>
+              <p>这些文件来自未完成的计算。助手可以先检查内容是否完整，再决定哪些步骤需要重算。</p>
+              <ul>
+                {execution.recovery_files.map((file) => <li key={file.name}>{file.name}</li>)}
+              </ul>
+            </details>
+          ) : null}
           {executionError && <p role="alert">{executionError}</p>}
           {inspectExecution && !execution && !executionError && (
             <p role="status">正在读取运行记录…</p>
@@ -796,7 +822,7 @@ export function CodeRunReading({
               run={run}
               artifact={selected}
               onSaved={async (artifact) => {
-                await onSaved?.();
+                await onSaved?.(artifact);
                 return () => {
                   setSelected(null);
                   onOpenArtifact?.(artifact.name);
@@ -811,7 +837,7 @@ export function CodeRunReading({
               researchId={run.research_id}
               runId={run.id}
               onChartSaved={async (artifact) => {
-                await onSaved?.();
+                await onSaved?.(artifact);
                 return () => {
                   setSelected(null);
                   onOpenArtifact?.(artifact.name);
@@ -838,6 +864,7 @@ export function CodeRunsPanel({
   onSelectReading,
   onOpen,
   onSaved,
+  onArtifactSaved,
   measurementVersion,
   discussionRecords,
   figureFindings,
@@ -867,6 +894,7 @@ export function CodeRunsPanel({
     member_focus?: FigureReference["member_focus"];
   } | null;
   onOpen: (runId: string, artifactName: string | null) => void;
+  onArtifactSaved?: (runId: string, artifact: CodeArtifact) => void;
   onSelectReading?: (position: FigureReference) => void;
   onSaved?: () => Promise<void> | void;
   measurementVersion?: string;
@@ -886,7 +914,7 @@ export function CodeRunsPanel({
   }, [active, research]);
   const [stopError, setStopError] = useState("");
   const availableFigures = runs.flatMap((candidate) =>
-    candidate.status === "succeeded"
+    candidate.status === "succeeded" || candidate.case_results?.some((item) => item.status === "succeeded")
       ? (candidate.artifacts ?? [])
           .filter(
             (artifact) =>
@@ -1054,7 +1082,15 @@ export function CodeRunsPanel({
         .map((item) => (
           <div className="code-running-status" key={item.id}>
             <span role="status">
-              {item.title}（{runStatus[item.status]}）
+              <strong>{item.title}</strong>
+              <span>{calculationProgress(item)}</span>
+              {item.progress?.program?.total != null && item.progress.program.completed != null && (
+                <progress
+                  aria-label={item.title}
+                  value={item.progress.program.completed}
+                  max={item.progress.program.total}
+                />
+              )}
             </span>
             <button onClick={() => void stop(item.id)}>停止代码执行</button>
           </div>
@@ -1076,7 +1112,7 @@ export function CodeRunsPanel({
                 >
                   {runs.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.title}（{runStatus[item.status]}）
+                      {item.title}（{calculationState(item)}）
                     </option>
                   ))}
                 </select>
@@ -1087,7 +1123,10 @@ export function CodeRunsPanel({
               {discussionRecords}
             </div>
           }
-          onSaved={onSaved}
+          onSaved={(artifact) => {
+            if (artifact) onArtifactSaved?.(run.id, artifact);
+            return onSaved?.();
+          }}
           measurementVersion={measurementVersion}
           figureNavigation={figureNavigation}
           emphasizedIds={emphasizedIds}

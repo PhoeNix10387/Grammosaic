@@ -218,7 +218,7 @@ def test_stopped_calculation_finishing_after_deletion_cannot_publish(clients, mo
     rid = create(client)["id"]
     started, release = Event(), Event()
 
-    def late_script(args, stdout, stderr, active, deadline):
+    def late_script(args, stdout, stderr, active, deadline, timing, stop):
         started.set()
         assert release.wait(10)
         return 0
@@ -226,7 +226,8 @@ def test_stopped_calculation_finishing_after_deletion_cannot_publish(clients, mo
     # Synchronize on execution, independently of cold interpreter/package scans.
     # Keep the actual manifest store, script, command, logs and lifecycle.
     monkeypatch.setattr(
-        code_environment, "_manifest", lambda language, _: {"language": language, "version": "test"}
+        code_environment, "_manifest",
+        lambda language, _: {"language": language, "version": "test", "methods": {}},
     )
     monkeypatch.setattr(code, "_invoke", late_script)
     with ThreadPoolExecutor(1) as pool:

@@ -19,7 +19,7 @@ FINGERPRINTED_ASSET = re.compile(r"[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+")
 
 def create_app(
     config=None, *, allowed_origins=None, assistant_client_factory=None, prewarm_retrieval=False,
-    release_id=None,
+    prewarm_calculations=False, release_id=None,
 ):
     config = config or ResourceConfig()
     database = Database(config.database_url)
@@ -57,6 +57,19 @@ def create_app(
         with ExitStack() as cleanup:
             cleanup.callback(database.dispose)
             cleanup.callback(assets.close)
+            if prewarm_calculations:
+                from tempfile import TemporaryDirectory
+                from threading import Thread
+
+                from grammosaic.research.code_environment import warm_public_runtime
+
+                directory = cleanup.enter_context(TemporaryDirectory(prefix="grammosaic-fonts-"))
+                worker = Thread(
+                    target=warm_public_runtime, args=(researches, directory),
+                    name="numerical-prewarm", daemon=True,
+                )
+                worker.start()
+                cleanup.callback(worker.join)
             cleanup.callback(researches.numerical_executor.shutdown)
             cleanup.callback(researches.upload_preparation.close)
             cleanup.callback(runtime.close)
@@ -75,11 +88,14 @@ def create_app(
                 session.execute(select(table).limit(0))
         from grammosaic.assistant.tasks.code_continuation import recover_notices
         from grammosaic.research import code
+        from grammosaic.research.completion_retry import CompletionRetry
         from grammosaic.research.privacy import before_recovery, retry_during_service
 
         before_recovery(database, config.runtime_root)
         code.recover(researches)
         cleanup.callback(code.recover, researches, shutting_down=True)
+        researches.completion_retry = CompletionRetry()
+        cleanup.callback(researches.completion_retry.close)
         recover_notices(runtime)
         deliveries = runtime.store.recover()
         researches.upload_preparation.recover(researches)

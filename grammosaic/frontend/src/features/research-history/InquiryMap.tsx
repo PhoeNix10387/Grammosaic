@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Icon } from "../../shared/Icon";
+import { DisclosureIcon, Icon } from "../../shared/Icon";
 import type { GraphChange } from "./graphChanges";
 import type { InquiryOverview } from "../../shared/api/workspace";
 import { InquiryRoutes, type Link } from "./InquiryRoutes";
+import { useGraphViewport } from "./useGraphViewport";
 import { InquiryMiniature, FigurePreview } from "./InquiryMiniature";
 import { InquirySource } from "./InquirySources";
 import { mapEvidence } from "./inquiryReadings";
@@ -45,6 +46,8 @@ export type GraphPlace = {
   origin?: boolean;
   detail?: Dossier;
   graphTop?: number;
+  graphLeft?: number;
+  zoom?: number;
   returnPort?: string;
   returnAction?: string;
 };
@@ -352,7 +355,7 @@ function Concepts({
         >
           <Icon name="book" size={16} />
           研究概念<span className="graph-count">{concepts.length}</span>
-          <Icon name="chevron-up" size={14} />
+          <DisclosureIcon expanded={expanded || !!selected} size={14} />
         </button>
       )}
       {(!grouped || expanded) && (
@@ -371,7 +374,7 @@ function Concepts({
               {concepts.some((c) => c.id !== id && c.content.name === content.name) && (
                 <span className="graph-concept-note">（{content.definition}）</span>
               )}
-              <Icon name={id === selected?.id ? "chevron-up" : "chevron-down"} size={14} />
+              <DisclosureIcon expanded={id === selected?.id} size={14} />
             </button>
           ))}
         </div>
@@ -443,6 +446,7 @@ export function InquiryMap({
   children,
 }: Props) {
   const root = useRef<HTMLElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
   const [state, set] = useState<GraphPlace>(() => reader?.graph ?? {});
   const [width, measure] = useState(1100);
   useLayoutEffect(() => {
@@ -458,6 +462,8 @@ export function InquiryMap({
     return () => ro.disconnect();
   }, []);
   const change = (patch: Partial<GraphPlace>) => set((old) => ({ ...old, ...patch }));
+  const scale = state.zoom ?? 1;
+  const viewport = useGraphViewport(canvas, scale, zoom => change({ zoom }));
   const focused =
     !!selected &&
     (explicit ?? true) &&
@@ -549,14 +555,14 @@ export function InquiryMap({
   const detail = state.detail;
   const subject = questions.find((q) => q.id === detail?.question);
   function inspect(next: Dossier) {
-    const viewport = root.current?.parentElement;
+    const viewport = canvas.current ?? root.current?.parentElement;
     const port = document.activeElement?.closest<HTMLElement>("[data-port]")?.dataset.port;
     const action = document.activeElement?.getAttribute("data-graph-action") ?? undefined;
     showTray(undefined);
     change({
       detail: next,
       concept: undefined,
-      ...(!detail && { graphTop: viewport?.scrollTop, returnPort: port, returnAction: action }),
+      ...(!detail && { graphTop: viewport?.scrollTop, graphLeft: viewport?.scrollLeft, returnPort: port, returnAction: action }),
     });
     if (viewport) viewport.scrollTop = 0;
     if (!detail)
@@ -567,8 +573,11 @@ export function InquiryMap({
   function back() {
     change({ detail: undefined });
     requestAnimationFrame(() => {
-      const viewport = root.current?.parentElement;
-      if (viewport) viewport.scrollTop = state.graphTop ?? 0;
+      const viewport = canvas.current ?? root.current?.parentElement;
+      if (viewport) {
+        viewport.scrollTop = state.graphTop ?? 0;
+        viewport.scrollLeft = state.graphLeft ?? 0;
+      }
       const port = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-port]") ?? []).find(
         (node) => node.dataset.port === state.returnPort,
       );
@@ -742,198 +751,203 @@ export function InquiryMap({
       ) : (
         <>
           {toolbarHome ? createPortal(toolbar, toolbarHome) : toolbar}
-          {hasSubject && state.origin && interest && <blockquote className="graph-quote">{interest}</blockquote>}
-          <div className={"graph-board reading-map" + (state.compact ? " compact" : "")}>
-            {!hasSubject && interest && (
-              <section className="graph-opening">
-                <span><Icon name="chat" size={16} />最初的提问</span>
-                {name && name !== interest && <h3>{name}</h3>}
-                <blockquote>{interest}</blockquote>
-              </section>
-            )}
-            {title && (hasSubject || !interest) && (
-              <h3 className="graph-title" data-port="origin" title={fullTitle}>
-                {title}
-              </h3>
-            )}
-            {title && branches.length > 0 && (
-              <InquiryRoutes
-                level="root"
-                links={branches.map((q) => ({
-                  from: "origin",
-                  to: q.id,
-                  highlight: lit && current === q,
-                }))}
-              />
-            )}
-            {branches.length > 0 && (
-              <div className="graph-questions" aria-label="切换研究问题" data-n={branches.length}
-                data-active={focused ? branches.indexOf(current) + 1 : undefined}
-                data-single={questions.length === 1 || undefined}>
-                {branches.map((q,i) => {
-                  const reading = !common && displayed.find(d=>d.q===q);
-                  return (
-                  <section key={q.id} className="graph-branch" data-port={q.id}
-                    data-progress={questionMark(q.id)?.review ? "review" : questionMark(q.id)?.kind}
-                    {...follow(q.id)}>
-                  <button
-                    className="graph-branch-head"
-                    ref={current === q ? currentHeading : undefined}
-                    type="button"
-                    title={q.content.text}
-                    aria-pressed={focused && current === q}
-                    onClick={() => focus(q.id)}
-                  >
-                    <span className="graph-ordinal" aria-hidden="true">
-                    <b>{String(first+i+1).padStart(2,"0")}</b>研究问题
-                    {questionMark(q.id) && !overview.pending_questions?.includes(q.id) ? (
-                      <small className="graph-delta">{questionMark(q.id)?.label}</small>
-                    ) : overview.pending_questions?.includes(q.id) ? (
-                      <small>需复核</small>
-                    ) : (
-                      branches.length > 1 && prompt(q) && <small className="unexplored">尚无分析</small>
-                    )}
-                    <Icon name="arrow-right" size={15} /></span>
-                    <strong>{q.content.text}</strong>
-                  </button>
-                  {focused && current !== q && hasReading(q) && (
-                    <button className="graph-branch-sibling" type="button" onClick={()=>focus(q.id)}>
-                      转到这一问<Icon name="chevron-right" size={14}/>
+          <div ref={canvas} className="graph-scroll" data-reader-scroll role="region" aria-label="研究图画布"
+            tabIndex={0} {...viewport.pan}>
+            <div className="graph-sheet" ref={viewport.sheet} style={{ zoom: scale, width: scale * 100 + "%" }}>
+            {hasSubject && state.origin && interest && <blockquote className="graph-quote">{interest}</blockquote>}
+            <div className={"graph-board reading-map" + (state.compact ? " compact" : "")}>
+              {!hasSubject && interest && (
+                <section className="graph-opening">
+                  <span><Icon name="chat" size={16} />最初的提问</span>
+                  {name && name !== interest && <h3>{name}</h3>}
+                  <blockquote>{interest}</blockquote>
+                </section>
+              )}
+              {title && (hasSubject || !interest) && (
+                <h3 className="graph-title" data-port="origin" title={fullTitle}>
+                  {title}
+                </h3>
+              )}
+              {title && branches.length > 0 && (
+                <InquiryRoutes scale={scale}
+                  level="root"
+                  links={branches.map((q) => ({
+                    from: "origin",
+                    to: q.id,
+                    highlight: lit && current === q,
+                  }))}
+                />
+              )}
+              {branches.length > 0 && (
+                <div className="graph-questions" aria-label="切换研究问题" data-n={branches.length}
+                  data-active={focused ? branches.indexOf(current) + 1 : undefined}
+                  data-single={questions.length === 1 || undefined}>
+                  {branches.map((q,i) => {
+                    const reading = !common && displayed.find(d=>d.q===q);
+                    return (
+                    <section key={q.id} className="graph-branch" data-port={q.id}
+                      data-progress={questionMark(q.id)?.review ? "review" : questionMark(q.id)?.kind}
+                      {...follow(q.id)}>
+                    <button
+                      className="graph-branch-head"
+                      ref={current === q ? currentHeading : undefined}
+                      type="button"
+                      title={q.content.text}
+                      aria-pressed={focused && current === q}
+                      onClick={() => focus(q.id)}
+                    >
+                      <span className="graph-ordinal" aria-hidden="true">
+                      <b>{String(first+i+1).padStart(2,"0")}</b>研究问题
+                      {questionMark(q.id) && !overview.pending_questions?.includes(q.id) ? (
+                        <small className="graph-delta">{questionMark(q.id)?.label}</small>
+                      ) : overview.pending_questions?.includes(q.id) ? (
+                        <small>需复核</small>
+                      ) : (
+                        branches.length > 1 && prompt(q) && <small className="unexplored">尚无分析</small>
+                      )}
+                      <Icon name="arrow-right" size={15} /></span>
+                      <strong>{q.content.text}</strong>
                     </button>
-                  )}
-                  {reading && <Finding question={q} fact={reading.facts[0]}
-                    progress={findingChange(reading.facts[0], q)} live={reading.live}
-                    count={reading.facts.length} scope={reading.scope} combined={false}
-                    multi={false} inspect={inspect} />}
-                  </section>
-                )})}
-              </div>
-            )}
-            {!branches.length && visible.length > 0 && <p className="graph-ungrouped">已有分析</p>}
-            {cells.length > 0 && (
-              <>
-                {!!routes.length && <InquiryRoutes level="work" links={routes.map(r=>({
-                  ...r, highlight: tracking ? r.from === tracking || r.to === tracking : r.highlight
-                }))} />}
-                <div className={"graph-work" + (divided ? " wide" : "")} data-n={cells.length}>
-                  {cells.map(({card,source}) => card ? (
-                    <WorkCard
-                      key={card.analysis.id}
-                      follow={follow(card.analysis.id)}
-                      card={card}
-                      displayed={displayed}
-                      progress={changes.find((c) => c.analysis === card.analysis.id)}
-                      overview={overview}
-                      compact={state.compact}
-                      lit={lit}
-                      wide={divided}
-                      visit={visit}
-                      research={research}
-                      inspect={inspect}
-                    />
-                  ) : source && <InquirySource key={source.id} card={source} visit={visit}
-                      follow={follow(source.id)} compact={state.compact} research={research}
-                      outside={lit && !routes.some(r=>r.from===current.id && r.to===source.id)}
-                      detail={()=>inspect({question:source.branch.id})} />)}
-                </div>
-              </>
-            )}
-            {(common || !branches.length) && displayed.length > 0 && (
-              <>
-                {!!links.length && <InquiryRoutes level="finding" links={links} />}
-                <div className="graph-judgments" data-n={displayed.length}>
-                  {displayed.map(({ q, facts, live, scope }) => (
-                    <Finding
-                      key={q?.id ?? "all"}
-                      question={q}
-                      fact={facts[0]}
-                      progress={findingChange(facts[0], q)}
-                      live={live}
-                      inspect={inspect}
-                      scope={scope}
-                      combined={common}
-                      count={common ? 1 : facts.length}
-                      multi={!common && !focused && branches.length > 1}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-            {page.pages > 1 && (
-              <nav aria-label="更多分析" className="graph-pages">
-                <button
-                  type="button"
-                  disabled={!page.index}
-                  onClick={() => change({ page: page.index - 1 })}
-                >
-                  <Icon name="chevron-left" size={15} />
-                  上一组
-                </button>
-                <span>
-                  {page.index + 1} / {page.pages}　共 {cards.length} 项分析
-                </span>
-                <button
-                  type="button"
-                  disabled={page.index === page.pages - 1}
-                  onClick={() => change({ page: page.index + 1 })}
-                >
-                  下一组
-                  <Icon name="chevron-right" size={15} />
-                </button>
-              </nav>
-            )}
-            {current && (
-              <>
-                {clarification && (
-                  <details className="graph-clarified" key={current.id}
-                    data-finding={"clarification/" + current.id} open={!displayed.length}>
-                    <summary>问题已调整，查看原因</summary>
-                    <p>{clarification}</p>
-                  </details>
-                )}
-                {(focused || questions.length === 1) &&
-                  !cards.some((c) => c.owner) &&
-                  !missing?.length &&
-                  !current.clarification &&
-                  !overview.judgment_questions?.includes(current.id) && (
-                    <p className="inquiry-open">这个问题还没有关联分析。</p>
-                  )}
-                {!!missing?.length && (
-                  <p className="inquiry-open">有 {missing.length} 项相关分析暂不可用。</p>
-                )}
-              </>
-            )}
-            {!!overview.reports?.length && (
-              <section className="graph-editions" aria-label="研究报告">
-                {overview.reports.map((report, i) => {
-                  const count = new Set(report.judgments?.map((j) => j.record_id)).size;
-                  const taskId = report.task_id;
-                  return (
-                    <article key={report.id} data-new={changes.some((c) => c.report === report.id) || undefined}>
-                      <div>
-                        <span><Icon name="book" size={16} />
-                          {overview.reports?.length === 1 ? "研究报告" : !i ? "最新报告" : "较早报告"}
-                        </span>
-                        {!!count && <small>引用 {count} 项判断</small>}
-                        {!!report.passages_to_review && <strong>{report.passages_to_review} 处待核对</strong>}
-                        {!!report.unresolved_passages && <small>{report.unresolved_passages} 处关联待查</small>}
-                        {!!report.revised_passages && <small>{report.revised_passages} 处有后续判断</small>}
-                        {taskId && (
-                          <button type="button" onClick={() =>
-                            visit({ kind: "task", id: taskId }, report.title)}>
-                            查看相关讨论
-                          </button>
-                        )}
-                      </div>
-                      <button type="button" className="graph-edition-link"
-                        onClick={() => visit({ kind: "report", id: report.id }, report.title)}>
-                        <span>{report.title}</span><Icon name="arrow-right" size={19} />
+                    {focused && current !== q && hasReading(q) && (
+                      <button className="graph-branch-sibling" type="button" onClick={()=>focus(q.id)}>
+                        转到这一问<Icon name="chevron-right" size={14}/>
                       </button>
-                    </article>
-                  );
-                })}
-              </section>
-            )}
+                    )}
+                    {reading && <Finding question={q} fact={reading.facts[0]}
+                      progress={findingChange(reading.facts[0], q)} live={reading.live}
+                      count={reading.facts.length} scope={reading.scope} combined={false}
+                      multi={false} inspect={inspect} />}
+                    </section>
+                  )})}
+                </div>
+              )}
+              {!branches.length && visible.length > 0 && <p className="graph-ungrouped">已有分析</p>}
+              {cells.length > 0 && (
+                <>
+                  {!!routes.length && <InquiryRoutes scale={scale} level="work" links={routes.map(r=>({
+                    ...r, highlight: tracking ? r.from === tracking || r.to === tracking : r.highlight
+                  }))} />}
+                  <div className={"graph-work" + (divided ? " wide" : "")} data-n={cells.length}>
+                    {cells.map(({card,source}) => card ? (
+                      <WorkCard
+                        key={card.analysis.id}
+                        follow={follow(card.analysis.id)}
+                        card={card}
+                        displayed={displayed}
+                        progress={changes.find((c) => c.analysis === card.analysis.id)}
+                        overview={overview}
+                        compact={state.compact}
+                        lit={lit}
+                        wide={divided}
+                        visit={visit}
+                        research={research}
+                        inspect={inspect}
+                      />
+                    ) : source && <InquirySource key={source.id} card={source} visit={visit}
+                        follow={follow(source.id)} compact={state.compact} research={research}
+                        outside={lit && !routes.some(r=>r.from===current.id && r.to===source.id)}
+                        detail={()=>inspect({question:source.branch.id})} />)}
+                  </div>
+                </>
+              )}
+              {(common || !branches.length) && displayed.length > 0 && (
+                <>
+                  {!!links.length && <InquiryRoutes scale={scale} level="finding" links={links} />}
+                  <div className="graph-judgments" data-n={displayed.length}>
+                    {displayed.map(({ q, facts, live, scope }) => (
+                      <Finding
+                        key={q?.id ?? "all"}
+                        question={q}
+                        fact={facts[0]}
+                        progress={findingChange(facts[0], q)}
+                        live={live}
+                        inspect={inspect}
+                        scope={scope}
+                        combined={common}
+                        count={common ? 1 : facts.length}
+                        multi={!common && !focused && branches.length > 1}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
+              {page.pages > 1 && (
+                <nav aria-label="更多分析" className="graph-pages">
+                  <button
+                    type="button"
+                    disabled={!page.index}
+                    onClick={() => change({ page: page.index - 1 })}
+                  >
+                    <Icon name="chevron-left" size={15} />
+                    上一组
+                  </button>
+                  <span>
+                    {page.index + 1} / {page.pages}　共 {cards.length} 项分析
+                  </span>
+                  <button
+                    type="button"
+                    disabled={page.index === page.pages - 1}
+                    onClick={() => change({ page: page.index + 1 })}
+                  >
+                    下一组
+                    <Icon name="chevron-right" size={15} />
+                  </button>
+                </nav>
+              )}
+              {current && (
+                <>
+                  {clarification && (
+                    <details className="graph-clarified" key={current.id}
+                      data-finding={"clarification/" + current.id} open={!displayed.length}>
+                      <summary>问题已调整，查看原因</summary>
+                      <p>{clarification}</p>
+                    </details>
+                  )}
+                  {(focused || questions.length === 1) &&
+                    !cards.some((c) => c.owner) &&
+                    !missing?.length &&
+                    !current.clarification &&
+                    !overview.judgment_questions?.includes(current.id) && (
+                      <p className="inquiry-open">这个问题还没有关联分析。</p>
+                    )}
+                  {!!missing?.length && (
+                    <p className="inquiry-open">有 {missing.length} 项相关分析暂不可用。</p>
+                  )}
+                </>
+              )}
+              {!!overview.reports?.length && (
+                <section className="graph-editions" aria-label="研究报告">
+                  {overview.reports.map((report, i) => {
+                    const count = new Set(report.judgments?.map((j) => j.record_id)).size;
+                    const taskId = report.task_id;
+                    return (
+                      <article key={report.id} data-new={changes.some((c) => c.report === report.id) || undefined}>
+                        <div>
+                          <span><Icon name="book" size={16} />
+                            {overview.reports?.length === 1 ? "研究报告" : !i ? "最新报告" : "较早报告"}
+                          </span>
+                          {!!count && <small>引用 {count} 项判断</small>}
+                          {!!report.passages_to_review && <strong>{report.passages_to_review} 处待核对</strong>}
+                          {!!report.unresolved_passages && <small>{report.unresolved_passages} 处关联待查</small>}
+                          {!!report.revised_passages && <small>{report.revised_passages} 处有后续判断</small>}
+                          {taskId && (
+                            <button type="button" onClick={() =>
+                              visit({ kind: "task", id: taskId }, report.title)}>
+                              查看相关讨论
+                            </button>
+                          )}
+                        </div>
+                        <button type="button" className="graph-edition-link"
+                          onClick={() => visit({ kind: "report", id: report.id }, report.title)}>
+                          <span>{report.title}</span><Icon name="arrow-right" size={19} />
+                        </button>
+                      </article>
+                    );
+                  })}
+                </section>
+              )}
+            </div>
+            </div>
           </div>
           <footer
             data-reader-controls
@@ -956,7 +970,7 @@ export function InquiryMap({
                 >
                   <Icon name="history" size={16} />
                   判断与变化
-                  <Icon name="chevron-up" size={13} />
+                  <DisclosureIcon expanded={tray === "judgments"} size={13} />
                 </button>
               ) : (
                 <button
@@ -1022,6 +1036,7 @@ export function InquiryMap({
                 toggle={() => toggle("concepts")}
               />
             )}
+            {(!early || hasSubject || !!overview.reports?.length) && viewport.controls}
           </footer>
           {children}
         </>

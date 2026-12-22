@@ -16,7 +16,7 @@
 
 ## 导出和分类
 
-目录数据库是作品、文件、分类及处理资格的权威来源。`manage export` 导出项目引用及原 edition mapping；它不是全库分类清单。`curation export` 导出当前 classifications 与 parsing plans。示例路径只是本次新工作目录：
+目录数据库是作品、文件、分类及处理资格的权威来源。`manage export` 导出项目引用及原 edition mapping；它不是全库分类清单。`curation export` 导出当前 classifications 与 parsing plans。对已发布版本使用只读命令。写入分类和元数据时，使用独立的生产工作目录及待发布的书目快照。以下命令从项目根目录执行。
 
 ```bash
 python -m research_literature.commands.manage export library runtime/previews/literature-next/references.json
@@ -28,8 +28,11 @@ python -m research_literature.commands.curation export library runtime/previews/
 `classification_batch.py prepare` 冻结只读目录事实、standard/context、`evidence.sqlite`、缺项和 work-ID 批次；目的目录须不存在。工具可比较两份编码输出并校验显式裁决，不自行分类、联网、调用 Agent 或采纳结果。
 
 ```bash
+CATALOG=$(python -c 'from pathlib import Path
+from research_literature.releases import catalog_path
+print(catalog_path(Path("library")))')
 python -m research_literature.commands.classification_batch prepare \
-  library/catalog.sqlite runtime/evaluations/classification-next \
+  "$CATALOG" runtime/evaluations/classification-next \
   docs/classification-standard.md \
   docs/classification-context.md
 python -m research_literature.commands.classification_batch verify runtime/evaluations/classification-next
@@ -39,8 +42,8 @@ compare/adjudicate 的批次、原编码及 verdict 参数见脚本 `--help`。�
 
 ## 资源选择和恢复
 
-原解析资格、排队意图与实际完成状态分开。维护前从选中 descriptor／manifest 查真实资产；新目录、更正 metadata 或导出分类不改变知识库选择。改变 parse/chunk/profile/index 需形成相容的新 release，审核后写新 descriptor 与指针。
+文件资格、排队和实际可读性分别记录。`verify_knowledge_base` 显式核查目录、原件、解析、分块、文献向量、索引行及出版关系。`lock_knowledge_base` 从制作 PDF 的工作目录封装一套新馆藏，在发布新目录前完成完整审计。已有版本增补整书时按[原生书籍导入](production.md#原生html书籍与增量入库)操作。两种命令均在指定的新目录生成 `current.json`，不会切换工作台所用目录。
 
-`verify_knowledge_base.py` 遍历来源、解析、块、向量和索引链；这是显式全资源审计，普通文档修改无需重复。`lock_knowledge_base.py --audit REPORT --id ID` 根据对应审计发布 descriptor 并明确选择。命令细节见[维护脚本](commands.md)。
+`recovery snapshot ROOT PACKAGE` 将选中的版本及其实际依赖写入一个新包。`verify PACKAGE` 校验包，`restore PACKAGE NEW_ROOT` 在新目录恢复。恢复后用 `NEW_ROOT/literature` 作为阅读根目录，`NEW_ROOT/docs/catalog.json` 为独立引用导出。包不含研究账户、模型权重或解析任务日志。没有发布指针的生产工作目录使用独立的目录快照。详细命令见[维护命令](commands.md)。
 
-`recovery.py snapshot ROOT NEW_PACKAGE` 创建一致 catalogue backup 和独立来源／资产包；`verify` 校验包，`restore PACKAGE NEW_ROOT` 恢复到新目录。包不含账户和模型权重。包内的 `docs/catalog.json` 是便携引用布局，不是仓库文档目录的依赖。使用可选外部引用目录时，`--docs-catalog` 显式给出该输入。恢复不覆盖主研究数据库。
+版本安装前核对应用和资料格式。单独改变工作台程序不会恢复文献库。程序和馆藏需要共同切换时，先在隔离目录验证候选版本，停止现网读写后再切换。旧服务只能在恢复其可读取的资料版本后启动。

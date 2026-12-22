@@ -402,7 +402,7 @@
 .description-relevant-summary strong {
   margin-inline: 0.1em;
   font-family: var(--research-reading-title-font);
-  font-size: clamp(24px, 2.8cqi, 32px);
+  font-size: var(--analysis-title-size);
   line-height: 1.1;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
@@ -430,7 +430,6 @@
   align-content: start;
   max-height: 450px;
   overflow: auto;
-  scrollbar-gutter: stable;
 }
 .description-bars-scroll:has(.description-bar-row > small) .description-bar-row,
 .distribution-bar-head {
@@ -515,7 +514,17 @@
 .description-composition-heading p {
   margin: 0;
 }
-.description-context .description-bars > input {
+.description-bar-filter input {
+  width: 100%;
+}
+.description-context .description-bar-filter {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 4px;
+  background: var(--color-surface);
+}
+.description-context .description-bar-filter input {
   width: min(100%, 18rem);
 }
 .description-composition .description-bar-track {
@@ -525,7 +534,10 @@
 .description-composition .description-bar-track > span { background: var(--color-plot-reference); }
 .description-composition .description-bar-row { min-height: 26px; }
 .description-context .description-bars-scroll {
-  max-height: clamp(220px, 40vh, 420px);
+  /* The last list shares the reader's scrollbar. Short and long lists
+     leave the same column alignment and the filter stays in reach. */
+  max-height: none;
+  overflow: visible;
 }
 .description-sample-ratio {
   height: 12px;

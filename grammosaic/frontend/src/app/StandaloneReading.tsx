@@ -28,7 +28,7 @@ export function StandaloneReading({
   position: ReadingPosition;
   code: Pick<
     ComponentProps<typeof ResearchResults>,
-    "runs" | "error" | "busy" | "refresh"
+    "runs" | "error" | "busy" | "refresh" | "onArtifactSaved"
   >;
   visualizations?: ComponentProps<typeof ResearchResults>["visualizations"];
   visualizationError?: string;

@@ -3,14 +3,18 @@
 import asyncio
 import hashlib
 import ipaddress
+import os
 import socket
 import threading
 from contextlib import suppress
 from urllib.parse import urldefrag
 
+import httpcore
 import httpx
 from pydantic import Field
 
+from grammosaic.assistant.retrieval_metrics import stage
+from grammosaic.assistant.tools.handlers.public_proxy import PublicProxyTransport
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.platform.contracts import Model
 
@@ -35,14 +39,15 @@ class Fetch(Model):
 
 def _endpoint(url):
     # Connect to a validated address, retaining the original HTTP host and TLS name.
-    # A new redirect must pass the same check. No environment proxies or credentials.
+    # Apply this to every redirect before opening either a direct or a proxied connection.
+    host = url.host.rstrip(".")
     if (
         url.scheme not in {"http", "https"}
-        or url.port
+        or url.port is not None
         or url.userinfo
-        or "." not in url.host
+        or "." not in host
         or "%" in url.host
-        or url.host.endswith((".local", ".localhost", ".internal"))
+        or host.endswith((".local", ".localhost", ".internal"))
     ):
         raise ToolFailure(
             "invalid_input", "Use a public HTTP(S) URL without credentials or custom ports."
@@ -65,12 +70,19 @@ def download(address, *, cancelled=None):
     """Called off the decision loop. Close an idle HTTP stream when its owner stops."""
     try:
         return asyncio.run(_download(address, cancelled))
-    except (TimeoutError, httpx.TimeoutException) as exc:
+    except (TimeoutError, httpx.TimeoutException, httpcore.TimeoutException) as exc:
         raise PageUnavailable(
             "timeout",
             "Source timed out. No text saved. Try a library copy or another public edition."
         ) from exc
-    except (OSError, httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+    except httpx.ProxyError:
+        raise PageUnavailable(
+            "proxy", "The project proxy could not open the page. No text saved."
+        ) from None
+    except (
+        OSError, httpx.HTTPError, httpx.InvalidURL, ValueError,
+        httpcore.NetworkError, httpcore.ProtocolError,
+    ) as exc:
         raise PageUnavailable(
             "connection", "Could not reach the source. No text saved. Check the address or "
             "locate the same work in the library or at another public source."
@@ -93,46 +105,52 @@ async def _download(address, cancelled):
 
 
 async def _transfer(address, cancelled):
-    async with httpx.AsyncClient(trust_env=False, timeout=15) as client:
-        url = httpx.URL(urldefrag(address).url)
-        for _ in range(6):
+    proxy = os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()
+    url = httpx.URL(urldefrag(address).url)
+    for _ in range(6):
+        with stage("web_address"):
             endpoint = await asyncio.to_thread(_endpoint, url)
-            if cancelled is not None and cancelled.is_set():
-                raise ToolFailure("cancelled", "Stopped before connecting to the page")
-            async with client.stream(
+        if cancelled is not None and cancelled.is_set():
+            raise ToolFailure("cancelled", "Stopped before connecting to the page")
+        # Domains sharing an IP must not share TLS sessions or cookies across redirects.
+        transport = PublicProxyTransport(proxy) if proxy else None
+        async with (
+            httpx.AsyncClient(transport=transport, trust_env=False, timeout=15) as client,
+            client.stream(
                 "GET",
                 endpoint,
                 headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
                 extensions={"sni_hostname": url.raw_host.decode("ascii")},
-            ) as response:
-                if response.has_redirect_location:
-                    url = url.join(response.headers["location"])
-                    continue
-                if response.status_code != 200:
-                    raise PageUnavailable(
-                        f"http_{response.status_code}",
-                        f"HTTP {response.status_code}. No text saved. Look for the work by title "
-                        "or DOI in the library or an accessible repository.",
-                    )
-                if response.headers.get("content-encoding", "identity").lower() != "identity":
-                    raise PageUnavailable(
-                        "encoding", "Unsupported content encoding. Use an HTML or text PDF copy."
-                    )
-                def too_large():
-                    return PageUnavailable(
-                        "transfer_limit", "Source exceeds the transfer limit. No text saved. "
-                        "Look for the relevant chapter, a smaller edition or a library copy."
-                    )
+            ) as response,
+        ):
+            if response.has_redirect_location:
+                url = url.join(response.headers["location"])
+                continue
+            if response.status_code != 200:
+                raise PageUnavailable(
+                    f"http_{response.status_code}",
+                    f"HTTP {response.status_code}. No text saved. Look for the work by title "
+                    "or DOI in the library or an accessible repository.",
+                )
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise PageUnavailable(
+                    "encoding", "Unsupported content encoding. Use an HTML or text PDF copy."
+                )
+            def too_large():
+                return PageUnavailable(
+                    "transfer_limit", "Source exceeds the transfer limit. No text saved. "
+                    "Look for the relevant chapter, a smaller edition or a library copy."
+                )
 
-                length = response.headers.get("content-length", "")
-                if length.isdecimal() and int(length) > _MAX_BYTES:
+            length = response.headers.get("content-length", "")
+            if length.isdecimal() and int(length) > _MAX_BYTES:
+                raise too_large()
+            body = bytearray()
+            async for chunk in response.aiter_raw():
+                if len(body) + len(chunk) > _MAX_BYTES:
                     raise too_large()
-                body = bytearray()
-                async for chunk in response.aiter_raw():
-                    if len(body) + len(chunk) > _MAX_BYTES:
-                        raise too_large()
-                    body.extend(chunk)
-                return str(url), response.headers.get("content-type", ""), bytes(body)
+                body.extend(chunk)
+            return str(url), response.headers.get("content-type", ""), bytes(body)
     raise PageUnavailable("redirects", "Too many redirects. Locate a direct public edition.")
 
 
@@ -282,7 +300,8 @@ def _html(body, content_type):
 
 
 def acquire(address, *, cancelled=None):
-    final, mime, body = download(address, cancelled=cancelled)
+    with stage("web_transfer"):
+        final, mime, body = download(address, cancelled=cancelled)
     if cancelled is not None and cancelled.is_set():
         raise ToolFailure("cancelled", "Stopped before reading the downloaded page")
     kind = mime.partition(";")[0].lower().strip()
@@ -291,9 +310,11 @@ def acquire(address, *, cancelled=None):
         with _PDF_READ:
             if cancelled is not None and cancelled.is_set():
                 raise ToolFailure("cancelled", "Stopped before reading the PDF")
-            page = _pdf(body)
+            with stage("web_parse"):
+                page = _pdf(body)
     elif kind in {"text/html", "application/xhtml+xml"}:
-        page = _html(body, mime)
+        with stage("web_parse"):
+            page = _html(body, mime)
     else:
         raise PageUnavailable(
             "content_type", "Unsupported format. Choose a public HTML page or a PDF with "

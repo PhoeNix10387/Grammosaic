@@ -713,21 +713,6 @@ export function FrozenRecordMap({
         </g>
       </svg>
       <div className="member-map-navigation" aria-label="地图视野">
-        {onSelection && hasSelection && (
-          <button
-            type="button"
-            className="member-map-selection-count"
-            title="查看所选地图点；同一语言可有多个记录或贡献点"
-            onClick={(event) => {
-              overlapTrigger.current = event.currentTarget;
-              setOverlap(selectedKeys);
-              setPage(0);
-              setSearch("");
-            }}
-          >
-            高亮 {selectedKeys.length} 个地图点
-          </button>
-        )}
         <button
           type="button"
           aria-label="地图放大"
@@ -749,6 +734,21 @@ export function FrozenRecordMap({
         </button>
         {groupNearby && hasSelection && <button type="button"
           onClick={() => locatePoints(points.filter(p => p.selected))}>定位选区</button>}
+        {onSelection && hasSelection && (
+          <button
+            type="button"
+            className="member-map-selection-count"
+            title="查看所选地图点；同一语言可有多个记录或贡献点"
+            onClick={(event) => {
+              overlapTrigger.current = event.currentTarget;
+              setOverlap(selectedKeys);
+              setPage(0);
+              setSearch("");
+            }}
+          >
+            高亮 {selectedKeys.length} 个地图点
+          </button>
+        )}
       </div>
       {groupNearby && !areaOverview && <span className="map-inventory">
         {selectionMode === "isolate" ? "分支内 " : ""}{points.length} 个地图点

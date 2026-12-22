@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { HistorySource, HistoryTurn, TurnNote } from "../../shared/api/workspace";
-import { Icon } from "../../shared/Icon";
+import { DisclosureIcon, Icon } from "../../shared/Icon";
 import type { HistoryViewProps } from "./ResearchHistoryView";
 import { FindingOriginals, OriginalContent } from "./HistoryOriginal";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
@@ -51,7 +51,7 @@ function Locations({ places, visit }: { places: Place[]; visit: NonNullable<Prop
       >
         <Icon name="locate" size={16} />
         {places[0].analysis ? "定位分析" : "在研究图中查看"}
-        <Icon name={places.length > 1 ? "chevron-down" : "arrow-right"} size={14} />
+        {places.length > 1 ? <DisclosureIcon expanded={open} size={14} /> : <Icon name="arrow-right" size={14} />}
       </button>
       {open && (
         <div>

@@ -33,6 +33,7 @@ def test_inherited_reads_keep_order_in_one_commit_and_reject_late_attempts(tools
         assert not store.record_inherited_reads(task_id, 1, parent, refs)
         assert store.record_inherited_reads(task_id, 3, parent, [])
         assert not commits
+        assert store.record_inherited_reads(task_id, 3, parent, refs + refs)
         assert store.record_inherited_reads(task_id, 3, parent, refs)
         assert len(commits) == 1
     finally:
@@ -46,9 +47,42 @@ def test_inherited_reads_keep_order_in_one_commit_and_reject_late_attempts(tools
     assert not store.record_inherited_reads(task_id, 3, parent, refs)
     events = store.events(ctx.owner, ctx.research_id, task_id)
     assert [(e["generation"], e["kind"], e["data"]) for e in events] == [
-        (3, "evidence_reused", {"from_task": parent, "result_ref": ref}) for ref in refs
+        (3, "evidence_inherited", {"from_task": parent, "result_refs": refs})
     ]
     assert store.artifacts(ctx.owner, ctx.research_id, task_id) == {}
+
+
+def test_progress_duplicates_do_not_commit_or_hide_new_states(tools):
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id = str(uuid4())
+    with store.database.session() as session:
+        session.add(TaskRow(
+            id=task_id, research_id=ctx.research_id, kind="assistant",
+            status="running", version=1, generation=1, payload={},
+        ))
+        session.commit()
+    commits = []
+    listener = commits.append
+    event.listen(store.database.engine, "commit", listener)
+    try:
+        state = {"state": "accepted"}
+        assert store.write(task_id, 1, "model_progress", state)
+        for _ in range(75):
+            assert store.write(task_id, 1, "model_progress", state)
+        assert len(commits) == 1
+        assert not store.write(task_id, 2, "model_progress", state)
+        for code in ("network", "capacity"):
+            assert store.write(task_id, 1, "model_progress", {"state": "retrying", "code": code})
+        assert store.write(task_id, 1, "model_progress", state)
+        assert store.write(task_id, 1, "model_started", {"name": "another"})
+        assert store.write(task_id, 1, "model_progress", state)
+        assert len(commits) == 6
+    finally:
+        event.remove(store.database.engine, "commit", listener)
+    events = store.events(ctx.owner, ctx.research_id, task_id)
+    kinds = [e["kind"] for e in events]
+    assert kinds == ["model_progress"] * 4 + ["model_started", "model_progress"]
 
 
 def test_artifact_only_updates_task_when_literature_source_changes(tools):

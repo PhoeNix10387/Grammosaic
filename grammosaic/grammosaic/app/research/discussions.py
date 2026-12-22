@@ -610,6 +610,18 @@ def freeze_reference(researches, owner, research_id, request):
             owner, research_id,
             AddLiterature(work_id=request.work_id, release=request.release, source_ref=request.source_ref),
         )
+        if request.identity:
+            from grammosaic.research.publication import pinned_passage
+
+            passage = pinned_passage(researches.config, request.model_dump())
+            if chapter := passage["work"].get("chapter"):
+                from grammosaic.research.bibliography import chapter_fields
+
+                # Keep the address of the book while citing the author of the selected chapter.
+                fields = chapter_fields(chapter, reading.get("year"))
+                reading = {**reading, "authors": [], "doi": None, "url": chapter.get("url"),
+                           **fields, "readings": []}
+                return LiteratureSnapshot(request=request, value=reading).model_dump(mode="json")
         works = researches.get(owner, research_id).get("literature", [])
         selected = next(iter(reading.get("readings", [])), {})
         if matched := selected_work(works, reading.get("source_ref"), source=selected,

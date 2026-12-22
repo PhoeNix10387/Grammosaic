@@ -14,6 +14,7 @@ import pymupdf
 from research_literature.catalog.curation import classifications, parsing_plan
 from research_literature.catalog.metadata_sources import save_json
 from research_literature.commands.manage import audit
+from research_literature.releases import catalog_path
 
 
 def digest(path):
@@ -89,7 +90,7 @@ def freeze(root, classification, policy, output):
     if not original_audit["passed"]:
         raise ValueError("Source audit failed; see unpublished .preparing directory")
     rows, works = [], []
-    with sqlite3.connect((root / "catalog.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with sqlite3.connect(catalog_path(root).as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
         for r in db.execute("SELECT work_id,payload FROM works ORDER BY work_id"):
             works.append({"work_id": r["work_id"], "metadata": json.loads(r["payload"])})

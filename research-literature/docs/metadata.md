@@ -4,6 +4,8 @@
 
 ## 事务与证据
 
+审计、导出及事务预演可以读取已发布的馆藏。写入或撤回书目字段必须使用独立的生产目录。已选择的版本只读，重新封装并审计后方可安装。
+
 [bibliography.py](../research_literature/catalog/bibliography.py) 提供 `audit`、`apply_batch`、`rollback_batch`。proposal 包含 `work_id`、`fields`、`evidence`、`status`、`issues`，可用 `expected_fields` 核对准备时事实。`verified` 和 `partial` 可修改有依据字段；pending/not_found/conflict/failed 用空 fields 记录未解决状态。缺失 DOI、年份、摘要或关键词不补造。
 
 字段使用 `published_date`、`bibliographic_url` 等 source-facing 名称；authors/editors 的角色分开。`source_abstract` 保留提供方文字和来源／权利，`author_keywords` 与 `provider_subjects` 不混用，provider subjects 不自动成为项目分类。

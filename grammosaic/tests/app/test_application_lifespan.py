@@ -48,5 +48,4 @@ def test_actual_lifespan_recovers_saved_work_and_closes_workers(clients, monkeyp
     assert app.state.assistant.turns.closed
     assert app.state.assistant.warmup_pool._shutdown
     assert app.state.assets._pool._shutdown
-    assert app.state.research.numerical_executor.long.closed
-    assert app.state.research.numerical_executor.short.closed
+    assert app.state.research.numerical_executor.closed

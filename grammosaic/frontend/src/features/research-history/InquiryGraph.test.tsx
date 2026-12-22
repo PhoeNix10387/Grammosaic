@@ -505,7 +505,8 @@ it("returns from an exact table to its filtered section and then the selected gr
   );
   const view = render(home());
   fireEvent.click(screen.getByText("原始提问"));
-  const graph = screen.getByRole("region", { name: "研究概况" });
+  const graph = screen.getByRole("region", { name: "研究图画布" });
+  expect(graph.contains(screen.getByRole("group", { name: "研究图工具" }))).toBe(false);
   graph.scrollTop = 160;
   fireEvent.click(screen.getByRole("button", { name: "成果目录" }));
   expect(reader.position?.top).toBe(160);
@@ -523,7 +524,7 @@ it("returns from an exact table to its filtered section and then the selected gr
   fireEvent.click(screen.getByRole("button", { name: "返回研究图" }));
   expect(screen.getByText("What did I ask?")).toBeTruthy();
   expect(screen.getByRole("button", { name: /Question two/ }).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("region", { name: "研究概况" }).scrollTop).toBe(160);
+  expect(screen.getByRole("region", { name: "研究图画布" }).scrollTop).toBe(160);
   expect(reader.directory).toBeUndefined();
 });
 

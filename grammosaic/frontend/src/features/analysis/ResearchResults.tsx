@@ -18,7 +18,7 @@ import type { InterpretationTarget } from "../assistant/taskState";
 import { formatNumberText } from "../../shared/formatNumberText";
 import { pendingImpactText } from "../../shared/api/memory";
 import { ResearchConcernContent } from "../../shared/ResearchRecordContent";
-import { Icon } from "../../shared/Icon";
+import { DisclosureIcon, Icon } from "../../shared/Icon";
 import { memoryApi, type ResearchFinding } from "../../shared/api/memory";
 import { DomainVisualizationReading } from "../samples/DomainVisualization";
 import {
@@ -96,7 +96,7 @@ function FigureNotes({ findings, citations, renderItem, clearLocation }: {
           </CheckCalculation>}
         <button ref={disclosure} className="icon-button" aria-expanded={!collapsed} aria-controls={id + active.key} title={toggle}
           aria-label={toggle} onClick={() => setCollapsed(!collapsed)}>
-          <Icon name={collapsed ? "chevron-up" : "chevron-down"} size={16} />
+          <DisclosureIcon expanded={!collapsed} size={16} />
         </button>
       </div>
       {groups.map((group) => (
@@ -394,7 +394,7 @@ export function ResearchResults({
     window.addEventListener("keydown", clear);
     return () => window.removeEventListener("keydown", clear);
   }, [activeFinding?.id, code.active]);
-  function finding(item: ResearchFinding) {
+  function finding(item: ResearchFinding, index = 0, items?: ResearchFinding[]) {
     const toggleEmphasis = () => setEmphasizedFinding(activeFinding?.id === item.id ? undefined : item.id);
     const programFact = item.claim.basis === "program_fact";
     const direct = selected === "code" && figureFindings.includes(item);
@@ -527,14 +527,14 @@ export function ResearchResults({
             }
           </span>
           {item.supersedes && !item.corrected && <span>已修订</span>}
-          {item.source_task && (
+          {item.source_task && items?.[index + 1]?.source_task !== item.source_task && (
             <button
-              className="icon-button"
-              title="打开对应讨论"
-              aria-label="打开对应讨论"
+              type="button"
+              className="text-button finding-discussion"
+              title="查看这项判断来自哪次讨论"
               onClick={() => onDiscussion(item.source_task)}
             >
-              <Icon name="chat" />
+              查看原讨论
             </button>
           )}
         </div>

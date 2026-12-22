@@ -38,7 +38,7 @@
 }
 
 .comparison-material strong {
-  font: 650 clamp(17px, 2cqi, 23px)/1.35 var(--research-reading-title-font);
+  font: 650 var(--analysis-subtitle-size)/1.35 var(--research-reading-title-font);
 }
 
 .comparison-material label {
@@ -111,7 +111,7 @@
 }
 
 .comparison-figure figcaption h4 {
-  font: 650 clamp(19px, 2.5cqi, 27px)/1.35 var(--research-reading-title-font);
+  font: 650 var(--analysis-title-size)/1.35 var(--research-reading-title-font);
 }
 .comparison-caption {
   min-width: 0;

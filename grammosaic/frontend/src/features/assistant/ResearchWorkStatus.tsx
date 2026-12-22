@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import type { components } from "../../shared/api/generated";
-import { runStatus } from "../code/runStatus";
+import { calculationProgress, calculationState } from "../code/runStatus";
 import type { CodeRunSummary } from "../../shared/api/code";
 import {
   researchActionsApi,
@@ -383,7 +383,7 @@ export function ResearchWorkStatus({
       key: `code:${item.id}`,
       title: item.title,
       status: item.status,
-      text: item.status === "queued" ? "计算排队中" : "正在计算",
+      text: calculationProgress(item),
     })),
     ...runningWorkers.map((item) => ({
       key: `worker:${item.id}`,
@@ -804,7 +804,7 @@ export function ResearchWorkStatus({
         <ul aria-label="本次等待的计算结果">
           {settled.map((run) => (
             <li key={run.id}>
-              {run.title}　{runStatus[run.status]}
+              {run.title}　{calculationState(run)}
               {run.error ? "。" + run.error : ""}
             </li>
           ))}
@@ -967,6 +967,11 @@ export function ResearchWorkStatus({
             {recoveryLabel}失败
           </span>
         )}
+        {task && !discussionVisible && (
+          <button type="button" onClick={() => openDiscussion(task.id)}>
+            打开对应讨论
+          </button>
+        )}
         {showStop && (
           <button
             type="button"
@@ -996,11 +1001,6 @@ export function ResearchWorkStatus({
         >
           工作详情
         </button>
-        {task && !discussionVisible && (
-          <button type="button" onClick={() => openDiscussion(task.id)}>
-            打开对应讨论
-          </button>
-        )}
       </div>
     </FloatingWorkHud>
   );

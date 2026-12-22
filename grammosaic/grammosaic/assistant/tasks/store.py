@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import defer
 
 from grammosaic.app.evidence.references import restore_saved_selection
+from grammosaic.research.source_locations import SourceReference, located_source
 from grammosaic.app.research.action_contracts import ActionContext
 from grammosaic.app.research.contracts import (
     Model,
@@ -115,43 +116,6 @@ class TaskCommand(Operation):
     references: list[ResearchObjectReference] | None = None
     expected_version: int = Field(ge=1)
     reply: str = Field(default="", max_length=20000)
-
-
-class SourceReference(Model):
-    result_ref: str
-    release: str
-    work_id: str
-    document_id: str
-    file_sha256: str
-    title: str | None = None
-    authors: list = Field(default_factory=list)
-    year: str | int | None = None
-    doi: str | None = None
-    classification: dict = Field(default_factory=dict)
-    identity: str | None = None
-    page: int = 1
-
-
-def located_source(value):
-    if value.get("status") != "ok" or value["tool"] != "literature.read":
-        return None
-    data = value["data"]["value"]
-    if data.get("source", {}).get("kind") in {"web", "upload"}:
-        return None
-    hit = data["content"].get("hit", data["content"])
-    return SourceReference.model_validate(
-        {
-            "result_ref": value["result_ref"],
-            **{
-                key: item
-                for key, item in data["source"].items()
-                if key in SourceReference.model_fields
-            },
-            "release": data["source"].get("release") or value["resource_versions"]["literature"],
-            "identity": hit.get("id"),
-            "page": hit.get("page", (hit.get("pages") or [1])[0]),
-        }
-    ).model_dump()
 
 
 class ReportReviewWait(Model):
@@ -984,10 +948,23 @@ class TaskStore:
             row = self._live_attempt(session, task_id, generation)
             if row is None:
                 return False
-            for ref in references:
-                self.event(
-                    session, row, "evidence_reused", {"from_task": parent_id, "result_ref": ref}
+            known = {
+                ref
+                for record in session.scalars(
+                    select(EventRow.payload).where(
+                        EventRow.task_id == task_id, EventRow.generation == generation,
+                        EventRow.payload["kind"].as_string() == "evidence_inherited",
+                    )
                 )
+                if record["data"]["from_task"] == parent_id
+                for ref in record["data"]["result_refs"]
+            }
+            pending = [ref for ref in dict.fromkeys(references) if ref not in known]
+            if not pending:
+                return True
+            self.event(
+                session, row, "evidence_inherited", {"from_task": parent_id, "result_refs": pending}
+            )
             session.commit()
         return True
 
@@ -1065,6 +1042,17 @@ class TaskStore:
             ).one()
             if row.generation != generation or row.status not in {"queued", "running"}:
                 return False
+            # Collapse only adjacent identical signals. An intervening retry, a new
+            # call or an intervening tool operation starts a fresh progress state.
+            if kind == "model_progress" and status is None and artifact is None:
+                previous = s.execute(text("""
+                    SELECT CASE WHEN json_extract(payload, '$.kind')='model_progress'
+                                THEN json_extract(payload, '$.data') END
+                    FROM workspace_task_events
+                    WHERE task_id=:task AND generation=:generation ORDER BY id DESC LIMIT 1
+                """), {"task": task_id, "generation": generation}).scalar()
+                if previous and json.loads(previous) == data:
+                    return True
             if kind == "result" and status == "succeeded":
                 direction_changed = False
                 if reply_direction or row.payload.get("inquiry_id"):

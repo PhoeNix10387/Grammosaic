@@ -1,3 +1,4 @@
+import { sourceLabel } from "../../shared/literature";
 import { ActionHint } from "../../shared/ActionHint";
 import { bagMaterials, databaseName } from "../../shared/materials";
 import {
@@ -1047,14 +1048,13 @@ export function Candidates({
                                   onClick={(event) => {
                                     assessmentSourceTrigger.current =
                                       event.currentTarget;
-                                    openSource(value);
+                                    openSource({ ...value, page: value.page ?? undefined });
                                   }}
                                 >
-                                  {value.title || value.work_id} · p.{" "}
-                                  {value.page}
+                                  {sourceLabel(value)}
                                 </button>
                               ) : (
-                                `${value.title || value.work_id} · p. ${value.page}`
+                                sourceLabel(value)
                               )}
                             </li>
                           ))}

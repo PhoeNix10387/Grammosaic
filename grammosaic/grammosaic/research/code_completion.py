@@ -14,6 +14,10 @@ log = logging.getLogger(__name__)
 def collect(root, run):
     """Read streams and output files once. Keep only their identities in the receipt."""
     from grammosaic.research.code import _artifacts
+    from grammosaic.research.code_progress import reported
+
+    if progress := reported(root):
+        run.timing.program_ms = progress.elapsed_ms
 
     streams = {}
     for field in ("stdout", "stderr"):
@@ -22,10 +26,32 @@ def collect(root, run):
             raw = path.read_bytes()
             streams[field] = hashlib.sha256(raw).hexdigest()
             setattr(run, field, raw.decode("utf-8", errors="replace"))
-    run.artifacts = _artifacts(root, run.research_id, run.id)
+    completed_cases = None
+    if run.cases:
+        from grammosaic.research.code_cases import collect as collect_cases
+
+        completed_cases = collect_cases(root, run)
+    run.artifacts = _artifacts(root, run, completed_cases=completed_cases)
     return {
         "streams": streams,
         "files": {item.name: item.sha256 for item in run.artifacts},
+        "recovery": {item.name: item.sha256 for item in run.recovery_files},
+        "cases": [result.model_dump() for result in run.case_results],
+    }
+
+
+def proof_of_exit(owner, run, context, outputs):
+    return {
+        "owner": owner,
+        "research_id": run.research_id,
+        "operation_id": run.operation_id,
+        "task_context": context,
+        "status": run.status,
+        "exit_code": run.exit_code,
+        "error": run.error,
+        "at": run.finished_at,
+        "timing": run.timing.model_dump(),
+        "outputs": outputs,
     }
 
 
@@ -35,25 +61,20 @@ def seal(service, owner, run, context, outputs):
         return
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
-        current = session.execute(select(CodeRunRow.payload["task_context"]).where(
-            CodeRunRow.id == run.id,
-            CodeRunRow.operation_id == run.operation_id,
-            CodeRunRow.research_id == run.research_id,
-            CodeRunRow.payload["status"].as_string() == "running",
-        )).one_or_none()
+        current = session.execute(
+            select(CodeRunRow.payload["task_context"]).where(
+                CodeRunRow.id == run.id,
+                CodeRunRow.operation_id == run.operation_id,
+                CodeRunRow.research_id == run.research_id,
+                CodeRunRow.payload["status"].as_string() == "running",
+            )
+        ).one_or_none()
         if current is None or current[0] != context:
             return
-        session.add(CodeExitRow(run_id=run.id, payload={
-            "owner": owner,
-            "research_id": run.research_id,
-            "operation_id": run.operation_id,
-            "task_context": context,
-            "status": run.status,
-            "exit_code": run.exit_code,
-            "error": run.error,
-            "at": run.finished_at,
-            "outputs": outputs,
-        }))
+        if session.get(CodeExitRow, run.id) is None:
+            session.add(
+                CodeExitRow(run_id=run.id, payload=proof_of_exit(owner, run, context, outputs))
+            )
         session.commit()
 
 
@@ -61,40 +82,66 @@ def consume(session, run_id):
     session.execute(delete(CodeExitRow).where(CodeExitRow.run_id == run_id))
 
 
-def restore(service):
-    """Restore only indexing. Never invoke a program or dispatch a model here."""
+def _register(service, run_id, proof, *, live):
     from grammosaic.research.code import _output, _publish, _root
 
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, run_id)
+        if row is None or row.payload["status"] not in {"running", "queued"}:
+            consume(session, run_id)
+            session.commit()
+            return True
+        record = session.get(ResearchRecord, row.research_id)
+        if (
+            record is None
+            or record.owner_id != proof["owner"]
+            or row.research_id != proof["research_id"]
+            or row.operation_id != proof["operation_id"]
+            or row.payload.get("task_context") != proof["task_context"]
+            or (row.payload["status"] == "queued" and proof["status"] != "failed")
+        ):
+            return False
+        run = _output(record, row.payload)
+        saved = session.get(CodeExitRow, run_id)
+        if saved is not None:
+            proof = saved.payload
+    run.finished_at = proof["at"]
+    run.timing = type(run.timing).model_validate(proof["timing"])
+    run.status = proof["status"]
+    run.exit_code = proof["exit_code"]
+    run.error = proof["error"]
+    if collect(_root(service, run.research_id, run_id), run) != proof["outputs"]:
+        if not live:
+            return False
+        run.status = "failed"
+        run.error = "登记时原件与程序退出时不一致，未采用这些结果。"
+        run.artifacts = []
+        run.recovery_files = []
+        run.case_results = []
+        run.stderr = run.stdout = ""
+    elif live and saved is None:
+        # A failed receipt commit can be retried only by the observing process.
+        seal(service, proof["owner"], run, proof["task_context"], proof["outputs"])
+    _publish(service, proof["owner"], run.research_id, run, proof["task_context"], notify=live)
+    return True
+
+
+def retry_registration(service, run_id, proof):
+    from grammosaic.research.private_files import writing
+
+    with writing(service, proof["research_id"], "code-runs", owner=proof["owner"]):
+        _register(service, run_id, proof, live=True)
+
+
+def restore(service):
+    """Restore only indexing. Never invoke a program or dispatch a model here."""
     with service.database.session() as session:
         receipts = session.execute(select(CodeExitRow.run_id, CodeExitRow.payload)).all()
     unresolved = set()
     for run_id, proof in receipts:
         try:
-            with service.database.session() as session:
-                row = session.get(CodeRunRow, run_id)
-                if row is None or row.payload["status"] != "running":
-                    consume(session, run_id)
-                    session.commit()
-                    continue
-                record = session.get(ResearchRecord, row.research_id)
-                if (
-                    record is None or record.owner_id != proof["owner"]
-                    or row.research_id != proof["research_id"]
-                    or row.operation_id != proof["operation_id"]
-                    or row.payload.get("task_context") != proof["task_context"]
-                ):
-                    unresolved.add(run_id)
-                    continue
-                run = _output(record, row.payload)
-            if collect(_root(service, run.research_id, run_id), run) != proof["outputs"]:
+            if not _register(service, run_id, proof, live=False):
                 unresolved.add(run_id)
-                continue
-            run.finished_at = proof["at"]
-            run.status = proof["status"]
-            run.exit_code = proof["exit_code"]
-            run.error = proof["error"]
-            _publish(service, proof["owner"], run.research_id, run, proof["task_context"],
-                     notify=False)
         except (ConflictError, NotFoundError, OSError, ValueError, KeyError, TypeError) as error:
             log.warning(
                 "Cannot confirm files for saved execution %s (%s)", run_id, diagnostic(error)

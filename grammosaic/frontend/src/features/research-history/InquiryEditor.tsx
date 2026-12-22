@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, operationId } from "../../shared/api/client";
 import { workspaceApi, type InquiryContent, type InquiryItem, type InquiryOverview } from "../../shared/api/workspace";
-import { Icon } from "../../shared/Icon";
+import { DisclosureIcon, Icon } from "../../shared/Icon";
 import { analysisName, measurementKey, sameTable, roles } from "./inquiryLayout";
 
 type Question = Extract<InquiryContent, { kind: "question" }>;
@@ -250,7 +250,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
       </fieldset>
       {base && <button type="button" aria-expanded={past} className="inquiry-origin" onClick={() => setPast(!past)}>
         <Icon name="history" size={15} />{base.origin.actor === "user" ? "研究者" : "研究助手"}保存的第 {base.version} 版
-        <Icon name={past ? "chevron-up" : "chevron-down"} size={14} />
+        <DisclosureIcon expanded={past} size={14} />
       </button>}
       {past && base && <Versions research={research} item={base} />}
       {error && <p role="alert">{error}

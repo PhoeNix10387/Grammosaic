@@ -40,7 +40,7 @@
   padding: 0;
   gap: 10px;
   color: var(--color-primary);
-  font: 600 23px/1.1 var(--font-imprint);
+  font: 600 21px/1.1 var(--font-imprint);
   letter-spacing: -.025em;
 }
 .study-brand span { color: var(--color-text); }
@@ -100,6 +100,7 @@
 .study-work-status .research-work-status[data-collapsed="true"]:not([data-moved]) .research-work-line {
   width: 32px;
   height: 32px;
+  min-height: 32px;
   box-shadow: none;
   border: 0;
   background: var(--color-surface-soft);
@@ -167,7 +168,7 @@
   align-items: center;
   padding-inline: 12px;
   gap: 10px;
-  font-size: 14px;
+  font-size: var(--text-body);
   height: 38px;
 }
 .study-directory[data-expanded="true"] .sidebar-divider { width: 100%; }

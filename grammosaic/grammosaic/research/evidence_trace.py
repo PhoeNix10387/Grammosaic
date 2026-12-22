@@ -15,6 +15,7 @@ from grammosaic.research import code_basis, inquiry
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.source_excerpts import SourceExcerpt, selected_excerpt
+from grammosaic.research.source_locations import SourceReference, located_source
 
 
 class EvidenceLink(Model):
@@ -28,6 +29,7 @@ class EvidenceTrace(Model):
     target: RecordTarget
     title: str
     excerpt: SourceExcerpt | None = Field(default=None, exclude_if=lambda value: value is None)
+    publication: SourceReference | None = Field(default=None, exclude_if=lambda v: v is None)
     original: dict[str, JsonValue] = Field(default_factory=dict)
     inputs: list[EvidenceLink] = Field(default_factory=list)
     uses: list[EvidenceLink] = Field(default_factory=list)
@@ -713,6 +715,12 @@ def _trace_source(ctx, trace):
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise NotFoundError("这处原文或读数不存在。") from exc
     trace.original = unit or {"text" if isinstance(selected, str) else "value": selected}
+    if recorded := located_source(saved, t.id + "#" + t.pointer):
+        from grammosaic.research.publication import publication_preview
+
+        trace.publication = SourceReference.model_validate(recorded)
+        if saved["tool"].startswith("literature.") and (preview := publication_preview(selected)):
+            trace.original["passages"] = preview
     if saved.get("tool") in {
         "research.files",
         "research.history",

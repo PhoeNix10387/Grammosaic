@@ -81,7 +81,9 @@ def test_classified_original_read_survives_durable_task_source(
         "release": result.resource_versions["literature"],
         **{key: value for key, value in source.items() if key not in {"pdf_path", *metadata}},
         "identity": hit["id"],
-        "page": hit["page"],
+        "page": None if html_book else hit["page"],
+        "chapter": metadata.get("chapter"),
+        "section": None,
     }
     assert TaskResult(sources=[reference]).model_dump()["sources"] == [reference]
     assert reading == original

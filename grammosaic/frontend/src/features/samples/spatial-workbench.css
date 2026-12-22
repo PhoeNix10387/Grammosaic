@@ -14,7 +14,7 @@
 .spatial-workbench-tools {
   display: flex;
   align-items: center;
-  min-height: 46px;
+  min-height: calc(var(--control-height) + 13px);
   gap: 4px 12px;
   padding: 6px 10px;
   background: var(--color-surface);
@@ -27,12 +27,14 @@
 }
 .spatial-reading-selection > .exploration-selection-bar {
   margin: 0;
-  padding: 1px 5px;
+  padding: 0 5px;
+  border: none;
   min-height: 30px;
   max-width: 100%;
   flex-wrap: nowrap;
 }
 .spatial-reading-selection .exploration-spatial-links { flex-shrink: 0; }
+.spatial-reading-selection .exploration-selection-bar > .text-button { flex: none; }
 .spatial-reading-selection .research-element { min-width: 0; }
 .spatial-workbench > .spatial-reading-selection {
   position: absolute;
@@ -40,14 +42,20 @@
   inset: auto 8px 32px auto;
   max-width: calc(100% - 16px);
 }
-@container spatial-workbench (max-width: 570px) {
+@container spatial-workbench (max-width: 840px) {
   .spatial-workbench-tools .spatial-reading-selection {
     position: absolute;
     z-index: 2;
     inset: auto 8px 32px auto;
     max-width: calc(100% - 16px);
   }
+  .spatial-reading-selection .sample-selection:not(:empty) {
+    padding: 2px 6px;
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+  }
 }
+.spatial-workbench-tools > .spatial-canvas-controls { flex: 0 0 auto; max-width: calc(100% - 10rem); }
 .spatial-workbench-canvas {
   position: relative;
   flex: 1;

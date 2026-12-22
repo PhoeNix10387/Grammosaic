@@ -57,64 +57,24 @@ def materials(clients, tmp_path):
                 "Journal of Synthetic Research",
             ),
         )
-    parts = {}
+    from research_literature.releases import SCHEMA, reading_path
+
     (root / "document.pdf").write_bytes(b"synthetic PDF")
-    (root / "document.sqlite").write_bytes(b"synthetic available shard")
-    documents = [{"document_id": "document", "file_sha256": "a" * 64}]
-    values = {
-        "parsed": {
-            "status": "complete",
-            "documents": [
-                {
-                    **documents[0],
-                    "preferred": "raw",
-                    "versions": {"raw": "raw"},
-                    "files": {"raw/document.json": {"sha256": "b" * 64}},
-                }
-            ],
-        },
-        "chunks": {
-            "status": "complete_not_selected",
-            "documents": [
-                {
-                    **documents[0],
-                    "preferred": "raw",
-                    "parse_sha256": "b" * 64,
-                    "relative_path": "document.sqlite",
-                }
-            ],
-        },
-        "embeddings": {
-            "status": "complete_not_selected",
-            "profile": "synthetic",
-            "documents": [{**documents[0], "row_count": 1}],
-        },
-    }
-    for name in ("parsed", "chunks", "embeddings", "search"):
-        value = values.get(name) or {
-            "status": "complete_not_selected",
-            "profile": "synthetic",
-            "documents": 1,
-            "rows": 1,
-            "chunk_manifest_sha256": parts["chunks"]["sha256"],
-            "embedding_manifest_sha256": parts["embeddings"]["sha256"],
-        }
-        path = root / (name + ".json")
-        path.write_text(json.dumps(value))
-        parts[name] = {"manifest": path.name, "sha256": sha256(path)}
-    release = root / "release.json"
-    release.write_text(
-        json.dumps(
-            {
-                "schema": "literature-knowledge-base-v1",
-                "status": "locked",
-                **parts,
-                "catalog_content_sha256": catalog_content_sha256(root / "catalog.sqlite"),
-            }
-        )
-    )
+    item = {"document_id": "document", "file_sha256": "a" * 64, "reading_id": "b" * 64}
+    shard = root / reading_path(item) / "content.sqlite"
+    shard.parent.mkdir(parents=True)
+    shard.write_bytes(b"synthetic available shard")
+    release = root / "releases/test/manifest.json"
+    release.parent.mkdir(parents=True)
+    catalog = (root / "catalog.sqlite").rename(release.parent / "catalog.sqlite")
+    release.write_text(json.dumps({
+        "schema": SCHEMA, "status": "locked", "id": "test", "readings": [item],
+        "catalog_content_sha256": catalog_content_sha256(catalog),
+    }))
     version = sha256(release)
-    (root / "current.json").write_text(json.dumps({"release": release.name, "sha256": version}))
+    (root / "current.json").write_text(json.dumps({
+        "release": str(release.relative_to(root)), "sha256": version,
+    }))
     research = create(a)
     return a, b, service, research, "/api/researches/" + research["id"], version
 

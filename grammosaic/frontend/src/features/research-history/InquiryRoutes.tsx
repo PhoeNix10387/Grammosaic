@@ -12,7 +12,7 @@ type Route = Link & { d: string; x: number; y: number; a: number; b: number; h: 
 
 // Edges occupy the spaces BETWEEN HTML rows. The ports follow the rendered
 // buttons, including wrapped labels, font changes and a docked assistant.
-export function InquiryRoutes({ links, level }: { links: Link[]; level: "root" | "work" | "finding" }) {
+export function InquiryRoutes({ links, level, scale = 1 }: { links: Link[]; level: "root" | "work" | "finding"; scale?: number }) {
   const layer = useRef<HTMLDivElement>(null);
   const [routes, set] = useState<Route[]>([]);
   useLayoutEffect(() => {
@@ -36,14 +36,15 @@ export function InquiryRoutes({ links, level }: { links: Link[]; level: "root" |
           .sort((a, b) => (rects.get(a[opposite])?.left ?? 0) - (rects.get(b[opposite])?.left ?? 0));
         const spread =
           level === "root" && end === "from" ? 0 : (peers.indexOf(link) + 0.5) / peers.length - 0.5;
-        return rect.left + rect.width * (0.5 + spread * (level === "finding" ? 1.14 : 0.82)) - base.left;
+        // DOM rectangles include the canvas zoom. SVG paths use local units.
+        return (rect.left + rect.width * (0.5 + spread * (level === "finding" ? 1.14 : 0.82)) - base.left) / scale;
       };
       const fresh: Route[] = [];
       for (const link of links) {
         if (!rects.has(link.from) || !rects.has(link.to)) continue;
         const a = port(link, "from"),
           b = port(link, "to"),
-          h = base.height;
+          h = base.height / scale;
         fresh.push({
           ...link,
           a,
@@ -75,7 +76,7 @@ export function InquiryRoutes({ links, level }: { links: Link[]; level: "root" |
     observer.observe(el);
     ports.forEach((p) => observer.observe(p));
     return () => observer.disconnect();
-  }, [links, level]);
+  }, [links, level, scale]);
   return (
     <div ref={layer} className={"graph-links at-" + level} aria-hidden="true">
       <svg>

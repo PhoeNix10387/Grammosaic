@@ -7,7 +7,7 @@ input,
 select {
   font: inherit;
 }
-button:hover:not(:disabled) {
+button:hover:where(:not(:disabled)) {
   background: var(--color-selected-surface);
   border-color: var(--color-border);
 }
@@ -87,6 +87,12 @@ summary {
   color: var(--color-text-secondary);
   font-size: var(--text-small);
   cursor: pointer;
+}
+:where(details > summary)::marker {
+  content: "▾ ";
+}
+:where(details[open] > summary)::marker {
+  content: "▴ ";
 }
 pre {
   font-size: var(--text-small);

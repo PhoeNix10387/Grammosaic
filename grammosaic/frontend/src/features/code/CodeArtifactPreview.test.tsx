@@ -165,7 +165,7 @@ it("selects original CSV records, drags exact indices and clears on file changes
   expect(screen.getByRole("columnheader", { name: "name" })).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 2 条记录" }));
   const element = screen
-    .getByRole("button", { name: "引用所选" })
+    .getByRole("button", { name: "就此提问" })
     .closest("[draggable]")!;
   const saved: Record<string, string> = {};
   fireEvent.dragStart(element, {
@@ -238,7 +238,7 @@ it("reports unavailable original selections without silently dragging a reduced 
     "原选择中的记录不在这份数表中",
   );
   expect(screen.queryByText(/已勾选/)).toBeNull();
-  expect(screen.queryByRole("button", { name: "引用所选" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "就此提问" })).toBeNull();
   expect(onReference).toHaveBeenLastCalledWith(null);
   fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
   expect(onReference).toHaveBeenLastCalledWith({

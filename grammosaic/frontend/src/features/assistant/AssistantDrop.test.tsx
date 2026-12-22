@@ -9,6 +9,7 @@ import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Assistant } from "./Assistant";
+import { SelectionQuestion } from "./SelectionQuestion";
 import {
   AssistantHome,
   ModalDiscussionContext,
@@ -58,9 +59,11 @@ function transfer(researchId = "r", reference: unknown = dropped) {
 function View({
   initialReferences = [original],
   attachmentRequest,
+  questionHost,
 }: {
   initialReferences?: ResearchObjectReference[];
   attachmentRequest?: ResearchAttachment;
+  questionHost?: HTMLElement | null;
 } = {}) {
   const [references, setReferences] =
     useState<ResearchObjectReference[]>(initialReferences);
@@ -72,6 +75,8 @@ function View({
       }
       assistance={{ tasks: [], busy: false, send } as unknown as Assistance}
       prompt={prompt}
+      quick={!!questionHost}
+      questionHost={questionHost}
       setPrompt={setPrompt}
       openCard={vi.fn()}
       references={references}
@@ -117,6 +122,43 @@ it("appends a click attachment and focuses the composer without sending the draf
   expect(add).toHaveBeenCalledExactlyOnceWith(dropped);
   expect(input).toHaveProperty("value", "保留我的问题");
   expect(send).not.toHaveBeenCalled();
+});
+it("keeps one editable draft and the exact selected rows while moving to and from a floating question", async () => {
+  send.mockClear();
+  add.mockClear();
+  const selection: ResearchAttachment = { researchId: "r", references: [dropped], intent: "ask" };
+  const dialog = document.createElement("dialog");
+  const trigger = document.createElement("button");
+  dialog.append(trigger);
+  document.body.append(dialog);
+  dialog.showModal();
+  function Reader() {
+    const [host, mount] = useState<HTMLDivElement | null>(null);
+    const [open, setOpen] = useState(true);
+    return <>
+      <View initialReferences={[]} attachmentRequest={selection} questionHost={host}/>
+      {open && <SelectionQuestion trigger={trigger} mount={mount}
+        close={() => setOpen(false)} expand={() => setOpen(false)} />}
+    </>;
+  }
+  const view = render(<Reader/>);
+  try {
+    const floating = within(dialog).getByRole("dialog", { name: "原位提问" });
+    const input = within(floating).getByRole("textbox", { name: "助手消息" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(screen.getAllByRole("textbox", { name: "助手消息" })).toHaveLength(1);
+    expect(input).toHaveProperty("value", "保留我的问题");
+    fireEvent.change(input, { target: { value: "哪些语言没有记录？" } });
+    fireEvent.click(within(floating).getByRole("button", { name: "收起提问" }));
+    expect(screen.queryByRole("dialog", { name: "原位提问" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "助手消息" })).toHaveProperty("value", "哪些语言没有记录？");
+    expect(screen.getByText("contrast.csv（第 3 条记录）")).toBeTruthy();
+    expect(add).toHaveBeenCalledExactlyOnceWith(dropped);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    dialog.remove();
+  }
 });
 it("rejects another research and ignores malformed or unrelated drops", () => {
   add.mockClear();

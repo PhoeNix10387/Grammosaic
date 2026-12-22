@@ -23,6 +23,7 @@ from research_literature.catalog.metadata_sources import (
 )
 from research_literature.catalog.metadata_sources import save_json as save
 from research_literature.commands.paths import default_library
+from research_literature.releases import catalog_path
 
 
 def fingerprint(value):
@@ -33,7 +34,7 @@ def fingerprint(value):
 
 def prepare(root, output):
     jobs = []
-    with sqlite3.connect((root / "catalog.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with sqlite3.connect(catalog_path(root).as_uri() + "?mode=ro", uri=True) as db:
         rows = db.execute(
             "SELECT w.work_id,w.payload,r.status,r.batch_id,r.issues_json "
             "FROM works w LEFT JOIN metadata_review r USING(work_id)"

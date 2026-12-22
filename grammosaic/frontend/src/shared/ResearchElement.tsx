@@ -32,7 +32,7 @@ export const AttachmentTarget = createContext<ComposerTarget>("ordinary");
 /** A single, immutable selection is used by the keyboard, mouse and drag.
  * Keep editor choice and local reading labels out of research references. */
 export function CiteSelection({
-  researchId, reference, contextReferences = [], selectionLabel, summary, label = "引用所选",
+  researchId, reference, contextReferences = [], selectionLabel, summary, label = "就此提问",
 }: {
   researchId: string;
   reference: ResearchObjectReference;
@@ -43,9 +43,9 @@ export function CiteSelection({
 }) {
   const target = useContext(AttachmentTarget);
   const references = [reference, ...contextReferences];
-  const attach = (ordinary: boolean) => {
-    window.dispatchEvent(new CustomEvent<ResearchAttachment>(
-      RESEARCH_ATTACHMENT_EVENT, { detail: {
+  const attach = (button: HTMLButtonElement, ordinary: boolean) => {
+    button.dispatchEvent(new CustomEvent<ResearchAttachment>(
+      RESEARCH_ATTACHMENT_EVENT, { bubbles: true, detail: {
         researchId, references: structuredClone(references),
         ...(ordinary && { intent: "ask" as const }),
         ...(selectionLabel && { selectionLabel }),
@@ -59,11 +59,11 @@ export function CiteSelection({
       <button type="button" className="cite-selection-action" draggable
         title={action + "，也可拖入输入区。引用后不会自动发送"}
         onDragStart={e => writeResearchElementsDrag(e.dataTransfer, researchId, references, selectionLabel)}
-        onClick={() => attach(target === "ordinary")}>
+        onClick={event => attach(event.currentTarget, target === "ordinary")}>
         <span aria-hidden="true">⠿</span>{action}
       </button>
       {target !== "ordinary" && <button type="button" className="text-button"
-        onClick={() => attach(true)}>留给新问题</button>}
+        onClick={event => attach(event.currentTarget, true)}>留给新问题</button>}
     </span>
   );
 }
@@ -131,8 +131,10 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
       return value.source_ref != null
         ? text(value.source_ref) &&
             value.work_id == null &&
-            value.release == null
-        : text(value.work_id) && text(value.release);
+            value.release == null && value.document_id == null && value.identity == null
+        : text(value.work_id) && text(value.release) &&
+          ((value.document_id == null && value.identity == null) ||
+            (text(value.document_id) && text(value.identity)));
     case "material":
       return text(value.material_id);
     case "variable":

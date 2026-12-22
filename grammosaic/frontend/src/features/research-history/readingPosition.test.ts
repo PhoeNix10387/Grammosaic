@@ -36,6 +36,20 @@ function reader() {
   return { view, place };
 }
 
+it("restores both axes of a zoomed graph independently of the surrounding reader", () => {
+  const view = document.createElement("article");
+  const graph = document.createElement("div");
+  graph.dataset.readerScroll = "";
+  view.append(graph);
+  graph.scrollLeft = 609;
+  graph.scrollTop = 97;
+  const place = capturePosition(view);
+  graph.scrollLeft = graph.scrollTop = 0;
+  const cancel = restorePosition(view, place);
+  expect([graph.scrollLeft, graph.scrollTop, view.scrollLeft]).toEqual([609, 97, 0]);
+  cancel?.();
+});
+
 it("waits for the original message even when its evidence links are already visible", async () => {
   const { view, place } = reader();
   const cancel = restorePosition(view, place);

@@ -60,29 +60,25 @@ def installed(tmp_path, monkeypatch):
             metadata={"format": name + "-v1"},
         )
     database(
-        config.literature_root / "catalog.sqlite",
+        config.literature_root / "releases/selected-literature/catalog.sqlite",
         dict.fromkeys(("works", "documents", "representations", "source_passages"), 2),
     )
-    with sqlite3.connect(config.literature_root / "catalog.sqlite") as db:
+    with sqlite3.connect(config.literature_root / "releases/selected-literature/catalog.sqlite") as db:
         db.execute("CREATE TABLE document_state (hybrid_indexed INTEGER, search_allowed INTEGER)")
         db.execute("INSERT INTO document_state VALUES (1,1)")
-    search = config.literature_root / "search/releases/selected"
-    database(search / "index.sqlite", {"passages": 7})
-    with sqlite3.connect(search / "index.sqlite") as db:
+    search = config.literature_root / "releases/selected-literature"
+    database(search / "search.sqlite", {"passages": 7})
+    with sqlite3.connect(search / "search.sqlite") as db:
         db.execute("ALTER TABLE passages ADD COLUMN document_id TEXT")
         db.execute("UPDATE passages SET document_id = id % 2")
-    digest = write_json(search / "manifest.json", {"documents": 2, "rows": 7})
-    release = config.literature_root / "releases/selected.json"
+    release = search / "manifest.json"
     digest = write_json(
         release,
-        {
-            "id": "selected-literature",
-            "search": {"manifest": "search/releases/selected/manifest.json", "sha256": digest},
-        },
+        {"id": "selected-literature","search": {"documents": 2, "rows": 7}},
     )
     write_json(
         config.literature_root / "current.json",
-        {"release": "releases/selected.json", "sha256": digest},
+        {"release": "releases/selected-literature/manifest.json", "sha256": digest},
     )
     variable = config.variable_search_root / "releases/selected"
     database(
@@ -99,7 +95,7 @@ def installed(tmp_path, monkeypatch):
     keyword_path = resources.foundation_lexical_path(config.variable_search_root, catalog)
     database(keyword_path, dict.fromkeys(resources.VARIABLE_TABLES, 6))
     # Decoys must never be opened; vectors and scientific models need not exist.
-    (config.literature_root / "search/retrieval.sqlite").write_bytes(b"legacy decoy")
+    (config.literature_root / "retrieval.sqlite").write_bytes(b"legacy decoy")
     (config.variable_search_root / "lexical-obsolete.sqlite").write_bytes(b"obsolete decoy")
     return config
 
@@ -158,3 +154,16 @@ def test_missing_database_is_never_created(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         resources.counts(path, ("works",))
     assert not path.exists()
+
+
+def test_inventory_understands_an_explicitly_empty_publication(installed, tmp_path):
+    from research_literature.commands.empty_library import initialize
+
+    empty = tmp_path / "empty-library"
+    initialize(empty)
+    info = resources.inventory(installed.model_copy(update={"literature_root": empty}))
+    assert info["literature_release"]["id"] == "empty"
+    assert info["literature_catalogue"] == {"works": 0, "documents": 0}
+    assert info["literature_search"]["counts"] == {"passages": 0}
+    assert info["literature_search"]["metadata"] is None
+    assert info["literature_coverage"]["vectors_file_present"] is False

@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from grammosaic.app.http import create_app
-from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
+from grammosaic.config import PROJECT_ROOT, ResourceConfig
 from grammosaic.platform.codex_cli import CodexClient, ContinuousCodexClient
 from grammosaic.platform.database import sqlite_file
 from scripts.ops.codex_surrogate import cli_runtime_info
@@ -24,7 +24,9 @@ def _surrogate_factory(*, development=False):
         return ContinuousCodexClient
     if development and mode == "blind":
         return CodexClient
-    raise ValueError("GRAMMOSAIC_CODEX_MODE must be continuous, or blind for a development experiment")
+    raise ValueError(
+        "GRAMMOSAIC_CODEX_MODE must be continuous, or blind for a development experiment"
+    )
 
 
 def _workbench(config, *, development, release_id=None):
@@ -37,12 +39,14 @@ def _workbench(config, *, development, release_id=None):
     )
     return create_app(
         config=config, assistant_client_factory=factory, prewarm_retrieval=not development,
-        release_id=release_id,
+        prewarm_calculations=True, release_id=release_id,
     )
 
 
 def deployment():
-    settings_path = Path(os.environ.get("GRAMMOSAIC_DEPLOYMENT_FILE", PROJECT_ROOT / "deployment.json"))
+    settings_path = Path(
+        os.environ.get("GRAMMOSAIC_DEPLOYMENT_FILE", PROJECT_ROOT / "deployment.json")
+    )
     settings = json.loads(settings_path.read_text())
     settings["cli_scope"] = "test" if settings.get("cli_scope") == "test" else "production"
     return ResourceConfig(**settings), settings_path.resolve().parent
@@ -69,6 +73,32 @@ def check_proxy():
         raise RuntimeError("CLI proxy configuration or first hop is unavailable") from None
 
 
+def check_retrieval_indexes(config):
+    """Check the selected releases without loading weights or creating a keyword cache."""
+    from research_literature.releases import selected
+
+    from grammosaic.assistant.tasks.retrieval import Retrieval
+    from grammosaic.assistant.variables.index import VariableIndex
+
+    retrieval = Retrieval(config)
+    variable = retrieval.root / "current.json"
+    library = config.literature_root / "current.json"
+    indexes = {"variable_index": None, "library_index": None}
+    if variable.is_file():
+        pointer = variable.read_bytes()
+        if not retrieval.lexical_only:
+            retrieval.check()
+            if retrieval.pointer != pointer:
+                raise ValueError("Variable release changed during preflight")
+            VariableIndex(retrieval.manifest_path.parent)
+        indexes["variable_index"] = sha256(pointer).hexdigest()
+    if library.is_file():
+        pointer = library.read_bytes()
+        selected(config.literature_root, pointer)
+        indexes["library_index"] = sha256(pointer).hexdigest()
+    return indexes
+
+
 def preflight():
     """Inspect the exact launch environment without opening a research store or sending a turn."""
     from grammosaic.data.sources.foundation import FoundationData
@@ -77,18 +107,13 @@ def preflight():
     cli = cli_runtime_info(codex_home=config.codex_home, check_login=True)
     proxy_configured = check_proxy()
 
-    def pointer(root):
-        current = root / "current.json"
-        return sha256(current.read_bytes()).hexdigest() if current.is_file() else None
-
     return {
         "cli": cli,
         "python": platform.python_version(),
         "sqlite": sqlite3.sqlite_version,
         "uvicorn": version("uvicorn"),
         "foundation": FoundationData(config.research_data_root).id,
-        "variable_index": pointer(variable_search_root(config)),
-        "library_index": pointer(config.literature_root),
+        **check_retrieval_indexes(config),
         "cli_proxy_configured": proxy_configured,
         "write_barrier": True,
         "registration_enabled": bool(

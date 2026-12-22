@@ -129,14 +129,14 @@ def test_real_constructors_and_readers_reuse_validations(installed, monkeypatch)
             first.db.execute("SELECT 1")
     assert catalog_digest.call_count == 1
     assert reader_factory.call_count == 3
-    assert sum(call.args[0].name == "text.sqlite" for call in file_digest.call_args_list) == 1
+    assert sum(call.args[0].name == "content.sqlite" for call in file_digest.call_args_list) == 1
 
 
 def test_live_catalogue_accepts_checkpoint_and_rejects_wal_mutation(installed):
     from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
     root, _, _ = installed
-    writer = sqlite3.connect(root / "catalog.sqlite")
+    writer = sqlite3.connect(root / "releases/test/catalog.sqlite")
     try:
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("PRAGMA wal_autocheckpoint=0")
@@ -144,10 +144,10 @@ def test_live_catalogue_accepts_checkpoint_and_rejects_wal_mutation(installed):
         with LiteratureKnowledgeBase(root) as library:
             writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             library.check()
-            before = catalog_signature(root / "catalog.sqlite")
+            before = catalog_signature(root / "releases/test/catalog.sqlite")
             writer.execute("UPDATE works SET payload='{}' WHERE work_id='paper'")
             writer.commit()
-            assert catalog_signature(root / "catalog.sqlite")[0] == before[0]
+            assert catalog_signature(root / "releases/test/catalog.sqlite")[0] == before[0]
             with pytest.raises(ValueError, match="catalogue changed"):
                 library.check()
     finally:
@@ -161,7 +161,7 @@ def test_cached_reader_rejects_changed_shard_and_closes_it(installed):
     with LiteratureKnowledgeBase(root) as library:
         with library.reader("document") as reader:
             reader.get("units", "unit:1")
-        with sqlite3.connect(root / "text.sqlite") as db:
+        with sqlite3.connect(reader.path) as db:
             db.execute("UPDATE units SET payload='{}'")
         with pytest.raises(ValueError, match="chunk shard changed"), library.reader("document"):
             pass
@@ -184,3 +184,20 @@ def test_reader_lru_closes_evicted_connections(installed):
         with pytest.raises(sqlite3.ProgrammingError):
             readers[0].db.execute("SELECT 1")
         assert readers[-1].db.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_readers_share_verified_addresses_but_never_open_handles_or_changed_assets(installed):
+    from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+    root, *_ = installed
+    with LiteratureKnowledgeBase(root) as a, LiteratureKnowledgeBase(root) as b:
+        assert a.documents is b.documents
+        assert a.catalog is not b.catalog
+        with pytest.raises(TypeError):
+            a.documents["document"]["work_id"] = "another"
+        with pytest.raises(TypeError):
+            a.release["readings"][0]["work_id"] = "another"
+    manifest = root / "releases/test/manifest.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="descriptor changed"):
+        LiteratureKnowledgeBase(root)

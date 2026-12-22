@@ -260,7 +260,9 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
             from grammosaic.data.sources.foundation import parameter_bibliography
 
             database = (details.get("source") or {}).get("database")
-            source = details.get("bibliography")
+            from grammosaic.research.publication import publication_origin
+
+            source = publication_origin(details) or details.get("bibliography")
             if not source and database != "wals":
                 source = parameter_bibliography(database, details.get("variable") or {})
             if not source:
@@ -685,7 +687,10 @@ def _author_year(item):
         return ""
     # A library volume and its contribution have separate bylines. Never
     # attribute an unsigned chapter to the editors of the enclosing book.
-    chapter = work.get("chapter") if not value.get("work") else None
+    original = value.get("source") or {}
+    chapter = original.get("chapter") if (
+        not value.get("work") or (original.get("work_id") and original.get("work_id") == work.get("work_id"))
+    ) else None
     contribution = chapter if isinstance(chapter, dict) and chapter else work
     names = []
     authors = contribution.get("authors") or ()
@@ -697,7 +702,7 @@ def _author_year(item):
     if not names:
         return ""
     name = "、".join(names) if len(names) <= 2 else names[0] + " 等"
-    if year := contribution.get("year") or work.get("year"):
+    if year := contribution.get("year") or work.get("year") or original.get("year"):
         return f"{name}（{year}）"
     return name if value.get("work") or contribution is not work else ""
 
@@ -803,6 +808,10 @@ def _literature_sources(evidence):
         for source, context in records(item.value):
             work = context.get("work") or {}
             chapter = source.get("chapter") or {}
+            # A retained container never replaces the contribution byline. A
+            # corrected attribution on the chapter itself remains authoritative.
+            if chapter and source.get("work_id") and work.get("work_id") == source["work_id"]:
+                work = {}
             identifier = (
                 "upload:" + str(source["upload_id"]) + ":" + str(source.get("sha256", ""))
                 if source.get("upload_id")
@@ -824,7 +833,9 @@ def _literature_sources(evidence):
             )
             # A confirmed contribution takes precedence over a file, container
             # DOI or URL. Titles alone never establish an equivalence.
-            if work:
+            # A plain web URL may serve many works. Only an explicit chapter URL
+            # can link a database passage to the same contribution in the library.
+            if work and not chapter.get("url"):
                 identity = ("doi", normalized_doi(work["doi"])) if normalized_doi(work.get("doi")) else (
                     "work", work["work_id"]
                 )
@@ -1227,6 +1238,11 @@ def render_narrative(materials, created):
                 row = location.get("row")
                 source_titles[target.id, target.pointer] = source["filename"] + (
                     f" 第 {row} 行" if row else ""
+                )
+            elif source and isinstance(source.get("chapter"), dict):
+                number = str(source["chapter"].get("id", ""))
+                source_titles[target.id, target.pointer] = (
+                    f"查看第 {number} 章原文" if number.isdecimal() else "查看章节原文"
                 )
             elif item.tool == "research.history":
                 source_titles[target.id, target.pointer] = "查看研究记录"

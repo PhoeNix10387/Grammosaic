@@ -1,0 +1,152 @@
+"""Dependent programs are submitted once, without occupying a worker while waiting."""
+
+import threading
+import time
+
+import pytest
+
+from grammosaic.research import code
+from tests.fixtures.workspace import clients as clients
+from tests.fixtures.workspace import create, op
+
+
+@pytest.fixture
+def scope(clients, monkeypatch):
+    client, _, _ = clients
+    service = client.app.state.research
+    state = service, client.get("/api/auth/me").json()["id"], create(client)["id"]
+    gates = {"A": threading.Event(), "B": threading.Event()}
+    started = []
+    invoke = code._invoke
+
+    def observe(args, stdout, *rest):
+        command = (code.Path(stdout.name).parent / "script").read_text()
+        label = command.splitlines()[0].lstrip("#")
+        started.append(label)
+        if label in gates:
+            assert gates[label].wait(15)
+        return invoke(args, stdout, *rest)
+
+    monkeypatch.setattr(code, "_invoke", observe)
+    try:
+        yield state, gates, started
+    finally:
+        for gate in gates.values():
+            gate.set()
+        service.numerical_executor.shutdown()
+
+
+def producer(state, key, fail=False):
+    return code.execute(
+        *state,
+        op(
+            title=key,
+            language="python",
+            background=True,
+            code=f"#{key}\nopen('outputs/x.txt','w').write('{key}')"
+            + ("\nraise RuntimeError('error after write')" if fail else ""),
+        ),
+    )
+
+
+def command(*sources):
+    return op(
+        title="Join",
+        language="python",
+        inputs={"label": "frozen"},
+        code="""#join
+import json
+paths = json.load(open("files.json"))
+print(json.load(open("input.json"))["label"], "".join(open(f["path"]).read() for f in paths))
+open("outputs/join.txt", "w").write("done")
+""",
+        files=[
+            dict(name=f"f{i}", kind="artifact", run_id=r.id, artifact_name="x.txt")
+            for i, r in enumerate(sources)
+        ],
+    )
+
+
+def result(state, run):
+    end = time.monotonic() + 12
+    while time.monotonic() < end:
+        run = code.read_run(*state, run.id)
+        if run.status not in {"queued", "running"}:
+            return run
+        time.sleep(0.02)
+    pytest.fail(f"stuck in {run.status} ({run.error})")
+
+
+def test_join_on_two_exact_files_is_automatic_idempotent_and_ordered(scope):
+    state, gates, started = scope
+    a, b = producer(state, "A"), producer(state, "B")
+    cmd = command(a, b)
+    join = code.execute(*state, cmd)
+    assert join.status == "queued" and join.background and join.auto_background
+    assert state[0].numerical_executor.waiting_for(join.id) == sorted([a.id, b.id])
+    pending = code.read_run(*state, join.id).progress
+    assert pending.phase == "waiting_files"
+    assert pending.waiting_for == sorted([a.id, b.id])
+    assert code.execute(*state, cmd).id == join.id
+    gates["B"].set()
+    b = result(state, b)
+    assert b.status == "succeeded" and "join" not in started
+    assert code.read_run(*state, join.id).resolved_files == []
+    gates["A"].set()
+    final = result(state, join)
+    assert final.status == "succeeded", final.error
+    assert final.stdout.strip() == "frozen AB"
+    assert final.timing.dependencies_ready_at >= b.timing.registered_at
+    assert final.timing.dequeued_at >= final.timing.dependencies_ready_at
+    assert [f.provenance["run_id"] for f in final.resolved_files] == [a.id, b.id]
+    assert started.count("join") == 1
+    assert code.execute(*state, cmd).id == join.id
+
+
+@pytest.mark.parametrize("action", ["stop_child", "stop_parent", "fail", "missing", "cross_study"])
+def test_no_unregistered_inputs_or_unrequested_restarts(scope, action):
+    state, gates, started = scope
+    a = producer(state, "A", fail=action == "fail")
+    cmd = command(a)
+    if action == "missing":
+        cmd["files"][0]["artifact_name"] = "never.txt"
+    if action == "cross_study":
+        cmd["files"][0]["run_id"] = "not_in_this_study"
+    child = code.execute(*state, cmd)
+    if action in ("stop_child", "stop_parent"):
+        code.stop(*state, child.id if action == "stop_child" else a.id)
+    gates["A"].set()
+    result(state, a)
+    final = result(state, child)
+    assert final.status == ("stopped" if action == "stop_child" else "failed")
+    assert not final.started_at and not final.artifacts and "join" not in started
+
+
+def test_failed_unfinished_file_is_not_an_input_after_failure_either(scope):
+    state, gates, started = scope
+    a = producer(state, "A", fail=True)
+    gates["A"].set()
+    parent = result(state, a)
+    assert parent.status == "failed"
+    assert not parent.artifacts and [f.name for f in parent.recovery_files] == ["x.txt"]
+    assert code.recovery_input(*state, a.id, "x.txt")[0] == b"A"
+    downstream = result(state, code.execute(*state, command(parent)))
+    assert downstream.status == "failed" and not downstream.started_at
+    assert "join" not in started
+
+
+def test_completion_in_submit_gap_rechecks_once(scope, monkeypatch):
+    state, gates, started = scope
+    a = producer(state, "A")
+    scheduler = state[0].numerical_executor
+    submit = scheduler.submit_run
+
+    def race(*args):
+        gates["A"].set()
+        assert result(state, a).status == "succeeded"
+        return submit(*args)
+
+    monkeypatch.setattr(scheduler, "submit_run", race)
+    join = code.execute(*state, command(a))
+    assert result(state, join).stdout.strip() == "frozen A"
+    assert started.count("join") == 1

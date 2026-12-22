@@ -854,7 +854,7 @@ it("restores and attaches the exact parallel material column while retaining mea
   fireEvent.click(screen.getByRole("button", { name: /^Alternative language reading 来源缺失/ }));
   const attachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
+  fireEvent.click(screen.getByRole("button", { name: "就此提问" }));
   expect(attachment.mock.calls[0][0].detail.references).toEqual([
     expect.objectContaining({
       query: expect.objectContaining({ variables: columns }),
@@ -955,7 +955,7 @@ it("discusses a selected missing pattern with its exact material and keeps joint
   }), undefined);
   const attachment = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attachment, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
+  fireEvent.click(screen.getByRole("button", { name: "就此提问" }));
   expect(attachment.mock.calls[0][0].detail.references).toEqual([
     expect.objectContaining({
       kind: "exploration",

@@ -1,6 +1,6 @@
 # research-literature：文献知识基础
 
-为研究脚本、Agent和应用提供可发现、可阅读、可引用的文献资料。当前从Grammosaic独立，复用已整理的原件、分类、解析、分块及检索资产。读取不依赖Grammosaic账户、工作流、模型客户端或服务。
+文献库为研究脚本、助手与工作台提供书目、可核对的原文和检索入口。PDF 与原生 HTML 共用同一份版本清单。一本书可以有多位章节作者，同一章可以定义多项测量。文献库记录出版来源与测量之间有依据的联系，研究如何解释和使用这些信息由消费者决定。
 
 ## 目录与职责
 
@@ -12,7 +12,7 @@ research-literature/
     search/         目录入口、BM25、向量融合及可选重排
     preparation/    解析整理、分块与检索生产
     commands/       显式维护命令
-  library/          现有原文件、目录和选中资产（不进入Git）
+  library/          原件、阅读资产、逐篇向量和整库版本（不进入 Git）
   .venvs/mineru/    本机独立解析环境（不进入Git）
   docs/             分类、读取及维护说明
   tests/            独立回归及隔离fixture
@@ -26,11 +26,9 @@ research-literature/
 
 ## 已安装馆藏示例
 
-服务器馆藏的选择为`2026-11-13-wals-book-v1`：1,458项书目、1,496份文件记录、1,450项active文件选择、1,437份可读资料。包括1,436份PDF和整部WALS Online的152个章节／贡献单元。13份未处理文件保持原状。
+已核验的完整馆藏含 1,458 项书目、1,496 份原件和 1,437 份可读资料。1,450 项有效文件选择中有 13 份尚无可读表示。1,436 份 PDF 和一部原生 HTML 参考书共提供 725,124 个原文单元、98,948 个检索正文块及 152,182 个上下文块。具体安装量以本机版本的审计结果为准。
 
-库有725,124个源单元、98,948个可检索prose块与152,182个上下文块。WALS按一本参考书收录，HTML直接提取结构，和其他文献共用分块及检索。分类中的P1为当前馆藏的质量／阅读优先级，具体论断仍须核对原文。
-
-当前正式文献与生产记录均由本项目维护，位置见[资产说明](docs/assets.md)。整理没有重新解析、编码、分类或改变所选资料。Grammosaic 通过 literature_root 直接读取本项目的 library。
+WALS Online 的 152 个章节中，144 章与 192 个测量有明确关系，15 章对应多个测量。数据库快照提供原始材料和测量归属。文献库保存编排后的整书、各章作者及原文锚点，运行时无需连接数据库项目。参见[资料归属](docs/assets.md)和[导入步骤](docs/production.md#原生html书籍与增量入库)。
 
 ## 安装与读取
 
@@ -51,16 +49,18 @@ from pathlib import Path
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
 with LiteratureKnowledgeBase(Path('/path/to/research-literature/library')) as library:
-    works = library.catalogue('D-PLACE')
-    hits = library.lexical('kinship', limit=5)
-    directory = library.contents('wals-online-2013-native', view='overview', limit=10)
-    entry = directory['entries'][0]
-    text = library.contents('wals-online-2013-native', offset=entry['offset'], limit=10)
+    works = library.catalogue("D-PLACE")
+    hits = library.lexical("kinship", limit=5, group_by="work")
+    link = library.measurement_source("wals", "81A")
+    if link:
+        original = library.read(link["document_id"], link["unit_id"], kind="units")
+        print(original["source"]["chapter"]["citation"])
+        print(original["content"]["text"])
 ```
 
-语义检索接收匹配profile的query vector；本项目的`QwenEncoder`可显式编码或评分，`LiteratureKnowledgeBase.rerank`将评分与原命中绑定。模型加载是可选能力。默认检索只按相关性，分类、作品和等级均为显式范围。Grammosaic负责P1优先、查询组织、补充检索及研究采用，共享已加载的模型实例，变量发现保留自己的指令与向量资产。
+已知数据库版本时用 `version=` 限定版本。没有明确关系时返回 `None`。代码含义和观测数值由数据库提供，测量与章节的关联仅用于定位。`contents` 浏览章节，`read` 回读段落、表格及例句，`quote` 校核逐字引文。模型可用时可调用 `hybrid` 检索，按需注入查询向量或无参编码函数，`rerank` 另行执行。精确地址和词法查询无需启动向量模型。
 
-默认目录选择`current.json`，按需打开全文或索引。章节入口、精准引文、缺组件反馈和校验复用见[读取](docs/reading.md)。
+`library/current.json` 是唯一的正式选择入口。阅读器按操作打开相应组件，校验范围、聚合方式及缺组件行为见[读取与引用](docs/reading.md)。
 
 ## 显式维护
 

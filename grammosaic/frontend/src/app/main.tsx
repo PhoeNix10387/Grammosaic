@@ -478,7 +478,13 @@ class Boundary extends React.Component<
     );
   }
 }
-createRoot(document.getElementById("root")!).render(
+// Vite can re-evaluate the entry when a shared component is refreshed.
+// Keep a single workbench and its drafts in the document.
+const hotData = import.meta.hot?.data;
+const root = (hotData?.root as ReturnType<typeof createRoot> | undefined)
+  ?? createRoot(document.getElementById("root")!);
+if (hotData) hotData.root = root;
+root.render(
   <React.StrictMode>
     <Boundary>
       <App />

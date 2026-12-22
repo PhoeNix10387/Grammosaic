@@ -1,71 +1,39 @@
 """Incremental installation preserves existing search identities and vector bytes."""
 
-import sqlite3
-
 import numpy as np
 import pytest
 
-from research_literature.preparation.append_assets import _append_index, _inside, _link
-from research_literature.preparation.search_index import _schema
-from research_literature.reading.identity import sha256, text_hash
+from research_literature.preparation.append_assets import _inside, _link, append_book
+from research_literature.reading.identity import sha256
 
 
-def test_append_index_preserves_old_rows_vectors_and_search(tmp_path):
-    previous, output = tmp_path / "previous", tmp_path / "next"
-    previous.mkdir()
-    output.mkdir()
-    old = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
-    np.save(previous / "vectors.npy", old)
-    with sqlite3.connect(previous / "index.sqlite") as db:
-        _schema(db)
-        for i, text in enumerate(["old language evidence", "old typological example"]):
-            db.execute(
-                "INSERT INTO passages VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    i,
-                    f"old-{i}",
-                    "old-doc",
-                    "old-work",
-                    "old-sha",
-                    "old.sqlite",
-                    text_hash(text),
-                    "[]",
-                    "[]",
-                    text,
-                ),
-            )
-            for table in ("fts_words", "fts_trigrams"):
-                db.execute(f"INSERT INTO {table}(rowid,text) VALUES (?,?)", (i, text))
-        original_rows = db.execute("SELECT * FROM passages ORDER BY ordinal").fetchall()
-    before = sha256(previous / "index.sqlite")
-    incoming = np.array([[0.0, 0.0, 1.0]], dtype=np.float32)
-    text = "new morphology evidence"
-    _append_index(
-        previous,
-        output,
-        incoming,
-        [({"id": "new-0"}, text)],
-        {"document": {"document_id": "new-doc"}, "work": {"work_id": "new-work"}},
-        {"file_sha256": "new-sha", "relative_path": "new.sqlite"},
-    )
-    matrix = np.load(output / "vectors.npy")
-    assert matrix[:2].tobytes() == old.tobytes()
-    assert matrix[2:].tobytes() == incoming.tobytes()
-    assert sha256(previous / "index.sqlite") == before
-    with sqlite3.connect(output / "index.sqlite") as db:
-        assert (
-            db.execute("SELECT * FROM passages WHERE ordinal<2 ORDER BY ordinal").fetchall()
-            == original_rows
-        )
-        assert db.execute(
-            "SELECT rowid FROM fts_words WHERE fts_words MATCH 'morphology'"
-        ).fetchall() == [(2,)]
-        assert db.execute(
-            "SELECT rowid FROM fts_trigrams WHERE fts_trigrams MATCH 'morphology'"
-        ).fetchall() == [(2,)]
-        assert db.execute(
-            "SELECT rowid FROM fts_words WHERE fts_words MATCH 'language'"
-        ).fetchall() == [(0,)]
+def test_append_imported_book_keeps_input_and_verifies_complete_index(tmp_path):
+    from research_literature.commands.empty_library import initialize
+    from research_literature.commands.import_wals import build_book
+    from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+    from tests.test_wals_import import fixture_cldf
+
+    source, imported, output = (tmp_path / f for f in ("source", "worker", "publication"))
+    initialize(source)
+    before = sha256(source / "current.json")
+    doc = build_book(fixture_cldf(tmp_path), imported, expected_chapters=2)
+    rows = doc["counts"]["prose_blocks"]
+    vectors = np.zeros((rows, 2560), dtype=np.float32)
+    vectors[:, 0] = 1
+    np.save(tmp_path / "incoming.npy", vectors)
+    append_book(source, imported, tmp_path / "incoming.npy", output, "edition")
+    assert sha256(source / "current.json") == before
+    assert np.array_equal(np.load(output / "releases/edition/vectors.npy"), vectors)
+    assert not (output / "catalog.sqlite").exists()
+    assert not (output / "sources").exists()
+    with LiteratureKnowledgeBase(output) as kb:
+        assert len(kb.catalogue()) == 1
+        assert kb.index.lexical("observations") == []
+        assert kb.index.lexical("Retained")
+        assert kb.index.dense(vectors[0])
+        assert kb.verify_index()["rows"] == rows
+    with pytest.raises(ValueError, match="already present"):
+        append_book(output, imported, tmp_path / "incoming.npy", tmp_path / "duplicate", "next")
 
 
 def test_immutable_copy_rejects_collisions_and_escaping_paths(tmp_path):

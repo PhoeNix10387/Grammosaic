@@ -128,11 +128,27 @@ def test_prepare_hashes_inputs_but_never_creates_or_dispatches_chunks(tmp_path, 
         batch.load_plan(path)
 
 
-def test_resource_plan_caps_half_cpus_and_conservatively_limits_memory(monkeypatch):
+@pytest.mark.parametrize(
+    ("cores", "expected"),
+    [
+        (list(range(8)), [0, 1, 2, 3]),
+        ([0, 1, 2, 3, 0, 1, 2, 3], [0, 1, 4, 5]),
+    ],
+)
+def test_resource_plan_caps_half_cpus_and_conservatively_limits_memory(
+    monkeypatch, tmp_path, cores, expected
+):
+    # Synthetic CPU affinity must use matching topology, independent of the host's core IDs.
+    for cpu, core in enumerate(cores):
+        topology = tmp_path / f"sys/devices/system/cpu/cpu{cpu}/topology"
+        topology.mkdir(parents=True)
+        (topology / "physical_package_id").write_text("0")
+        (topology / "core_id").write_text(str(core))
+    monkeypatch.setattr(batch, "Path", lambda path: tmp_path / path.lstrip("/"))
     monkeypatch.setattr(batch.os, "sched_getaffinity", lambda pid: set(range(8)))
     monkeypatch.setattr(batch, "memory_available", lambda: 6 * batch.GIB)
     r = batch.resources()
-    assert r["cpu_ids"] == [0, 1, 2, 3] and r["cpu_limit"] == 4 and r["workers"] == 3
+    assert r["cpu_ids"] == expected and r["cpu_limit"] == 4 and r["workers"] == 3
 
 
 def test_parallel_resume_and_finalization_on_synthetic_documents(tmp_path):

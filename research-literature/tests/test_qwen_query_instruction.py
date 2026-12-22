@@ -29,3 +29,21 @@ def test_query_instruction_override_preserves_empty_query_validation(instruction
     encoder.profile = PROFILE
     with pytest.raises(ValueError, match="Empty query"):
         encoder.encode("  ", instruction=instruction)
+
+
+def test_out_of_memory_is_recoverable_but_other_errors_stay_visible():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from research_literature.errors import SemanticRetrievalUnavailable
+    from research_literature.search.qwen import _device_memory
+
+    class OutOfMemoryError(RuntimeError):
+        pass
+
+    torch = SimpleNamespace(OutOfMemoryError=OutOfMemoryError)
+    with pytest.raises(SemanticRetrievalUnavailable, match="memory"), _device_memory(torch):
+        raise OutOfMemoryError("device full")
+    with pytest.raises(RuntimeError, match="incompatible weights"), _device_memory(torch):
+        raise RuntimeError("incompatible weights")

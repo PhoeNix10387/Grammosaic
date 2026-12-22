@@ -8,8 +8,6 @@ from pathlib import Path
 import pytest
 
 from research_literature.commands.recovery import MANIFEST, restore, snapshot, verify
-from research_literature.reading.identity import sha256
-from research_literature.search.knowledge_base import catalog_content_sha256
 
 
 def resource(root, *, unified=True):
@@ -93,94 +91,24 @@ def test_selected_release_recovery_includes_vectors_and_index(tmp_path):
     root, package, target = (tmp_path / name for name in ("source", "snapshot", "restored"))
     resource(root)
 
-    def component(relative, payload):
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload))
-        return {"manifest": relative, "sha256": sha256(path)}
+    from tests.fixtures.library import selected_fixture
 
-    chosen = "parsed/releases/p/documents/d/raw/document.json"
-    parts = {
-        "parsed": component(
-            "parsed/releases/p/manifest.json",
-            {
-                "status": "complete",
-                "documents": [
-                    {
-                        "document_id": "d",
-                        "file_sha256": "a" * 64,
-                        "preferred": "raw",
-                        "versions": {"raw": "parsed/releases/p/documents/d/raw"},
-                        "files": {chosen: {"sha256": "b" * 64}},
-                    }
-                ],
-            },
-        ),
-        "chunks": component(
-            "chunks/releases/c/manifest.json",
-            {
-                "status": "complete_not_selected",
-                "documents": [
-                    {
-                        "document_id": "d",
-                        "file_sha256": "a" * 64,
-                        "preferred": "raw",
-                        "parse_sha256": "b" * 64,
-                    }
-                ],
-            },
-        ),
-        "embeddings": component(
-            "embeddings/releases/e/manifest.json",
-            {
-                "status": "complete_not_selected",
-                "profile": "qwen3-4b-v1",
-                "documents": [{"document_id": "d", "file_sha256": "a" * 64, "row_count": 1}],
-            },
-        ),
-    }
-    parts["search"] = component(
-        "search/releases/s/manifest.json",
-        {
-            "status": "complete_not_selected",
-            "profile": "qwen3-4b-v1",
-            "documents": 1,
-            "rows": 1,
-            "chunk_manifest_sha256": parts["chunks"]["sha256"],
-            "embedding_manifest_sha256": parts["embeddings"]["sha256"],
-        },
-    )
-    (root / "embeddings/releases/e/vectors.npy").write_bytes(b"synthetic vector asset")
-    (root / "search/releases/s/index.sqlite").write_bytes(b"synthetic index asset")
-    release = root / "releases/v1.json"
-    component(
-        "releases/v1.json",
-        {
-            "schema": "literature-knowledge-base-v1",
-            "status": "locked",
-            "id": "v1",
-            "catalog_content_sha256": catalog_content_sha256(root / "catalog.sqlite"),
-            **parts,
-        },
-    )
-    (root / "current.json").write_text(
-        json.dumps(
-            {
-                "release": "releases/v1.json",
-                "sha256": sha256(release),
-            }
-        )
-    )
+    with sqlite3.connect(root / "catalog.sqlite") as db:
+        db.execute("UPDATE documents SET parsed_path=NULL")
+    folder, vectors = selected_fixture(root)
     manifest = snapshot(root, package)
-    assert manifest["format"] == 2
+    assert manifest["format"] == 3
     assert verify(package)["passed"]
     assert restore(package, target)["passed"]
+    restored = target / "literature"
     assert (
-        target / "literature/embeddings/releases/e/vectors.npy"
+        restored / vectors.relative_to(root) / "vectors.npy"
     ).read_bytes() == b"synthetic vector asset"
     assert (
-        target / "literature/search/releases/s/index.sqlite"
-    ).read_bytes() == b"synthetic index asset"
+        restored / folder.relative_to(root) / "content.sqlite"
+    ).read_bytes() == b"synthetic reading"
+    assert (restored / "releases/test/search.sqlite").read_bytes() == b"synthetic index asset"
+    assert not (restored / "catalog.sqlite").exists()
 
 
 def test_corrupt_parsed_bytes_prevent_publication(tmp_path):

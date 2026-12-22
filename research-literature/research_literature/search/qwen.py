@@ -1,5 +1,6 @@
 """Offline, explicitly provisioned CUDA models for source-bound retrieval."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +8,17 @@ import numpy as np
 from research_literature.errors import SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE
 from research_literature.search.qwen_profile import snapshot_path
+
+
+@contextmanager
+def _device_memory(torch):
+    """A full device prevents semantic retrieval but does not invalidate the library."""
+    try:
+        yield
+    except torch.OutOfMemoryError as error:
+        raise SemanticRetrievalUnavailable(
+            "The configured GPU has insufficient memory for semantic retrieval."
+        ) from error
 
 
 class QwenEncoder:
@@ -53,8 +65,16 @@ class QwenEncoder:
             attn_implementation=profile["attention"],
         )
         report("将模型传入 GPU")
-        self.model = self.model.to("cuda").eval()
+        with _device_memory(torch):
+            self.model = self.model.to("cuda").eval()
         report("模型已就绪")
+
+    def warmup(self):
+        """Run one public query to initialize inference kernels. Keep no result."""
+        if self.reranker:
+            self.score("Language", ["Language"])
+        else:
+            self.encode("Language")
 
     def _batch(self, texts, *, special=True):
         batch = self.tokenizer(
@@ -71,7 +91,7 @@ class QwenEncoder:
     def documents(self, texts):
         if self.reranker:
             raise ValueError("Reranker cannot create embeddings")
-        with self.torch.inference_mode():
+        with _device_memory(self.torch), self.torch.inference_mode():
             hidden = self.model(**self._batch(texts), use_cache=False).last_hidden_state[:, -1]
             vectors = self.torch.nn.functional.normalize(hidden.float(), dim=1).cpu().numpy()
         if not np.isfinite(vectors).all():
@@ -133,7 +153,7 @@ class QwenEncoder:
         yes = self.tokenizer.convert_tokens_to_ids("yes")
         no = self.tokenizer.convert_tokens_to_ids("no")
         for batch in batches:
-            with self.torch.inference_mode():
+            with _device_memory(self.torch), self.torch.inference_mode():
                 logits = (
                     self.model(
                         **self._batch([texts[i] for i in batch], special=False),

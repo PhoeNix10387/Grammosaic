@@ -72,7 +72,9 @@ def library(tmp_path):
     kb._chunks.mkdir()
     kb.index = _index(tmp_path / "search", [(w, t, s) for w, _, _, t, s in records])
     kb.release = {"chunks": {"sha256": "fixture"}}
-    kb._components = {"search": (tmp_path / "search", {"chunk_manifest_sha256": "fixture"})}
+    kb.folder = tmp_path / "search"
+    kb._catalog_path = tmp_path / "catalog.sqlite"
+    kb._search_files = True, True
     kb.catalog = sqlite3.connect(tmp_path / "catalog.sqlite")
     kb.catalog.row_factory = sqlite3.Row
     kb.catalog.executescript(
@@ -174,7 +176,7 @@ def library(tmp_path):
         kb.documents[document_id] = {
             "document_id": document_id,
             "file_sha256": work_id * 64,
-            "relative_path": shard.name,
+            "relative_path": str(shard.relative_to(tmp_path)),
             "sqlite_sha256": sha256(shard),
             "counts": {"prose_blocks": 1},
         }
@@ -351,3 +353,12 @@ def test_rerank_empty_hits_does_not_call_scorer(library):
         raise AssertionError("No model call for empty candidates")
 
     assert library.rerank("q", [], score) == []
+
+
+@pytest.mark.parametrize("mode", ["lexical", "hybrid"])
+def test_p1_is_a_soft_preference_not_a_reserved_result_set(library, mode):
+    all_works = _works(_search(library, mode, prefer_p1=True))
+    assert all_works[0] == "a"
+    assert set(all_works) == set("abcdefg")
+    assert _works(_search(library, mode, limit=1, prefer_p1=True)) == ["a"]
+    assert set(_works(_search(library, mode, priority="P1", prefer_p1=True))) == set("def")

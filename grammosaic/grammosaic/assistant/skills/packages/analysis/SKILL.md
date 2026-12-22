@@ -9,7 +9,7 @@ Use only the guidance relevant to this decision. Cite method references for the 
 ## Further reading
 
 - Read analysis/design to define the contrast, unit, support and dependence assumptions.
-- Read analysis/computation to continue an existing script, attach inputs or save results.
+- Read analysis/computation to continue scripts, attach inputs, group variants, connect diagnostics, report progress or save results.
 - Read analysis/methods to choose or combine statistical components and examine sensitivity.
 - Read analysis/regression for implementation of a language-level regression and optional structure.
 - Read analysis/interpretation for conditional responses, profiles, heterogeneity and joint contrasts.

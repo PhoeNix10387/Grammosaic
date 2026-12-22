@@ -114,7 +114,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: var(--research-reading-title-font);
-  font-size: 16px;
+  font-size: var(--text-prose);
   font-weight: 650;
   color: var(--color-text);
 }
@@ -169,10 +169,15 @@
     pointer-events: none;
   }
 }
-.workspace-panel-handle button:hover,
+.workspace-panel-handle button:hover:where(:enabled:not([aria-pressed="true"])) {
+  background: var(--color-surface);
+  color: var(--color-primary);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
 .workspace-panel-handle button[aria-pressed="true"] {
   background: var(--color-selected-surface);
   color: var(--color-primary);
+  box-shadow: inset 0 0 0 1px var(--color-primary);
 }
 .workspace-panel-content {
   display: flex;

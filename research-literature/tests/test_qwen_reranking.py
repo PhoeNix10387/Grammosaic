@@ -176,7 +176,9 @@ def test_query_cli_reranking_is_explicit(monkeypatch, capsys, rerank):
         def __exit__(self, *args):
             pass
 
-        def hybrid(self, query, vector, limit):
+        def hybrid(self, query, vector, limit, **options):
+            assert options == {"group_by": "passage", "chapter_id": None}
+            assert vector() == [1.0]
             return [hit]
 
         def rerank(self, query, hits, scorer):
@@ -194,3 +196,19 @@ def test_query_cli_reranking_is_explicit(monkeypatch, capsys, rerank):
     assert ("relevance_score" in result) is rerank
     if rerank:
         assert result["relevance_score"] == 0.8
+
+
+def test_cli_returns_structural_hits_without_inventing_ordinals_or_pages():
+    from research_literature.commands.query_search_index import record
+
+    unit = {"unit_id": "unit:map", "document_id": "book", "text": "Value labels"}
+    chapter = {"id": "81", "title": "Word order"}
+    match = record(
+        {
+            "hit": unit,
+            "source": {"title": "Atlas", "chapter": chapter},
+            "ranking": {"match": "measurement", "scope": "measurement"},
+        }
+    )
+    assert match["unit_id"] == unit["unit_id"] and match["chapter"] == chapter
+    assert not {"ordinal", "pages", "chunk_id", "dense_rank"} & match.keys()

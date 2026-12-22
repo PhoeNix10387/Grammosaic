@@ -9,11 +9,11 @@ GPU 与付费模型步骤必须显式运行，下面的清单本身不授权重�
 
 | 工作 | 入口 | 行为 |
 |---|---|---|
-| WALS原生书籍导入 | `import_wals.py --cldf SOURCE --output NEW_DIRECTORY` | 完整章节直接提取，复用分块；不运行MinerU、不自动改安装库 |
+| WALS原生书籍导入 | `import_wals.py --cldf SOURCE --relations MAPPING --output NEW_DIRECTORY` | 完整章节直接提取，复用分块；不运行MinerU、不自动改安装库 |
 | 原生书籍增量接合 | `preparation.append_assets.append_book` | 追加新书向量与FTS行，原文献向量复用，生成独立候选库 |
 | 完整性、书目和分类投影 | `manage.py audit/classification/export` | 只读目录或导出，不加载 GPU |
 | 当前知识库审计 | `verify_knowledge_base.py --output REPORT` | 只读来源、parse、chunk、vector 和 index 身份 |
-| 锁定已审阅 release | `lock_knowledge_base.py --audit REPORT --id ID --chunks MANIFEST --embeddings MANIFEST --search MANIFEST` | 写新 descriptor 和明确的选择指针 |
+| 封装候选馆藏 | `lock_knowledge_base.py --root WORKSPACE --output NEW_LIBRARY --id ID --chunks CHUNK_DIR --embeddings VECTOR_DIR` | 从独立生产目录构建、校验并选择新目录中的版本，现网保持原状 |
 | 资源恢复 | `recovery.py snapshot/verify/restore` | SQLite backup 与独立资源副本；不含账户和权重 |
 | 元数据事务 | `metadata_batch.py` | 校验、采纳和回滚，保留字段依据与历史 |
 | 在线元数据补证 | `enrich_metadata.py prepare/fetch/propose` | 只有 fetch 联网；缓存结果并保留歧义 |
@@ -27,12 +27,11 @@ GPU 与付费模型步骤必须显式运行，下面的清单本身不授权重�
 | prose 候选检查 | `audit_prose_eligibility.py --chunks CHUNK_RELEASE --output NEW_DIRECTORY` | 只读标记，不自动排除来源 |
 | embedding 输入／执行 | `prepare_embeddings.py`、`run_embeddings.py` | 前者冻结行与模型身份，后者显式 CUDA 推断 |
 | 检索索引生产／校验 | `build_search_index.py --plan PLAN --embeddings EMBEDDINGS`、`verify_search_index.py` | 只生产新独立 release，不默认切换 |
-| 明确检索请求 | `query_search_index.py QUERY [--rerank]` | 使用固定Qwen与索引；可显式重排，GPU不可用明确失败 |
+| 检索核查 | `query_search_index.py QUERY [--lexical] [--group-by passage\|chapter\|work] [--chapter-id ID] [--rerank]` | 精确地址和词法检索无需模型。开放混合查询按需编码，重排须另行指定 |
 
 各入口用 `--help` 查看参数。当前已锁定的 [KB release](reading.md)
 包括1,436份PDF及1部原生HTML书籍，共98,948个searchable prose blocks和152,182个context-only blocks。
-组件 manifest 中的历史 `complete_not_selected` 不能覆盖当前 descriptor 的显式选择。
-不重跑已完成队列，不恢复旧 passage/BGE/标准解析入口。
+正式版本仅由馆藏根目录的 `current.json` 选择。使用[资产生产说明](production.md)区分可写工作目录和只读馆藏。
 
 ## 常用只读与恢复命令
 

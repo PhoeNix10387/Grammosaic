@@ -1,95 +1,57 @@
-"""Publish one audited literature release descriptor and its explicit current pointer."""
+"""Compile isolated preparation outputs into a verified, portable publication."""
 
 import argparse
 import json
-import os
 import tempfile
 from pathlib import Path
 
-from research_literature.commands.paths import default_library
+from research_literature.commands.verify_knowledge_base import verify
+from research_literature.preparation.publication import (
+    assemble_search,
+    prepared_readings,
+    seal,
+    stage_catalogue,
+)
 from research_literature.reading.identity import sha256
-from research_literature.search.knowledge_base import catalog_content_sha256, selected_release
+from research_literature.releases import inside, name
 
 
-def publish(
-    root: Path, report_path: Path, release_id: str, *, chunks: str, embeddings: str, search: str
-) -> dict:
-    root, report_path = Path(root).resolve(), Path(report_path).resolve()
-    if not release_id or "/" in release_id or ".." in release_id:
-        raise ValueError("Unsafe release ID")
-    report = json.loads(report_path.read_text())
-    if report.get("status") != "passed":
-        raise ValueError("Knowledge-base audit has not passed")
-    paths = {"chunks": chunks, "embeddings": embeddings, "search": search}
-    for value in paths.values():
-        path = Path(value)
-        if path.is_absolute() or not (root / path).resolve().is_relative_to(root):
-            raise ValueError("Component manifest must be inside the library")
-    parsed_pointer = json.loads((root / "parsed/current.json").read_text())
-    components = {"parsed": parsed_pointer}
-    for name in ("chunks", "embeddings", "search"):
-        components[name] = {"manifest": paths[name], "sha256": sha256(root / paths[name])}
-    if {name: item["sha256"] for name, item in components.items()} != report[
-        "component_manifest_sha256"
-    ]:
-        raise ValueError("Audit and component manifests differ")
-    catalog_hash = catalog_content_sha256(root / "catalog.sqlite")
-    if catalog_hash != report["catalog_content_sha256"]:
-        raise ValueError("Catalogue changed since the full audit")
-    descriptor = {
-        "schema": "literature-knowledge-base-v1",
-        "status": "locked",
-        "id": release_id,
-        "catalog_content_sha256": catalog_hash,
-        "audit_sha256": sha256(report_path),
-        "scope": "source-linked_offline_foundation",
-        **components,
-    }
-    destination = root / "releases" / f"{release_id}.json"
-    pointer = root / "current.json"
-    if pointer.exists() or destination.exists():
-        raise FileExistsError("Selected release already exists; publish a new reviewed version")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.open("x") as stream:
-        json.dump(descriptor, stream, ensure_ascii=False, indent=2)
-        stream.write("\n")
-    value = {"release": destination.relative_to(root).as_posix(), "sha256": sha256(destination)}
-    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".current-", delete=False) as tmp:
-        json.dump(value, tmp, indent=2)
-        tmp.write("\n")
-        temporary = Path(tmp.name)
-    try:
-        os.link(temporary, pointer)  # Atomic publication, without replacing another selector.
-        selected_release(root)
-    except Exception:
-        pointer.unlink(missing_ok=True)
-        destination.unlink(missing_ok=True)
-        raise
-    finally:
-        temporary.unlink(missing_ok=True)
-    return value
+def publish(root: Path, output: Path, release_id: str, *, chunks: Path, embeddings: Path):
+    """Read an offline worker workspace, never install or write into the running service."""
+    root, output = Path(root).resolve(), Path(output).resolve()
+    if output.exists() or output.is_relative_to(root) or root.is_relative_to(output):
+        raise ValueError("Destination must be a new independent library")
+    name(release_id)
+    if (root / "current.json").exists():
+        raise ValueError("Expected unselected production workspace")
+    selector = json.loads((root / "parsed/current.json").read_bytes())
+    parse = inside(root, selector["manifest"])
+    if sha256(parse) != selector["sha256"]:
+        raise ValueError("Parse manifest checksum mismatch")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        candidate = Path(tmp) / "library"
+        folder = candidate / "releases" / release_id
+        stage_catalogue(root, root / "catalog.sqlite", candidate, folder / "catalog.sqlite")
+        items = prepared_readings(
+            root,
+            candidate,
+            json.loads(parse.read_bytes()),
+            chunks,
+            json.loads((chunks / "manifest.json").read_bytes()),
+            embeddings,
+            json.loads((embeddings / "manifest.json").read_bytes()),
+        )
+        search = assemble_search(candidate, folder, items)
+        seal(candidate, release_id, items, search)
+        result = verify(candidate)
+        candidate.rename(output)
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=default_library())
-    parser.add_argument("--audit", type=Path, required=True)
-    parser.add_argument("--id", required=True)
-    for component in ("chunks", "embeddings", "search"):
-        parser.add_argument(
-            "--" + component, required=True, help="Manifest path relative to library root"
-        )
-    args = parser.parse_args()
-    print(
-        json.dumps(
-            publish(
-                args.root,
-                args.audit,
-                args.id,
-                chunks=args.chunks,
-                embeddings=args.embeddings,
-                search=args.search,
-            ),
-            indent=2,
-        )
-    )
+    for key in ("root", "output", "chunks", "embeddings"):
+        parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--id", required=True, dest="release_id")
+    print(json.dumps(publish(**vars(parser.parse_args())), ensure_ascii=False))

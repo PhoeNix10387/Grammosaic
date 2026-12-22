@@ -189,6 +189,9 @@
 .contribution-members h4 {
   font-size: 1.25em;
   margin: 0;
+  min-inline-size: 0;
+  flex: 1 1 6em;
+  overflow-wrap: anywhere;
 }
 .contribution-members input {
   margin-left: auto;

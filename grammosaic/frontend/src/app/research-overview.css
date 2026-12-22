@@ -19,7 +19,7 @@
   text-align: center;
 }
 .graph-waiting h1 {
-  font: 500 clamp(20px, 2.1cqi, 28px)/1.7 var(--research-reading-title-font);
+  font: 500 clamp(18px, 1.95cqi, 24px)/1.7 var(--research-reading-title-font);
   text-wrap: balance;
 }
 .graph-directory {
@@ -101,7 +101,7 @@
 .directory-content h2 {
   margin: 0;
   outline: none;
-  font: 500 clamp(21px, 2cqi, 27px)/1.5 var(--research-reading-title-font);
+  font: 500 clamp(19px, 1.9cqi, 24px)/1.5 var(--research-reading-title-font);
 }
 .directory-content header label {
   display: flex;

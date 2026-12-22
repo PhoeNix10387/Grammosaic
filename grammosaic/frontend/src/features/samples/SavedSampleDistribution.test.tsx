@@ -179,7 +179,7 @@ it("links a verified pair to original rows, preserves spatial readers and attach
   fireEvent.change(search, { target: { value: "" } });
   const event = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
+  fireEvent.click(screen.getByRole("button", { name: "就此提问" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择第 1 条记录" }));
   expect(event.mock.calls[0][0].detail).toEqual({
     researchId: "r", intent: "ask", references: [ref], selectionLabel: "Family",
@@ -215,7 +215,7 @@ it("keeps the forest and original rows accessible when no point is located or pa
   expect(screen.getByRole("button", { name: "高亮原语言 Original one" }).getAttribute("aria-pressed")).toBe("true");
   const event = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, event, { once: true });
-  fireEvent.click(screen.getByRole("button", { name: "引用所选" }));
+  fireEvent.click(screen.getByRole("button", { name: "就此提问" }));
   expect(event.mock.calls[0][0].detail.references).toEqual([
     { kind: "code", run_id: "original", artifact_name: "members.csv", row_indices: [2] },
     context,

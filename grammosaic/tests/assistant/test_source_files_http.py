@@ -26,6 +26,9 @@ def source_client(tmp_path, monkeypatch):
         def __exit__(self, *args):
             pass
 
+        def accepts_reading(self, release, document_id):
+            return release == "release"
+
         def document_source(self, document_id):
             return dict(state)
 
@@ -88,7 +91,7 @@ def test_directory_view_passes_source_offsets_and_hides_internal_paths(source_cl
 
     def contents(self, document_id, **arguments):
         assert document_id == "book"
-        assert arguments == {"view": "overview", "offset": 30, "limit": 30}
+        assert arguments == {"view": "overview", "offset": 30, "limit": 30, "chapter_id": None}
         return {
             "source": dict(state),
             "view": "overview",

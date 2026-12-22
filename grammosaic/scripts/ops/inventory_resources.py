@@ -78,14 +78,16 @@ def inventory(config: ResourceConfig | None = None):
     literature_path, literature = selected_metadata(
         config.literature_root, literature_pointer["release"], literature_pointer["sha256"]
     )
-    search_path, search = selected_metadata(
-        config.literature_root, literature["search"]["manifest"], literature["search"]["sha256"]
-    )
-    search_index = search_path.parent / "index.sqlite"
-    with sqlite3.connect(search_index.as_uri() + "?mode=ro", uri=True) as db:
-        indexed_documents, passages = db.execute(
-            "SELECT count(DISTINCT document_id), count(*) FROM passages"
-        ).fetchone()
+    directory = literature_path.parent
+    if literature.get("empty"):
+        indexed_documents, passages, search = 0, 0, None
+    else:
+        search = literature["search"]
+        search_index = directory / "search.sqlite"
+        with sqlite3.connect(search_index.as_uri() + "?mode=ro", uri=True) as db:
+            indexed_documents, passages = db.execute(
+                "SELECT count(DISTINCT document_id), count(*) FROM passages"
+            ).fetchone()
     variable_root = config.variable_search_root or config.runtime_root / "data/foundation-search"
     keyword_path = foundation_lexical_path(
         variable_root, FoundationCatalog(config.research_data_root)
@@ -109,17 +111,17 @@ def inventory(config: ResourceConfig | None = None):
         "prepared_sources": sources,
         "prepared_connections": connections,
         "literature_catalogue": counts(
-            config.literature_root / "catalog.sqlite",
+            directory / "catalog.sqlite",
             ("works", "documents"),
         ),
         "literature_coverage": {
             "indexed_documents": indexed_documents,
-            "vectors_file_present": (search_path.parent / "vectors.npy").is_file(),
+            "vectors_file_present": (directory / "vectors.npy").is_file(),
             "hybrid_runtime_checked": False,
         },
         "literature_release": {"path": str(literature_path), "id": literature["id"]},
         "literature_search": {
-            "path": str(search_path),
+            "path": str(literature_path),
             "metadata": search,
             "counts": {"passages": passages},
         },

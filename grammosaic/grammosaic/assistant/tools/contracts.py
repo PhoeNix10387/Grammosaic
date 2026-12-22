@@ -63,13 +63,16 @@ class CatalogueQuery(LiteratureScope):
 class LiteratureQuery(LiteratureScope):
     query: str = Field(min_length=1)
     limit: int = Field(default=10, ge=1, le=100)
+    chapter_id: str | None = Field(
+        default=None, description="Search inside this source chapter. Use with work_ids from a hit."
+    )
+    group_by: Literal["passage", "work", "chapter"] = Field(
+        default="passage",
+        description="Rank passages, or discover distinct works or chapters with a leading match and an expansion scope.",
+    )
     prefer_p1: bool = Field(
         default=True,
-        description=(
-            "Search P1 quality-priority works first, then fill remaining places from the same "
-            "scope across all priorities. Set false for supplementary retrieval ranked only by "
-            "relevance; leave categories and work_ids null to search the whole library."
-        ),
+        description="Use the P1 curation grade as a small preference for close matches across all works.",
     )
 
 
@@ -98,6 +101,9 @@ class DocumentInput(Model):
 
 
 class ContentsInput(DocumentInput):
+    chapter_id: str | None = Field(
+        default=None, description="Return only this chapter. In this view offsets are chapter-relative."
+    )
     view: Literal["overview", "units"] = "overview"
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=40, ge=1, le=100)
@@ -120,6 +126,8 @@ class ReadInput(Model):
                 raise ValueError("Use source_ref or document_id and identity")
         elif not self.document_id or not self.identity:
             raise ValueError("An installed source read requires document_id and identity")
+        if self.identity and self.identity.startswith("unit:"):
+            self.kind = "units"
         return self
 
 

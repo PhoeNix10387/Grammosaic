@@ -109,6 +109,10 @@
   color: var(--color-text);
   background: var(--color-surface);
 }
+.mask-filters > [role="status"] {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
 .mask-members .mask-table {
   font-size: 0.85rem;
 }

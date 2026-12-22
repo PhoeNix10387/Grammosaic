@@ -332,6 +332,7 @@ function Distribution({
     ) : undefined;
   const inlineGroups = groups && groups.length <= 4 && groups.every(g => g.label.length <= 12);
   const total = initialRows?.length ?? (groups && new Set(groups.flatMap(g => g.rows)).size);
+  const selectionText = hasSelection ? selectionSummary(selected.size, selectedRows, languages) : "";
   return (
     <section ref={preview.section} className="saved-sample" aria-label="样本分布">
       <header>
@@ -474,16 +475,16 @@ function Distribution({
             selection={
               <div className="sample-selection" role="group" aria-label="样本选区">
                 {hasSelection && (
-                  <span role="status">
+                  <span role="status" title={[selectedPair?.label, selectionText].filter(Boolean).join("　")}>
                     {selectedPair && <strong>{selectedPair.label}　</strong>}
-                    {selectionSummary(selected.size, selectedRows, languages)}
+                    {selectionText}
                   </span>
                 )}
                 {source && reference && (hasSelection || rows) && (
                   <CiteSelection researchId={source.researchId} reference={reference}
                     selectionLabel={selectedPair?.label ?? originalRowLabel(table.value, memberRows)}
                     contextReferences={contextReference ? [contextReference] : undefined}
-                    label={hasSelection || rows ? "引用所选" : "引用这组样本"} />
+                    label={hasSelection || rows ? "就此提问" : "引用这组样本"} />
                 )}
                 {hasSelection && (
                   <button className="icon-button" title="清除选择" aria-label="清除选择" onClick={clear}>

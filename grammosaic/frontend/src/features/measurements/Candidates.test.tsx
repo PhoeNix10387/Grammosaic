@@ -612,7 +612,7 @@ it("returns focus to the citation opened from a saved concept assessment", async
   await screen.findByRole("tablist", { name: "原定义读法" });
   fireEvent.click(screen.getByRole("tab", { name: "概念评估" }));
   const citation = screen.getByRole("button", {
-    name: "Assessment cited work · p. 4",
+    name: "Assessment cited work p. 4",
   });
   fireEvent.click(citation);
   expect(props.openSource).toHaveBeenCalledWith(source);

@@ -71,7 +71,7 @@
     },
     {
       "id": "analysis",
-      "version": "1.2.2",
+      "version": "1.3.0",
       "summary": "Define the comparison and choose methods for the data. Run, check and interpret calculations in Python or R",
       "files": [
         "SKILL.md",
@@ -106,7 +106,7 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "2c576cb2fe00ee76c2e3921055804d88c1bea59be801554b68a2711eda95e4ca"
+      "sha256": "f49af48234ec0b48b52dd065cf0d2ecd60fb40416dd5c2cf40354e9a7cc19ca1"
     },
     {
       "id": "workbench",
@@ -153,7 +153,7 @@
     },
     {
       "id": "literature",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
       "files": [
         "SKILL.md"
@@ -162,7 +162,7 @@
       "part_summaries": {
         "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
       },
-      "sha256": "78567d5d7f5342c05f78b27a72d8582fad4297b09d242a0fac789e09187dbba5"
+      "sha256": "c8ab6c689daf5b2a0dc250ae76e60d1dc4fe899cec11b6b41af66f403ea1268c"
     }
   ]
 }

@@ -7,38 +7,26 @@ import json
 import sqlite3
 from collections import OrderedDict
 from contextlib import contextmanager
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 
+from research_literature.catalog.concordance import Concordance
 from research_literature.catalog.curation import CATEGORIES, PRIORITIES
 from research_literature.errors import LiteratureDocumentNotFound, LiteratureUnavailableError
 from research_literature.reading.chunks import ChunkReader, located_block, located_content
 from research_literature.reading.identity import sha256, text_hash
 from research_literature.reading.validation import (
     catalog_signature,
+    file_signature,
     validate_catalog,
     validate_file,
 )
+from research_literature.releases import embedding_path, reading_path, reading_set_digest, selected
+from research_literature.releases import inside as _inside
 from research_literature.search.index import LiteratureSearchIndex, verify_release
-
-
-def _inside(root: Path, relative: str) -> Path:
-    path = Path(relative)
-    if path.is_absolute() or ".." in path.parts:
-        raise ValueError("Knowledge-base path must be relative")
-    resolved = (root / path).resolve()
-    if not resolved.is_relative_to(root.resolve()):
-        raise ValueError("Knowledge-base path escapes the literature root")
-    return resolved
-
-
-def _component(root: Path, item: dict) -> tuple[Path, dict]:
-    path = _inside(root, item["manifest"])
-    if sha256(path) != item["sha256"]:
-        raise ValueError(f"Knowledge-base component manifest changed: {path}")
-    return path.parent, json.loads(path.read_text())
 
 
 def catalog_content_sha256(path: Path) -> str:
@@ -58,69 +46,78 @@ def _validate_catalog(path, expected, *, force=False):
         raise ValueError("Selected catalogue changed; create and audit a new release") from None
 
 
-def _selected_descriptor(root: Path, *, reuse_validation=False) -> dict:
-    """Bind the catalogue independently of optional reading and search assets."""
+def selected_release(root: Path) -> dict:
+    """Full manifest-chain validation for maintenance, separate from on-demand reading."""
     root = Path(root).resolve()
-    pointer = json.loads((root / "current.json").read_text())
-    path = _inside(root, pointer["release"])
-    if sha256(path) != pointer["sha256"]:
-        raise ValueError("Knowledge-base release descriptor changed")
-    release = json.loads(path.read_text())
-    if release.get("schema") != "literature-knowledge-base-v1" or release.get("status") != "locked":
-        raise ValueError("Unsupported knowledge-base release")
-    if reuse_validation:
-        _validate_catalog(root / "catalog.sqlite", release["catalog_content_sha256"])
-    elif catalog_content_sha256(root / "catalog.sqlite") != release["catalog_content_sha256"]:
+    pointer = (root / "current.json").read_bytes()
+    folder, release = selected(root, pointer)
+    if (
+        catalog_content_sha256(_inside(folder, "catalog.sqlite"))
+        != release["catalog_content_sha256"]
+    ):
         raise ValueError("Selected catalogue changed; create and audit a new release")
+    if release.get("empty"):
+        if release["readings"] or release.get("search"):
+            raise ValueError("Invalid empty release")
+        return release
+    search = release["search"]
+    seen, count = set(), 0
+    for item in release["readings"]:
+        did = item["document_id"]
+        if did in seen:
+            raise ValueError("Duplicate selected document")
+        seen.add(did)
+        for relative, key in (
+            (reading_path(item), "reading_id"),
+            (embedding_path(search["profile"], item), "embedding_id"),
+        ):
+            path = _inside(root, relative / "manifest.json")
+            if sha256(path) != item[key]:
+                raise ValueError("Knowledge-base component manifest changed")
+            record = json.loads(path.read_bytes())
+            if record["document_id"] != did or record["file_sha256"] != item["file_sha256"]:
+                raise ValueError("Component belongs to a different document")
+            if key == "reading_id" and (
+                record["files"]["content.sqlite"] != item["sqlite_sha256"]
+                or record["counts"] != item["counts"]
+                or record["work_id"] != item["work_id"]
+            ):
+                raise ValueError("Reading identity differs")
+            if key == "embedding_id" and (
+                record["profile"] != search["profile"]
+                or len(record["rows"]) != item["counts"]["prose_blocks"]
+            ):
+                raise ValueError("Embedding profile or row count differs")
+        count += item["counts"]["prose_blocks"]
+    if len(seen) != search["documents"] or count != search["rows"]:
+        raise ValueError("Selected document or row coverage mismatch")
+    if (root / "current.json").read_bytes() != pointer:
+        raise ValueError("Selected knowledge-base pointer changed")
     return release
 
 
-def selected_release(root: Path) -> dict:
-    """Explicit full-chain validation for maintenance; ordinary readers load what they use."""
-    root = Path(root).resolve()
-    release = _selected_descriptor(root)
-    if release.get("empty"):
-        return release | {"_components": {}}
-    components = {}
-    for name in ("parsed", "chunks", "embeddings", "search"):
-        components[name] = _component(root, release[name])
-    parsed, chunks, embeddings, search = (components[name][1] for name in components)
-    if parsed["status"] != "complete" or parsed.get("pending_document_ids"):
-        raise ValueError("Selected parse is incomplete")
-    if any(x["status"] != "complete_not_selected" for x in (chunks, embeddings, search)):
-        raise ValueError("Selected downstream component is incomplete")
-    parse_by_id = {x["document_id"]: x for x in parsed["documents"]}
-    chunk_ids = [x["document_id"] for x in chunks["documents"]]
-    embedding_ids = [x["document_id"] for x in embeddings["documents"]]
-    if len(parse_by_id) != len(parsed["documents"]) or set(chunk_ids) != set(parse_by_id):
-        raise ValueError("Selected parse/chunk document set differs")
-    if chunk_ids != embedding_ids or len(chunk_ids) != len(set(chunk_ids)):
-        raise ValueError("Selected chunk/embedding document order differs")
-    if len(chunk_ids) != search["documents"]:
-        raise ValueError("Selected document identity mismatch")
-    for chunk in chunks["documents"]:
-        parsed_doc = parse_by_id[chunk["document_id"]]
-        chosen = parsed_doc["versions"][parsed_doc["preferred"]] + "/document.json"
-        if (
-            chunk["file_sha256"] != parsed_doc["file_sha256"]
-            or chunk["preferred"] != parsed_doc["preferred"]
-            or chunk["parse_sha256"] != parsed_doc["files"][chosen]["sha256"]
-        ):
-            raise ValueError("Selected chunk/parse identity mismatch")
-    if search["chunk_manifest_sha256"] != release["chunks"]["sha256"]:
-        raise ValueError("Search/chunk release mismatch")
-    if search["embedding_manifest_sha256"] != release["embeddings"]["sha256"]:
-        raise ValueError("Search/embedding release mismatch")
-    if search["profile"] != embeddings["profile"] or search["rows"] != sum(
-        x["row_count"] for x in embeddings["documents"]
-    ):
-        raise ValueError("Selected retrieval profile or row coverage mismatch")
-    if any(
-        left["file_sha256"] != right["file_sha256"]
-        for left, right in zip(chunks["documents"], embeddings["documents"], strict=True)
-    ):
-        raise ValueError("Chunk/embedding PDF identity mismatch")
-    return release | {"_components": components}
+def _immutable(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: _immutable(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(map(_immutable, value))
+    return value
+
+
+@lru_cache(maxsize=4)
+def _reader_layout(root, pointer, signature):
+    """Share only verified addresses. Readers and database handles stay local."""
+    folder, release = selected(root, pointer)
+    if file_signature(folder / "manifest.json") != signature:
+        raise ValueError("Knowledge-base descriptor changed during validation")
+    documents = {
+        item["document_id"]: item | {"relative_path": str(reading_path(item) / "content.sqlite")}
+        for item in release["readings"]
+    }
+    fingerprint = (
+        reading_set_digest(release["readings"]) if release.get("identical_readings") else None
+    )
+    return folder, _immutable(release), _immutable(documents), fingerprint
 
 
 class LiteratureKnowledgeBase:
@@ -128,65 +125,83 @@ class LiteratureKnowledgeBase:
 
     def __init__(self, literature_root: Path):
         self.root = Path(literature_root).resolve()
-        self.release = _selected_descriptor(self.root, reuse_validation=True)
-        self._components = {}
-        self._readers = OrderedDict()
-        self.catalog = sqlite3.connect(
-            (self.root / "catalog.sqlite").as_uri() + "?mode=ro", uri=True
-        )
-        self.catalog.row_factory = sqlite3.Row
         self._pointer = (self.root / "current.json").read_bytes()
-        self._catalog_stat = _validate_catalog(
-            self.root / "catalog.sqlite",
-            self.release["catalog_content_sha256"],
+        descriptor = _inside(self.root, json.loads(self._pointer)["release"])
+        self.folder, self.release, self.documents, self._reading_digest = _reader_layout(
+            self.root, self._pointer, file_signature(descriptor)
         )
+        self._catalog_path = _inside(self.folder, "catalog.sqlite")
+        self._catalog_stat = _validate_catalog(
+            self._catalog_path, self.release["catalog_content_sha256"]
+        )
+        self._readers = OrderedDict()
+        self.catalog = sqlite3.connect(self._catalog_path.as_uri() + "?mode=ro", uri=True)
+        self.catalog.row_factory = sqlite3.Row
         self._catalog_version = self.catalog.execute("PRAGMA data_version").fetchone()[0]
 
-    def component(self, name: str):
-        """Return a selected component when installed; malformed assets remain errors."""
-        if name not in self._components:
-            item = self.release.get(name)
-            if item is None or not _inside(self.root, item["manifest"]).is_file():
-                self._components[name] = None
-            else:
-                self._components[name] = _component(self.root, item)
-        return self._components[name]
+    def accepts_reading(self, release: str, document_id: str | None) -> bool:
+        """A changed index cannot retire verified identical originals or imply a new search."""
+        if json.loads(self._pointer)["sha256"] == release:
+            return True
+        attested = self.release.get("identical_readings", {}).get(release)
+        return bool(attested and document_id in self.documents and attested == self._reading_digest)
 
     @cached_property
-    def documents(self):
-        component = self.component("chunks")
-        if component is None:
-            return {}
-        self._chunks, manifest = component
-        return {item["document_id"]: item for item in manifest["documents"]}
+    def concordance(self):
+        return Concordance(self.catalog)
 
-    def _search_component(self):
-        component = self.component("search")
-        if component is not None:
-            manifest = component[1]
-            if manifest["chunk_manifest_sha256"] != self.release["chunks"]["sha256"]:
-                raise ValueError("Search/chunk release mismatch")
-        return component
+    def page_count(self, document_id):
+        """Return PDF bounds from the selected reading. Native books have no PDF pages."""
+        self.check()
+        item = self.documents[document_id]
+        path = _inside(self.root, reading_path(item) / "manifest.json")
+        validate_file(path, item["reading_id"], sha256)
+        record = json.loads(path.read_bytes())
+        if record["document_id"] != document_id or record["file_sha256"] != item["file_sha256"]:
+            raise ValueError("Reading pagination belongs to another document")
+        if record.get("location_kind") == "chapter" or record.get("source_format") == "html":
+            return None
+        pages = record["pages"]
+        if type(pages) is not int or pages < 1:
+            raise ValueError("Missing reading pagination")
+        return pages
+
+    def measurement_source(self, source, variable_id, *, version=None, section_id=None):
+        """Resolve an explicit publication binding, never a similarity match."""
+        self.check()
+        link = self.concordance.measurement(
+            source, variable_id, version=version, section_id=section_id
+        )
+        if not link:
+            return None
+        item = self.documents.get(link["document_id"])
+        if not item or not self.availability(link["document_id"], include_search=False)["readable"]:
+            return None
+        source_info = self._source(item)
+        return {
+            **link,
+            "title": source_info["title"],
+            "year": source_info["year"],
+            "work_id": item["work_id"],
+            "file_sha256": item["file_sha256"],
+            "release": json.loads(self._pointer)["sha256"],
+        }
 
     @cached_property
     def index(self):
         self.check()
-        component = self._search_component()
-        if component is None:
+        if not self._search_files[0]:
             raise LiteratureUnavailableError(
                 "Literature search index is not installed; catalogue and text remain available"
             )
-        if not (component[0] / "index.sqlite").is_file():
-            raise LiteratureUnavailableError(
-                "Literature search database is not installed; catalogue and text remain available"
-            )
-        return LiteratureSearchIndex(component[0])
+        return LiteratureSearchIndex(self.folder)
 
     @cached_property
     def _search_files(self):
-        search = self._search_component()
-        keyword = bool(search and (search[0] / "index.sqlite").is_file())
-        return keyword, bool(keyword and (search[0] / "vectors.npy").is_file())
+        keyword = bool(
+            self.release.get("search") and _inside(self.folder, "search.sqlite").is_file()
+        )
+        return keyword, bool(keyword and _inside(self.folder, "vectors.npy").is_file())
 
     def availability(self, document_id: str | None, *, include_search=True) -> dict:
         """Installed capabilities within the caller's checked catalogue snapshot."""
@@ -201,7 +216,7 @@ class LiteratureKnowledgeBase:
         item = self.documents.get(document_id)
         if item and row and item["file_sha256"] != row["sha256"]:
             raise ValueError("Selected document content identity changed")
-        readable = bool(item and _inside(self._chunks, item["relative_path"]).is_file())
+        readable = bool(item and _inside(self.root, item["relative_path"]).is_file())
         basic = {"file_available": file_available, "readable": readable}
         if not include_search:
             return basic
@@ -232,14 +247,14 @@ class LiteratureKnowledgeBase:
         version = self.catalog.execute("PRAGMA data_version").fetchone()[0]
         if self._catalog_signature() != self._catalog_stat or version != self._catalog_version:
             self._catalog_stat = _validate_catalog(
-                self.root / "catalog.sqlite",
+                self._catalog_path,
                 self.release["catalog_content_sha256"],
                 force=version != self._catalog_version,
             )
             self._catalog_version = version
 
     def _catalog_signature(self):
-        return catalog_signature(self.root / "catalog.sqlite")
+        return catalog_signature(self._catalog_path)
 
     @contextmanager
     def reader(self, document_id: str):
@@ -251,7 +266,7 @@ class LiteratureKnowledgeBase:
             raise LiteratureUnavailableError(
                 "Selected literature text is not installed; catalogue metadata remains available"
             )
-        path = _inside(self._chunks, item["relative_path"])
+        path = _inside(self.root, item["relative_path"])
         if not path.is_file():
             raise LiteratureUnavailableError(
                 "Selected literature text is not installed; catalogue metadata remains available"
@@ -323,6 +338,7 @@ class LiteratureKnowledgeBase:
         """Work identities, version decisions and classifications; not evidence synthesis."""
         self.check()
         scope, parameters = self._work_scope(categories, work_ids, priority)
+        chapters = self.concordance.catalogue_matches(query)
         result = []
         for row in self.catalog.execute(
             "SELECT w.work_id,w.payload,c.record,s.canonical_work_id,"
@@ -334,13 +350,18 @@ class LiteratureKnowledgeBase:
         ):
             metadata = json.loads(row["payload"])
             classification = json.loads(row["record"]) if row["record"] else {}
-            if query.casefold() not in json.dumps(metadata, ensure_ascii=False).casefold():
+            matched = chapters.get(row["selected_document_id"], [])
+            if (
+                not matched
+                and query.casefold() not in json.dumps(metadata, ensure_ascii=False).casefold()
+            ):
                 continue
             result.append(
                 {
                     "work_id": row["work_id"],
                     "metadata": metadata,
                     "classification": classification,
+                    **({"matched_chapters": matched} if matched else {}),
                     "canonical_work_id": row["canonical_work_id"],
                     "document_id": row["selected_document_id"],
                     "status": row["status"],
@@ -373,15 +394,45 @@ class LiteratureKnowledgeBase:
             )
         return self._located_read(self.documents[document_id], value)
 
-    def contents(self, document_id: str, *, offset=0, limit=40, view="units") -> dict:
+    def contents(
+        self, document_id: str, *, offset=0, limit=40, view="units", chapter_id=None
+    ) -> dict:
         """Observed reading entries or ordered source units, both explicitly paginated."""
         if view not in {"overview", "units"}:
             raise ValueError("Unknown literature contents view")
         with self.reader(document_id) as reader:
-            page = (reader.overview if view == "overview" else reader.contents)(
-                offset=offset, limit=limit
-            )
-        source = self._source(self.documents[document_id])
+            if chapter_id is None:
+                page = (reader.overview if view == "overview" else reader.contents)(
+                    offset=offset, limit=limit
+                )
+                chapter = None
+            else:
+                chapter = self.concordance.chapter(document_id, chapter_id)
+                if not chapter:
+                    raise KeyError("Unknown publication chapter")
+                if offset < 0 or limit <= 0:
+                    raise ValueError("Invalid chapter range")
+                if view == "overview":
+                    page = self.concordance.overview(
+                        document_id, chapter_id, offset=offset, limit=limit
+                    )
+                else:
+                    start = chapter["start_offset"]
+                    total = chapter["end_offset"] - start
+                    units = (
+                        reader.contents(offset=start + offset, limit=min(limit, total - offset))[
+                            "units"
+                        ]
+                        if offset < total
+                        else []
+                    )
+                    page = {
+                        "offset": offset,
+                        "total": total,
+                        "next_offset": offset + limit if offset + limit < total else None,
+                        "units": units,
+                    }
+        source = self._source(self.documents[document_id], location=chapter)
         if source.get("location_kind") == "chapter":
             key = "entries" if view == "overview" else "units"
             page[key] = [located_block(unit) for unit in page[key]]
@@ -408,7 +459,8 @@ class LiteratureKnowledgeBase:
 
     def _source(self, hit: dict, *, location: dict | None = None) -> dict:
         row = self.catalog.execute(
-            "SELECT d.work_id,d.sha256,d.source_path,d.title,d.authors,d.year,d.doi,d.venue,c.record "
+            "SELECT d.work_id,d.sha256,d.source_path,d.title,d.authors,d.year,"
+            "d.doi,d.venue,c.record "
             "FROM documents d LEFT JOIN work_classifications c USING(work_id) "
             "WHERE d.document_id=?",
             (hit["document_id"],),
@@ -444,7 +496,12 @@ class LiteratureKnowledgeBase:
         elif source_format == "html":
             source["location_kind"] = "chapter"
             if location and location.get("chapter"):
-                source["chapter"] = {k: v for k, v in location["chapter"].items() if k != "page_idx"}
+                source["chapter"] = {
+                    k: v for k, v in location["chapter"].items() if k != "page_idx"
+                }
+                related = self.concordance.related(hit["document_id"], location)
+                if related:
+                    source["publication"] = related
         return source
 
     def hit(self, ordinal: int, *, adjacent: bool = False) -> dict:
@@ -484,6 +541,52 @@ class LiteratureKnowledgeBase:
             return []
         return search(selected)[:limit]
 
+    @cached_property
+    def preferred_works(self):
+        return {
+            row[0]
+            for row in self.catalog.execute(
+                "SELECT work_id FROM work_classifications WHERE priority='P1'"
+            )
+        }
+
+    def _find(
+        self,
+        query,
+        limit,
+        *,
+        vector,
+        categories,
+        work_ids,
+        priority,
+        prefer_p1,
+        group_by,
+        chapter_id,
+    ):
+        from functools import cache
+
+        from research_literature.search.retrieval import materialize, retrieve
+
+        if callable(vector):
+            vector = cache(vector)
+        ranked = self._retrieve(
+            lambda scope: retrieve(
+                self,
+                query,
+                limit,
+                scope,
+                vector=vector,
+                chapter_id=chapter_id,
+                group_by=group_by,
+                prefer_p1=prefer_p1,
+            ),
+            limit,
+            categories=categories,
+            work_ids=work_ids,
+            priority=priority,
+        )
+        return [materialize(self, item) for item in ranked]
+
     def lexical(
         self,
         query: str,
@@ -492,37 +595,47 @@ class LiteratureKnowledgeBase:
         categories: list[str] | None = None,
         work_ids: list[str] | None = None,
         priority: str | None = None,
+        chapter_id: str | None = None,
+        group_by: str = "passage",
+        prefer_p1: bool = False,
     ) -> list[dict]:
-        ranked = self._retrieve(
-            lambda scope: [
-                {"ordinal": ordinal}
-                for ordinal, _score in self.index.lexical(query, limit, work_ids=scope)
-            ],
+        return self._find(
+            query,
             limit,
+            vector=None,
             categories=categories,
             work_ids=work_ids,
             priority=priority,
+            chapter_id=chapter_id,
+            group_by=group_by,
+            prefer_p1=prefer_p1,
         )
-        return [self.hit(item["ordinal"]) for item in ranked]
 
     def hybrid(
         self,
         query: str,
-        vector: np.ndarray,
+        vector,
         limit: int = 20,
         *,
         categories: list[str] | None = None,
         work_ids: list[str] | None = None,
         priority: str | None = None,
+        chapter_id: str | None = None,
+        group_by: str = "passage",
+        prefer_p1: bool = False,
     ) -> list[dict]:
-        ranked = self._retrieve(
-            lambda scope: self.index.hybrid(query, vector, limit, work_ids=scope),
+        """Pass a query vector or a zero-argument supplier, called only for open searches."""
+        return self._find(
+            query,
             limit,
+            vector=vector,
             categories=categories,
             work_ids=work_ids,
             priority=priority,
+            chapter_id=chapter_id,
+            group_by=group_by,
+            prefer_p1=prefer_p1,
         )
-        return [self.hit(item["ordinal"]) | {"ranking": item} for item in ranked]
 
     def rerank(self, query, hits, scorer, *, instruction=None) -> list[dict]:
         """Score source-bound hit text with an injected callable, retaining retrieval metadata."""
@@ -547,15 +660,14 @@ class LiteratureKnowledgeBase:
         ]
 
     def verify_index(self) -> dict:
-        return verify_release(selected_release(self.root)["_components"]["search"][0])
+        self.check()
+        return verify_release(self.folder)
 
 
 def material_metadata(root: Path, work_id: str, release: str) -> dict:
     """Read catalogue metadata bound to the current release, without opening the index or text."""
     root = Path(root).resolve()
     pointer = (root / "current.json").read_bytes()
-    if json.loads(pointer)["sha256"] != release:
-        raise ValueError("Source release changed")
     with LiteratureKnowledgeBase(root) as library:
         row = library.catalog.execute(
             "SELECT w.payload,s.selected_document_id FROM works w "
@@ -566,6 +678,8 @@ def material_metadata(root: Path, work_id: str, release: str) -> dict:
             raise KeyError("Work is not in the selected catalogue")
         metadata = json.loads(row["payload"])
         document_id = row["selected_document_id"]
+        if not library.accepts_reading(release, document_id):
+            raise ValueError("Source release changed")
         file_sha256 = None
         if document_id is not None:
             source = library.document_source(document_id)

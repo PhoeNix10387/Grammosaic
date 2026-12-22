@@ -9,7 +9,7 @@
   --accent: #ce7415;
   --gutter: clamp(22px, 3.4cqi, 60px);
   font-family: -apple-system, BlinkMacSystemFont, var(--font-workbench);
-  font-size: 15px;
+  font-size: var(--text-reading);
   color: var(--ink);
   container-type: inline-size;
   isolation: isolate;
@@ -25,7 +25,7 @@
   gap: 6px;
   align-items: center;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.55;
   text-align: left;
   padding: 4px 6px;
@@ -76,9 +76,9 @@
   background: var(--paper);
   color: var(--ink);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--text-body);
   border: 1px solid #d9d6cb;
-  padding: 0 33px 0 12px;
+  padding: 0 8px 0 10px;
   height: 36px;
   border-radius: 8px;
 }
@@ -86,9 +86,9 @@
   color: #757972;
 }
 .records-search button:first-of-type {
-  margin-left: -40px;
   color: var(--soft-ink);
-  height: 28px;
+  min-width: 32px;
+  justify-content: center;
 }
 .records-search button:last-of-type {
   gap: 4px;
@@ -108,7 +108,7 @@
   align-items: center;
   gap: 10px;
   color: var(--soft-ink);
-  font-size: 14px;
+  font-size: var(--text-body);
 }
 .records-dates input {
   flex: 1;
@@ -144,7 +144,7 @@
 }
 .turn-index h3 {
   margin: 22px 0 9px;
-  font: 600 14px/1.6 var(--research-reading-title-font);
+  font: 600 var(--text-body)/1.6 var(--research-reading-title-font);
   color: #52615b;
   font-variant-numeric: tabular-nums;
 }
@@ -229,7 +229,7 @@
 }
 .turn-index-row strong {
   font-weight: 450;
-  font-size: 15px;
+  font-size: var(--text-reading);
   line-height: 1.62;
 }
 .turn-index-row[aria-current] strong {
@@ -271,7 +271,7 @@
   overflow: auto;
   scroll-padding-top: 74px;
   overscroll-behavior: contain;
-  font-size: 16px;
+  font-size: var(--text-prose);
   line-height: 1.75;
   outline: none;
   overflow-wrap: anywhere;
@@ -288,7 +288,7 @@
   padding: 10px var(--gutter);
   border-bottom: 1px solid var(--rule);
   background: var(--paper);
-  font-size: 14px;
+  font-size: var(--text-body);
   color: var(--soft-ink);
   font-variant-numeric: tabular-nums;
 }
@@ -338,7 +338,7 @@
   align-items: center;
   gap: 9px;
   color: var(--leaf);
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.55;
   margin-bottom: 10px;
 }
@@ -346,7 +346,7 @@
 .turn-note > header strong,
 .turn-clarification > header strong {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-reading);
   font-weight: 560;
 }
 .turn-message > header time,
@@ -373,7 +373,7 @@
   white-space: pre-wrap;
   margin: 0;
   color: #203532;
-  font-size: clamp(18px, 1.6cqi, 21px);
+  font-size: var(--analysis-subtitle-size);
   font-weight: 500;
   line-height: 1.75;
 }
@@ -383,7 +383,7 @@
   padding-top: 19px;
 }
 .turn-reading .turn-message .markdown-reading {
-  font-size: 16px;
+  font-size: var(--text-prose);
   line-height: 1.85;
   color: var(--ink);
   max-width: none;
@@ -402,7 +402,7 @@
   background: #eef5f1;
   border-left: 3px solid #6fa597;
   border-radius: 2px 9px 9px 2px;
-  font-size: 15px;
+  font-size: var(--text-reading);
   line-height: 1.72;
 }
 .turn-clarification p,
@@ -430,7 +430,7 @@
 .turn-clarification summary {
   color: var(--leaf);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--text-body);
 }
 .turn-clarification details p {
   margin-top: 7px;
@@ -454,11 +454,11 @@
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 15px;
+  font-size: var(--text-reading);
 }
 .turn-issue span,
 .turn-issue svg {
-  font-size: 14px;
+  font-size: var(--text-body);
   color: var(--leaf);
   flex: none;
 }
@@ -474,7 +474,7 @@
   gap: 16px;
   align-items: baseline;
   padding: 12px 0;
-  font-size: 15px;
+  font-size: var(--text-reading);
   border-top: 1px solid var(--rule);
 }
 .turn-product:first-child {
@@ -487,16 +487,16 @@
   align-items: center;
   color: var(--leaf);
   flex: none;
-  font-size: 14px;
+  font-size: var(--text-body);
 }
 .turn-product h4 {
-  font-size: 15px;
+  font-size: var(--text-reading);
   line-height: 1.7;
   font-weight: 520;
   margin: 0;
 }
 .turn-product .turn-direct {
-  font-size: 15px;
+  font-size: var(--text-reading);
   line-height: 1.7;
   margin-left: -5px;
   padding-block: 2px;
@@ -545,23 +545,23 @@
   padding-block: 10px;
 }
 .turn-attachments summary {
-  font-size: 14px;
+  font-size: var(--text-body);
   color: var(--leaf);
   cursor: pointer;
 }
 .turn-note .turn-subject {
   font-weight: 560;
-  font-size: 16px;
+  font-size: var(--text-prose);
   margin-bottom: 10px;
 }
 .turn-note .turn-condition {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: var(--text-body);
   color: var(--soft-ink);
 }
 .turn-condition span,
 .turn-hint {
-  font-size: 14px;
+  font-size: var(--text-body);
   color: var(--leaf);
   margin-right: 10px;
 }
@@ -580,7 +580,7 @@
 .turn-fold > summary {
   cursor: pointer;
   color: var(--leaf);
-  font-size: 14px;
+  font-size: var(--text-body);
   font-weight: 520;
   line-height: 1.6;
   padding: 11px 0;
@@ -600,7 +600,7 @@
   color: #914511;
 }
 .turn-shared-subject {
-  font-size: 16px;
+  font-size: var(--text-prose);
   font-weight: 520;
   margin: 2px 0 16px;
   text-wrap: pretty;
@@ -633,7 +633,7 @@
   display: flex;
   align-items: baseline;
   gap: 12px;
-  font-size: 14px;
+  font-size: var(--text-body);
   padding-top: 5px;
 }
 .turn-scopes > div > span {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon } from "../shared/Icon";
+import { DisclosureIcon, Icon } from "../shared/Icon";
 
 export interface WorkPage {
   id: string;
@@ -174,7 +174,7 @@ export function WorkPageTabs({
                 }}
               >
                 <span aria-hidden="true">{items.length} 页</span>
-                <Icon name="chevron-down" size={12} />
+                <DisclosureIcon expanded={menu === group.id} size={12} />
               </button>
             )}
             {selected && (

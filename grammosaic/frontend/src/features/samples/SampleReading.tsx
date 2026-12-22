@@ -193,24 +193,26 @@ export function RecordReading({
             setPage(0);
           }}
         />
-        {search && <span role="status">匹配 {matches.length} 条</span>}
-        {(search || current === "missing" || current === "incomplete") && !!matches.length && (
-          <button className="text-button" onClick={() => selectRows(matches, "replace")}>
-            选取筛选结果（{matches.length} 条）
-          </button>
-        )}
         {preferred && <button type="button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "重点列" : "全部列"}
         </button>}
-        <span title={file}>{file}</span>
-        {count > 1 && (
-          <div>
+        <div className="sample-matches">
+          {search && <span role="status">匹配 {matches.length} 条</span>}
+          {(search || current === "missing" || current === "incomplete") && !!matches.length && (
+            <button className="text-button" onClick={() => selectRows(matches, "replace")}>
+              选取筛选结果（{matches.length} 条）
+            </button>
+          )}
+          <span title={file}>{file}</span>
+        </div>
+        {indices.length > pageSize && (
+          <div className="sample-reading-pages">
             <button disabled={!index} aria-label="上一页记录" onClick={() => setPage(index - 1)}>
               ‹
             </button>
-            {index + 1} / {count}
+            {count ? index + 1 : 0} / {count}
             <button
-              disabled={index + 1 === count}
+              disabled={index + 1 >= count}
               aria-label="下一页记录"
               onClick={() => setPage(index + 1)}
             >

@@ -236,6 +236,7 @@ export function Modal({
           <span>{title}</span>
         </h2>
         {headingContent}
+        {assistantDock && <div className="study-work-status" />}
         {assistantDock && (
           <button
             type="button"

@@ -426,7 +426,11 @@ class ContinuousCodexClient(CodexClient):
 
     async def release_for_interjection(self):
         self._get_thread()
-        await self.close()
+        release = getattr(getattr(self, "session", None), "release", None)
+        if release:
+            await release(self.thread_id)
+        else:
+            await self.close()
         self.binding.lending(True)
 
     def refresh_after_interjection(self):

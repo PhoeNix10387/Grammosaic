@@ -23,11 +23,18 @@ def located_content(content):
     if "hit" not in content:
         return located_block(content)
     return {
-        **content, "hit": located_block(content["hit"]),
-        **{key: [located_block(item) for item in content[key]]
-           for key in ("adjacent_blocks", "related_units", "chunks") if key in content},
-        **({"reading_span": located_block(content["reading_span"])}
-           if content.get("reading_span") else {}),
+        **content,
+        "hit": located_block(content["hit"]),
+        **{
+            key: [located_block(item) for item in content[key]]
+            for key in ("adjacent_blocks", "related_units", "chunks")
+            if key in content
+        },
+        **(
+            {"reading_span": located_block(content["reading_span"])}
+            if content.get("reading_span")
+            else {}
+        ),
     }
 
 
@@ -96,6 +103,7 @@ class ChunkReader:
         if row is None:
             raise KeyError(unit_id)
         position, payload = row
+        hit = json.loads(payload)
         neighbors = []
         for comparison, direction in (("<", "DESC"), (">", "ASC")):
             neighbor = self.db.execute(
@@ -104,9 +112,11 @@ class ChunkReader:
                 (position,),
             ).fetchone()
             if neighbor is not None:
-                neighbors.append(json.loads(neighbor[0]))
+                other = json.loads(neighbor[0])
+                if other.get("chapter") == hit.get("chapter"):
+                    neighbors.append(other)
         return {
-            "hit": json.loads(payload),
+            "hit": hit,
             "adjacent_blocks": neighbors,
             "related_units": [],
             "relationship": "neighboring_source_units_not_verified_semantic_link",
@@ -151,7 +161,9 @@ class ChunkReader:
             identity = chunk[direction]
             while identity:
                 other = self.get("chunks", identity)
-                if other["section"] != chunk["section"]:
+                if other["section"] != chunk["section"] or other.get("chapter") != chunk.get(
+                    "chapter"
+                ):
                     break
                 if other["role"] in {"note", "context"}:
                     identity = other[direction]

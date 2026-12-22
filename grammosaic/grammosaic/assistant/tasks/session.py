@@ -717,18 +717,18 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                             sample = common_sample_locator("exploration.sample", attached["value"])
                             if sample:
                                 item.setdefault("common_samples", []).append(sample)
-                        elif attached["kind"] == "literature" and attached["request"].get("source_ref"):
-                            item.setdefault("selected_passages", []).append(
-                                {
-                                    "title": attached["value"]["title"],
-                                    "read": {
-                                        "tool": "literature.read",
-                                        "arguments": {
-                                            "source_ref": attached["request"]["source_ref"]
-                                        },
-                                    },
-                                }
-                            )
+                        elif attached["kind"] == "literature":
+                            request = attached["request"]
+                            if request.get("source_ref"):
+                                arguments = {"source_ref": request["source_ref"]}
+                            elif request.get("identity"):
+                                arguments = {k: request[k] for k in ("identity", "document_id")}
+                            else:
+                                continue
+                            item.setdefault("selected_passages", []).append({
+                                "title": attached["value"]["title"],
+                                "read": {"tool": "literature.read", "arguments": arguments},
+                            })
                 if (
                     not branch_only
                     and kind == "model_completed"

@@ -83,7 +83,7 @@
 .reading-map .graph-branch-head strong {
   text-align: left;
   text-wrap: pretty;
-  font: 550 clamp(16px, 1.47cqi, 20px) / 1.46 var(--graph-font);
+  font: 550 clamp(15px, 1.4cqi, 18px) / 1.46 var(--graph-font);
   overflow-wrap: anywhere;
 }
 .reading-map .graph-conclusion:has(.graph-limit) {
@@ -98,7 +98,7 @@
 }
 .reading-map .graph-branch .graph-conclusion .graph-claim {
   font-weight: 400;
-  font-size: clamp(15px, 1.27cqi, 17px);
+  font-size: clamp(14px, 1.22cqi, 16px);
   line-height: 1.67;
   margin: 0;
   color: var(--ink);
@@ -125,7 +125,7 @@
   display: none;
 }
 .reading-map .graph-branch .graph-conclusion p {
-  font-size: 14px;
+  font-size: var(--text-body);
   margin: 0;
   line-height: 1.57;
 }
@@ -150,11 +150,11 @@
   transform: translateY(2px);
 }
 .reading-map .graph-card-head h4 {
-  font-size: 15px;
+  font-size: var(--text-reading);
   line-height: 1.55;
 }
 .reading-map .graph-card .graph-local {
-  font-size: 16px;
+  font-size: var(--text-prose);
   line-height: 1.55;
 }
 .reading-map .graph-card:has(.graph-rates, .graph-signs, .graph-shift) .graph-local {
@@ -162,7 +162,7 @@
 }
 .reading-map .graph-intervals,
 .reading-map .graph-source {
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.5;
 }
 .reading-map .graph-source > small,
@@ -192,7 +192,7 @@
   line-height: 1.43;
   gap: 4px;
   border-radius: 0;
-  font-size: 14px;
+  font-size: var(--text-body);
   text-align: left;
   justify-content: space-between;
 }
@@ -209,7 +209,7 @@
 }
 .reading-map .graph-sample-preview strong,
 .reading-map .graph-intervals strong {
-  font-size: 15px;
+  font-size: var(--text-reading);
   font-weight: 500;
   text-align: left;
 }
@@ -260,7 +260,7 @@
   display: grid;
   width: 100%;
   padding: 2px 0;
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.6;
   grid-template-columns: 1fr auto;
   gap: 8px;
@@ -386,12 +386,12 @@
     gap: 8px;
   }
   .reading-map .graph-questions[data-n="3"] .graph-branch-head strong {
-    font-size: clamp(16px, 1.43cqi, 19px);
+    font-size: clamp(15px, 1.38cqi, 18px);
     line-height: 1.43;
   }
   .reading-map .graph-questions[data-n="3"] .graph-conclusion .graph-claim {
     line-height: 1.58;
-    font-size: clamp(15px, 1.27cqi, 16px);
+    font-size: clamp(14px, 1.22cqi, 15px);
   }
 }
 @container (max-width:1300px) {

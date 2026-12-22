@@ -124,6 +124,38 @@ def test_worker_surfaces_and_exact_repeat(experiment):
         execute(inputs={"labels": ["all values"]})
 
 
+def test_progress_tracks_actual_folds_per_design_without_exposing_rows(experiment, monkeypatch):
+    from grammosaic.research import assessment, code_progress
+
+    _, execute = experiment
+    publish = assessment._progress
+    seen = {}
+    current = None
+
+    def watch(root, marker, data):
+        nonlocal current
+        publish(root, marker, data)
+        if marker == ".current-case.json":
+            current, total = data
+            assert total == 2
+            assert code_progress.reported(root).stage == "prepare"
+        elif data["stage"] == "validate":
+            update = code_progress.reported(root)
+            seen.setdefault(current, []).append((update.completed, update.total))
+
+    monkeypatch.setattr(assessment, "_progress", watch)
+    designs = [dict(name=name, blocks=[name]) for name in ("area", "language")]
+    # Language-blocked folds and area-blocked folds need not contain the same
+    # number of distinct training languages.
+    criterion = 'len({r["groups"]["language"] for r in rows})'
+    source = SCRIPT.replace(criterion + "==2", criterion + ">=1")
+    run = execute(assessment=study(designs=designs), code=source)
+    assert run.status == "succeeded", run.error
+    assert seen == {1: [(0, 2), (1, 2), (2, 2)], 2: [(0, 2), (1, 2), (2, 2)]}
+    assert run.timing.program_ms["validate"] > 0
+    assert run.timing.processes == 8
+
+
 def test_host_blocks_shared_sources_without_exposing_them(experiment, tmp_path):
     ctx, execute = experiment
     with (tmp_path / "observations.csv").open() as stream:
@@ -189,7 +221,8 @@ def test_selection_cannot_restore_a_blocked_candidate(experiment):
     failed = execute(code=SCRIPT.replace("},[pick],", "},['later'],"))
     assert failed.status == "failed"
     assert "released" in failed.error
-    assert not any(a.name == "assessment.view.json" for a in failed.artifacts)
+    assert [a.name for a in failed.artifacts] == ["assessment-1.json"]
+    assert not failed.recovery_files
     path, _ = code.read_artifact(*ctx, failed.id, "assessment-1.json")
     assert len(json.loads(path.read_bytes())["folds"]) == 2
 

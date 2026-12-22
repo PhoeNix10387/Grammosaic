@@ -254,3 +254,51 @@ def test_role_and_explicit_scope_evidence(tmp_path):
         assert {
             r["section_id"] for r in reader.records("sections", variable_id="A")
         } == expected
+
+
+def test_numbered_headings_keep_companion_maps_out_of_measurement_scope():
+    from research_data.preprocessing.discovery import section_membership
+
+    labels = ["2. Map 98A: Alignment of case marking", "Examples"]
+    assert section_membership(labels, ["98A"], "")[:2] == (["98A"], "measurement")
+    assert section_membership(labels, ["99A"], "")[:2] == ([], "other")
+    captions = "**Values of Map 90B.**\n**Values of Map 90C.**"
+    assert section_membership([], ["90B","90C"], captions)[:2] == (["90B","90C"], "group")
+    assert section_membership(["Maps 90B to 90G"], ["90B","90C"], "See Map 90B:")[:2] == (["90B","90C"],"chapter")
+
+
+def test_publication_export_verifies_raw_membership_and_retains_unmapped_chapters(tmp_path):
+    from research_data.publication import wals_publication
+
+    database = tmp_path / "databases/wals"
+    prepared = database / "prepared"
+    prepared.mkdir(parents=True)
+    cldf = database / "original/cldf"
+    (cldf / "docs").mkdir(parents=True)
+    path = synthetic_discovery(prepared)
+    with sqlite3.connect(path) as conn:
+        for identity, text in conn.execute("SELECT chapter_id, text FROM chapter_texts"):
+            (cldf / f"docs/{identity}.md").write_text(text)
+            conn.execute(
+                "UPDATE chapter_texts SET source_path=? WHERE chapter_id=?",
+                (f"../original/cldf/docs/{identity}.md", identity),
+            )
+    maps = cldf / "parameters.csv"
+    maps.write_text("ID,Name,Chapter_ID\nA,First,144\nB,Second,144\n")
+    for name in ("codes", "values", "chapters"):
+        (cldf / f"{name}.csv").write_text("ID\n")
+    target = prepare("wals", root=tmp_path)
+    exported = wals_publication(tmp_path)
+    assert exported["version"] == "test-v1"
+    chapters = {ch["chapter_id"]: ch for ch in exported["chapters"]}
+    assert chapters["999"]["measurements"] == []
+    assert [m["variable_id"] for m in chapters["144"]["measurements"]] == ["A", "B"]
+    assert chapters["144"]["sections"][0]["scope"] == "chapter"
+    assert "Unmapped chapter" not in json.dumps(exported)
+    maps.write_text("ID,Name,Chapter_ID\nA,First,144\nB,Second,999\n")
+    with pytest.raises(ValueError, match="assignments differ"):
+        wals_publication(tmp_path)
+    with sqlite3.connect(target) as conn:
+        conn.execute("DELETE FROM metadata WHERE key='map_assignment'")
+    with pytest.raises(ValueError, match="supplement"):
+        wals_publication(tmp_path)

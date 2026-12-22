@@ -186,8 +186,10 @@ export function CodeArtifactPreview({
             {focusColumns && <button type="button" aria-pressed={full} onClick={() => setFull(!full)}>
               {full ? "重点列" : "全部列"}
             </button>}
-            {path && !invalidSelection && visibleIndices?.length !== 0 && (!filter || chosen.length > 0) && (
-              <button onClick={(event) => {
+            {path && !invalidSelection && visibleIndices?.length !== 0 && (
+              <button disabled={!!filter && !chosen.length}
+                title={filter && !chosen.length ? "请先勾选要探索的记录" : undefined}
+                onClick={(event) => {
                 const rows = chosen.length ? [...chosen] : visibleRowIndices;
                 if (onExplore) {
                   onExplore({
@@ -201,7 +203,7 @@ export function CodeArtifactPreview({
                   }, event.currentTarget);
                 } else setDistribution({path, rows, subset: !!chosen.length});
               }}>
-                {chosen.length ? "探索所选分布" : visibleRows ? "探索成员分布" : "探索整表分布"}
+                {chosen.length || filter ? "探索所选分布" : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}
             {!invalidSelection && (chosen.length > 0 || visibleIndices?.length !== 0) && <TraceButton research={researchId!} target={{
@@ -221,9 +223,9 @@ export function CodeArtifactPreview({
                 原选择中的记录不在这份数表中，请清除选择后重新勾选。
               </p>
             )}
-            {chosen.length ? (
-              <>
-                {!invalidSelection && hiddenCount > 0 && <span>有 {hiddenCount} 条已勾选记录在筛选范围外</span>}
+            <div className="table-row-actions">
+              {chosen.length ? <>
+                {!invalidSelection && hiddenCount > 0 && <span className="table-selection-warning">有 {hiddenCount} 条已勾选记录在筛选范围外</span>}
                 {!invalidSelection && (
                   <CiteSelection researchId={researchId!} reference={selectedRows} selectionLabel={originalRowLabel(csv, chosen)}
                     summary={`已勾选 ${chosen.length} 条`} />
@@ -231,10 +233,10 @@ export function CodeArtifactPreview({
                 <button type="button" onClick={() => {userSelected.current = true; setSelected([]);}}>
                   清除选择
                 </button>
-              </>
-            ) : (
-              !review && <ActionHint name="数表">勾选原行后可引用所选记录</ActionHint>
-            )}
+              </> : (
+                !review && <ActionHint name="数表">勾选原行后可引用所选记录</ActionHint>
+              )}
+            </div>
           </div>
         )}
         <div className="code-artifact-table" ref={table} data-reading={shown ? "focus" : undefined}>

@@ -35,6 +35,23 @@
   border-color: transparent;
   font-size: var(--text-small);
 }
+.domain-audit { min-inline-size: 9em; }
+.domain-visualization > .domain-selection {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 6px 0 0;
+  border-top: 1px solid var(--color-border);
+}
+.domain-selection > .cite-selection {
+  flex: 1 1 14em;
+}
+.domain-selection .cite-selection-summary {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-width: none;
+}
 .domain-visualization > header nav button[aria-pressed="true"] {
   background: var(--color-selected-surface);
   font-weight: 600;

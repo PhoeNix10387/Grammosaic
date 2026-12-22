@@ -141,6 +141,49 @@ def code_run_feedback(result, name, data, value):
     csv_files = [item["name"] for item in value.get("artifacts", [])
                  if str(item.get("name", "")).lower().endswith(".csv")]
     details = {}
+    for field in ("timing", "cases"):
+        if view.pop(field, None):
+            details[field] = evidence_read(result["result_ref"] + "#/data/value/" + field)
+    if not view.get("case_keys"):
+        view.pop("case_keys", None)
+    if files := view.pop("recovery_files", None):
+        limit = (value.get("environment") or {}).get("file_limit_bytes")
+        view["recovery"] = {
+            "state": "unverified_failed_output",
+            "use": (
+                "Inspect saved files before repeating work. Mount explicitly in code.execute "
+                "and validate completeness, dimensions, settings and diagnostics. "
+                "These files are not research results."
+            ),
+            "files": [
+                {
+                    "bytes": item["size"],
+                    **(
+                        {"warning": "At the per-file limit. May be truncated. Check before use."}
+                        if limit and item["size"] >= limit else {}
+                    ),
+                    "mount": {
+                        "name": f"check_{index}",
+                        "kind": "recovery_file",
+                        "run_id": value["id"],
+                        "filename": item["name"],
+                    },
+                }
+                for index, item in enumerate(files, 1)
+            ],
+        }
+    if outcomes := view.get("case_results"):
+        remaining = [item["key"] for item in outcomes if item["status"] != "succeeded"]
+        if remaining and value.get("environment", {}).get("runtime_sha256"):
+            view["repeat_incomplete_cases"] = {
+                "tool": "code.execute",
+                "arguments": {
+                    "title": value.get("title") or "Repeat incomplete cases",
+                    "repeat_run_id": value["id"], "case_keys": remaining,
+                },
+            }
+    else:
+        view.pop("case_results", None)
     deferred_fields = (
         ("inputs", "input_manifest", "stdout", "code", "resolved_operation_basis")
         if name == "code.execute" or value.get("status") == "succeeded" or value.get("workspace_snapshot")

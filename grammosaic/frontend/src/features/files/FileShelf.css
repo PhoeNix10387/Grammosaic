@@ -48,7 +48,15 @@
 }
 .file-reading-source {
   margin: 0 0 1rem;
+  min-height: var(--control-height);
+  align-items: center;
 }
+.file-reading-source > span:first-child {
+  min-width: 0;
+  flex: 1 1 12em;
+  overflow-wrap: anywhere;
+}
+.file-reading-source > :is(.cite-selection, a) { flex-shrink: 0; }
 .file-reading-source a {
   margin-inline-start: auto;
 }

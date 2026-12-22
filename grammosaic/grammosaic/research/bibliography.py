@@ -110,6 +110,15 @@ def source_fields(source):
     }
 
 
+def chapter_fields(chapter, year=None):
+    fields = source_fields(chapter)
+    if isinstance(fields.get("authors"), str):
+        fields["authors"] = [fields["authors"]]
+    if not fields.get("year") and year:
+        fields["year"] = year
+    return fields
+
+
 def acquired_material(selection, *, release=None):
     """Build a single reading from its owner-checked receipt. No copies of the text."""
     ref, value = selection.object_ref, selection.value
@@ -148,7 +157,8 @@ def acquired_material(selection, *, release=None):
         key = library_id
         if isinstance(chapter, dict) and (chapter.get("id") or chapter.get("url")):
             key = _identity("chapter", source_id, str(chapter.get("id") or chapter["url"]))
-            fields = source_fields(chapter)
+            fields = chapter_fields(chapter, source.get("year"))
+            url = chapter.get("url") or url
     item = LiteratureReading(
         source_id=source_id,
         source_ref=ref,

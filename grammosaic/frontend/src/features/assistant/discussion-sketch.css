@@ -68,7 +68,7 @@
   border: 0;
 }
 .direction-sketch h2 {
-  font: 600 clamp(23px, 3cqi, 34px) / 1.45 var(--research-reading-title-font);
+  font: 600 var(--analysis-title-size) / 1.45 var(--research-reading-title-font);
   margin: 0 0 clamp(14px, 2.2cqi, 28px);
   text-wrap: balance;
   outline: none;
@@ -86,7 +86,7 @@
   grid-row: span 5;
   grid-template-rows: subgrid;
   row-gap: 14px;
-  font-size: clamp(15px, 1.6cqi, 17px);
+  font-size: var(--text-prose);
   min-width: 0;
 }
 .sketch-columns h3 {
@@ -98,7 +98,7 @@
   flex-wrap: wrap;
   margin: 0;
   color: var(--color-primary);
-  font: 600 clamp(19px, 2.2cqi, 24px) / 1.4 var(--research-reading-title-font);
+  font: 600 var(--analysis-subtitle-size) / 1.4 var(--research-reading-title-font);
 }
 .sketch-columns h3 small,
 .past-directions small {

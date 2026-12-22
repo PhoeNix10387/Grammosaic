@@ -27,13 +27,15 @@ class CalculationInput(Model):
 
 
 def declarations(run):
-    if run.get("status") != "succeeded":
+    if run.get("status") != "succeeded" and not (
+        run.get("status") == "failed" and run.get("case_results")
+    ):
         return ()
     files = {item["name"] for item in run.get("artifacts") or ()}
     return [
         use
         for use in (run.get("science_choices") or {}).get("calculation_inputs") or ()
-        if use["output"] == "stdout" or use["output"] in files
+        if (use["output"] == "stdout" and run["status"] == "succeeded") or use["output"] in files
     ]
 
 

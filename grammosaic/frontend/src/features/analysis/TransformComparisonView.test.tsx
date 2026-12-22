@@ -368,7 +368,7 @@ it("keeps merged targets connected across source pages and renamed-category sear
   fireEvent.click(table.getByRole("button", { name: "下一页对象" }));
   expect(table.queryByTitle("original:0")).toBeNull();
   expect(table.getByTitle("original:14")).toBeTruthy();
-  fireEvent.click(table.getByRole("button", { name: "选择搜索结果 · 15" }));
+  fireEvent.click(table.getByRole("button", { name: "选择搜索结果（15）" }));
   expect(select).toHaveBeenLastCalledWith(
     value.rows.map((row) => row.object_key),
   );

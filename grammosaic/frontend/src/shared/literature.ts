@@ -1,3 +1,4 @@
+import type { components } from "./api/generated";
 import type { LiteratureMaterial } from "./api/workspace";
 /** Display the names provided by the catalogue, including CSL-style authors. */
 export function literatureAuthors(authors: unknown[]) {
@@ -72,4 +73,21 @@ export function readingUrl(
   return typeof page === "number" && page > 0
     ? match[1] + "/original#page=" + page
     : url;
+}
+
+type Source = components["schemas"]["SourceReference"];
+
+export function sourceLocation(source: Source) {
+  if (source.chapter) {
+    const heading = /^\d+$/.test(String(source.chapter.id)) ? `第 ${source.chapter.id} 章` : "原文";
+    return [heading, source.section?.replace(/^\*\*(.+)\*\*$/, "$1")].filter(Boolean).join("　");
+  }
+  return source.page ? `第 ${source.page} 页` : "原文位置";
+}
+
+export function sourceLabel(source: Source) {
+  return [
+    String(source.chapter?.title || source.title || source.work_id),
+    source.chapter ? sourceLocation(source) : source.page ? `p. ${source.page}` : null,
+  ].filter(Boolean).join(" ");
 }

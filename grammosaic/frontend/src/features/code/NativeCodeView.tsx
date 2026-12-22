@@ -260,7 +260,7 @@ export function NativeCodeView({
         // The grid fixes the height of the plot column. Its spare space
         // cannot be inferred by subtracting the SVG from the whole grid.
         const label = caption ? caption.getBoundingClientRect().height +
-          parseFloat(getComputedStyle(caption).marginTop) : 0;
+          parseFloat(getComputedStyle(caption).marginBottom) : 0;
         const surround = (element.parentElement?.getBoundingClientRect().height ?? 0)
           - element.getBoundingClientRect().height;
         available = Math.floor(figure.clientHeight - label - surround);
@@ -316,10 +316,13 @@ export function NativeCodeView({
       });
     return () => controller.abort();
   }, [run.id, artifact.name, artifact.sha256]);
-  useEffect(() => {
+  const editOrigin = useRef<{ element: HTMLElement; top: number }[]>([]);
+  useLayoutEffect(() => {
     if (!editing && restoreEditFocus.current) {
       restoreEditFocus.current = false;
-      editButton.current?.focus();
+      editButton.current?.focus({ preventScroll: true });
+      for (const { element, top } of editOrigin.current) element.scrollTop = top;
+      editOrigin.current = [];
     }
   }, [editing]);
   const originalIds = JSON.stringify([selectionIds ?? [], memberFocus]);
@@ -966,13 +969,9 @@ export function NativeCodeView({
       <header className="native-code-heading">
         <FigureTitle title={value.title} navigation={navigation} />
         {!draft && !spatial && <FigureTools slot={figureToolbar}>
-          {!editing && !tableOpen && relatedResults}
           {!editing && !tableOpen && !!value.contribution_readings?.length &&
             (!selected.length || value.contribution_readings.some(g=>selectedSourceRowIndices.includes(g.plot_row))) &&
             <button onClick={()=>setShowWeights(true)}>语言贡献</button>}
-          {!editing && !tableOpen && !invalid && <TraceButton research={run.research_id} target={{
-            kind:"code", id:run.id, artifact_name:artifact.name, ...(selected.length ? { selection_ids:selected } : {}),
-          }} />}
           {!editing && !tableOpen && (((member?.glottocodeColumn || member?.languageKeyColumn) && scope?.rows.length > 0) || canExplorePlot) && (
             <button ref={chartExploreButton} onClick={() => setDistribution(member ? {
               key: artifactKey, runId: member.runId, name: member.name,
@@ -988,13 +987,20 @@ export function NativeCodeView({
               {member ? "探索选区分布" : selected.length ? "探索绘图记录分布" : "探索分布"}
             </button>
           )}
+          {!editing && !tableOpen && relatedResults}
+          {!editing && !tableOpen && !invalid && <TraceButton research={run.research_id} target={{
+            kind:"code", id:run.id, artifact_name:artifact.name, ...(selected.length ? { selection_ids:selected } : {}),
+          }} />}
           {value.group_rates?.partition && !editing && !tableOpen &&
-            <button type="button" onClick={() => setBarChoice({raw: !barChoice.raw})}>
+            <button className="native-bar-mode" type="button" onClick={() => setBarChoice({raw: !barChoice.raw})}>
               {barChoice.raw ? "看组内构成" : "查看原图"}
             </button>}
           {onSaved && !editing && !tableOpen && (
             <button ref={editButton} type="button" className="native-code-edit" onClick={() => {
               restoreEditFocus.current = true;
+              for (let node = svg.current?.parentElement; node; node = node.parentElement) {
+                if (node.scrollTop) editOrigin.current.push({ element: node, top: node.scrollTop });
+              }
               setEditing(true);
             }}>
               <Icon name="edit" size={16} />
@@ -1099,25 +1105,37 @@ export function NativeCodeView({
           )}
           {!selectionLimit && canSelect && showSelectionHint && !tableOpen && !selected.length && !editing && (
             <div className="native-code-hint">
-              <ActionHint name="图形">点选或框选图中对象，可以带入讨论。</ActionHint>
+              <ActionHint name="图形">点选或框选图中对象，直接就此提问。</ActionHint>
             </div>
           )}
         </NativeSourceTable>
       </div>}
       <figure className="native-code-figure" hidden={editing || (tableOpen && !pairedTable)}>
+      <FigureCaption view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
+        showCalculation={pairedTable} composition={composition ? (composition.group ? "aligned" : "full") : undefined} />
       <div className="native-code-chart" onMouseDownCapture={(event) => {
+        // Keep pointer focus on the mark without letting the browser reveal
+        // the entire focusable SVG. Keyboard navigation still scrolls normally.
+        if (canSelect && event.button === 0) {
+          const mark = (event.target as Element).closest<SVGElement>("[tabindex]");
+          if (mark && svg.current?.contains(mark)) mark.focus({ preventScroll: true });
+        }
         if (!event.shiftKey && !event.ctrlKey && !event.metaKey)
           dragSelectedMark(event, run.research_id, selectedReference, selectedCaption);
       }}>
+        {/* Pin the measured height while a dock resizes. An intrinsic aspect
+            ratio would briefly shrink the plot and clamp a long reader's scroll. */}
         <svg
           data-categorical={categorical || undefined}
           ref={svg}
           xmlns="http://www.w3.org/2000/svg"
+          width="100%"
+          height={chartHeight}
           viewBox={`0 0 ${plotSize.width} ${chartHeight}`}
           role={draft ? "img" : "group"}
           tabIndex={canSelect ? 0 : undefined}
           aria-label={value.title}
-          aria-description={selectionLimit ?? (canSelect ? "点选或框选图形对象，按 Shift 可多选，按 Esc 清除。点击选择摘要或拖动所选对象可加入助手讨论。" : undefined)}
+          aria-description={selectionLimit ?? (canSelect ? "点选或框选图形对象，按 Shift 可多选，按 Esc 清除。选择后可就此提问，也可拖动所选对象加入讨论。" : undefined)}
           data-selectable={canSelect}
           onPointerDown={canSelect ? startBrush : undefined}
           onPointerMove={canSelect ? moveBrush : undefined}
@@ -1571,8 +1589,6 @@ export function NativeCodeView({
               research={run.research_id} figure={referenceFor([...(selectionByRow.get(value.row_indices[p.index])??[])].filter(id=>selected.includes(id)))}/>)}
           </div>)}
       </div>}
-      <FigureCaption view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
-        showCalculation={pairedTable} composition={composition ? (composition.group ? "aligned" : "full") : undefined} />
       </figure>
     </section>
     </>

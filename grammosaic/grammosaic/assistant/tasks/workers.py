@@ -181,7 +181,7 @@ def completion_consumed(session, worker, delegation_id, origins):
 
 
 def _record_completion_read(runtime, ctx, result):
-    from grammosaic.research.background_work import _origin_turns
+    from grammosaic.research.background_work import origin_turns
 
     with runtime.store.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -195,7 +195,7 @@ def _record_completion_read(runtime, ctx, result):
             return
         origins = ()
         if not delegation_id:
-            origins = _origin_turns(session, ctx.research_id, reader.id, reader.generation)
+            origins = origin_turns(session, ctx.research_id, reader.id, reader.generation)
             if (scope.get("parent_task_id"), scope.get("parent_generation")) not in origins:
                 return
         if not completion_consumed(session, worker, delegation_id, origins):

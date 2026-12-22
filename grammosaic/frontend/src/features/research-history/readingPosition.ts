@@ -1,6 +1,7 @@
 /** Browser-only state. Each reader owns its position, independently of the research version. */
 export type ReadingPosition = {
   top: number;
+  left?: number;
   expanded: string[];
   link?: string;
   message?: string;
@@ -20,10 +21,17 @@ function disclosureKey(element: Element) {
   return element.closest<HTMLElement>("[data-finding]")?.dataset.finding ?? element.className;
 }
 
+// A map can keep its controls outside the scrolling canvas. Resolve the
+// viewport again when delayed content replaces a loading placeholder.
+function viewport(view: Element) {
+  return view.querySelector("[data-reader-scroll]") ?? view;
+}
+
 export function capturePosition(view: Element): ReadingPosition {
   const link = view.querySelector<HTMLElement>("[data-evidence]:focus");
   return {
-    top: view.scrollTop,
+    top: viewport(view).scrollTop,
+    ...(viewport(view).scrollLeft ? { left: viewport(view).scrollLeft } : {}),
     expanded: Array.from(view.querySelectorAll("details[open]"), disclosureKey),
     link: link ? evidenceKey(link) : undefined,
   };
@@ -46,10 +54,12 @@ export function restorePosition(view: Element, place: ReadingPosition) {
       source.scrollIntoView?.({ block: "nearest" });
       return true;
     }
-    view.scrollTop = place.top;
+    const scroller = viewport(view);
+    scroller.scrollTop = place.top;
+    scroller.scrollLeft = place.left ?? 0;
     // A result link can render before the discussion above and below it.
     // The browser clamps scrollTop until the text produces enough height.
-    if (view.scrollTop < place.top - 1) return false;
+    if (scroller.scrollTop < place.top - 1 || scroller.scrollLeft < (place.left ?? 0) - 1) return false;
     if (!place.link) return true;
     const link = Array.from(view.querySelectorAll<HTMLElement>("[data-evidence]")).find(
       (item) => evidenceKey(item) === place.link,

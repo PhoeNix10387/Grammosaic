@@ -7,6 +7,7 @@ from grammosaic.assistant.tools.types import Tool
 
 def register_tools(self):
     from grammosaic.assistant.tools.handlers.files import ResearchFilesRead, research_files
+    from grammosaic.research.code_environment import FILE_LIMIT_BYTES
 
     if getattr(self, "web_provider", None) == "codex":
         from grammosaic.assistant.tools.handlers import public_text
@@ -367,7 +368,9 @@ def register_tools(self):
             ),
             "Run Python/R on original observations or saved research inputs. Choose methods for "
             "the question and outcome; research_methods supports Bernoulli, Gaussian and ordinal "
-            "regression. Save artifacts with their provenance.\n\n"
+            "regression. Save artifacts with their provenance. "
+            f"Writes are limited to {FILE_LIMIT_BYTES // 1024**2} MiB per file. "
+            "Split large arrays by chain or variable and save a part index.\n\n"
             "For saved work, use code.workspace to read or fork a script, code.edit to revise it, "
             "and workspace_entry to run it. Use workspace_snapshot with exact file revisions "
             "when choosing custom helper versions or reproducing a prior snapshot. Use inline "
@@ -431,6 +434,10 @@ def register_tools(self):
             "For missing input layouts or read examples, follow input_manifest in detail_reads. "
             "inputs is a list of {name,value_json} explicit JSON values, not retrieved facts. "
             "Installed packages only; code has no direct network or credentials. "
+            "Use cases for parameter variants sharing one program. A downstream calculation "
+            "can mount an active run's planned artifact and wait automatically for registration. "
+            "End expensive fits with reusable draws and settings so diagnostics can fail "
+            "and be revised separately. See analysis/computation for progress and grouped waits. "
             "Unfinished work continues automatically. For queued or running receipts keep "
             "the original run ID, never resubmit. code.read reads actual status "
             "and code.stop cancels the owned run. "
@@ -1115,7 +1122,7 @@ def register_tools(self):
                 "Read a saved material's exact adopted definition and interpretations, "
                 "distinct from public candidate meanings."
             ),
-            "Read the exact measurement definition, source value domain and interpretations "
+            "Read the exact measurement definition, linked publication, source value domain and interpretations "
             "of a current research material. Returns content references for an explicit update. "
             "This reads the selected saved definition and interpretations, including derived "
             "definitions. Code files of kind materials also apply the selected material scope. "
@@ -1265,7 +1272,7 @@ def register_tools(self):
         (
             "literature.catalogue",
             (
-                "Browse installed bibliography, curation and text availability, including full "
+                "Find works, chapters, authors and linked measurements in the installed catalogue. Read "
                 "selected work metadata."
             ),
             "Browse work metadata, categories, priority and current file/text/search availability. "
@@ -1283,12 +1290,12 @@ def register_tools(self):
         (
             "literature.keyword",
             (
-                "Search installed source text by keyword with optional work, category and "
-                "priority scopes."
+                "Find an exact measurement, title, author or passage in installed sources. "
+                "Includes tables and headings. No vector model required."
             ),
             "Keyword search of installed source text, optionally by category or work. "
-            "Default P1-first with remaining places filled across priorities; prefer_p1=false "
-            "provides relevance-only supplementary search. Null scopes search the whole library.",
+            "Use group_by=work or chapter to compare sources and expand a match for its passages. "
+            "Priority only favors near ties. Explicit identifiers open their recorded location.",
             c.LiteratureQuery,
             c.ListOutput,
             self.lexical,
@@ -1300,8 +1307,8 @@ def register_tools(self):
                 "optional source scopes."
             ),
             "Find relevant passages in installed works by meaning and wording, optionally scoped to selected categories or works. "
-            "Default P1-first with remaining places filled across priorities; prefer_p1=false "
-            "provides relevance-only supplementary search. Null scopes search the whole library.",
+            "Use group_by=work or chapter to compare sources and expand a match for its passages. "
+            "Priority only favors near ties. Explicit identifiers open their recorded location.",
             c.LiteratureQuery,
             c.ListOutput,
             self.hybrid,
@@ -1314,7 +1321,7 @@ def register_tools(self):
             ),
             "Discover native chapters or observed source headings (view=overview). PDF headings "
             "are extracted titles, not a verified complete table of contents. Read from an "
-            "entry's source-unit offset using view=units; use next_offset for further pages "
+            "entry's source-unit offset using view=units. Keep chapter_id for chapter-relative offsets. Use next_offset for further pages "
             "in the same view. Units retain tables and examples. If no headings are available, "
             "read view=units directly. No index or vector model is required.",
             c.ContentsInput,
@@ -1359,7 +1366,8 @@ def register_tools(self):
         "reads for named entities and identifiers. Request for_table only for computation or "
         "export. The host binds the fixed source versions; no "
         "model-authored checksum is needed. Includes definitions, original category descriptions "
-        "and default/shared interpretations as candidate meanings; their presence does not mean "
+        "and default/shared interpretations. Where bound, publication links to scoped original "
+        "sections and tables. Candidate interpretations do not mean "
         "they were applied to an observations export or adopted material. "
         "Use measurement.read for an exact saved adoption. Use variables.source for full "
         "source chapters and "
@@ -1369,7 +1377,7 @@ def register_tools(self):
         c.VariableReadOutput,
         self.read_variables,
         discovery_summary=(
-            "Read public definitions, original codes and candidate meanings before adoption. "
+            "Read public definitions, codes, original section links and candidate meanings before adoption. "
             "Locate named objects for direct observation reads or a saved table."
         ),
     )

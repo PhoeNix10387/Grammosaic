@@ -8,7 +8,7 @@ import pytest
 
 from grammosaic.assistant.tasks.runtime import RESEARCH_TASK_WORKERS
 from grammosaic.platform.study_queue import StudyQueue
-from grammosaic.research import code
+from grammosaic.research import code, code_scheduling
 from grammosaic.research.code_scheduling import CalculationScheduler, cancel_after_commit
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create, op
@@ -197,8 +197,13 @@ def test_stop_unblocks_a_queued_interactive_run_without_waiting_for_a_worker(
     with ThreadPoolExecutor(1) as caller:
         try:
             gates = [
-                lane.submit("another-study", release.wait, 20)
-                for lane in {scheduler.short, scheduler.long}
+                original(
+                    SimpleNamespace(
+                        id=str(i), research_id="another-study", background=False, assessment=None,
+                    ),
+                    release.wait, 20,
+                )
+                for i in range(scheduler.slots)
             ]
             result = caller.submit(code.execute, *scope, cmd)
             assert queued.wait(10)
@@ -231,3 +236,120 @@ def test_unrelated_commit_cannot_cancel_a_run_after_rollback(clients, monkeypatc
         assert stopped == []
         session.commit()
     assert stopped == ["b"]
+
+
+def test_parallel_study_fair_admission_and_interactive_reserve(monkeypatch):
+    monkeypatch.setattr(code_scheduling, "_headroom", lambda slots: slots)
+    scheduler = CalculationScheduler(4)
+    release = [threading.Event() for _ in range(4)]
+    started = threading.Barrier(4, timeout=8)
+    seen = []
+
+    def submit(name, fn, *args, interactive=False):
+        return scheduler.submit_run(
+            SimpleNamespace(
+                id=name, research_id=name[0], background=not interactive, assessment=None,
+            ),
+            fn, *args,
+        )
+
+    def hold(index):
+        started.wait()
+        assert release[index].wait(10)
+
+    def take_place(name):
+        seen.append(name)
+        return name
+
+    try:
+        first = [submit(f"a{i}", hold, i) for i in range(3)]
+        started.wait()
+        same = submit("a3", take_place, "a")
+        b = submit("b0", take_place, "b")
+        c = submit("c0", take_place, "c")
+        assert submit("q", str, "readable", interactive=True).result(2) == "readable"
+        assert not seen
+        release[0].set()
+        for future in (b, c, same):
+            future.result(5)
+        assert seen == ["b", "c", "a"]
+    finally:
+        for event in release:
+            event.set()
+        scheduler.shutdown()
+    assert all(future.result() is None for future in first)
+
+
+def test_released_diagnostics_precede_other_fits_using_an_existing_table(monkeypatch):
+    """All scripts read an artifact. Only the check waited on this producer."""
+    monkeypatch.setattr(code_scheduling, "_headroom", lambda slots: slots)
+    scheduler = CalculationScheduler(2)
+    release = threading.Event()
+    seen = []
+
+    def run(identity, *upstream):
+        return SimpleNamespace(
+            id=identity, research_id="one", background=True, assessment=None,
+            files=[SimpleNamespace(kind="artifact")], dependency_ids=upstream,
+            timing=SimpleNamespace(),
+        )
+
+    try:
+        first = scheduler.submit_run(run("fit"), release.wait, 10)
+        second = scheduler.submit_run(run("other-fit"), seen.append, "other-fit")
+        check = scheduler.submit_run(run("diagnostic", "fit"), seen.append, "diagnostic")
+        assert scheduler.waiting_for("diagnostic") == ["fit"]
+        scheduler.registered("fit")
+        assert not scheduler.waiting_for("diagnostic")
+        release.set()
+        assert first.result(5)
+        check.result(5)
+        second.result(5)
+        assert seen == ["diagnostic", "other-fit"]
+    finally:
+        release.set()
+        scheduler.shutdown()
+
+
+def test_handoff_retains_process_and_reserves_next_slot_for_foreground(monkeypatch):
+    monkeypatch.setattr(code_scheduling, "_headroom", lambda slots: slots)
+    scheduler = CalculationScheduler(2)
+    release = threading.Event()
+
+    def run(key, background):
+        return SimpleNamespace(id=key, research_id="r", background=background, assessment=None)
+
+    try:
+        first = scheduler.submit_run(run("first", False), release.wait, 10)
+        signal = scheduler.stop_signal("first")
+        assert first.running() and signal is not None
+        scheduler.hand_off("first")
+        queued = scheduler.submit_run(run("long", True), str, "second")
+        check = scheduler.submit_run(run("check", False), str, "diagnostic")
+        assert check.result(3) == "diagnostic"
+        assert not queued.running() and not queued.done()
+        assert signal is scheduler.stop_signal("first") and not signal.is_set()
+        release.set()
+        assert first.result(5) and queued.result(5) == "second"
+    finally:
+        release.set()
+        scheduler.shutdown()
+
+
+def test_pressure_defers_new_work_without_stopping_an_existing_run(monkeypatch):
+    monkeypatch.setattr(code_scheduling, "_headroom", lambda slots: 1)
+    scheduler = CalculationScheduler(4)
+    release = threading.Event()
+    try:
+        def run(key):
+            return SimpleNamespace(id=key, research_id="r", background=True, assessment=None)
+
+        primary = scheduler.submit_run(run("first"), release.wait, 10)
+        next_job = scheduler.submit_run(run("next"), int, 1)
+        assert primary.running() and not next_job.running()
+        monkeypatch.setattr(code_scheduling, "_headroom", lambda slots: 4)
+        assert next_job.result(5) == 1
+        assert not primary.done()
+    finally:
+        release.set()
+        scheduler.shutdown()

@@ -266,7 +266,7 @@ python -m research_data.cli --database language-references read --form related_t
 python -m research_data.cli --database language-references read --form phylogeny --reference-ids graft:aghu1254 --mode export --output-path /path/to/consumer-work/aghu-tree.jsonl
 ```
 
-导出目录仍由消费者提供；来源、准备库和本项目目录保持只读。方法依据和完整规则见[对象对应与谱系补充](language-references.md)。Grammosaic 已接入关联工具，研究内的对象选择和数值准备由应用负责。
+导出目录由消费者提供，来源、准备库和本项目目录保持只读。通过标准路径 `associations/<名称>/prepared/data.sqlite` 打开关联库时，导出保护覆盖当前安装目录及解析符号链接后的资料路径。迁移不改写建库时记录的来源。单独复制到其他目录的关联文件仍依据原有来源记录定位依赖。方法依据和完整规则见[对象对应与谱系补充](language-references.md)。Grammosaic 已接入关联工具，研究内的对象选择和数值准备由应用负责。
 
 关联接合已用真实已保存资产核对：Python、工具及 CLI 的对象／参照与原读取一致，55 条 D-PLACE 多码社会不展开。平均路径候选、方言继承、组效应和全局根路径保留。JSONL／CSV 导出可在消费者临时目录读回，混合参照的可选字段以明确空值表达，缺少枝长的组效应不解释成观测缺失。目录翻页保留选择条件，未知代码与有效代码无直接叶分别反馈。该次独立工具验证未重建六源、调用模型或接入应用；Grammosaic 的后续接合已完成。
 

@@ -17,6 +17,7 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { ReadingPosition } from "../sources/evidenceNavigation";
 import type { CodeRun } from "../../shared/api/code";
 import { ResearchResults } from "./ResearchResults";
+import { Icon } from "../../shared/Icon";
 import { codeApi } from "../../shared/api/code";
 import {
   researchActionsApi,
@@ -198,6 +199,19 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("offers a single way back for adjacent judgments from the same discussion", async () => {
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    claim, { ...claim, id: "also" }, { ...claim, id: "another", source_task: "another-task" },
+  ]);
+  render(<ResearchResults {...props} />);
+  await screen.findAllByText("不能推断因果");
+  fireEvent.click(screen.getByRole("button", { name: "解读与讨论" }));
+  const links = screen.getAllByRole("button", { name: "查看原讨论" });
+  expect(links).toHaveLength(2);
+  fireEvent.click(links[1]);
+  expect(props.onDiscussion).toHaveBeenCalledWith("another-task");
+});
+
 it("shows the exact analysis interpretation and keeps unrelated questions out of the result", async () => {
   render(<ResearchResults {...props} />);
   expect(screen.getByRole("heading", { name: props.question })).toBeTruthy();
@@ -205,7 +219,7 @@ it("shows the exact analysis interpretation and keeps unrelated questions out of
   expect(researchActionsApi.questions).not.toHaveBeenCalled();
   expect(await screen.findAllByText("不能推断因果")).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "解读与讨论" }));
-  fireEvent.click(screen.getAllByRole("button", { name: "打开对应讨论" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "查看原讨论" })[0]);
   expect(props.onDiscussion).toHaveBeenCalledWith("original-task");
   expect(codeApi.findings).toHaveBeenCalledWith(
     "r",
@@ -439,10 +453,15 @@ it("keeps synthesis across original runs separate from the exact figure finding"
   });
   fireEvent.click(locate);
   expect(locate.getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "收起图下解读" }));
+  const fold = screen.getByRole("button", { name: "收起图下解读" });
+  const expected = render(<Icon name="chevron-up" size={16} />);
+  expect(fold.querySelector("svg")?.isEqualNode(expected.container.firstChild)).toBe(true);
+  fireEvent.click(fold);
   fireEvent.click(screen.getByRole("button", { name: "结束定位" }));
   expect(locate.getAttribute("aria-pressed")).toBe("false");
   const expand = screen.getByRole("button", { name: "展开图下解读" });
+  expected.rerender(<Icon name="chevron-down" size={16} />);
+  expect(expand.querySelector("svg")?.isEqualNode(expected.container.firstChild)).toBe(true);
   expect(document.activeElement).toBe(expand);
   fireEvent.click(expand);
   fireEvent.click(locate);

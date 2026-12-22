@@ -30,6 +30,22 @@ const data: InquiryOverview = {
   items: [concept, { ...concept, id: "two", content: { kind: "concept", name: "Contact", definition: "Borrowing" } }, first, second],
 };
 
+it("zooms only the graph, leaving ordinary wheel events and the current question alone", () => {
+  const select = vi.fn();
+  render(<InquiryMap overview={data} onSelect={select} onOpen={vi.fn()} onEdit={vi.fn()} />);
+  const canvas = screen.getByRole("region", { name: "研究图画布" });
+  const reset = screen.getByRole("button", { name: "恢复原始大小" });
+  fireEvent.click(screen.getByRole("button", { name: "放大研究图" }));
+  expect(reset.textContent).toBe("120%");
+  expect(fireEvent.wheel(canvas, { deltaY: 100 })).toBe(true);
+  expect(reset.textContent).toBe("120%");
+  expect(fireEvent.wheel(canvas, { ctrlKey: true, deltaY: 100, cancelable: true })).toBe(false);
+  expect(parseInt(reset.textContent!)).toBeLessThan(120);
+  fireEvent.click(reset);
+  expect(reset.textContent).toBe("100%");
+  expect(select).not.toHaveBeenCalled();
+});
+
 it("opens a published reading and its actual conversation without inventing a scientific branch", () => {
   const open = vi.fn();
   const blank: InquiryOverview = {

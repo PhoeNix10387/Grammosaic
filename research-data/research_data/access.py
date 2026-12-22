@@ -11,6 +11,13 @@ from pathlib import Path
 from typing import Any
 
 
+def association_root(path: Path, name: str) -> Path | None:
+    """Infer a data installation only for an association in the standard layout."""
+    if path.parts[-4:] == ("associations", name, "prepared", "data.sqlite"):
+        return path.parents[3]
+    return None
+
+
 def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 

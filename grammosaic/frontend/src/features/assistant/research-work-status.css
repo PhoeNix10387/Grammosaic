@@ -35,6 +35,10 @@
   flex: 1 1 auto;
   flex-wrap: wrap;
 }
+/* Keep the drag handle and the action end of the bar fixed as work changes. */
+.research-work-status[data-collapsed="false"] {
+  width: clamp(504px, 37vw, 552px);
+}
 .research-work-status[data-collapsed="true"] .research-work-line {
   width: 44px;
   height: 44px;
@@ -82,7 +86,7 @@
   font-weight: 700;
 }
 .research-work-primary {
-  flex: 0 1 auto;
+  flex: 1 1 8em;
 }
 .research-work-dot {
   position: relative;
@@ -154,6 +158,8 @@
 }
 .research-work-actions {
   flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
   padding-inline-start: 5px;
   border-inline-start: 1px solid var(--color-border);
   white-space: nowrap;

@@ -52,3 +52,25 @@ it("groups passages under the work edition and retains exact copies only once", 
     [{ document_id: newEdition.document_id, release: newEdition.release }],
   ]);
 });
+
+it("opens each chapter at its passage with the contribution byline and no fake page", () => {
+  const openSource = vi.fn();
+  const source = (id: string) => ({
+    ...original, authors: ["Volume editor"], page: null,
+    result_ref: "result:" + id, identity: "unit:" + id,
+    chapter: { id, title: "Chapter " + id, authors: "Author " + id },
+  });
+  render(
+    <AssistantSources study={study} task="prior-task" sources={[source("12"), source("13")]}
+      openSource={openSource} />,
+  );
+  const region = within(screen.getByRole("region", { name: "讨论文献" }));
+  expect(region.queryByText("Volume editor")).toBeNull();
+  expect(region.queryByText(/第 .* 页/)).toBeNull();
+  for (const id of ["12", "13"]) {
+    fireEvent.click(region.getByRole("button", { name: "Chapter " + id + " Author " + id }));
+    expect(openSource).toHaveBeenLastCalledWith({
+      document_id: original.document_id, release: original.release, identity: "unit:" + id,
+    });
+  }
+});

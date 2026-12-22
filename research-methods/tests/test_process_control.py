@@ -88,7 +88,8 @@ def wait_until(predicate):
 def dead(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
+    # A process may exit between opening /proc/<pid>/stat and reading it.
+    except (FileNotFoundError, ProcessLookupError):
         return True
 
 

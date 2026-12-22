@@ -59,6 +59,8 @@ def execution_parameters(schema, profile):
     fields = schema["properties"]
     fields.pop("assessment")
     if profile == "table":
+        fields.pop("cases")
+        fields.pop("case_keys")
         items = fields["files"]["items"]
         table, = [item for item in items["oneOf"] if item.get("$ref") == "#/$defs/SourceTableInput"]
         fields["files"]["items"] = table

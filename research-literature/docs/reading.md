@@ -1,8 +1,8 @@
 # 知识库读取与来源身份
 
-`library/current.json` 通过 checksum 选择 `releases/` 下的不可变 descriptor，绑定 catalogue、parse、chunk、embedding 和 vector/BM25 index。读取不会自动选最新目录。组件 manifest 的 `complete_not_selected` 是组件完成时的状态，最终选择以知识库 descriptor 为准。
+`library/current.json` 绑定整库版本清单的相对路径和摘要。清单固定目录快照、各篇阅读与向量资产和检索索引。应用按安装目录读取，工作目录和文件修改时间不参与版本选择。
 
-[LiteratureKnowledgeBase](../research_literature/search/knowledge_base.py) 打开时核对选中descriptor与目录，不打开检索索引或载入向量。目录、全文和搜索按实际使用分别读取所选组件，缺少解析生产目录、embedding生产目录或向量文件不阻断已安装全文。完整parse/chunk/embedding/index链的校验保留在显式维护入口 `selected_release()`／`verify_index()`。默认安装root是`library`，安装与资源参数见[项目入口](../README.md)。
+[LiteratureKnowledgeBase](../research_literature/search/knowledge_base.py) 打开时核对选中清单与目录，不打开检索索引或载入向量。目录、全文和搜索按实际使用分别读取所选组件，缺少生产目录或向量文件时仍能读取已安装的原文。`selected_release()` 核对组件清单，`verify_index()` 核对索引，`commands.verify_knowledge_base` 从原件到索引作完整核验。默认安装root是`library`，安装与资源参数见[项目入口](../README.md)。
 
 目录按当前资产返回 `file_available`、`readable`、`keyword_searchable`、`semantic_searchable`，分别表示所选原文件、可读全文、含可检索文本的词汇索引及向量文件是否安装。它们不是GPU就绪或检索质量的保证，也不采用旧`pending_parse`／`hybrid_indexed`字段。执行读取时仍核对相应内容。`status`继续表示作品的active／suppressed／bibliographic_only选择状态。收藏的`readable`复用同一全文判断，并保存当次采用值。
 
@@ -28,20 +28,48 @@ with LiteratureKnowledgeBase(Path("library")) as library:
 
 本项目负责资料检索与原文读取。研究收藏、阅读记忆、专家指导和报告采用由消费者保存，Grammosaic接合见[应用说明](../../grammosaic/docs/implementation/assistant-runtime.md#变量与文献发现)。
 
-当前 prose-only-v4 只将判为 prose 的块用于关键词与 embedding。示例、表格、代码、独立公式、图注和注释为 `role=context`、`searchable=false`，检索字段为空；它们仍可按原身份读取和引用。标题与 section path 用于显示，不作为正文命中依据。实际 prose 中仍可能混入作者名单和出版信息。引用前应读回该块及相邻原文。
+### 从测量定位到出版来源
+
+`measurement_source(source, variable_id, version=..., section_id=...)` 使用数据库、变量和已知版本定位。默认优先选择明确对应的编码表，再选择该变量的专属小节、共享小节或章节入口。给定 `section_id` 时只接受与该测量有依据的分节。没有对应版本、可读资料或明确归属时返回 `None`。
+
+`chapter` 提供章号、标题、贡献者、原网址、书目和锚点。`unit_id` 指向当前选择，`chapter_unit_id` 是整章入口。`locations` 中每个位置均有独立的 `scope` 和 `variable_ids`。`measurement` 只适用于该测量，`group` 只适用于所列测量，`chapter` 表示章级说明。章级说明的变量列表可为空，绝不能据此推断本章所有变量采用同一规则。
+
+```python
+from pathlib import Path
+from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+with LiteratureKnowledgeBase(Path("library")) as library:
+    link = library.measurement_source("wals", "81A")
+    if link:
+        doc = link["document_id"]
+        passage = library.reading_context(doc, link["unit_id"])
+        scope = passage["source"]["publication"]
+        print(scope["variable_ids"])  # 该位置适用的测量
+        print([m["variable_id"] for m in scope["measurements"]])  # 该章的测量
+        print(passage["content"]["hit"]["text"])
+        chapter = library.contents(doc, chapter_id=link["chapter_id"], limit=5)
+```
+
+81A 的编码表适用于 81A，第 81 章还定义 81B。由原文反查时，`source.publication.measurements` 描述该章的全部测量，`variable_ids` 描述当前读件的适用范围。编码依据引用章节作者，实际观测引用数据库版本。研究中的解释另行保存。
 
 ### 显式范围与通用检索
 
-目录和全文检索读取[九分类与分级](classification-standard.md)，不默认采用某项研究的优先策略。
+目录和全文检索读取[分类与分级](classification-standard.md)。`catalogue` 以作品为单位返回书目信息，`matched_chapters` 列出与查询匹配的具体章节。`lexical` 和 `hybrid` 共用精确定位、结构匹配、检索范围及聚合逻辑。
 
-- `catalogue(query="", priority=None, *, categories=None, work_ids=None)`按作品身份稳定排列。
-- `lexical(query, limit=20, *, categories=None, work_ids=None, priority=None)`按关键词相关性返回。
-  限定作品范围时仍按全库相同的 BM25 统计量与段落序号排序。索引按排名逐批核对作品身份，直至集齐所需条数或读完所有命中。读取批量不限制可发现的段落。空的作品清单返回空集。
-- `hybrid(query, vector, limit=20, *, categories=None, work_ids=None, priority=None)`以RRF融合词汇与向量候选。
-- `categories`取并集，再与`work_ids`及显式`priority`取交集。`None`不限，空列表匹配空范围。范围在各通道取候选之前生效。`priority="P1"`表示只搜P1；未设置则包含全部等级及未分类作品。
-- 搜索与原文的`source.classification`返回类别、优先级和理由。分类是馆藏信息，具体研究如何利用它由消费者决定。
+| 查询或参数 | 行为 |
+|---|---|
+| 独立的数据库编号、章节地址、出版网址 | 先从已登记关系定位，返回同一原文的表格、小节或章首。包含测量编号的完整研究问题仍可做开放检索 |
+| 书名、章名、作者、年份、出版信息、小节标题、表题和例句 | 结构字段独立匹配并回指原单元。精确书名、章名和可定位的作者命中可省去查询编码。标题命中只说明位置 |
+| 开放问题 | 词法检索使用正文与结构字段，混合检索按需加入语义相近的正文。`hybrid` 接受查询向量或无参编码函数 |
+| `categories`、`work_ids`、`priority`、`chapter_id` | 类别内部取并集，再与作品、显式等级和章节范围取交集。`None` 不限，空列表不匹配。章号在书内有意义，宜同时限定作品 |
+| `group_by="passage"` | 默认逐条返回原单元或正文块。按 `unit_id` 读单元，按 `chunk_id` 读正文块 |
+| `group_by="work"` 或 `"chapter"` | 保留每部作品或每章排名最高的入口。没有章号的资料按作品归组。展开时限定其范围并改用逐条检索 |
 
-Grammosaic保留P1优先、余位补充、按知识缺口扩大范围等策略，子项目不接收`prefer_p1`。同一接口也可以供不需要优先策略的研究脚本使用。
+正文索引只包含 `prose-only-v4` 认定的叙述性文字。表格、例句、公式等上下文单元保留原件，可经标题或邻近位置回读，无需把表格内容塞进每个相邻正文块。结构命中返回 `ranking.match`、原单元及其出处，不伪造正文排名、向量得分或页码。
+
+混合检索用倒数排名融合词法与语义结果。排序时每路正文的第 `r` 名贡献 `61/(60+r)`。独立的精确结构匹配权重为 4，作者匹配为 3。部分标题的贡献按排名衰减，完整短语命中与一般片段的系数分别为 1.04 和 0.88。排序权重只用于发现资料，不度量科学支持强度。
+
+默认 `prefer_p1=False`，Grammosaic 的开放检索默认启用此偏好，在聚合前将 P1 候选的相关性权重乘以 1.005。`priority="P1"` 则明确限制检索范围。范围内其他等级和未分类资料均有机会凭相关性排在前面。研究者还可以查看 `source.classification` 中的分类依据。
 
 ### 可选重排与模型复用
 
@@ -56,19 +84,19 @@ from research_literature.search.profile import PROFILE
 # Called explicitly when installed GPU resources are needed.
 encoder = QwenEncoder(model_cache)
 reranker = QwenEncoder(model_cache, reranker=True)
-hits = library.hybrid(query, encoder.encode(query), limit=20)
+hits = library.hybrid(query, lambda: encoder.encode(query), limit=20)
 hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruction"])
 ```
 
 是否重排、查询措辞、检索范围、候选数量及后续阅读由消费者选择。普通阅读和词汇检索不导入Torch或Transformers。
 
-`search_text`、`semantic_text`、`rerank_text` 是同一段 prose。搜索返回冻结 ordinal、chunk/work/document ID、原文件与文本 hash、页码或章节位置、section path 和另行标识的邻近上下文。`lexical`、`hybrid` 使用同一冻结块身份，`hit` 解析原块与来源；空间上的邻近不表示内容支持。
+`search_text`、`semantic_text`、`rerank_text` 是同一段 prose。正文命中返回冻结 ordinal、chunk/work/document ID、原文件与文本 hash、页码或章节位置、section path 和另行标识的邻近上下文。`lexical`、`hybrid` 使用同一冻结块身份，`hit` 解析原块与来源；空间上的邻近不表示内容支持。
 
-向量索引是 L2 归一化 Qwen3-Embedding-4B 的连续 float32 矩阵，以内积精确扫描。BM25 使用 SQLite FTS5 的 `unicode61` 和 `trigram`，后者支持三个及以上字符的汉字短语；短汉字查询和分词困难语言的词法召回有限。hybrid 将两路各至少100项候选以RRF合并，自身不隐式调用重排器；需要重排时显式调用`rerank`。保存的 `rerank_text` 不代表执行了重排。`LiteratureSearchIndex` 的 lexical/dense/hybrid/get 不自行加载编码模型。
+向量索引是 L2 归一化 Qwen3-Embedding-4B 的连续 float32 矩阵，以内积精确扫描。BM25 使用 SQLite FTS5 的 `unicode61` 和 `trigram`，后者支持三个及以上字符的汉字短语；短汉字查询和分词困难语言的词法召回有限。底层正文 hybrid 将两路候选以 RRF 合并，自身不隐式调用重排器；需要重排时显式调用`rerank`。保存的 `rerank_text` 不代表执行了重排。`LiteratureSearchIndex` 的 lexical/dense/hybrid/get 不自行加载编码模型。
 
 词法查询会在各自的索引中匹配全部关键词，命中任意一个关键词即可进入候选。三字及以上的连续汉字用 trigram 做短语匹配，其余词用 unicode61。一两个汉字作为独立词时可以命中 unicode61 的完整词元。混合查询以 RRF 合并两路排名并去重。`lexical` 在单索引查询时返回 BM25 分数，在混合查询时返回取负的 RRF 分数，两者都以较小值为优。
 
-需要真实语义查询时，`query_search_index.py QUERY --root ROOT` 显式加载本项目的Qwen编码器，增加`--rerank`才加载重排器；普通lexical/block读取无需GPU。助手文献查询复用已加载的Qwen权重，每次明确传入文献`PROFILE.instruction`，不修改共用编码器的默认变量指令。变量索引预热失败不再阻止访问共用编码模型，模型本身的加载错误仍会返回。查询向量必须与所选embedding profile相容。
+`query_search_index.py QUERY --root ROOT` 按需加载本项目的 Qwen 编码器，增加 `--lexical` 可禁止查询编码，增加`--rerank`才加载重排器；普通lexical/block读取无需GPU。助手文献查询复用已加载的Qwen权重，每次明确传入文献`PROFILE.instruction`，不修改共用编码器的默认变量指令。变量索引预热失败不再阻止访问共用编码模型，模型本身的加载错误仍会返回。查询向量必须与所选embedding profile相容。
 
 ## 分块与上下文
 
@@ -94,14 +122,17 @@ HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网�
 
 ## 按需目录、分页与读取复用
 
-`contents(document_id, view="overview", offset=0, limit=40)`返回原生章节或提取标题，含`structure`、`total_units`、`entries`和`next_offset`。每个entry的`offset`是源单元起点，传给`view="units"`即可阅读该处正文、表格及例子。概览分页的`next_offset`仅用于继续概览。Python默认units，Agent工具默认overview，HTTP默认units并允许显式overview。
+`contents(document_id, view="overview", offset=0, limit=40, chapter_id=None)`返回原生章节或提取标题，含`structure`、`total_units`、`entries`和`next_offset`。每个entry的`offset`是源单元起点，传给`view="units"`即可阅读该处正文、表格及例子。限制章节时，概览中的入口和正文偏移都相对该章节，翻页与跳转须保持相同 `chapter_id`。概览分页的`next_offset`仅用于继续概览。Python默认units，Agent工具默认overview，HTTP默认units并允许显式overview。
 
 原生书籍以原章节为入口。PDF只展示已有标题及其level／section_evidence，不由扁平level重建层级或生成摘要；没有标题时返回unavailable，原文单元仍可读。前端目录按需读取，选择后关闭目录并跳到原文，保留返回原定位入口。HTML跨章翻页后，原文按钮继续定位当前章。
 
 源单元按生产时的页／块顺序写入。正文SQL分页只解码当前页，相邻原单元通过rowid分别读取前后各一项。首次概览扫描已有分片中的结构字段，后续按文件版本复用紧凑目录；不会每翻一页重新解码整本书。
 
-成功的目录／分片校验在进程内按文件身份与预期摘要复用，文件变化重新验证。目录包含WAL及data_version检查，内容变化拒绝，纯checkpoint可继续。单个知识库保留最多8个已验证分片连接并在关闭时释放；跨读者复用校验事实，不共享SQLite连接。显式维护检查仍全量计算。进程重启或缓存淘汰后首次访问会重新验证；分页优化不免除首次所用文件的完整性读取。
+版本指针和文件身份不变时，同一进程复用已核验的只读清单与文档地址。显式审计始终从磁盘读取。成功的目录／分片校验在进程内按文件身份与预期摘要复用，文件变化重新验证。目录包含WAL及data_version检查，内容变化拒绝，纯checkpoint可继续。单个知识库保留最多8个已验证分片连接并在关闭时释放；跨读者复用校验事实，不共享SQLite连接。显式维护检查仍全量计算。进程重启或缓存淘汰后首次访问会重新验证；分页优化不免除首次所用文件的完整性读取。
 
 按校验和与字符区间调用 `quote` 时，返回引文、原文单元、偏移与来源书目信息。读件保留原单元的类型（`kind`）、文档角色（`role`）、小节锚点（`section`）及标题路径（`section_path`），供消费者区分正文、标题和页边文字。PDF 使用物理页，原生书籍使用章节和锚点。连续性依据所选文字与原文片段的对应关系判断。
 
 语义检索的执行进程需具备可读取的编码模型和明确分配的计算设备。缺少这些资源时，编码器报告 `SemanticRetrievalUnavailable`；已安装的关键词检索和按位置读原文仍可用。该状态只说明一次能力不可用，不能据此认定资料未收录。
+
+
+保存引文依赖出版物、原件摘要、文档和具体读件身份。只有已登记且内容核对一致的阅读集合才允许跨版本回读。检索排序和候选列表绑定执行时的确切版本，不随原文地址复用。更换来源文件、阅读表示或文档身份需要重新核对。

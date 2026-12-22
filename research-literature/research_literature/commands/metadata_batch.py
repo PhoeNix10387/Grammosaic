@@ -15,11 +15,12 @@ from research_literature.catalog.bibliography import (
     rollback_batch,
 )
 from research_literature.catalog.source_store import encoded
+from research_literature.releases import catalog_path
 
 
 def validate_batch(root, batch_id, proposals):
     """Exercise migration and application against SQLite backup, never the real catalogue."""
-    original = (Path(root).resolve() / "catalog.sqlite").as_uri() + "?mode=ro"
+    original = catalog_path(root).as_uri() + "?mode=ro"
     with tempfile.TemporaryDirectory(
         prefix="research-literature-bibliography-validation-"
     ) as temporary:

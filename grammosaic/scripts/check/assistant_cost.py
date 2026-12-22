@@ -39,13 +39,15 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
           json_extract(e.payload,'$.data.feedback.status'),
           json_extract(e.payload,'$.data.duration_ms'), json_extract(e.payload,'$.data.status'),
           json_extract(e.payload,'$.data.outcome'), json_extract(e.payload,'$.at'),
-          json_extract(e.payload,'$.data.retrieval_wait_ms'), json_extract(e.payload,'$.data.retrieval_ms')
+          json_extract(e.payload,'$.data.retrieval_wait_ms'),
+          json_extract(e.payload,'$.data.retrieval_ms'),
+          json_array_length(e.payload,'$.data.result_refs')
         FROM users u JOIN workspace_researches r ON r.owner_id=u.id
         JOIN workspace_tasks t ON t.research_id=r.id JOIN workspace_task_events e ON e.task_id=t.id
         {filters if users else ""}
         {"AND" if users else "WHERE"} receipt_kind IN
           ('model_started','model_completed','late_model_completed','model_failed','late_model_failed',
-           'external_call_unknown','tool_completed','evidence_reused','decision','message','result')
+           'external_call_unknown','tool_completed','evidence_reused','evidence_inherited','decision','message','result')
         AND (receipt_kind <> 'external_call_unknown' OR NOT EXISTS (
           SELECT 1 FROM workspace_task_events terminal
           WHERE terminal.task_id=e.task_id AND terminal.generation=e.generation
@@ -78,6 +80,7 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
         at,
         retrieval_wait,
         retrieval,
+        inherited_count,
     ) in rows:
         stats, decisions, inputs = tasks[(research, task, generation)]
         if kind == "message":
@@ -87,6 +90,8 @@ def read_tasks(database, users, *, codex_steps=None, unattributed=None, research
             stats["model_started"] += 1
             if call and at:
                 model_starts[task, generation, call] = at
+        elif kind == "evidence_inherited":
+            stats["evidence_inherited"] += inherited_count
         elif kind == "evidence_reused":
             stats["evidence_reused"] += 1
             if duration is not None:

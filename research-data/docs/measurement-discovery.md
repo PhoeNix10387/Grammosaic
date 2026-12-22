@@ -38,13 +38,24 @@ Markdown 按原标题划分，保留标题层级、标题前引言、列表、�
 
 WALS 的明确 `Map <ID>:` 标题及其子标题、独立 `**Values of Map <ID>.**` 编码表标题可将分节关联限定为对应的现有变量；多个明确表标题使用 group。其他内容保留 chapter 范围，普通行内提及不产生专属关系。第58章的两份编码表因此分别归属于58A和58B，第144章按Map标题限定。分节目录和完整导出按实际 section_id 关联筛选，整章仍可完整读回；不复制正文，不改动原字符位置及身份。
 
+## 出版关系导出
+
+```bash
+python -m research_data.preprocessing.discovery --database wals --root "$PWD"
+python -m research_data.publication --root "$PWD" --output /path/to/new-relations.json
+```
+
+从 `research-data` 目录执行。仅需读取测量时无需导出。导出时逐项比对准备库和原始 `parameters.csv` 中的测量编号、名称及章号，并记录快照版本、原件摘要、分节身份、标题路径和范围依据。章节没有对应测量也予保留。导出文件不含正文或逐条观测。生成的关系由[文献生产流程](../../research-literature/docs/production.md#原生html书籍与增量入库)消费，两个项目在运行时保持独立。
+
+带序号或强调标记的地图标题也参与归属判断。例如 98A 和 99A 的说明中，明确属于另一张地图的小节不作为当前地图的定义。`measurement` 与 `group` 标明适用的测量，`chapter` 保留章级语境。导出中 `other` 表示明确不适用于本章所列测量的部分。原文仍完整保留，研究者可以从章节入口读取。
+
 ## 来源处理及真实核对
 
 | 来源 | 测量 | 编码 | 文档／说明字段 | 分节 | 变量—分节关系 |
 |---|---:|---:|---:|---:|---:|
 | D-PLACE | 3,341 | 16,158 | 6,413 | 6,413 | 6,413 |
 | Grambank | 195 | 398 | 195 | 1,558 | 1,558 |
-| WALS | 192 | 1,143 | 152 | 970 | 1,044 |
+| WALS | 192 | 1,143 | 152 | 970 | 1,030 |
 
 D-PLACE 的文档数按非空说明字段计，不代表6,413篇出版物。名称、定义、source_type、unit、category、dataset 和完整代码本来自现有库，社会集关系继续使用既有读取。EA066 的“排除纯粹政治和宗教地位”限定保留；EcoRegion 的828个类别全部可读，目录不附带整份代码本；BirdRichness 保留原定义与 Jenkins dataset 归属，不预设研究含义或加工方式。
 
@@ -102,9 +113,9 @@ Agent 沿原有三个工具读取：
 
 每个资料包提供原字段与来源分节。消费者可以只索引基础定义，按需打开完整来源；排序与模型版本由消费者决定。[Grammosaic 检索策略](../../grammosaic/docs/implementation/variable-retrieval.md)
 
-## 角色校准批次（2026-11-13）
+## 说明角色与适用范围
 
-三库在隔离目录验证后已显式重建默认补充库，原准备库 SHA256 均未变化。三库测量、编码、文档、分节数量及全部原文保持原值；WALS 的分节关联由6,861条收窄至1,044条，范围分布为 measurement 432、group 6、chapter 606。共享正文仍只保存一次，读取整章不受分节关系限制。
+WALS 的 970 个分节对应 1,030 条测量关系。其中 434 条限于单个测量，6 条覆盖指定测量组，590 条属于章级说明。分节角色按下表统计，每节只计一次。关系按所指测量计数，多个测量共用的一节可能贡献多条关系。
 
 | 来源 | definition | coding | explanation | example | references | comment | metadata |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -112,6 +123,6 @@ Agent 沿原有三个工具读取：
 | Grambank | 195 | 195 | 0 | 195 | 387 | 0 | 586 |
 | WALS | 12 | 438 | 488 | 0 | 0 | 0 | 32 |
 
-这些角色由现有字段、标题、编码表标题确定，不表示所有 example 或 references 都已从混合正文拆出。一个来源分节可同时有定义、例子和讨论；本批保持原分节和偏移，不按句子推断专属归属。未知标题保留 explanation，保留来源全文供后续核查。WALS 第30、77、78章的 Defining the values 属于编码／判据；第58章两份 Values of Map 编码表分别限定58A、58B；第144章的Map标题限定对应测量，普通相邻变量提及不会改变归属。
+这些角色由现有字段、标题、编码表标题确定，不表示所有 example 或 references 都已从混合正文拆出。一个来源分节可同时有定义、例子和讨论。分节和字符位置保持来源顺序，不从单句推断专属归属。未知标题保留 explanation，保留来源全文供后续核查。WALS 第30、77、78章的 Defining the values 属于编码／判据；第58章两份 Values of Map 编码表分别限定58A、58B；第144章的Map标题限定对应测量，普通相邻变量提及不会改变归属。
 
 [真实来源测试](../tests/test_discovery_real.py)从当前安装的 D-PLACE、Grambank 和 WALS 准备库读取定义，在临时目录建立补充库，逐项核对原字段、编码和分节。角色归属和接口行为分别见[分节测试](../tests/test_discovery.py)与[读取测试](../tests/test_discovery_tools.py)。

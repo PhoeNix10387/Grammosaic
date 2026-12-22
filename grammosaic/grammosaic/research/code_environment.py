@@ -2,10 +2,15 @@
 
 import hashlib
 import json
+import logging
 import os
 import platform
+import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 
@@ -13,6 +18,8 @@ import research_methods
 
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
+
+FILE_LIMIT_BYTES = 16 * 1024**2
 
 _PYTHON = """import importlib.metadata, json, platform
 packages = {}
@@ -42,7 +49,41 @@ def _json(value):
 
 def _stamp(path):
     stat = path.stat()
-    return path.name, stat.st_size, stat.st_mtime_ns, stat.st_ino
+    return str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _runtime_stamp(language, executable):
+    """Package upgrades can replace metadata without touching site-packages itself."""
+    prefix = Path(executable).parent.parent
+    tracked = [Path(executable), prefix / "pyvenv.cfg", prefix / "conda-meta/history"]
+    if language == "r":
+        tracked.append(prefix / "lib/R/bin/exec/R")
+        for directory in ("lib/R/library", "lib/R/site-library"):
+            root = prefix / directory
+            tracked.extend([root, *sorted(root.glob("*/DESCRIPTION"))])
+    else:
+        for root in sorted((prefix / "lib").glob("python*/site-packages")):
+            tracked.append(root)
+            for name in sorted(os.listdir(root)):
+                if name.endswith(".dist-info"):
+                    tracked.append(root / name / "METADATA")
+                elif name.endswith(".egg-info"):
+                    tracked.append(root / name / "PKG-INFO")
+                elif name.endswith(".pth"):
+                    tracked.append(root / name)
+    stamps = []
+    for path in tracked:
+        with suppress(FileNotFoundError, NotADirectoryError):
+            stamps.append(_stamp(path))
+    return tuple(stamps)
+
+
+_inventory_locks = {"python": threading.Lock(), "r": threading.Lock()}
+
+
+@lru_cache(maxsize=512)
+def _method_digest(path, stamp):
+    return _digest(path.read_bytes())
 
 
 @lru_cache(maxsize=8)
@@ -86,31 +127,88 @@ def _packages(language, executable, stamp):
 
 
 def _manifest(language, executable):
-    prefix = Path(executable).parent.parent
-    if language == "r":
-        roots = [prefix / "lib/R/library", prefix / "lib/R/site-library"]
-    else:
-        roots = sorted((prefix / "lib").glob("python*/site-packages"))
-    stamp = tuple(_stamp(p) for p in [Path(executable), *roots] if p.exists())
+    # lru_cache alone allows concurrent misses to start several interpreters.
+    with _inventory_locks[language]:
+        stamp = _runtime_stamp(language, executable)
+        inventory = _packages(language, executable, stamp)
     package = Path(research_methods.__file__).parent
     methods = {
-        str(p.relative_to(package)): _digest(p.read_bytes())
+        str(p.relative_to(package)): _method_digest(p, _stamp(p))
         for p in package.rglob("*")
         if p.suffix in {".py", ".R", ".json"} and p.is_file()
     }
     if language == "r":
         wrapper = Path(__file__).with_name("regression_view.R")
         if wrapper.exists():
-            methods["workbench/" + wrapper.name] = _digest(wrapper.read_bytes())
+            methods["workbench/" + wrapper.name] = _method_digest(wrapper, _stamp(wrapper))
     return {
         "language": language,
         "architecture": platform.machine(),
         "os": platform.system(),
-        "threads": {"OPENBLAS_NUM_THREADS": 1, "OMP_NUM_THREADS": 1},
+        "threads": {
+            "OPENBLAS_NUM_THREADS": 1, "OMP_NUM_THREADS": 1,
+            "MKL_NUM_THREADS": 1, "NUMEXPR_NUM_THREADS": 1,
+        },
         "locale": "C.UTF-8",
         "methods": methods,
-        **_packages(language, executable, stamp),
+        **inventory,
     }
+
+
+def _font_stamp():
+    root = Path(sys.prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    module = root / "site-packages/matplotlib"
+    return tuple(
+        _stamp(p) for p in (
+            Path(sys.executable), module / "font_manager.py",
+            module / "mpl-data/fonts/ttf", Path("/usr/share/fonts"),
+        ) if p.exists()
+    )
+
+
+def warm_public_runtime(service, directory):
+    """Build a public font index inside an empty sandbox. No user script can fill this cache."""
+    from grammosaic.research.code import _sandbox
+
+    log = logging.getLogger(__name__)
+    for language, executable in (("python", sys.executable), ("r", shutil.which("Rscript"))):
+        if not executable:
+            continue
+        try:
+            path = Path(executable)
+            entry = path.parent.resolve() / path.name if language == "python" else path.resolve()
+            _manifest(language, str(entry))
+        except Exception:
+            log.warning("Could not prewarm %s inventory", language, exc_info=True)
+    try:
+        stamp = _font_stamp()
+        root = Path(directory)
+        (root / "files").mkdir()
+        (root / "work").mkdir()
+        for name in ("files.json", "input.json"):
+            (root / name).write_text("{}")
+        (root / "script").write_text(
+            "from pathlib import Path\nimport matplotlib.font_manager\n"
+            "for file in Path('/tmp/matplotlib').glob('fontlist-v*.json'):\n"
+            "    Path(file.name).write_bytes(file.read_bytes())\n"
+        )
+        args, _ = _sandbox(root, "python")
+        subprocess.run(args, capture_output=True, timeout=30, check=True, env={})
+        font, = (root / "work").glob("fontlist-v*.json")
+        if _font_stamp() == stamp and json.loads(font.read_bytes()).get("ttflist"):
+            service.public_font_index = stamp, font
+    except Exception:
+        log.warning("Could not prewarm the public font index", exc_info=True)
+
+
+def with_public_fonts(service, args):
+    cached = getattr(service, "public_font_index", None)
+    if cached is None or cached[0] != _font_stamp() or not cached[1].is_file():
+        return args
+    font = cached[1]
+    index = args.index("--")
+    mount = ["--ro-bind", str(font), f"/tmp/matplotlib/{font.name}"]
+    return args[:index] + mount + args[index:]
 
 
 def _store(directory, manifest):
@@ -143,6 +241,8 @@ def freeze_invocation(root, run, scripts, serialized):
         "values": {name: _digest(_json(value)) for name, value in run.inputs.items()},
         "references_sha256": _digest(_json(run.source_refs)),
         "assessment": run.assessment.model_dump(mode="json") if run.assessment else None,
+        "cases": {item.key: _digest(_json(item.model_dump())) for item in run.cases},
+        "case_order": [item.key for item in run.cases],
     }
     (root / "invocation.json").write_bytes(_json(invoked))
     return {"invocation_sha256": _digest(_json(invoked))}
@@ -150,6 +250,14 @@ def freeze_invocation(root, run, scripts, serialized):
 
 def record(root, run, executable):
     manifest = _manifest(run.language, executable)
+    name = "progress.R" if run.language == "r" else "progress.py"
+    path = Path(__file__).with_name(name)
+    manifest["methods"]["workbench/" + name] = _method_digest(path, _stamp(path))
+    if run.cases:
+        helper = "case_worker.R" if run.language == "r" else "case_worker.py"
+        manifest["methods"]["workbench/" + helper] = _digest(
+            Path(__file__).with_name(helper).read_bytes()
+        )
     if run.assessment:
         helper = "prediction_worker.R" if run.language == "r" else "prediction_worker.py"
         for name in ("assessment.py", "assessment_views.py", helper):
@@ -160,6 +268,7 @@ def record(root, run, executable):
     return {
         "executable": executable,
         "sandbox": "bubblewrap",
+        "file_limit_bytes": FILE_LIMIT_BYTES,
         "network": False,
         f"{run.language}_version": manifest["version"],
         "runtime_sha256": key,
@@ -258,6 +367,8 @@ def execution_record(service, owner, research_id, run_id):
             record.changed_inputs.extend(_changes(a[section], b[section]))
         if a["assessment"] != b["assessment"]:
             record.changed_inputs.append("assessment")
+        if a["cases"] != b["cases"] or a["case_order"] != b["case_order"]:
+            record.changed_inputs.append("cases")
         if not record.changed_inputs and a["input_json_sha256"] != b["input_json_sha256"]:
             record.changed_inputs.append("input.json")
         if not record.changed_inputs and a["file_manifest_sha256"] != b["file_manifest_sha256"]:
@@ -302,6 +413,9 @@ def repeat_basis(service, owner, research_id, run_id):
 def check_repeat(service, owner, research_id, root, run):
     previous = repeat_basis(service, owner, research_id, run.repeat_run_id)
     saved = previous["invocation"]
+    if run.case_keys:
+        saved["cases"] = {k: v for k, v in saved["cases"].items() if k in run.case_keys}
+        saved["case_order"] = [k for k in saved["case_order"] if k in run.case_keys]
     current = _checked(root / "invocation.json", run.environment["invocation_sha256"])
     if saved != current:
         raise ConflictError(

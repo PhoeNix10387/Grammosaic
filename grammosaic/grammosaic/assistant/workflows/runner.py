@@ -106,6 +106,13 @@ class SkillStep(Model):
 
 class FinishStep(Model):
     kind: Literal["finish"]
+    wait_groups: Literal["all"] | list[list[str]] | None = Field(
+        default=None,
+        description="With wait_background, use 'all' to interpret pending calculations together, "
+        "or group run IDs by the decision they inform. Ungrouped results may return separately. "
+        "Failures return promptly. Steps with submitted downstream calculations advance "
+        "automatically.",
+    )
     interrupted_work_disposition: InterruptionDisposition = Field(
         default="continue",
         description="Disposition of the original request after this reply. Continue if earlier "
@@ -387,6 +394,8 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 "relevant batch before ending the discussion.",
             )
         parameters = control_parameters(FinishStep)
+        if self.ctx.worker_scope is not None or len(self.pending_code_at_decision) < 2:
+            parameters["properties"].pop("wait_groups")
         if not self._can_set_direction():
             parameters["properties"].pop("direction")
         if not getattr(self, "interrupted_work", None):
@@ -825,7 +834,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
             if self.ctx.worker_scope is not None or step.disposition not in {"answer", "deliver"}:
                 raise ValueError("Publish the coverage comparison in a researcher-facing delivery.")
             figure = coverage_figure(step.sample_coverage, lambda ref: self.tools.saved_result(self.ctx, ref), self.ctx.research_id)
-        result = self.finish_turn(report, step.disposition, step.next_steps)
+        result = self.finish_turn(report, step.disposition, step.next_steps, step.wait_groups)
         if getattr(self, "interrupted_work", None):
             decision = step.interrupted_work_disposition
             if decision == "fulfilled" and (

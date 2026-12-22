@@ -1,5 +1,6 @@
 /* Shared by the report reader and the self-contained HTML edition. */
 html {
+  font-size: 93.75%;
   scroll-padding-block-start: 3.6rem;
   background: #fffdf8;
   color-scheme: light;
@@ -12,7 +13,7 @@ body {
   background: #fffdf8;
   color: #203532;
   font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "DejaVu Sans", "Noto Serif SC", system-ui, sans-serif;
-  font-size: clamp(16px, 1.4vw, 17px);
+  font-size: clamp(15px, 1.3vw, 16px);
   line-height: 1.85;
   overflow-wrap: anywhere;
 }
@@ -32,7 +33,7 @@ header h1, section h2, .finding h3 {
 }
 header h1 {
   grid-area: 2 / 1 / 3 / -1;
-  font-size: clamp(26px, 3.1vw, 34px);
+  font-size: clamp(23px, 2.75vw, 30px);
   line-height: 1.48;
   margin: .45em 0 0;
 }
@@ -117,7 +118,7 @@ nav a:focus-visible { outline: 2px solid #e69821; outline-offset: 2px; }
 
 body [id], body section[id] { scroll-margin-block-start: 0; }
 section[id] { padding-block: 1.35rem .5rem; border: 0; }
-section h2 { margin: 0 0 .7rem; font-size: clamp(21px, 1.9vw, 25px); line-height: 1.55; }
+section h2 { margin: 0 0 .7rem; font-size: clamp(19px, 1.75vw, 22px); line-height: 1.55; }
 section p { margin-block: .7em; }
 .finding { margin: 1.25rem 0 2.25rem; }
 .finding h3 { font-size: 1.2rem; margin-block: 0 .55rem; }
@@ -153,6 +154,8 @@ body > section:target > h2 { color: #14695f; }
 .figure-checks .chart-data-table { margin-bottom: .7rem; }
 .figure-reading > .comparison-reading { margin-block: .75rem .45rem; padding-block: .45rem; }
 .figure-reading > .comparison-reading > .comparison-scope { margin-block: .2rem; }
+details > summary::marker { content: "▾ "; }
+details[open] > summary::marker { content: "▴ "; }
 summary:hover { text-decoration: underline; text-underline-offset: .18em; }
 summary:focus-visible { outline: 2px solid #e69821; outline-offset: 2px; }
 .source-access {

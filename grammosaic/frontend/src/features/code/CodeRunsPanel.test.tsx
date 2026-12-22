@@ -223,6 +223,22 @@ it("keeps an opened figure mounted across reading switches without navigating wh
   expect(codeApi.text).toHaveBeenCalledTimes(1);
 });
 
+it("keeps files awaiting verification out of the published results", async () => {
+  const failed = { ...run, status: "failed" as const, artifacts: [] };
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...failed,
+    recovery_files: [{ name: "base/draws.csv", size: 42, sha256: "check" }],
+  });
+  render(<CodeRunReading run={failed}/>);
+  expect(screen.queryByText("base/draws.csv")).toBeNull();
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  const summary = await screen.findByText("有 1 个文件可供核验");
+  expect(summary.closest("details")?.open).toBe(false);
+  fireEvent.click(summary);
+  expect(screen.getByText("base/draws.csv").closest("a,button")).toBeNull();
+  expect(screen.queryByText("原始文件与下载")).toBeNull();
+});
+
 it("shows resolved file scope and provenance only in on-demand execution details", async () => {
   const file = {
     name: "observations.json",
@@ -252,6 +268,9 @@ it("shows resolved file scope and provenance only in on-demand execution details
     }, {
       ...file, name: "matched", kind: "prediction_frame", rows: 29,
       provenance: { population: "joint", target_name: "婚后居处" },
+    }, {
+      ...file, name: "prior_fit", kind: "recovery_file", rows: null,
+      provenance: { failed_output: { name: "all/draws.csv" }, requires_validation: true },
     }],
   });
   render(<CodeRunReading run={run}/>);
@@ -276,6 +295,7 @@ it("shows resolved file scope and provenance only in on-demand execution details
   expect(inputs.textContent).toContain("已保存材料：词序材料");
   expect(inputs.textContent).toContain("逐项预测资料，包含适用但缺少记录的对象（预测目标为婚后居处）");
   expect(inputs.textContent).toContain("逐项预测资料，仅含共同样本中已有记录的对象");
+  expect(inputs.textContent).toContain("从未完成的计算中取回，使用前需核验：all/draws.csv");
   expect(inputs.closest("details")?.open).toBe(true);
   expect(screen.getByText(/original-file-digest/).textContent).toContain(
     "family-original",
@@ -760,7 +780,7 @@ it("shows queued calculation and stops its original run", async () => {
       onOpen={vi.fn()}
     />,
   );
-  expect(screen.getByRole("status").textContent).toContain("等待计算");
+  expect(screen.getByRole("status").textContent).toContain("计算排队中");
   fireEvent.click(screen.getByRole("button", { name: "停止代码执行" }));
   await waitFor(() =>
     expect(codeApi.stop).toHaveBeenCalledWith("study-1", "run-1"),

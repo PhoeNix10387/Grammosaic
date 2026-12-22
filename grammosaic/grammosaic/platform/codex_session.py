@@ -1,4 +1,4 @@
-"""A task-owned stdio connection to Codex. Only Grammosaic dispatches research tools."""
+"""A branch-bound stdio connection to Codex. Only Grammosaic dispatches research tools."""
 
 import asyncio
 import json
@@ -155,6 +155,7 @@ class CodexSession:
                 early.append(msg)
 
     async def _start(self, executable, cwd, env, expected, prompt, schema, early):
+        opened = monotonic()
         reused = self.process is not None
         if not reused:
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -191,6 +192,7 @@ class CodexSession:
         self.receipt.update(codex_thread_id=self.thread, codex_process_reused=reused,
                             codex_usage_incomplete=True)
         self.receipt.pop("codex_not_sent")
+        self.receipt["codex_prepare_ms"] = round((monotonic() - opened) * 1000)
         started = await self._rpc("turn/start", {
             "threadId": self.thread, "input": [{"type": "text", "text": prompt, "text_elements": []}],
             "model": MODEL, "effort": REASONING_EFFORT, "outputSchema": schema,
@@ -208,12 +210,16 @@ class CodexSession:
         self.reset_receipt(expected)
         self.receipt["codex_prompt_characters"] = len(prompt)
         early = deque()
+        opening = monotonic()
         async with asyncio.timeout(timeout):
             turn = await self._start(executable, cwd, env, expected, prompt, schema, early)
 
+        accepted = monotonic()
+        self.receipt["codex_accept_ms"] = round((accepted - opening) * 1000)
         if on_progress is not None:
             on_progress("accepted")
         body, _ = await self._completion(turn, early, timeout, on_progress=on_progress)
+        self.receipt["codex_turn_ms"] = round((monotonic() - accepted) * 1000)
         return body, dict(self.receipt)
 
     async def _turn_events(self, turn, early, timeout):
@@ -289,6 +295,7 @@ class CodexSession:
         retry_code = terminal_error = None
         receipt = getattr(self, "receipt", {})
         last_notice = monotonic()
+        waiting = last_notice
         async for method, p, activity in self._turn_events(turn, early, timeout):
             if method == "turn/completed":
                 if usage_complete:
@@ -317,6 +324,7 @@ class CodexSession:
             # additional activity notice per interval during a long response.
             if activity:
                 now = monotonic()
+                receipt.setdefault("codex_first_activity_ms", round((now - waiting) * 1000))
                 if retry_code:
                     if on_progress is not None:
                         on_progress("resumed")

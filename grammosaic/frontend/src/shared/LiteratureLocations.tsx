@@ -5,7 +5,7 @@ import { writeResearchElementsDrag } from "./ResearchElement";
 import "./LiteratureLocations.css";
 
 type Reading = NonNullable<LiteratureMaterial["readings"]>[number];
-type OpenSource = (source: { document_id: string; release: string }) => void;
+type OpenSource = (source: { document_id: string; release: string; identity?: string }) => void;
 
 export { readingUrl } from "./literature";
 
@@ -25,7 +25,8 @@ function position(entry: Reading) {
     : page;
   return [
     label,
-    pages && `文件第 ${pages} 页`,
+    location?.chapter && typeof location.chapter === "object" && "title" in location.chapter
+      ? String(location.chapter.title) : pages && `文件第 ${pages} 页`,
     locator?.page_label && `印刷页 ${locator.page_label}`,
     locator?.section &&
       (/^[0-9.]+$/.test(locator.section)
@@ -92,7 +93,10 @@ export function LiteratureLocations({
               release && (
                 <button
                   type="button"
-                  onClick={() => openSource({ document_id, release })}
+                  onClick={() => openSource({
+                    document_id, release,
+                    ...(typeof entry.location?.id === "string" && { identity: entry.location.id }),
+                  })}
                 >
                   阅读全文
                 </button>

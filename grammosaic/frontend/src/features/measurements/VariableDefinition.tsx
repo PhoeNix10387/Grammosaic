@@ -450,6 +450,22 @@ export function Card({
               <h1>{reference.name}</h1>
             </div>
           )}
+          {value.publication && openSource && (
+            <button type="button" className="publication-link"
+              title={String(value.publication.chapter.title ?? "查看发表原文")}
+              onClick={(event) => {
+                sourceTrigger.current = event.currentTarget;
+                const location = value.publication!;
+                openSource({
+                  document_id: location.document_id,
+                  release: location.release,
+                  identity: location.unit_id,
+                });
+              }}
+            >
+              查看原文
+            </button>
+          )}
           {materialAction}
           {assessmentAction}
         </header>

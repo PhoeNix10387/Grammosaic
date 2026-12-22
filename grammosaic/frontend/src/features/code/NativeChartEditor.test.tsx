@@ -14,6 +14,23 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
+it("places save and cancel before a long preview and dismisses on Escape outside composition", () => {
+  const close = vi.fn(), saved = vi.fn();
+  render(<NativeChartEditor researchId="r" runId="run" columns={["c","y"]} rows={[["A","3"]]}
+    initial={{title:"甲", description:"", primary:false, chart:{kind:"bar",x:"c", y:"y",show_legend:false,source:{artifact_name:"src.csv"}}}}
+    onSaved={saved} close={close} renderPreview={() => <div>长图预览</div>}/>);
+  const preview = screen.getByText("长图预览");
+  for (const name of ["保存图形", "取消"]) {
+    const button = screen.getByRole("button", { name });
+    expect(button.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  fireEvent.keyDown(preview, { key: "Escape", isComposing: true });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(preview, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it("confirms the exact failed operation, then saves the current title as a distinct revision", async () => {
   const a = {name:"a.view.json"} as CodeArtifact;
   const b = {name:"b.view.json"} as CodeArtifact;

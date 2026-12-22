@@ -194,3 +194,74 @@ pre {
   border: 0;
   background: white;
 }
+
+.reader-header > div:first-of-type {
+  min-width: min(14rem, 100%);
+}
+.reader-switch {
+  flex-wrap: wrap;
+}
+.reader-header .reader-switch button[aria-expanded="true"],
+.publication-link {
+  color: var(--color-primary);
+  background: var(--color-surface);
+}
+.publication-measurements li button {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 9px 12px;
+}
+.publication-measurements b {
+  min-width: 4ch;
+  font-variant-numeric: tabular-nums;
+}
+.publication-measurements .matches-passage {
+  background: color-mix(in srgb, var(--color-primary) 9%, var(--color-surface));
+}
+.publication-table {
+  overflow-x: auto;
+  margin-block: 12px;
+  padding: 8px 0;
+}
+.publication-table table {
+  font-size: var(--text-body);
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--color-text);
+}
+.publication-table caption {
+  text-align: left;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.publication-table th, .publication-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+}
+.publication-table th[scope="row"] {
+  font-weight: 400;
+}
+.publication-table tr > :last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.reader-text .source-passage {
+  position: relative;
+}
+.source-passage .passage-select {
+  position: absolute;
+  inset: 3px calc(100% + 5px) auto auto;
+  font-size: var(--text-small);
+  padding: 4px 6px;
+  opacity: 0;
+  white-space: nowrap;
+}
+.source-passage:hover .passage-select,
+.source-passage:focus-within .passage-select {
+  opacity: 1;
+}
+.reader-text:has(.passage-select) {
+  padding-inline-start: max(6vw, 90px);
+}

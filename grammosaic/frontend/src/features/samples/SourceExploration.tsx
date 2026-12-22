@@ -520,13 +520,13 @@ export function SourceExploration({
         </span>
         <input type="search" aria-label="查找原观察" placeholder="对象、语系、变量或编号"
           value={recordSearch} onChange={(event) => { setRecordSearch(event.target.value); turnPage(0); }} />
-        {selectedKeys.size > 0 && <label>
-          <input type="checkbox" checked={restrictRows} onChange={(event) => {
+        <label>
+          <input type="checkbox" disabled={!selectedKeys.size} checked={restrictRows} onChange={(event) => {
             setSelectedOnly(event.target.checked);
             turnPage(0);
           }} />
-          仅所选对象（{selectedKeys.size}）
-        </label>}
+          仅所选对象
+        </label>
         {window !== "records" && <button className="text-button" onClick={() => setWindow("records")}>
           放大数据表
         </button>}
@@ -672,6 +672,7 @@ export function SourceExploration({
           <Icon name="close" size={15} />
         </button>
         <div className="exploration-spatial-links">
+          <CiteSelection researchId={study.server.id} reference={selectedSample ?? readingReference} />
           {mode === "missing" && selectedKeys.size > 0 && (
             <button className="text-button" onClick={() => {
               setRecordSearch("");
@@ -683,7 +684,6 @@ export function SourceExploration({
           {mode === "missing" && (usableOnly || points.length > 0 || overview.topology.languages.length > 0) && (
             <button className="text-button" onClick={() => showSpatial("split")}>查看空间分布</button>
           )}
-          <CiteSelection researchId={study.server.id} reference={selectedSample ?? readingReference} />
         </div>
         {fullReading &&
           fullMap.value &&
@@ -708,7 +708,6 @@ export function SourceExploration({
       {!pageRead.collections && (
         <ReadFeedback label={map ? "完整范围地图" : "探索资料"} {...pageRead} />
       )}
-      {!map && selectionBar}
       {!map && mode !== "table" && query && overview?.descriptive && (
         <ExplorationDescription
           key={JSON.stringify(query?.variables)}
@@ -971,6 +970,7 @@ export function SourceExploration({
         />
       )}
       {mode === "table" && window !== "records" && records}
+      {!map && selectionBar}
     </>
   );
   const showEncoding = mode === "distribution" &&

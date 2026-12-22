@@ -4,17 +4,18 @@
 
 ## 当前可消费资料
 
-`library/current.json`选择正式发布。该目录中的原件、目录数据库、解析、分块、文献向量和索引共同构成读取来源。生产工作目录中的候选库不会自动成为当前资料。
+通过 `library/current.json` 指定的相对路径和 SHA-256 读取 `releases/<版本>/manifest.json`。选择不取决于目录时间或文件名排序。版本目录绑定书目、原始文件身份、逐篇阅读和向量，以及整库检索索引。
 
-| 位置 | 用途 |
+| 位置 | 保存内容和身份 |
 |---|---|
-| `library/documents/`、`sources/` | 原文及来源文件 |
-| `library/catalog.sqlite`及存在的WAL | 书目、分类、文件选择；备份时通过一致性快照处理，不能只复制主文件 |
-| `library/parsed/`、`chunks/` | 解析表示、原文单元与检索分块 |
-| `library/embeddings/`、`search/` | 文献向量与关键词／向量索引 |
-| `library/releases/`、`current.json` | 资产组合、内容身份和当前选择 |
-| `../model-assets/` | 共用权重；不复制进文献库 |
-| `.venvs/mineru/` | MinerU独立软件环境 |
+| `library/documents/<前两位>/<摘要>.<扩展名>` | PDF 或 HTML 原件，文件字节决定地址。尚未解析的原件也在这里 |
+| `library/readings/<前两位>/<阅读标识>/` | 单份文档的 `manifest.json`、`document.json`、`content.sqlite` 和随文资源 `assets/`。分块与原文单元共用一份可读表示 |
+| `library/embeddings/<配置>/<前两位>/<向量标识>/` | 逐篇行序、编码配置、向量文件及清单。阅读和向量的标识各自取自清单摘要 |
+| `library/releases/<版本>/catalog.sqlite` | 该版本的书目、文件选择、分类、章节及测量关系 |
+| `library/releases/<版本>/search.sqlite` 和 `vectors.npy` | 正文和结构检索、段落章节归属及整库向量矩阵，空库无需建立 |
+| `../model-assets/` 和 `.venvs/mineru/` | 模型权重及独立解析环境，不随文献资产分发 |
+
+`research-data/databases/wals/original/` 保存 CLDF 快照和原始章节文件。构建时校对章节内容与测量关系，文献库保存生成的 HTML 和输入摘要，无需维护第二套快照。`research-data` 不依赖文献服务，`research-literature` 也能脱离数据库独立阅读与检索。
 
 ## 生产与验证记录
 

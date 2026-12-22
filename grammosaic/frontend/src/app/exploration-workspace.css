@@ -42,12 +42,12 @@
   overflow-x: auto;
   scrollbar-width: thin;
   font-family: var(--research-reading-title-font);
-  font-size: clamp(21px, 2.45cqi, 32px);
+  font-size: var(--analysis-title-size);
   font-weight: 550;
   line-height: 1.25;
 }
 .exploration-object-list:not([data-count="1"]) {
-  font-size: clamp(17px, 1.65cqi, 23px);
+  font-size: var(--analysis-subtitle-size);
 }
 .exploration-material-chip {
   display: inline-flex;

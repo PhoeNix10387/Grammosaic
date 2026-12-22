@@ -7,7 +7,7 @@ from sqlalchemy import select, text
 from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.interjections import work_ended
 from grammosaic.assistant.tasks.workers import completion_consumed
-from grammosaic.research.background_work import _origin_turns, background_parent, describe
+from grammosaic.research.background_work import background_parent, describe, origin_turns
 
 
 def after_turn(runtime, owner, research_id, task_id, generation):
@@ -103,7 +103,7 @@ def after_turn(runtime, owner, research_id, task_id, generation):
             origins = (
                 ()
                 if delegation_id
-                else _origin_turns(session, research_id, parent.id, parent.generation)
+                else origin_turns(session, research_id, parent.id, parent.generation)
             )
             notices = []
             for worker in rows:

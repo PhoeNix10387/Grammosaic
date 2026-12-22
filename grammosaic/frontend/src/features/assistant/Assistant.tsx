@@ -61,6 +61,7 @@ import { RecommendationInput } from "./RecommendationInput";
 import type { DiscussionSurface } from "./DiscussionSketch";
 
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AssistantModalContext } from "../../shared/ModalAssistant";
 import type { Study } from "../../shared/study";
 
@@ -94,6 +95,7 @@ export function Assistant({
   onComposeEdit,
   onMessageAccepted,
   quick,
+  questionHost,
   onRequireDiscussion,
   onComposerTarget,
   onOpenCoverage,
@@ -176,6 +178,7 @@ export function Assistant({
   onComposeEdit?: () => void;
   onMessageAccepted?: () => void;
   quick?: boolean;
+  questionHost?: HTMLElement | null;
   onRequireDiscussion?: () => void;
   onComposerTarget?: (value: ComposerTarget) => void;
   onOpenCoverage?: (taskId: string) => void;
@@ -849,6 +852,7 @@ export function Assistant({
     setDropError("");
     const [first] = attachment.references;
     if (first && attachment.selectionLabel && (
+      (first.kind === "literature" && first.identity) ||
       (first.kind === "activity" && first.source?.kind === "message") ||
       (first.kind === "code" && (first.row_indices?.length || first.selection_ids?.length))
     )) {
@@ -989,6 +993,12 @@ export function Assistant({
   const referenceLabel = (value: ResearchObjectReference, usage: "viewing" | "reference" = "reference") => {
     const label = draftLabels.get(researchReferenceKey(value));
     if (label && usage === "reference") return label;
+    if (value.kind === "literature" && value.identity) {
+      const source = readableSources.find(item =>
+        item.document_id === value.document_id && item.release === value.release &&
+        item.identity === value.identity);
+      return String(source?.chapter?.title || source?.title || "所选原文");
+    }
     if (value.kind === "upload") {
       const files = study.server.files ?? [];
       const file = selectedFile(value, files);
@@ -1327,7 +1337,7 @@ export function Assistant({
         )}
         <div ref={historySpacer} aria-hidden="true" />
       </div>
-      {!editingMessage && <form
+      {!editingMessage && <ComposerLocation host={questionHost}><form
         aria-label={replyQuestion ? "回答问题" : "撰写消息"}
         className={`assistant-compose${receivingObject ? " receiving-object" : ""}`}
         onDragEnter={(event) => {
@@ -1416,7 +1426,7 @@ export function Assistant({
             </button>}
           </div>
         )}
-        {!replyQuestion && (scopeUndo || savedReading.reading_cleared) && (
+        {!replyQuestion && (!quick || !submittedReferences.length) && (scopeUndo || savedReading.reading_cleared) && (
           <div className="draft-reference-feedback" role="status">
             {savedReading.reading_cleared && !submittedReferences.length && (
               <>本条不引用画布{viewing &&
@@ -1437,7 +1447,7 @@ export function Assistant({
           </div>
         )}
         <div className="workspace-reference-list" aria-label="消息引用">
-          {(quick || (showViewing && !viewingCited && !quotation && !replyQuestion && !savedReading.reading_cleared))
+          {!quick && showViewing && !viewingCited && !quotation && !replyQuestion && !savedReading.reading_cleared
             && submittedReferences.length > 0 && <strong>随消息发送</strong>}
           {submittedReferences.slice(0, 2).map((value, index) => (
             <span
@@ -1484,6 +1494,9 @@ export function Assistant({
               </button>
             </span>
           ))}
+          {quick && !replyQuestion && scopeUndo && submittedReferences.length > 0 && (
+            <button type="button" className="text-button" aria-label="撤销引用变更" title="撤销引用变更" onClick={undoScope}>撤销</button>
+          )}
           {submittedReferences.length > 2 && (
             <AssistantDetail title={`另 ${submittedReferences.length - 2} 项`}>
               {(closeList) => (
@@ -1540,7 +1553,7 @@ export function Assistant({
         )}
         <textarea
           ref={composerRef}
-          style={{ height: composerHeight, maxHeight: "min(220px, 35vh)", resize: "none" }}
+          style={{ height: quick ? undefined : composerHeight, maxHeight: quick ? undefined : "min(220px, 35vh)", resize: "none" }}
           id="assistant-free-reply"
           aria-label="助手消息"
           placeholder={
@@ -1664,9 +1677,13 @@ export function Assistant({
             />
           </button>
         </div>
-      </form>}
+      </form></ComposerLocation>}
     </section>
   );
+}
+
+function ComposerLocation({ host, children }: { host?: HTMLElement | null; children: React.ReactNode }) {
+  return host ? createPortal(children, host) : children;
 }
 
 /** Follow only continuations linked to the newest user request; history is pinned separately. */

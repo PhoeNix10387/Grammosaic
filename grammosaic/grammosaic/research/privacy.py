@@ -149,6 +149,11 @@ def finish_deletion(service, rid, *, defer_cleanup=None):
     Only the database, installation root and identity outlive the request.
     """
     database, root = service.database, service.config.runtime_root
+    if retire := getattr(service, "retire_cli", None):
+        try:
+            retire(rid)
+        except Exception as error:
+            log.warning("Research CLI cleanup pending (%s)", diagnostic(error))
     try:
         synchronize(database, root)
         if defer_cleanup is None:

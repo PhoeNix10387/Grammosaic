@@ -43,7 +43,7 @@
   border-radius: var(--radius-control);
 }
 .material-processing-receipt li strong {
-  font: 650 clamp(20px, 2.8cqi, 30px)/1.3 var(--research-reading-title-font);
+  font: 650 var(--analysis-title-size)/1.3 var(--research-reading-title-font);
   overflow-wrap: anywhere;
 }
 

@@ -28,6 +28,13 @@ def install(runtime):
 
     service.code_completed = completed
 
+    def stopped(owner, research_id):
+        # Stopping one calculation can release other members of its wait group.
+        for _, _, context in _pending_contexts(runtime, research_id):
+            _enqueue(runtime, owner, research_id, context)
+
+    service.code_stopped = stopped
+
 
 def completed_run_reads(session, research_id, continuation_id):
     """Return the exact runs that caused this continuation, including earlier saved turns."""
@@ -148,9 +155,28 @@ def after_turn(runtime, owner, research_id, task_id, generation):
         return
     from grammosaic.research.background_work import deliver
 
-    deliver(runtime.store.service, owner, research_id, task_id=task_id)
-    for _, _, context in _pending_contexts(runtime, research_id):
-        _enqueue(runtime, owner, research_id, context)
+    try:
+        deliver(runtime.store.service, owner, research_id, task_id=task_id)
+        for _, _, context in _pending_contexts(runtime, research_id):
+            _enqueue(runtime, owner, research_id, context)
+    except NotFoundError:
+        return  # Research was removed while this turn was closing.
+    except Exception:
+        queue = getattr(runtime.store.service, "completion_retry", None)
+        if not queue:
+            raise
+        queue.defer(
+            ("after_turn", task_id, generation),
+            _retry_turn, runtime, owner, research_id, task_id, generation,
+        )
+
+
+def _retry_turn(runtime, owner, research_id, task_id, generation):
+    if runtime.closing:
+        return
+    context = {"task_id": task_id, "generation": generation}
+    _retry_notice(runtime, owner, research_id, context)
+    after_turn(runtime, owner, research_id, task_id, generation)
 
 
 def _ready():
@@ -203,9 +229,34 @@ def recover_notices(runtime):
             )
 
 
+def _retry_notice(runtime, owner, research_id, context):
+    if runtime.closing:
+        return
+    # The notice may have committed just before the submission failed. Reuse
+    # that child only if it still owns this delivery and has not started work.
+    with runtime.store.database.session() as session:
+        queued = [
+            task.id for task in session.scalars(select(TaskRow).where(
+                TaskRow.research_id == research_id, TaskRow.status == "queued",
+                TaskRow.payload["origin"].as_string() == "host_continuation",
+            ))
+            if can_resume_delivery(session, task)
+        ]
+    for identity in queued:
+        runtime.submit(owner, research_id, runtime.store.get(owner, research_id, identity))
+    _enqueue(runtime, owner, research_id, context)
+
+
 def _enqueue(runtime, owner, research_id, context, run_id=None):
     if getattr(runtime, "closing", False):
         return
+
+    def retry():
+        if queue := getattr(runtime.store.service, "completion_retry", None):
+            queue.defer(
+                ("notice", research_id, context["task_id"], context["generation"]),
+                _retry_notice, runtime, owner, research_id, dict(context),
+            )
     try:
         future = runtime.turns.submit(
             research_id, _deliver, runtime, owner, research_id, dict(context), run_id
@@ -215,6 +266,7 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
             log.error(
                 "Cannot schedule background delivery for %s (%s)", research_id, diagnostic(error)
             )
+            retry()
         return
 
     def finished(value):
@@ -224,13 +276,46 @@ def _enqueue(runtime, owner, research_id, context, run_id=None):
             value.result()
         except Exception as error:
             log.error("Background code delivery failed for %s (%s)", research_id, diagnostic(error))
+            retry()
 
     future.add_done_callback(finished)
+
+
+def _ready_siblings(session, source, known, deferred):
+    """One wait may join earlier and newly submitted work on the same branch."""
+    from grammosaic.research.background_work import (
+        inherited_background_link,
+        origin_turns,
+        outstanding_code_ids,
+        pending_delivery_ids,
+    )
+
+    ids = pending_delivery_ids(source) - known - deferred
+    if not ids or not inherited_background_link(source):
+        return
+    origins = origin_turns(session, source.research_id, source.id, source.generation)
+    outstanding = {}
+    for row in session.scalars(select(CodeRunRow).where(
+        CodeRunRow.research_id == source.research_id, CodeRunRow.id.in_(ids),
+        CodeRunRow.payload["background"].as_boolean().is_(True), _ready(),
+    )):
+        if not _undelivered(session, row):
+            continue
+        context = row.payload.get("task_context") or {}
+        origin = context.get("task_id"), context.get("generation")
+        if origin not in origins:
+            continue
+        if origin not in outstanding:
+            parent = session.get(TaskRow, origin[0])
+            outstanding[origin] = outstanding_code_ids(session, parent, source)
+        if row.id in outstanding[origin]:
+            yield row
 
 
 def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=False):
     service = runtime.store.service
     from grammosaic.research.background_work import (
+        deferred_notices,
         deliver,
         latest_background_turn,
         mark,
@@ -322,10 +407,12 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                 for row in rows:
                     if row.id not in pending:
                         row.payload = {**row.payload, "continuation_task_id": origin.id}
-                rows = [row for row in rows if row.id in pending]
+                deferred = deferred_notices(session, source)
+                rows = [row for row in rows if row.id in pending and row.id not in deferred]
                 if not rows:
                     session.commit()
                     return
+                rows.extend(_ready_siblings(session, source, {row.id for row in rows}, deferred))
                 worker_scope = source.payload.get("worker")
                 delegation = None
                 if delegation_id := source.payload.get("delegation_id"):

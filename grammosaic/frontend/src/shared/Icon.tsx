@@ -144,6 +144,11 @@ const paths = {
 
 export type IconName = keyof typeof paths;
 
+/** The arrow describes the next action, matching aria-expanded on the button. */
+export function DisclosureIcon({ expanded, size }: { expanded: boolean; size: number }) {
+  return <Icon name={expanded ? "chevron-up" : "chevron-down"} size={size} />;
+}
+
 export function Icon({
   name,
   size = 18,

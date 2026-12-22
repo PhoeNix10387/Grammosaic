@@ -3,6 +3,7 @@ import { readComposer } from "../features/assistant/composerDraft";
 import { interruptedOriginal, pairedReadings } from "../features/assistant/pairedReadings";
 import type { ReadingCaption, ShowReference } from "../shared/ResearchElement";
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
+import { SelectionQuestion } from "../features/assistant/SelectionQuestion";
 import fieldJournal from "../assets/field-journal.svg";
 import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
@@ -366,15 +367,14 @@ export function Workspace({
     assistantOpen,
   } = layout;
   const [asking, setAsking] = useState<"short" | "full">();
+  const [questionHost, setQuestionHost] = useState<HTMLDivElement | null>(null);
   const questionTrigger = useRef<HTMLElement | null>(null);
   const closeQuestion = () => {
     setAsking(undefined);
     const trigger = questionTrigger.current;
     if (
       trigger?.isConnected &&
-      document
-        .getElementById("workspace-assistant")
-        ?.contains(document.activeElement)
+      document.activeElement?.closest(".selection-question, #workspace-assistant")
     ) {
       trigger.focus({ preventScroll: true });
     }
@@ -388,7 +388,7 @@ export function Workspace({
         event.key !== "Escape" ||
         event.defaultPrevented ||
         event.isComposing ||
-        document.querySelector("dialog[open]") ||
+        (document.querySelector("dialog[open]") && !(event.target instanceof Element && event.target.closest(".selection-question"))) ||
         (event.target instanceof Element && event.target.closest("[role=menu]"))
       )
         return;
@@ -403,6 +403,12 @@ export function Workspace({
     return () => window.removeEventListener("keydown", escape);
   }, [asking, focused]);
   const quick = asking === "short";
+  const toggleQuestion = () => {
+    setAsking(quick ? "full" : "short");
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(
+      quick ? "#workspace-assistant textarea" : ".selection-question textarea",
+    )?.focus({ preventScroll: true }));
+  };
   const showLocalAssistant = (open: boolean) => {
     if (!open && asking) {
       closeQuestion();
@@ -1387,14 +1393,10 @@ export function Workspace({
       if (detached) {
         if (request.intent === "ask") pauseFollowing();
         assistantWindow.focus();
-      } else if (
-        request.intent === "ask" &&
-        !assistantOpen &&
-        !document.querySelector("dialog[open]")
-      ) {
-        if (document.activeElement instanceof HTMLElement)
-          questionTrigger.current = document.activeElement;
-        setAsking((current) => current ?? "short");
+      } else if (request.intent === "ask") {
+        questionTrigger.current = event.target instanceof HTMLElement
+          ? event.target : document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAsking("short");
         pauseFollowing();
       } else setAssistantOpen(true);
     };
@@ -1561,6 +1563,7 @@ export function Workspace({
       }
       embeddedHeader
       quick={quick}
+      questionHost={quick ? questionHost : null}
       onRequireDiscussion={() =>
         detached ? assistantWindow.focus() : setAsking("full")
       }
@@ -1645,13 +1648,27 @@ export function Workspace({
       }}
     />
   );
+  const [passage, setPassage] = useState<ResearchObjectReference | null>(null);
   const reader =
     context.center === "source" && context.reader ? (
       <SourceReader
         study={study}
         onResume={resumePosition}
+        onPassage={setPassage}
+        openMeasurement={(id) => {
+          const measurement = findVariable(id);
+          if (!measurement) return;
+          pauseFollowing();
+          setSourceFromShelf(false);
+          study.updateContext({
+            card: { id: measurement.id, sha256: measurement.sha256 },
+            card_material_id: null,
+            center: context.reader_return ?? "overview",
+            reader: null,
+          });
+        }}
         embedded={!!card}
-        returnLabel={sourceFromShelf ? "文献材料架" : undefined}
+        returnLabel={sourceFromShelf ? "文献材料架" : reportOpen ? "报告" : undefined}
         onReturn={sourceFromShelf ? closeSourceReading : undefined}
       />
     ) : undefined;
@@ -1939,8 +1956,13 @@ export function Workspace({
     latestCandidates;
   return (
     <VisitOriginal.Provider
-      value={(target) => {
+      value={(target, source) => {
         setCommonSample(undefined);
+        if (source) {
+          openSource({ document_id: source.document_id, release: source.release,
+            page: source.page ?? undefined, identity: source.identity });
+          return;
+        }
         if (target.kind === "code" || target.kind === "common_sample")
           openFindingOriginal({ ...target, kind: target.kind });
         else if (target.kind === "report")
@@ -1971,7 +1993,7 @@ export function Workspace({
         workStatusHome={workStatusHome}
         assistant={assistant}
         discussionRequest={requestedTask}
-        attachmentRequest={attachmentRequest}
+        attachmentRequest={attachmentRequest?.intent === "ask" ? undefined : attachmentRequest}
         workStatus={
           <ResearchWorkStatus
             study={study}
@@ -2860,29 +2882,22 @@ export function Workspace({
                 })}
               </ReadingStage>
             </main>
+            {quick && <SelectionQuestion trigger={questionTrigger.current}
+              mount={setQuestionHost} close={closeQuestion} expand={toggleQuestion} />}
             <WorkspacePanel
               id="workspace-assistant"
               title="研究助手"
               icon="chat"
               side="right"
-              open={assistantOpen || !!asking}
-              questionMode={asking}
-              onToggleQuestion={() => {
-                setAsking(quick ? "full" : "short");
-                requestAnimationFrame(() =>
-                  document
-                    .querySelector<HTMLTextAreaElement>(
-                      "#workspace-assistant textarea",
-                    )
-                    ?.focus(),
-                );
-              }}
+              open={assistantOpen || asking === "full"}
+              questionMode={asking === "full" ? "full" : undefined}
+              onToggleQuestion={toggleQuestion}
               launcherId="workspace-assistant-toggle"
               onDetach={detachAssistant}
               bottom
               draft={prompt}
               reveal={attachmentRequest ?? requestedTask}
-              placement={quick ? "bottom" : layout.assistant}
+              placement={layout.assistant}
               onPlacementChange={placeAssistant}
               fullPage={layout.narrow && !quick}
               expanded={layout.assistant === "floating" && assistantExpanded}
@@ -2936,7 +2951,7 @@ export function Workspace({
               title={viewedMaterial?.name ?? card.name}
               className="measurement-definition-window"
               discussionReference={
-                comparisonReading?.kind === "transform" &&
+                reader ? passage : comparisonReading?.kind === "transform" &&
                 comparisonReading.variable_id === card.id
                   ? comparisonReading
                   : cardReference
@@ -3037,13 +3052,13 @@ export function Workspace({
               layout="reading"
               close={closeSourceReading}
               discussionReference={
-                sourceLiterature
+                passage ?? (sourceLiterature
                   ? {
                       kind: "literature",
                       work_id: sourceLiterature.work_id,
                       release: sourceLiterature.release,
                     }
-                  : null
+                  : null)
               }
             >
               {reader}

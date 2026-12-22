@@ -415,17 +415,20 @@ function SamplingReader({
         </div>
         {current.reason && <p>{explain(current.reason)}</p>}
         <div className="sampling-actions">
-          {canMap && (
-            <button onClick={() => setMapOpen(true)}>
-              查看 {memberRows.length} 条成员记录的地图与谱系
-            </button>
-          )}
           <button
             onClick={() =>
               drawRef && requestResearchAttachment(researchId, drawRef)
             }
           >
             讨论本轮
+          </button>
+          <button
+            aria-expanded={detail === "frequency"}
+            onClick={() =>
+              setDetail(detail === "frequency" ? null : "frequency")
+            }
+          >
+            成员入样频率
           </button>
           {memberRows.length > 0 && (
             <button
@@ -435,14 +438,11 @@ function SamplingReader({
               本轮成员名单
             </button>
           )}
-          <button
-            aria-expanded={detail === "frequency"}
-            onClick={() =>
-              setDetail(detail === "frequency" ? null : "frequency")
-            }
-          >
-            成员入样频率
-          </button>
+          {canMap && (
+            <button onClick={() => setMapOpen(true)}>
+              查看 {memberRows.length} 条成员记录的地图与谱系
+            </button>
+          )}
         </div>
         {detail === "members" && (
           <DrawMembers

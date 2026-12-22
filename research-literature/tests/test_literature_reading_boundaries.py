@@ -6,23 +6,31 @@ import sqlite3
 import pytest
 
 from research_literature.reading.identity import sha256, text_hash
+from research_literature.releases import SCHEMA, reading_path
 from research_literature.search.knowledge_base import (
     LiteratureKnowledgeBase,
     catalog_content_sha256,
     material_metadata,
 )
 
+READING = {"reading_id": "a" * 64}
+TEXT = reading_path(READING) / "content.sqlite"
+VERSION = "releases/test/manifest.json"
+CATALOG = "releases/test/catalog.sqlite"
+
 
 @pytest.fixture
 def installed(tmp_path):
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(b"A source PDF fixture")
-    shard = tmp_path / "text.sqlite"
+    shard = tmp_path / TEXT
+    shard.parent.mkdir(parents=True)
+    (tmp_path / "releases/test").mkdir(parents=True)
     unit = {"id": "unit:1", "page": 1, "text": "Kinship observations", "block_ordinal": 0}
     with sqlite3.connect(shard) as db:
         db.execute("CREATE TABLE units(id TEXT,payload TEXT)")
         db.execute("INSERT INTO units VALUES (?,?)", (unit["id"], json.dumps(unit)))
-    with sqlite3.connect(tmp_path / "catalog.sqlite") as db:
+    with sqlite3.connect(tmp_path / CATALOG) as db:
         db.executescript("""
             CREATE TABLE works(work_id TEXT,payload TEXT);
             CREATE TABLE work_selections(work_id TEXT,canonical_work_id TEXT,
@@ -61,38 +69,28 @@ def installed(tmp_path):
             ),
         )
         db.execute("INSERT INTO document_state VALUES ('document','unparsed',0)")
-    chunks = tmp_path / "chunks.json"
-    chunks.write_text(
-        json.dumps(
-            {
-                "documents": [
-                    {
-                        "document_id": "document",
-                        "file_sha256": sha256(pdf),
-                        "relative_path": shard.name,
-                        "sqlite_sha256": sha256(shard),
-                        "counts": {"prose_blocks": 1},
-                    }
-                ]
-            }
-        )
-    )
-    release = tmp_path / "release.json"
+    release = tmp_path / VERSION
     release.write_text(
         json.dumps(
             {
-                "schema": "literature-knowledge-base-v1",
+                "schema": SCHEMA,
                 "status": "locked",
-                "catalog_content_sha256": catalog_content_sha256(tmp_path / "catalog.sqlite"),
-                "chunks": {"manifest": chunks.name, "sha256": sha256(chunks)},
-                "search": {"manifest": "search/manifest.json", "sha256": "missing-index"},
-                "parsed": {"manifest": "absent-parse.json", "sha256": "missing-parse"},
-                "embeddings": {"manifest": "absent-embedding.json", "sha256": "missing-embedding"},
+                "id": "test",
+                "catalog_content_sha256": catalog_content_sha256(tmp_path / CATALOG),
+                "readings": [
+                    READING
+                    | {
+                        "document_id": "document",
+                        "file_sha256": sha256(pdf),
+                        "sqlite_sha256": sha256(shard),
+                        "counts": {"prose_blocks": 1},
+                    }
+                ],
             }
         )
     )
     version = sha256(release)
-    (tmp_path / "current.json").write_text(json.dumps({"release": release.name, "sha256": version}))
+    (tmp_path / "current.json").write_text(json.dumps({"release": VERSION, "sha256": version}))
     return tmp_path, version, unit
 
 
@@ -117,7 +115,7 @@ def test_text_and_material_available_without_parse_or_search_production_files(in
 
 def test_pdf_and_catalogue_remain_available_without_text(installed):
     root, version, _ = installed
-    (root / "chunks.json").unlink()
+    (root / TEXT).unlink()
     with LiteratureKnowledgeBase(root) as library:
         paper = library.catalogue(work_ids=["paper"])[0]
         assert paper["readable"] is False
@@ -144,23 +142,17 @@ def test_native_book_uses_same_reader_with_chapter_source(installed):
         limitations=[],
         segments=[{"path": "p1", "start": 0, "end": len(unit["text"])}],
     )
-    with sqlite3.connect(root / "text.sqlite") as db:
+    with sqlite3.connect(root / TEXT) as db:
         db.execute("UPDATE units SET payload=?", (json.dumps(unit),))
-    chunks_path = root / "chunks.json"
-    chunks = json.loads(chunks_path.read_text())
-    chunks["documents"][0].update(
-        file_sha256=sha256(original), sqlite_sha256=sha256(root / "text.sqlite")
-    )
-    chunks_path.write_text(json.dumps(chunks))
-    with sqlite3.connect(root / "catalog.sqlite") as db:
+    with sqlite3.connect(root / CATALOG) as db:
         db.execute("UPDATE documents SET source_path=?,sha256=?", (original.name, sha256(original)))
-    release_path = root / "release.json"
+    release_path = root / VERSION
     release = json.loads(release_path.read_text())
-    release["catalog_content_sha256"] = catalog_content_sha256(root / "catalog.sqlite")
-    release["chunks"]["sha256"] = sha256(chunks_path)
+    release["catalog_content_sha256"] = catalog_content_sha256(root / CATALOG)
+    release["readings"][0].update(file_sha256=sha256(original), sqlite_sha256=sha256(root / TEXT))
     release_path.write_text(json.dumps(release))
     (root / "current.json").write_text(
-        json.dumps({"release": release_path.name, "sha256": sha256(release_path)})
+        json.dumps({"release": VERSION, "sha256": sha256(release_path)})
     )
     with LiteratureKnowledgeBase(root) as library:
         read = library.read("document", unit["id"], kind="units")
@@ -185,31 +177,28 @@ def test_actual_missing_file_or_shard_overrides_old_status(installed):
         item = library.catalogue(work_ids=["paper"])[0]
         assert item["file_available"] is False
         assert item["readable"] is True
-    (root / "text.sqlite").unlink()
+    (root / TEXT).unlink()
     with LiteratureKnowledgeBase(root) as library:
         assert library.catalogue(work_ids=["paper"])[0]["readable"] is False
 
 
 def test_catalogue_distinguishes_keyword_and_semantic_installation(installed):
     root, _, _ = installed
-    search = root / "search"
-    search.mkdir()
-    release_path = root / "release.json"
+    release_path = root / VERSION
+    search = release_path.parent
     release = json.loads(release_path.read_text())
-    manifest = search / "manifest.json"
-    manifest.write_text(json.dumps({"chunk_manifest_sha256": release["chunks"]["sha256"]}))
-    release["search"] = {"manifest": "search/manifest.json", "sha256": sha256(manifest)}
+    release["search"] = {"profile": "stub"}
     release_path.write_text(json.dumps(release))
     (root / "current.json").write_text(
         json.dumps(
             {
-                "release": release_path.name,
+                "release": VERSION,
                 "sha256": sha256(release_path),
             }
         )
     )
     # Availability reports installation; opening the capability validates its contents.
-    (search / "index.sqlite").touch()
+    (search / "search.sqlite").touch()
     with LiteratureKnowledgeBase(root) as library:
         item = library.catalogue(work_ids=["paper"])[0]
         assert item["readable"] and item["keyword_searchable"]
@@ -223,13 +212,13 @@ def test_catalogue_distinguishes_keyword_and_semantic_installation(installed):
 
 def test_missing_assets_are_distinct_from_changed_sources(installed):
     root, _, _ = installed
-    (root / "text.sqlite").write_bytes(b"changed text")
+    (root / TEXT).write_bytes(b"changed text")
     with (
         LiteratureKnowledgeBase(root) as library,
         pytest.raises(ValueError, match="chunk shard changed"),
     ):
         library.contents("document")
-    with sqlite3.connect(root / "catalog.sqlite") as db:
+    with sqlite3.connect(root / CATALOG) as db:
         db.execute("UPDATE works SET payload=?", (json.dumps({"title": "changed"}),))
     with pytest.raises(ValueError, match="catalogue changed"):
         LiteratureKnowledgeBase(root)

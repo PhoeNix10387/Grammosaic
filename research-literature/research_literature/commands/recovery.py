@@ -1,8 +1,4 @@
-"""Isolated resource recovery packages for the selected literature foundation.
-
-Version-2 packages include the selected vectors and search index, but never model weights,
-accounts or code. Legacy version-1 packages remain verifiable and restorable.
-"""
+"""Recover a published library or an isolated pre-publication catalogue."""
 
 from __future__ import annotations
 
@@ -19,6 +15,7 @@ from contextlib import closing
 from pathlib import Path
 
 from research_literature.catalog.source_store import SourceStore
+from research_literature.releases import catalog_path, embedding_path, reading_path
 from research_literature.search.knowledge_base import selected_release
 
 MANIFEST = "recovery-manifest.json"
@@ -47,10 +44,10 @@ def _allowed(relative, version):
     shared = relative in {"literature/catalog.sqlite", "docs/catalog.json"} or relative.startswith(
         ("literature/documents/", "literature/parsed/", "literature/chunks/", "docs/papers/")
     )
-    selected = version == 2 and (
+    selected = version == 3 and (
         relative == "literature/current.json"
         or relative.startswith(
-            ("literature/embeddings/", "literature/search/", "literature/releases/")
+            ("literature/embeddings/", "literature/readings/", "literature/releases/")
         )
     )
     return shared or selected
@@ -89,7 +86,7 @@ def _connect(path):
 
 def _check_catalog(root, expected=None):
     """Validate the frozen catalogue and its local original/representation file links."""
-    with _connect(root / "catalog.sqlite") as db:
+    with _connect(catalog_path(root)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Catalogue integrity check failed")
         if db.execute("PRAGMA foreign_key_check").fetchall():
@@ -120,11 +117,11 @@ def _check_catalog(root, expected=None):
         return counts
 
 
-def _export(catalog):
-    with _connect(catalog) as db:
+def _export(root):
+    with _connect(catalog_path(root)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='aliases'").fetchone():
             raise ValueError("Schema 3 requires --docs-catalog for its portable references")
-    return SourceStore(catalog.parent).export_references()
+    return SourceStore(root).export_references()
 
 
 def _references(package, document, base, expected=None):
@@ -169,19 +166,30 @@ def snapshot(root: Path, output: Path, docs_catalog: Path | None = None):
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".recovery-") as temporary:
         stage = Path(temporary) / "package"
         (stage / "literature").mkdir(parents=True)
-        with (
-            _connect(root / "catalog.sqlite") as src,
-            closing(sqlite3.connect(stage / "literature/catalog.sqlite")) as dst,
-        ):
-            src.backup(dst)
-            # Make the portable backup self-contained, independent of WAL sidecars.
-            dst.execute("PRAGMA journal_mode=DELETE")
         selected = (root / "current.json").is_file()
+        target = stage / "literature"
         if selected:
-            selected_release(root)
-        directories = ("documents", "parsed", "chunks") + (
-            ("embeddings", "search", "releases") if selected else ()
-        )
+            release = selected_release(root)
+            folder = Path("releases") / release["id"]
+            _copy(root / "current.json", target / "current.json")
+            directories = [Path("documents")]
+            for item in release["readings"]:
+                directories.extend(
+                    (reading_path(item), embedding_path(release["search"]["profile"], item))
+                )
+            files = ["manifest.json", "catalog.sqlite"]
+            if release.get("search"):
+                files += ["search.sqlite", "vectors.npy"]
+            for filename in files:
+                _copy(_path(root, folder / filename), target / folder / filename)
+        else:
+            with (
+                _connect(root / "catalog.sqlite") as src,
+                closing(sqlite3.connect(target / "catalog.sqlite")) as dst,
+            ):
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+            directories = ("documents", "parsed", "chunks")
         for directory in directories:
             source = _path(root, directory)
             if source.exists():
@@ -192,11 +200,9 @@ def snapshot(root: Path, output: Path, docs_catalog: Path | None = None):
                         _copy(checked, stage / "literature" / relative)
                     elif not checked.is_dir():
                         raise ValueError(f"Not a regular resource: {relative}")
-        if selected:
-            _copy(root / "current.json", stage / "literature/current.json")
         counts = _check_catalog(stage / "literature")
         if docs_catalog is None:
-            document, base = _export(stage / "literature/catalog.sqlite"), "literature"
+            document, base = _export(stage / "literature"), "literature"
         else:
             docs_catalog = Path(docs_catalog).resolve()
             document, base = json.loads(docs_catalog.read_text()), "docs"
@@ -220,9 +226,9 @@ def snapshot(root: Path, output: Path, docs_catalog: Path | None = None):
                     }
                 )
         manifest = {
-            "format": 2 if selected else 1,
+            "format": 3 if selected else 1,
             "scope": (
-                "catalogue, originals, parsed/chunks, selected vectors/search, portable references"
+                "catalogue, originals, readings, selected vectors/search, portable references"
                 if selected
                 else "catalogue, originals, parsed bytes, optional chunks, portable references"
             ),
@@ -242,7 +248,7 @@ def snapshot(root: Path, output: Path, docs_catalog: Path | None = None):
 def verify(package: Path):
     package = Path(package).resolve()
     manifest = json.loads(_path(package, MANIFEST).read_text())
-    if manifest.get("format") not in {1, 2} or manifest.get("docs_file_base") not in {
+    if manifest.get("format") not in {1, 3} or manifest.get("docs_file_base") not in {
         "docs",
         "literature",
     }:
@@ -256,21 +262,36 @@ def verify(package: Path):
         path = _path(package, relative)
         if path.stat().st_size != file["bytes"] or _digest(path) != file["sha256"]:
             raise ValueError(f"Recovery checksum mismatch: {relative}")
-    if not {"literature/catalog.sqlite", "docs/catalog.json"} <= expected:
+    needed = {"docs/catalog.json"}
+    if manifest["format"] == 3:
+        needed.add("literature/current.json")
+        if "literature/current.json" not in expected:
+            raise ValueError("Selected knowledge-base pointer missing from recovery package")
+        release = selected_release(package / "literature")
+        directory = "literature/releases/" + release["id"] + "/"
+        needed.update(directory + filename for filename in ("catalog.sqlite", "manifest.json"))
+        if release.get("search"):
+            needed.update(directory + filename for filename in ("search.sqlite", "vectors.npy"))
+        for item in release["readings"]:
+            reading = "literature/" + str(reading_path(item)) + "/"
+            metadata = json.loads(_path(package, reading + "manifest.json").read_bytes())
+            needed.add(reading + "manifest.json")
+            needed.update(reading + f for f in metadata["files"])
+            vectors = str(embedding_path(release["search"]["profile"], item))
+            needed.update(
+                "literature/" + vectors + "/" + f for f in ("manifest.json", "vectors.npy")
+            )
+    else:
+        needed.add("literature/catalog.sqlite")
+    if not needed <= expected:
         raise ValueError("Recovery package lacks catalogue or portable references")
     counts = _check_catalog(package / "literature", expected)
     document = json.loads(_path(package, "docs/catalog.json").read_text())
     _references(package, document, manifest["docs_file_base"], expected)
-    if manifest["docs_file_base"] == "literature" and document != _export(
-        package / "literature/catalog.sqlite"
-    ):
+    if manifest["docs_file_base"] == "literature" and document != _export(package / "literature"):
         raise ValueError("Portable references do not match the catalogue")
     if counts != manifest["counts"]:
         raise ValueError("Recovery catalogue counts mismatch")
-    if manifest["format"] == 2:
-        if "literature/current.json" not in expected:
-            raise ValueError("Selected knowledge-base pointer missing from recovery package")
-        selected_release(package / "literature")
     return {"passed": True, "counts": counts, "files": len(expected)}
 
 

@@ -436,7 +436,7 @@ export function DomainVisualization({
             </button>
           ))}
           {data.descriptive.sample_ref && (view === "missing" || view === "sample") && (
-            <button className="text-button" onClick={()=>setAudit(selectedSampleReading(data,selectedPattern,selectedCoverage,scope?.group ? selected : undefined))}>
+            <button className="text-button domain-audit" onClick={()=>setAudit(selectedSampleReading(data,selectedPattern,selectedCoverage,scope?.group ? selected : undefined))}>
               {selectedPattern || selectedCoverage ? "核查所选记录" : "核查缺口与分布"}
             </button>
           )}
@@ -444,7 +444,6 @@ export function DomainVisualization({
       </header>
       {audit && data.descriptive.sample_ref && <CommonSampleDialog research={value.research_id}
         sampleRef={data.descriptive.sample_ref} paired={data.descriptive.basis === "language_equal_paired"} focus={audit} close={()=>setAudit(undefined)}/>}
-      {!spatial && selectionBar}
       {spatial && (
         <div className={view === "linked" && data.topology.languages.length > 0 ? "domain-linked" : "domain-single"}>
           {view !== "phylogeny" && map}
@@ -635,6 +634,7 @@ export function DomainVisualization({
           </details>
         </section>
       )}
+      {!spatial && selectionBar}
       {membersOpen && (
         <Modal
           title="所选成员"

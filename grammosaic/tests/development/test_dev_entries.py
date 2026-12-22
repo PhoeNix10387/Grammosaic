@@ -164,3 +164,26 @@ def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, mo
         assert client.get("/api/check").json() == {"ready": True}
     assert captured["prewarm_retrieval"] is False
     assert captured["config"].runtime_root == root
+
+
+def test_release_checks_selected_library_before_switch(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from scripts.ops.serve_workspace import check_retrieval_indexes
+
+    library = tmp_path / "library"
+    config = SimpleNamespace(literature_root=library, runtime_root=tmp_path)
+    release = library / "releases" / "test" / "manifest.json"
+    release.parent.mkdir(parents=True)
+    release.write_text("{}")
+    (library / "current.json").write_text(
+        json.dumps(
+            {
+                "release": "releases/test/manifest.json",
+                "sha256": "f" * 64,
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="descriptor changed"):
+        check_retrieval_indexes(config)

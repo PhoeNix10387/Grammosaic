@@ -735,6 +735,22 @@
             }
           },
           {
+            "name": "chapter_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chapter Id"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -8658,7 +8674,8 @@
           "run_id",
           "artifact_name"
         ],
-        "title": "ArtifactInput"
+        "title": "ArtifactInput",
+        "description": "An exact saved file. If this study's run is active, wait for its registration\nand then run automatically. Name the file the producer will write, including its case key."
       },
       "AssociateSources": {
         "properties": {
@@ -9085,6 +9102,41 @@
         ],
         "title": "BinaryMethod"
       },
+      "CalculationCase": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
+            "title": "Key"
+          },
+          "parameters_json": {
+            "type": "string",
+            "title": "Parameters Json",
+            "description": "JSON object of settings passed to run_case."
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed",
+            "description": "Pass this seed to each stochastic routine in the script."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "parameters_json"
+        ],
+        "title": "CalculationCase"
+      },
       "CalculationInput": {
         "properties": {
           "name": {
@@ -9368,6 +9420,44 @@
           "status"
         ],
         "title": "CandidateGroup"
+      },
+      "CaseOutcome": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
+            "title": "Key"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "interrupted",
+              "not_run"
+            ],
+            "title": "Status"
+          },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "status"
+        ],
+        "title": "CaseOutcome"
       },
       "CatalogueOut": {
         "properties": {
@@ -10923,6 +11013,9 @@
                   "$ref": "#/components/schemas/ArtifactInput"
                 },
                 {
+                  "$ref": "#/components/schemas/RecoveryFileInput"
+                },
+                {
                   "$ref": "#/components/schemas/ChartMembersInput"
                 },
                 {
@@ -10946,6 +11039,7 @@
                   "pairing_scenario": "#/components/schemas/PairingScenarioInput",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "prediction_frame": "#/components/schemas/PredictionFrameInput",
+                  "recovery_file": "#/components/schemas/RecoveryFileInput",
                   "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
                   "source_table": "#/components/schemas/SourceTableInput",
@@ -10975,6 +11069,31 @@
                 "type": "null"
               }
             ]
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CalculationCase"
+            },
+            "type": "array",
+            "title": "Cases",
+            "description": "Variants sharing a single isolated interpreter and common frozen inputs. Define run_case(parameters, seed, output) once. Use each seed explicitly and save results under output (Python Path or R directory). Refer to key/filename. Exceptions leave other cases runnable. Incompatible with fold assessment."
+          },
+          "case_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Keys",
+            "description": "With repeat_run_id only, rerun these exact saved variants in original order."
           },
           "science_choices": {
             "anyOf": [
@@ -11859,6 +11978,9 @@
                   "$ref": "#/components/schemas/ArtifactInput"
                 },
                 {
+                  "$ref": "#/components/schemas/RecoveryFileInput"
+                },
+                {
                   "$ref": "#/components/schemas/ChartMembersInput"
                 },
                 {
@@ -11882,6 +12004,7 @@
                   "pairing_scenario": "#/components/schemas/PairingScenarioInput",
                   "phylogeny": "#/components/schemas/PhylogenyInput",
                   "prediction_frame": "#/components/schemas/PredictionFrameInput",
+                  "recovery_file": "#/components/schemas/RecoveryFileInput",
                   "run_input": "#/components/schemas/FrozenRunInput",
                   "sample": "#/components/schemas/MaterialsInput",
                   "source_table": "#/components/schemas/SourceTableInput",
@@ -11912,6 +12035,31 @@
               }
             ]
           },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CalculationCase"
+            },
+            "type": "array",
+            "title": "Cases",
+            "description": "Variants sharing a single isolated interpreter and common frozen inputs. Define run_case(parameters, seed, output) once. Use each seed explicitly and save results under output (Python Path or R directory). Refer to key/filename. Exceptions leave other cases runnable. Incompatible with fold assessment."
+          },
+          "case_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Keys",
+            "description": "With repeat_run_id only, rerun these exact saved variants in original order."
+          },
           "science_choices": {
             "anyOf": [
               {
@@ -11939,6 +12087,40 @@
               }
             ],
             "title": "Timeout Seconds"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/ExecutionTiming"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dependency_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dependency Ids"
+          },
+          "case_results": {
+            "items": {
+              "$ref": "#/components/schemas/CaseOutcome"
+            },
+            "type": "array",
+            "title": "Case Results"
+          },
+          "recovery_files": {
+            "items": {
+              "$ref": "#/components/schemas/RecoveryFile"
+            },
+            "type": "array",
+            "title": "Recovery Files"
           },
           "auto_background": {
             "type": "boolean",
@@ -12224,6 +12406,44 @@
             },
             "type": "array",
             "title": "Artifacts"
+          },
+          "case_results": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CaseOutcome"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Results"
+          },
+          "dependency_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Ids"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -15410,6 +15630,16 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "wait_groups": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Wait Groups"
           }
         },
         "additionalProperties": false,
@@ -16733,6 +16963,16 @@
               }
             ]
           },
+          "publication": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "original": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JsonValue"
@@ -16955,6 +17195,168 @@
           "changed_helpers"
         ],
         "title": "ExecutionRecord"
+      },
+      "ExecutionTiming": {
+        "properties": {
+          "dependencies_ready_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependencies Ready At"
+          },
+          "bind_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bind Ms"
+          },
+          "dequeued_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dequeued At"
+          },
+          "environment_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Ms"
+          },
+          "process_ms": {
+            "type": "integer",
+            "title": "Process Ms",
+            "default": 0
+          },
+          "processes": {
+            "type": "integer",
+            "title": "Processes",
+            "default": 0
+          },
+          "measured_processes": {
+            "type": "integer",
+            "title": "Measured Processes",
+            "default": 0
+          },
+          "cpu_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Ms"
+          },
+          "peak_rss_kib": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Rss Kib"
+          },
+          "blocks_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocks In"
+          },
+          "blocks_out": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocks Out"
+          },
+          "program_ms": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Program Ms"
+          },
+          "collect_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collect Ms"
+          },
+          "seal_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seal Ms"
+          },
+          "indexing_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indexing Ms"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ExecutionTiming",
+        "description": "Durations nest inside the wall-clock intervals, notably for assessment folds."
       },
       "ExplorationClassificationTopology": {
         "properties": {
@@ -20984,6 +21386,30 @@
             "const": "literature",
             "title": "Kind",
             "default": "literature"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity"
           }
         },
         "additionalProperties": false,
@@ -21872,6 +22298,16 @@
             },
             "type": "array",
             "title": "Interpretation Refs"
+          },
+          "publication": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicationLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "material_id": {
             "type": "string",
@@ -24698,6 +25134,81 @@
         ],
         "title": "ProcessingTransformDraft"
       },
+      "ProgramProgress": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "prepare",
+              "compile",
+              "fit",
+              "sample",
+              "resample",
+              "predict",
+              "diagnose",
+              "summarize",
+              "validate",
+              "save"
+            ],
+            "title": "Stage"
+          },
+          "completed": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "elapsed_ms": {
+            "additionalProperties": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 0.0
+            },
+            "propertyNames": {
+              "enum": [
+                "prepare",
+                "compile",
+                "fit",
+                "sample",
+                "resample",
+                "predict",
+                "diagnose",
+                "summarize",
+                "validate",
+                "save"
+              ]
+            },
+            "type": "object",
+            "title": "Elapsed Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage"
+        ],
+        "title": "ProgramProgress"
+      },
       "ProposalOut": {
         "properties": {
           "id": {
@@ -24796,6 +25307,166 @@
           "rationale"
         ],
         "title": "ProposeMeasurements"
+      },
+      "PublicationLink": {
+        "properties": {
+          "database": {
+            "type": "string",
+            "title": "Database"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "variable_id": {
+            "type": "string",
+            "title": "Variable Id"
+          },
+          "release": {
+            "type": "string",
+            "title": "Release"
+          },
+          "work_id": {
+            "type": "string",
+            "title": "Work Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "chapter_unit_id": {
+            "type": "string",
+            "title": "Chapter Unit Id"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "unit_id": {
+            "type": "string",
+            "title": "Unit Id"
+          },
+          "file_sha256": {
+            "type": "string",
+            "title": "File Sha256"
+          },
+          "chapter": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Chapter"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "measurement",
+              "group",
+              "chapter"
+            ],
+            "title": "Scope"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "chapter",
+              "section",
+              "table"
+            ],
+            "title": "Kind"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/PublicationSection"
+            },
+            "type": "array",
+            "title": "Sections"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "database",
+          "version",
+          "variable_id",
+          "release",
+          "work_id",
+          "title",
+          "year",
+          "chapter_unit_id",
+          "document_id",
+          "unit_id",
+          "file_sha256",
+          "chapter",
+          "scope",
+          "kind",
+          "sections"
+        ],
+        "title": "PublicationLink"
+      },
+      "PublicationSection": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "section_id": {
+            "type": "string",
+            "title": "Section Id"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "measurement",
+              "group",
+              "chapter"
+            ],
+            "title": "Scope"
+          },
+          "variable_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Variable Ids"
+          },
+          "unit_id": {
+            "type": "string",
+            "title": "Unit Id"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "end_offset": {
+            "type": "integer",
+            "title": "End Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "section_id",
+          "scope",
+          "variable_ids",
+          "unit_id",
+          "offset",
+          "end_offset"
+        ],
+        "title": "PublicationSection"
       },
       "PublishQuestion": {
         "properties": {
@@ -26033,6 +26704,65 @@
         ],
         "title": "RecordTarget",
         "description": "Actual saved work or material discussed by a research record."
+      },
+      "RecoveryFile": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "size",
+          "sha256"
+        ],
+        "title": "RecoveryFile",
+        "description": "An exact file from a failed program, with no artifact URL or scientific identity."
+      },
+      "RecoveryFileInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "recovery_file",
+            "title": "Kind"
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "filename": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Filename"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "run_id",
+          "filename"
+        ],
+        "title": "RecoveryFileInput",
+        "description": "Explicitly inspect a file left by a failed calculation in this study.\n\nCopy the mount supplied by code.read. File integrity does not imply a correct or complete\nfit. Check inputs, shape, chain count, settings and diagnostics before using the data."
       },
       "ReductionCoefficient": {
         "properties": {
@@ -29118,6 +29848,7 @@
               "matching",
               "phylogeny",
               "artifact",
+              "recovery_file",
               "chart_members",
               "upload"
             ],
@@ -29861,6 +30592,78 @@
           "research"
         ],
         "title": "RevisionOut"
+      },
+      "RunProgress": {
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "preparing",
+              "waiting_files",
+              "queued",
+              "environment",
+              "running",
+              "registering"
+            ],
+            "title": "Phase"
+          },
+          "elapsed_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Seconds"
+          },
+          "waiting_for": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Waiting For"
+          },
+          "program": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgramProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "case_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Number"
+          },
+          "cases": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cases"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "phase"
+        ],
+        "title": "RunProgress"
       },
       "SampleCell": {
         "properties": {
@@ -32886,6 +33689,16 @@
             },
             "type": "array",
             "title": "Interpretation Refs"
+          },
+          "publication": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicationLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -33089,9 +33902,38 @@
             "title": "Identity"
           },
           "page": {
-            "type": "integer",
-            "title": "Page",
-            "default": 1
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "chapter": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
           }
         },
         "additionalProperties": false,

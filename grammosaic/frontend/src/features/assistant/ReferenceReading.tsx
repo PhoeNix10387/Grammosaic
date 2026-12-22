@@ -35,7 +35,7 @@ type Props = {
   measurementVersion?: string;
   variableNames?: Record<string, string>;
   openCard?: (id: string) => void;
-  openSource?: (source: { document_id: string; release: string }) => void;
+  openSource?: (source: { document_id: string; release: string; identity?: string | null }) => void;
   onExplore?: OpenExploration;
 };
 
@@ -735,7 +735,7 @@ export function ReferenceReading({
           <p>{literatureAuthors(snapshot.value.authors)}</p>
           {snapshot.value.year && <p>{snapshot.value.year}</p>}
           {snapshot.value.doi && <p>DOI: {snapshot.value.doi}</p>}
-          {snapshot.value.readings?.length ? (
+          {snapshot.value.readings?.length && !snapshot.request.identity ? (
             <LiteratureLocations researchId={research} readings={snapshot.value.readings} openSource={openSource} />
           ) : snapshot.value.origin === "web" ? (
             <>
@@ -756,12 +756,13 @@ export function ReferenceReading({
                 type="button"
                 onClick={() =>
                   openSource({
-                    document_id: snapshot.value.document_id!,
+                    document_id: snapshot.request.document_id ?? snapshot.value.document_id!,
                     release: snapshot.value.release!,
+                    ...(snapshot.request.identity && {identity:snapshot.request.identity}),
                   })
                 }
               >
-                阅读全文
+                {snapshot.request.identity ? "回到原文位置" : "阅读全文"}
               </button>
             )
           ) : (

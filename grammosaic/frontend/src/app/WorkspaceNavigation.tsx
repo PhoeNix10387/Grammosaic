@@ -64,7 +64,6 @@ export function WorkspaceNavigation(props: Props) {
         <span aria-label={heading}>{studyHeading(heading)}</span>
       </div>
       {props.graphToolbarRef && <div className="study-graph-tools" ref={props.graphToolbarRef}/>}
-      <div className="study-work-status" ref={props.statusRef} />
       {props.progress}
       {props.pinned}
       {props.returnReport && <button type="button" className="study-tool study-reply"
@@ -79,6 +78,7 @@ export function WorkspaceNavigation(props: Props) {
         aria-label="查看新回复" title="查看新回复" onClick={props.onReply}>
         <span role="status">新回复</span><Icon name="reply" size={16}/>
       </button>}
+      <div className="study-work-status" ref={props.statusRef} />
       <button className="study-tool workspace-follow" hidden={focused}
         aria-pressed={props.following} aria-label="跟随助手"
         title={props.following ? "正在跟随已保存的研究成果，点击暂停" : "返回最新成果并继续跟随"}

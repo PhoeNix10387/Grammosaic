@@ -8,6 +8,7 @@ from pathlib import Path
 
 from research_literature.commands.paths import default_library
 from research_literature.reading.identity import sha256
+from research_literature.releases import SCHEMA, describe_installation
 from research_literature.search.knowledge_base import catalog_content_sha256
 
 
@@ -19,18 +20,34 @@ def initialize(destination):
     with tempfile.TemporaryDirectory(dir=root.parent) as temp:
         staging = Path(temp) / "library"
         staging.mkdir()
-        catalog = staging / "catalog.sqlite"
+        folder = staging / "releases/empty"
+        folder.mkdir(parents=True)
+        catalog = folder / "catalog.sqlite"
         with sqlite3.connect(catalog) as connection:
             connection.executescript(Path(__file__).with_name("catalog_schema.sql").read_text())
             connection.execute("INSERT INTO metadata VALUES ('schema_version','7')")
-        descriptor = staging / "empty.json"
-        descriptor.write_text(json.dumps({
-            "schema": "literature-knowledge-base-v1", "status": "locked", "id": "empty",
-            "empty": True, "catalog_content_sha256": catalog_content_sha256(catalog),
-        }))
-        (staging / "current.json").write_text(json.dumps({
-            "release": descriptor.name, "sha256": sha256(descriptor),
-        }))
+        descriptor = folder / "manifest.json"
+        descriptor.write_text(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "readings": [],
+                    "status": "locked",
+                    "id": "empty",
+                    "empty": True,
+                    "catalog_content_sha256": catalog_content_sha256(catalog),
+                }
+            )
+        )
+        (staging / "current.json").write_text(
+            json.dumps(
+                {
+                    "release": str(descriptor.relative_to(staging)),
+                    "sha256": sha256(descriptor),
+                }
+            )
+        )
+        describe_installation(staging)
         staging.rename(root)
 
 

@@ -12,6 +12,7 @@ from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
+from grammosaic.research import code_cases
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.code import (
     CodeCommand,
@@ -56,6 +57,8 @@ class CodeWorkspaceSelection(Model):
 
 class CodeExecute(Model):
     operation_basis: OperationBasis | None = CodeCommand.model_fields["operation_basis"]
+    cases: list[code_cases.CalculationCase] = CodeCommand.model_fields["cases"]
+    case_keys: list[code_cases.CaseKey] | None = CodeCommand.model_fields["case_keys"]
     analysis_id: str | None = Field(
         default=None,
         description="Exact saved analysis ID from workspace.read to continue that analysis; "
@@ -75,8 +78,9 @@ class CodeExecute(Model):
     workspace_entry: str | None = Field(
         default=None,
         min_length=1,
-        description="Run a working file (optional folder/name). Continue its bound run for the chosen "
-        "analysis with that run's helpers and inputs. Named overrides replace or add bindings.",
+        description="Run a working file (optional folder/name). Continue its bound run for the "
+        "chosen analysis with that run's helpers and inputs. Named overrides replace or add "
+        "bindings.",
     )
     workspace_snapshot: CodeWorkspaceSelection | None = Field(
         default=None,
@@ -181,6 +185,10 @@ class CodeRead(Model):
 
 
 class CodeRunTextRead(Model):
+    offset_bytes: int | None = Field(
+        default=None, ge=0, le=2**63 - 1,
+        description="Use a returned resume_read cursor to read only new stdout or stderr.",
+    )
     field: Literal["code", "stdout", "stderr"]
     start_line: int = Field(default=1, ge=1)
     line_count: int = Field(default=80, ge=1, le=200)
@@ -197,7 +205,7 @@ class CodeRunRead(CodeRead):
     )
     text: CodeRunTextRead | None = Field(
         default=None,
-        description="Page through the frozen script or current saved logs by line. "
+        description="Page through source or live logs. resume_read follows new output without replay. "
         "Omit for the run overview.",
     )
     return_stdout: bool = Field(
@@ -482,6 +490,8 @@ class CodeTools:
                 files=args.files,
                 science_choices=args.science_choices,
                 assessment=args.assessment,
+                cases=args.cases,
+                case_keys=args.case_keys,
                 background=args.background,
             )
         except ValidationError as error:
@@ -566,7 +576,6 @@ class CodeTools:
             read_bound_assignment,
             read_bound_input,
             read_run,
-            read_run_fields,
         )
 
         if args.environment or args.compare_run_id:
@@ -595,27 +604,11 @@ class CodeTools:
         if args.text is not None:
             if args.input_file is not None or args.matching_file or args.society_object_id:
                 raise InvalidInputError("Choose either run text, an input file or a matching assignment")
-            selection = args.text
-            saved = read_run_fields(
-                self.service, ctx.owner, ctx.research_id, args.run_id, "status", selection.field
-            )
-            lines = (saved[selection.field] or "").splitlines(keepends=True)
-            start = selection.start_line - 1
-            end = start + selection.line_count
-            value = {
-                "run_id": args.run_id, "run_status": saved["status"],
-                "text_field": selection.field, "start_line": selection.start_line,
-                "total_lines": len(lines), "text": "".join(lines[start:end]),
-            }
-            if end < len(lines):
-                value["next_read"] = {
-                    "tool": "code.read",
-                    "arguments": {
-                        "run_id": args.run_id,
-                        "text": {**selection.model_dump(), "start_line": end + 1},
-                    },
-                }
-            return {"value": value}
+            from grammosaic.research.code_progress import read_text
+
+            return {"value": read_text(
+                self.service, ctx.owner, ctx.research_id, args.run_id, args.text
+            )}
 
         value = read_run(self.service, ctx.owner, ctx.research_id, args.run_id)
         name = args.matching_file

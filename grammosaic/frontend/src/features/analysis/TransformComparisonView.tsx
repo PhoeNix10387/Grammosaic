@@ -751,11 +751,6 @@ export function TransformComparisonView({
         </summary>
         <div className="comparison-object-table">
           <div className="comparison-toolbar">
-            {listFilter && (
-              <button type="button" className="text-button" onClick={() => showRows("")}>
-                查看全部 {recordCount(value.rows.length)}
-              </button>
-            )}
             <input
               aria-label="搜索比较对象"
               placeholder="搜索原对象名称或身份"
@@ -770,8 +765,13 @@ export function TransformComparisonView({
               type="button"
               onClick={() => choose(filtered)}
             >
-              选择搜索结果 · {filtered.length}
+              选择搜索结果（{filtered.length}）
             </button>
+            {listFilter && (
+              <button type="button" className="text-button" onClick={() => showRows("")}>
+                查看全部 {recordCount(value.rows.length)}
+              </button>
+            )}
             {pageCount > 1 && (
               <div
                 className="comparison-pagination"

@@ -47,7 +47,7 @@ dialog.reading-update-window {
   max-width: 100%;
 }
 .reading-update-body .reading-question {
-  font: 600 clamp(19px, 1.35vw, 23px) / 1.62 var(--research-reading-title-font);
+  font: 600 clamp(17px, 1.25vw, 20px) / 1.62 var(--research-reading-title-font);
   margin: 2px 0 12px;
 }
 .reading-rates h3 {

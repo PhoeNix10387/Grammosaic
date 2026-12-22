@@ -38,6 +38,7 @@ def test_cost_distinguishes_failed_sent_and_blocked_requests_and_mixed_decisions
         ("tool_completed", {"duration_ms": 14, "status": "error", "retrieval_ms": 5,
                             "retrieval_wait_ms": 7}),
         ("evidence_reused", {"duration_ms": 3, "status": "ok"}),
+        ("evidence_inherited", {"from_task": "previous", "result_refs": ["a", "b"]}),
         ("result", {}),
     ]
     for i, (kind, data) in enumerate(events):
@@ -54,6 +55,7 @@ def test_cost_distinguishes_failed_sent_and_blocked_requests_and_mixed_decisions
     assert data["retrievals_timed"] == 1 and data["retrieval_ms"] == 5
     assert data["retrieval_wait_ms"] == 7
     assert data["evidence_reused"] == 1 and data["reuse_ms"] == 3
+    assert data["evidence_inherited"] == 2
     assert data["message_to_result_ms"] == (len(events) - 1) * 1000
     db.close()
 

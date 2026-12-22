@@ -191,6 +191,32 @@ def test_real_dialect_and_singleton_preserve_distinct_meanings(real_reference_pa
         )
 
 
+def test_relocated_association_protects_current_sources(synthetic, tmp_path, tmp_path_factory):
+    from research_data.tools import call_tool
+
+    source = references.prepare(synthetic)
+    root = synthetic.rename(tmp_path / "relocated")
+    path = root / source.relative_to(synthetic)
+    with references.open_language_references(path=path) as db:
+        assert db.metadata["root"] == str(synthetic)
+        assert db.edge_path == root / "databases/edge/prepared/data.sqlite"
+        selected = next(db.objects(source="grambank"))["object_id"]
+    query = dict(
+        database="language-references", form="objects", object_ids=[selected], mode="export"
+    )
+    alias = tmp_path / "mount"
+    alias.symlink_to(root / "databases/edge/prepared", target_is_directory=True)
+    for parent in (root / "databases/dplace/prepared", alias):
+        target = parent / "consumer.jsonl"
+        result = call_tool("data_read", {**query, "output_path": str(target)}, path=path)
+        assert not result["ok"] and not target.exists()
+        assert not target.with_name(target.name + ".metadata.json").exists()
+    # The synthetic EDGE source is stored immediately under tmp_path.
+    output = tmp_path_factory.mktemp("consumer") / "result.jsonl"
+    result = call_tool("data_read", {**query, "output_path": str(output)}, path=path)
+    assert result["ok"] and output.is_file(), result
+
+
 def test_grafts_use_mrca_mean_paths_and_keep_original_tree(synthetic, tmp_path):
     before = _source_stats(synthetic)
     path = references.prepare(synthetic, tmp_path / "references")

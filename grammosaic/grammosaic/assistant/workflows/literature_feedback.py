@@ -37,11 +37,42 @@ def passage_matches_view(result):
     return {**result, "data": {"value": {**info, "passages": passages}}}
 
 
+def publication_view(link):
+    """Give the host's exact read selectors. The original stays in its own reading."""
+    chapter = link["chapter"]
+    identifier = link["database"] + ":" + link["variable_id"]
+    return {
+        "chapter": {k: chapter[k] for k in ("id", "title", "authors") if chapter.get(k)},
+        "scope": link["scope"], "kind": link["kind"],
+        "read": {"tool": "literature.read", "arguments": {
+            "document_id": link["document_id"], "identity": link["unit_id"], "kind": "units",
+        }},
+        "sections": [{
+            "title": row["title"], "scope": row["scope"],
+            **({"shared_by": row["variable_ids"]} if row["scope"] == "group" else {}),
+            "read": {"tool": "variables.source", "arguments": {
+                "ids": [identifier], "section_id": row["section_id"],
+            }},
+        } for row in link["sections"]],
+    }
+
+
+def related_measurements(source):
+    info = source.get("publication")
+    if not info:
+        return {}
+    ids = [info["database"] + ":" + v["variable_id"] for v in info["measurements"]]
+    return {
+        "passage_scope": info["scope"], "applies_to": info["variable_ids"],
+        "chapter_measurements": ids,
+    }
+
+
 def literature_units_view(result):
     page = result["data"]["value"]
     units = page["units"]
     shared = {}
-    for key in ("work_id", "document_id", "file_sha256", "representation_sha256"):
+    for key in ("work_id", "document_id", "file_sha256", "representation_sha256", "chapter"):
         if units and key in units[0] and all(key in row and row[key] == units[0][key] for row in units):
             shared[key] = units[0][key]
     projected = []
@@ -105,6 +136,7 @@ def search_passage(item, reference, *, release=None):
         "kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "url",
         "release", "file_sha256", "representation_sha256", "source_format", "location_kind",
     ) if source.get(k) not in (None, [], "")}
+    origin.update(related_measurements(source))
     if release:
         origin.setdefault("release", release)
     chapter = source.get("chapter")
@@ -173,6 +205,15 @@ def literature_search_view(result):
             sources.append(source)
         items.append({
             "source_index": source_index,
+            **({"matched": {k: v for k, v in item["ranking"].items()
+                            if k in {"match","label","exact","variable_id","scope"}}}
+               if item.get("ranking", {}).get("match") not in (None, "passage") else {}),
+            **({"expand": {
+                "tool": result["tool"], "arguments": {
+                    **(result.get("input") or {}), "group_by": "passage",
+                    **{k: v for k, v in item["group"].items() if k != "by"},
+                },
+            }} if item.get("group") else {}),
             **({"passage_id": hit["id"]} if hit.get("id") else {}),
             "pages": hit.get("pages") or item["hit"].get("pages"),
             "section": hit.get("section_path") or item["hit"].get("section_path"),
@@ -276,7 +317,7 @@ def literature_catalogue_view(result):
                 **{
                     key: value
                     for key, value in item.items()
-                    if key != "canonical_work_id" or value not in (None, item["work_id"])
+                    if key != "matched_chapters" and (key != "canonical_work_id" or value not in (None, item["work_id"]))
                 },
                 "metadata": (
                     dict(metadata)
@@ -290,6 +331,14 @@ def literature_catalogue_view(result):
                     for key, value in (item.get("classification") or {}).items()
                     if key in {"categories", "priority"} or (selected and key == "reason")
                 },
+                **({"matched_chapters": [{
+                    "title": row["chapter"]["title"], "authors": row["chapter"].get("authors"),
+                    "chapter_id": row["chapter_id"],
+                    **({"variable_id": row["variable_id"]} if "variable_id" in row else {}),
+                    **({"read": {"tool": "literature.contents", "arguments": {
+                        "document_id": document, "chapter_id": row["chapter_id"], "view": "overview",
+                    }}} if document else {}),
+                } for row in item["matched_chapters"]]} if item.get("matched_chapters") else {}),
                 "metadata_read": base + "/metadata",
                 "classification_read": base + "/classification",
                 **({"read": {

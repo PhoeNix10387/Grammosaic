@@ -711,19 +711,20 @@ it("retains the explicit graph question through records, evidence and back, and 
   expect(within(toolbar).getByText("展开发现")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "退出沉浸" }));
   expect(within(home).getByText("展开发现")).toBeTruthy();
-  home.scrollTop = 138;
+  const canvas = within(home).getByRole("region", { name: "研究图画布" });
+  canvas.scrollTop = 138;
   const records = openHistory();
   expect(
     JSON.parse(records.getByLabelText("历程当前选择").textContent!),
   ).toEqual({});
   closeHistory();
-  expect(home.scrollTop).toBe(138);
+  expect(canvas.scrollTop).toBe(138);
   expect(question()).toBe("question-b");
   selectWorkPage("保存分析");
   expect(question()).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "研究图" }));
   const back = screen.getByRole("region", { name: "研究概况" });
-  expect(back.scrollTop).toBe(138);
+  expect(within(back).getByRole("region", { name: "研究图画布" }).scrollTop).toBe(138);
   expect(within(back).getByText("收起原话")).toBeTruthy();
   expect(within(back).getByText("展开发现")).toBeTruthy();
   expect(question()).toBe("question-b");
@@ -1884,6 +1885,20 @@ it("preserves both panels, the active reader and the draft across focus mode", (
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBe(original);
   expect(screen.getByLabelText("助手草稿")).toBe(draft);
   expect(draft.value).toBe("对照原始语言记录");
+});
+it("opens a non-modal question even with the assistant docked, without switching work pages", () => {
+  render(<View />);
+  selectWorkPage("保存分析");
+  const page = screen.getByRole("tabpanel", { name: "保存分析" });
+  expect(screen.getByRole("complementary", { name: "研究助手" })).toBeTruthy();
+  act(() => askAboutSelection("r", {
+    kind: "code", run_id: "code-b", artifact_name: "pairs.csv", row_indices: [2],
+  }));
+  const floating = screen.getByRole("dialog", { name: "原位提问" });
+  expect(floating.closest("#workspace-assistant")).toBeNull();
+  fireEvent.click(within(floating).getByRole("button", { name: "收起提问" }));
+  expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBe(page);
+  expect(screen.getByRole("complementary", { name: "研究助手" })).toBeTruthy();
 });
 it("keeps the same draft when expanding a selection question, and dismisses it before focus mode", () => {
   render(<View />);

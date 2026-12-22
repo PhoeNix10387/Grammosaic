@@ -1,19 +1,21 @@
 /* Shared design values */
 :root {
   --text-small: 12px;
-  --text-control: 13px;
-  --text-body: 14px;
-  --text-title: 15px;
-  --text-reading: 15px;
-  --text-prose: 16px;
-  --text-section: 18px;
+  --text-control: 12.5px;
+  --text-body: 13px;
+  --text-title: 14px;
+  --text-reading: 14px;
+  --text-prose: 15px;
+  --text-section: 16px;
   --leading-control: 1.5;
   --leading-prose: 1.8;
   /* Resolve missing Han glyphs before a generic UI face can substitute a box. */
   --font-workbench: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "DejaVu Sans", "Noto Serif SC", system-ui, sans-serif;
   --font-imprint: Georgia, "Times New Roman", serif;
   --research-reading-title-font: Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", SimSun, serif;
-  --research-reading-title-size: clamp(25px, 3.5cqi, 39px);
+  --research-reading-title-size: clamp(21px, 3cqi, 31px);
+  --analysis-title-size: clamp(19px, 2.45cqi, 27px);
+  --analysis-subtitle-size: clamp(16px, 1.65cqi, 20px);
   --research-reading-inset: clamp(16px, 2.8cqi, 38px);
   /* Basic interface colors; scientific encodings and status cues stay local. */
   --color-page: #f2f1ea;

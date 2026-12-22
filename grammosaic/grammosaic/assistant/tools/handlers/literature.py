@@ -1,6 +1,7 @@
 """Research search policy and owned reading references over the independent library."""
 
 from grammosaic.assistant.literature import catalogue_literature, search_literature
+from grammosaic.assistant.retrieval_metrics import stage
 
 
 class LiteratureTools:
@@ -11,18 +12,16 @@ class LiteratureTools:
         return {"items": search_literature(self.library().lexical, a.model_dump())}
 
     def hybrid(self, ctx, a):
-        library = self.library()
+        with stage("literature_catalogue"):
+            library = self.library()
         if library.release.get("empty"):
             return {"items": []}
-        return {
-            "items": search_literature(
-                library.hybrid,
-                {
-                    **a.model_dump(),
-                    "vector": self.retrieval_service().literature_vector(a.query),
-                },
-            )
-        }
+        def vector():
+            return self.retrieval_service().literature_vector(a.query)
+
+        with stage("literature_ranking_and_passages"):
+            items = search_literature(library.hybrid, {**a.model_dump(), "vector": vector})
+        return {"items": items}
 
     def contents(self, ctx, a):
         return {"value": self.library().contents(**a.model_dump())}

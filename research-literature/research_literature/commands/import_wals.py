@@ -11,7 +11,6 @@ import csv
 import html
 import json
 import re
-import shutil
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
@@ -27,6 +26,7 @@ from research_literature.preparation.chunking import source_units
 from research_literature.preparation.parse_assets import sha256
 from research_literature.preparation.prose_blocks import POLICY, prose_blocks
 from research_literature.reading.text import digest
+from research_literature.releases import document_path
 
 TITLE = "The World Atlas of Language Structures Online"
 WORK_ID = "wals-online-2013"
@@ -118,7 +118,7 @@ def expand_values(source, codes, counts):
     return re.sub(r"__values_([A-Za-z0-9]+)__", replace, source)
 
 
-def build_book(cldf, output, *, expected_chapters=152):
+def build_book(cldf, output, *, expected_chapters=152, publication=None):
     cldf, output = Path(cldf).resolve(), Path(output).absolute()
     if output.exists():
         raise FileExistsError("Use a new isolated output directory")
@@ -267,20 +267,13 @@ def build_book(cldf, output, *, expected_chapters=152):
         + "</body></html>"
     )
     output.mkdir(parents=True)
-    source_rel = "sources/wals-online-2013/book.html"
-    source_path = output / source_rel
-    source_path.parent.mkdir(parents=True)
+    source_path = output / "book.html"
     source_path.write_text(book, encoding="utf-8")
-    for name in ("sources.bib", "chapters.csv", "StructureDataset-metadata.json", "genealogy.nex"):
-        shutil.copyfile(cldf / name, source_path.parent / name)
-    shutil.copytree(cldf / "docs", source_path.parent / "original-chapters")
     file_sha = sha256(source_path)
-    final_source_rel = f"documents/native/{file_sha}.html"
-    final_source = output / final_source_rel
-    final_source.parent.mkdir(parents=True, exist_ok=True)
-    source_path.rename(final_source)
-    source_rel, source_path = final_source_rel, final_source
-    parsed_rel = f"parsed/wals-native/documents/{file_sha}/native"
+    source_rel = document_path(file_sha, ".html").as_posix()
+    (output / source_rel).parent.mkdir(parents=True)
+    source_path.rename(output / source_rel)
+    parsed_rel = f"parsed/documents/{file_sha}/native"
     parsed_path = output / parsed_rel / "document.json"
     parsed = {
         "schema_version": 1,
@@ -316,14 +309,9 @@ def build_book(cldf, output, *, expected_chapters=152):
             }
         },
     }
-    support_root = output / "sources/wals-online-2013"
-    record["files"].update(
-        {
-            str(path.relative_to(output)): {"sha256": sha256(path), "bytes": path.stat().st_size}
-            for path in sorted(support_root.rglob("*"))
-            if path.is_file()
-        }
-    )
+    record["source_provenance"] = {"dataset": "wals", "inputs": dict(inputs)}
+    if (cldf / "parameters.csv").is_file():
+        record["source_provenance"]["inputs"]["parameters.csv"] = sha256(cldf / "parameters.csv")
     units, structure = source_units(parsed, record, parse_sha, [])
     for unit in units:
         location = unit["raw"]["location"]
@@ -421,11 +409,30 @@ def build_book(cldf, output, *, expected_chapters=152):
         },
         "parsed_manifest": "parsed/manifest.json",
         "chunks_manifest": "chunks/manifest.json",
-        "supporting_assets": "sources/wals-online-2013",
         "source_inputs": inputs,
         "source_fingerprint": source_fingerprint,
         "counts": {"chapters": len(pages), **stats},
     }
+    if publication is not None:
+        if publication.get("source") != "wals" or not publication.get("inputs"):
+            raise ValueError("Expected a versioned WALS publication")
+        if any(
+            record["source_provenance"]["inputs"].get(k) != v
+            for k, v in publication["inputs"].items()
+        ):
+            raise ValueError("Data and publication snapshots differ")
+        if "parameters.csv" in inputs or "parameters.csv" in publication["inputs"]:
+            expected = sorted(
+                (r["ID"], r["Name"], r["Chapter_ID"]) for r in read_csv(cldf / "parameters.csv")
+            )
+            actual = sorted(
+                (v["variable_id"], v["name"], c["chapter_id"])
+                for c in publication["chapters"]
+                for v in c["measurements"]
+            )
+            if expected != actual:
+                raise ValueError("Publication assignments differ from parameters")
+        result["publication"] = publication
     write_json(output / "import.json", result)
     return result
 
@@ -434,8 +441,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cldf", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--relations",
+        type=Path,
+        required=True,
+        help="Versioned export from research_data.publication",
+    )
     args = parser.parse_args()
-    result = build_book(args.cldf, args.output)
+    result = build_book(args.cldf, args.output, publication=json.loads(args.relations.read_bytes()))
     print(json.dumps({"output": str(args.output), "counts": result["counts"]}))
 
 

@@ -156,9 +156,9 @@ def _copy_assets(source, root):
                     copy("uploads", rid, item["id"], name)
                 verify(root / "uploads" / rid / item["id"] / "original", item)
         environments = set()
-        for rid, run, inputs, outputs, environment, pending in db.execute(
+        for rid, run, inputs, outputs, recovery, environment, pending in db.execute(
             "SELECT r.research_id, r.id, r.payload -> '$.resolved_files', "
-            "r.payload -> '$.artifacts', "
+            "r.payload -> '$.artifacts', r.payload -> '$.recovery_files', "
             "r.payload -> '$.environment', e.payload -> '$.outputs' FROM workspace_code_runs r "
             "LEFT JOIN workspace_code_exits e ON e.run_id = r.id"
         ):
@@ -167,6 +167,7 @@ def _copy_assets(source, root):
                 "script",
                 "scripts",
                 "input.json",
+                "cases.json",
                 "files.json",
                 "command.json",
                 "invocation.json",
@@ -182,11 +183,17 @@ def _copy_assets(source, root):
             for item in json.loads(outputs or "[]"):
                 folder = "views" if item.get("origin") == "authored_view" else "work/outputs"
                 registered(base, folder, item)
+            for item in json.loads(recovery or "[]"):
+                registered(base, "work/outputs", item)
             # A confirmed exit may precede publication in this snapshot. Its exact
             # products are recoverable, arbitrary scratch files and symlinks are not.
             proof = json.loads(pending or "null") or {}
-            for name, digest in proof.get("files", {}).items():
-                registered(base, "work/outputs", {"name": name, "sha256": digest})
+            for collection in ("files", "recovery"):
+                for name, digest in proof.get(collection, {}).items():
+                    registered(base, "work/outputs", {"name": name, "sha256": digest})
+            for case in proof.get("cases", ()):
+                if case["status"] != "not_run":
+                    copy(*base, "work", "case-status", case["key"] + ".json")
             for stream, digest in proof.get("streams", {}).items():
                 verify(directory / (stream + ".txt"), {"sha256": digest})
             manifest = json.loads(environment or "null") or {}

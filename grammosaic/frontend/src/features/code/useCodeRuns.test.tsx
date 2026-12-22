@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { codeApi, type CodeRunSummary } from "../../shared/api/code";
+import { codeApi, type CodeArtifact, type CodeRunSummary } from "../../shared/api/code";
 import { useCodeRuns } from "./useCodeRuns";
 import { SessionPaused } from "../../shared/session";
 
@@ -10,6 +10,29 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it("makes a saved chart readable immediately even if a previous poll resolves late", async () => {
+  const original = { name: "original.view.json" } as CodeArtifact;
+  const edited = { name: "edited.view.json" } as CodeArtifact;
+  const run = { id: "run", research_id: "r", status: "succeeded", artifacts: [original] } as CodeRunSummary;
+  const other = { ...run, id: "other" };
+  let stale!: (runs: CodeRunSummary[]) => void, latest!: (runs: CodeRunSummary[]) => void;
+  vi.mocked(codeApi.list)
+    .mockResolvedValueOnce([run, other])
+    .mockImplementationOnce(() => new Promise(resolve => { stale = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { latest = resolve; }));
+  const { result } = renderHook(() => useCodeRuns("r", "1"));
+  await act(async () => {});
+  act(() => result.current.refresh());
+  act(() => result.current.onArtifactSaved("run", edited));
+  const saved = { ...run, artifacts: [original, edited] };
+  expect(result.current.runs).toEqual([saved, other]);
+  await act(async () => stale([run, other]));
+  expect(result.current.runs).toEqual([saved, other]);
+  await act(async () => latest([saved, other]));
+  expect(result.current.runs).toEqual([saved, other]);
+  expect(result.current.busy).toBe(false);
 });
 
 it("recovers a failed list read and clears its local error", async () => {

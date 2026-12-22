@@ -145,12 +145,14 @@ class ResearchTools(
             raise ToolFailure("stale_version", "Variable release changed")
 
     @staticmethod
-    def read_versions(name, versions):
+    def read_versions(name, versions, data):
         keys = (
             {"literature"}
             if name.startswith("literature.")
             else {"public_export", "variables", "variable_retrieval_policy"}
             if name in {"variables.keyword", "variables.semantic", "variables.source.search"}
+            else {"public_export", "literature"}
+            if name == "variables.read" and any(row.get("publication") for row in data.get("items", []))
             else {"public_export"}
             if name.startswith("variables.")
             else set()
@@ -210,8 +212,8 @@ class ResearchTools(
                 or value.get("research_id") != ctx.research_id
                 or (
                     not saved_source
-                    and self.read_versions(name, value.get("resource_versions", {}))
-                    != self.read_versions(name, versions)
+                    and self.read_versions(name, value.get("resource_versions", {}), value.get("data") or {})
+                    != self.read_versions(name, versions, value.get("data") or {})
                 )
             ):
                 continue
@@ -247,6 +249,8 @@ class ResearchTools(
                             != item["measurement_ref"]
                             or [ref.model_dump(mode="json") for ref in current.interpretation_refs]
                             != item["interpretation_refs"]
+                            or (current.publication.model_dump(mode="json") if current.publication else None)
+                            != item.get("publication")
                         ):
                             changed = True
                             break

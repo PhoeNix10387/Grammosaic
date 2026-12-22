@@ -89,10 +89,12 @@ it("moves one live HUD through nested dialogs and restores it without losing the
   fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
   const detail = screen.getByRole("dialog", { name: "详情" });
   expect(within(detail).getByRole("status")).toBe(hud);
+  expect(hud.closest(".modal-heading")).toBe(detail.querySelector(".modal-heading"));
   expect(screen.getAllByRole("status")).toHaveLength(1);
   fireEvent.click(within(detail).getByRole("button", { name: "关闭窗口" }));
   const result = screen.getByRole("dialog", { name: "结果" });
   expect(within(result).getByRole("status")).toBe(hud);
+  expect(hud.closest(".modal-heading")).toBe(result.querySelector(".modal-heading"));
   fireEvent.click(within(result).getByRole("button", { name: "关闭窗口" }));
   expect(hud.closest(".research-work-dock-content")?.parentElement).toBe(
     document.body,

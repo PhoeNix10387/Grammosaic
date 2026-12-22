@@ -6,9 +6,9 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 
 from research_literature.catalog.source_store import encoded, identity
+from research_literature.releases import catalog_path
 
 FIELDS = frozenset(
     {
@@ -55,7 +55,7 @@ def _now():
 
 @contextmanager
 def _connect(root, *, write=False):
-    path = (Path(root).resolve() / "catalog.sqlite").as_uri()
+    path = catalog_path(root, write=write).as_uri()
     db = sqlite3.connect(path + ("?mode=rw" if write else "?mode=ro"), uri=True)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")

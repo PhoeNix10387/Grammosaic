@@ -381,11 +381,27 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         table = tabular_overview(result)
         if table is not None:
             return {**result, "data": {**data, "value": table}}
+    if name == "measurement.read" and (data.get("value") or {}).get("publication"):
+        from .literature_feedback import publication_view
+
+        info = data["value"]
+        return {**result, "data": {**data, "value": {
+            **info, "publication": publication_view(info["publication"]),
+        }}}
     if name == "variables.source" and isinstance(data.get("items"), list):
-        return {**result, "data": {**data, "items": [
-            {**item, "source_ref": f"{result['result_ref']}#/data/items/{index}"}
-            for index, item in enumerate(data["items"])
-        ]}}
+        from .literature_feedback import publication_view
+
+        items = []
+        for index, item in enumerate(data["items"]):
+            view = {**item, "source_ref": f"{result['result_ref']}#/data/items/{index}"}
+            details = item.get("source_details") or {}
+            if link := details.get("publication"):
+                projected = publication_view(link)
+                # This is the section already delivered. Do not propose reading it again.
+                projected.pop("sections")
+                view["source_details"] = {**details, "publication": projected}
+            items.append(view)
+        return {**result, "data": {**data, "items": items}}
     if name == "web.fetch":
         page = data["value"]
         base = result["result_ref"] + "#/data/value"
@@ -686,7 +702,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             **result,
             "data": {
                 **variable_read_view(result),
-                "reading_note": "Use definition_ref for the original field and provenance. When field prose is absent, source_directory_read locates linked source sections. Verify coding scope there before interpreting examples or exclusions.",
+                "reading_note": "Use definition_ref for the field and provenance. A publication locates the original table and scoped sections. Read the relevant wording before relying on coding rules or exceptions.",
             },
         }
     if (

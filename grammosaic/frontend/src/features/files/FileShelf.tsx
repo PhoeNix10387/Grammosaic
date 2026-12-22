@@ -6,7 +6,7 @@ import {
   type ResearchFile,
 } from "../../shared/api/files";
 import type { Study } from "../../shared/study";
-import { Icon } from "../../shared/Icon";
+import { DisclosureIcon, Icon } from "../../shared/Icon";
 import { ReadingTable } from "../../shared/ReadingTable";
 import { Modal } from "../../shared/Modal";
 import { CiteSelection } from "../../shared/ResearchElement";
@@ -176,7 +176,7 @@ function ArchiveGroup({
           matched ? setClosedSearch(shown ? search : "") : setExpanded(!shown)
         }
       >
-        <Icon name={shown ? "chevron-down" : "chevron-right"} size={16} />
+        <DisclosureIcon expanded={shown} size={16} />
         <span>
           <strong>
             {origin.filename}

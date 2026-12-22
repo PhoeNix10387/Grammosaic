@@ -141,13 +141,15 @@ function Bars({
   return (
     <div className="description-bars">
       {searchable && (
-        <input
-          type="search"
-          aria-label={`查找${label}`}
-          placeholder="筛选名称"
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-        />
+        <div className="description-bar-filter">
+          <input
+            type="search"
+            aria-label={`查找${label}`}
+            placeholder="筛选名称"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </div>
       )}
       {quantity && (
         <div className="distribution-bar-head" aria-hidden="true">

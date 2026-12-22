@@ -35,7 +35,14 @@ def test_http_and_assistant_share_real_source_definition(foundation_app, identit
     details = client.get(f"/api/measurements/{path}/source")
     details.raise_for_status()
     original = details.json()
-    assert original == service.evidence.foundation.source_details(identity)
+    assert {k: v for k, v in original.items() if k != "publication"} == (
+        service.evidence.foundation.source_details(identity)
+    )
+    assert original.get("publication") == reading.get("publication")
+    if link := original.get("publication"):
+        assert link["variable_id"] == identity.partition(":")[2]
+        assert link["kind"] in {"section", "table", "chapter"}
+        assert link["release"] and link["chapter"]["id"]
     source_read = tools.read_variable_sources(None, VariableSourceRead(ids=[identity]))
     assert source_read["items"][0]["source_details"] == original
     assert original["source"]["database"] == identity.partition(":")[0]

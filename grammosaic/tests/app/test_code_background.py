@@ -115,6 +115,48 @@ def test_snapshot_keeps_only_sealed_products_before_publication(background, monk
         app.state.database.dispose()
 
 
+@pytest.mark.parametrize("pending", [True, False])
+def test_restore_keeps_failed_files_separate_before_and_after_registration(
+    background, monkeypatch, tmp_path, pending
+):
+    from grammosaic.app.http import create_app
+    from grammosaic.errors import NotFoundError
+    from scripts.ops.restore_workspace import restore_runtime
+
+    service, owner, study, context, executor = background
+    cmd = command()
+    cmd = cmd.model_copy(update={"code": cmd.code + "\nraise ValueError('failed')"})
+    run = code.execute(service, owner, study, cmd, context)
+    if pending:
+        with monkeypatch.context() as patch:
+            def crash(*args, **kwargs):
+                raise RuntimeError("registration interrupted")
+
+            patch.setattr(code, "_publish", crash)
+            with pytest.raises(RuntimeError, match="registration interrupted"):
+                executor.run()
+    else:
+        executor.run()
+    folder = code._root(service, study, run.id) / "work/outputs"
+    (folder / "extra").write_text("outside receipt")
+    target = tmp_path.with_name(tmp_path.name + "-failed-restore")
+    restore_runtime(tmp_path, target, current=tmp_path)
+    assert [p.name for p in (target / folder.relative_to(tmp_path)).iterdir()] == ["data.csv"]
+    app = create_app(service.config.model_copy(update={"runtime_root": target}))
+    restored = app.state.research
+    try:
+        monkeypatch.setattr(code, "_invoke", lambda *_: pytest.fail("unexpected execution"))
+        code.recover(restored)
+        entry = code.read_run(restored, owner, study, run.id)
+        assert entry.status == "failed" and not entry.artifacts
+        assert [item.name for item in entry.recovery_files] == ["data.csv"]
+        assert code.recovery_input(restored, owner, study, run.id, "data.csv")[0] == b"x,y\na,2\n"
+        with pytest.raises(NotFoundError):
+            code.read_artifact(restored, owner, study, run.id, "data.csv")
+    finally:
+        app.state.database.dispose()
+
+
 @pytest.mark.parametrize("after_exit", ["intact", "changed", "missing", "stop", "unconfirmed"])
 def test_exit_recovery_never_repeats_script_or_promotes_unconfirmed_output(
     background, monkeypatch, after_exit
@@ -334,3 +376,75 @@ def test_existing_authorized_code_survives_same_mandate_expert_reply(background)
         assert row.payload["background_notice"]["pending"] is True
         assert row.payload["task_context"]["task_id"] == context["task_id"]
         assert session.get(ResearchRecord, research).payload["delegations"][0]["task_id"] == child
+
+
+@pytest.mark.parametrize("boundary", ["seal", "publish", "modified", "callback", "withdrawn"])
+def test_running_workbench_recovers_failed_boundary_without_reexecution(
+    background, monkeypatch, boundary
+):
+    from threading import Event
+
+    from grammosaic.research import code_completion
+    from grammosaic.research.completion_retry import CompletionRetry
+
+    service, owner, study, context, executor = background
+    delivered = []
+    invoked = []
+    gate, done = Event(), Event()
+    service.completion_retry = CompletionRetry(delay=0.05)
+    job = code.execute(service, owner, study, command(), context)
+    invoke = code._invoke
+
+    def call(*args):
+        invoked.append(1)
+        return invoke(*args)
+
+    def notify(*args):
+        delivered.append(args[2])
+        done.set()
+
+    def failure(*args, **kwargs):
+        raise RuntimeError("transient storage failure")
+
+    monkeypatch.setattr(code, "_invoke", call)
+    service.code_completed = notify
+    retry = code_completion.retry_registration
+
+    def held(*args):
+        assert gate.wait(5)
+        return retry(*args)
+
+    monkeypatch.setattr(code_completion, "retry_registration", held)
+    try:
+        with monkeypatch.context() as first:
+            if boundary == "seal":
+                first.setattr(code_completion, "seal", failure)
+            elif boundary == "callback":
+                first.setattr(service, "code_completed", failure)
+            else:
+                first.setattr(code, "_publish", failure)
+            executor.run()
+        if boundary == "modified":
+            path = code._root(service, study, job.id) / "work/outputs/data.csv"
+            path.write_text("changed")
+        elif boundary == "withdrawn":
+            code.stop(service, owner, study, job.id)
+        gate.set()
+        if boundary == "withdrawn":
+            assert not done.wait(0.25)
+        else:
+            assert done.wait(8)
+    finally:
+        gate.set()
+        service.completion_retry.close()
+    assert invoked == [1]
+    final = code.read_run(service, owner, study, job.id)
+    assert delivered == ([] if boundary == "withdrawn" else [job.id])
+    assert final.status == {"withdrawn": "stopped", "modified": "failed"}.get(boundary, "succeeded")
+    if final.status == "succeeded":
+        assert final.artifacts and final.timing.registered_at
+        assert (final.timing.cpu_ms is not None) == bool(final.timing.measured_processes)
+    else:
+        assert not final.artifacts
+    with service.database.session() as session:
+        assert session.get(CodeExitRow, job.id) is None

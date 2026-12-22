@@ -21,6 +21,7 @@ const inputKinds: Record<
   matching: "固定配对",
   phylogeny: "数值谱系参照",
   artifact: "已有代码产物",
+  recovery_file: "从未完成的计算中取回，使用前需核验",
 };
 
 export function CalculationInputs({
@@ -50,7 +51,9 @@ export function CalculationInputs({
               )
             : [];
           const prediction = file.kind === "prediction_frame" ? file.provenance : null;
-          const artifact = file.provenance?.artifact;
+          const artifact = file.kind === "recovery_file"
+            ? file.provenance?.failed_output
+            : file.provenance?.artifact;
           const artifactName =
             artifact &&
             typeof artifact === "object" &&

@@ -375,9 +375,7 @@ export function LanguageContributions({
                   setQuery(e.target.value);
                 }}
               />
-              {!!visible.length && (
-                <button onClick={() => attach(visible)}>带入追问</button>
-              )}
+              <button disabled={!visible.length} onClick={() => attach(visible)}>带入追问</button>
             </header>
             {selectedArea && (
               <p>

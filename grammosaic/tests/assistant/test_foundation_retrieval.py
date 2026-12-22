@@ -168,3 +168,45 @@ def test_foundation_warmup_keeps_keyword_ready_without_compatible_vectors(
     # An explicit semantic request fails; it never substitutes keyword results.
     with pytest.raises((OSError, ValueError, sqlite3.Error)):
         service.semantic("Possession", 10, False)
+
+
+def test_release_checks_selected_semantic_catalog_before_gpu_start(tmp_path, monkeypatch):
+    import json
+
+    from grammosaic.assistant.variables.index import TEXT_POLICY, sha256
+    from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE
+    from grammosaic.assistant.variables.search import build_foundation_lexical
+    from scripts.ops.serve_workspace import check_retrieval_indexes
+
+    config = ResourceConfig(
+        _env_file=None,
+        runtime_root=tmp_path / "runtime",
+        variable_search_root=tmp_path / "index",
+        literature_root=tmp_path / "empty",
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(Retrieval, "encoder", lambda *_: pytest.fail("Loaded model in preflight"))
+    # The text can stay identical while a passage is linked to different measurements.
+    catalog = Catalog()
+    monkeypatch.setattr("grammosaic.data.variables.catalog.FoundationCatalog", lambda root: catalog)
+    assert check_retrieval_indexes(config) == {"library_index": None, "variable_index": None}
+    release = config.variable_search_root / "deployed"
+    build_foundation_lexical(catalog, release / "lexical.sqlite")
+    manifest = release / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "profile": VARIABLE_PROFILE,
+                "text_policy": TEXT_POLICY,
+                "lexical_sha256": sha256(release / "lexical.sqlite"),
+            }
+        )
+    )
+    pointer = config.variable_search_root / "current.json"
+    pointer.write_text(json.dumps({"release": release.name, "manifest_sha256": sha256(manifest)}))
+    catalog.fingerprint = "source-definitions-v2"
+    with pytest.raises(ValueError, match="different source definitions"):
+        check_retrieval_indexes(config)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    assert check_retrieval_indexes(config)["variable_index"] == sha256(pointer)
+    assert not foundation_lexical_path(config.variable_search_root, catalog).exists()

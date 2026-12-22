@@ -453,7 +453,7 @@ it("renders a shared task and delegation failure reason once", async () => {
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "工作详情", "打开对应讨论"]);
+  ).toEqual(["收起工作状态", "打开对应讨论", "工作详情"]);
   const details = openDetails();
   expect(details.getAllByRole("alert")).toHaveLength(1);
   expect(details.getByRole("alert").textContent).toBe("保存操作记录失败");
@@ -733,7 +733,7 @@ it("keeps multiple questions and full messages out of the bar while preserving e
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "有 2 项待回答", "工作详情", "打开对应讨论"]);
+  ).toEqual(["收起工作状态", "有 2 项待回答", "打开对应讨论", "工作详情"]);
   expect(screen.getByText("后台 1 项")).toBeTruthy();
   expect(screen.queryByText(first.question)).toBeNull();
   expect(screen.queryByLabelText("最新助手说明")).toBeNull();
@@ -789,7 +789,7 @@ it("flags a failed bound background operation and exposes its full reason withou
     screen
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent),
-  ).toEqual(["收起工作状态", "有 1 项待回答", "工作详情", "打开对应讨论"]);
+  ).toEqual(["收起工作状态", "有 1 项待回答", "打开对应讨论", "工作详情"]);
   const details = openDetails();
   expect(
     details.getByText(/样本核查.*失败.*原计算无法读取保存输入/),

@@ -14,7 +14,7 @@
 }
 .reduction-command > strong {
   margin-right: auto;
-  font: 650 clamp(21px, 3.4cqi, 34px)/1.3 var(--research-reading-title-font);
+  font: 650 var(--analysis-title-size)/1.3 var(--research-reading-title-font);
 }
 .reduction-retained {
   padding: 10px 12px;

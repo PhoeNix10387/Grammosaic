@@ -35,7 +35,7 @@
   color: var(--color-rail-text);
   cursor: pointer;
 }
-.workspace-sidebar > .sidebar-button {
+.workspace-sidebar:not(.study-directory) > .sidebar-button {
   width: 40px;
   height: 43px;
   flex-direction: column;

@@ -13,6 +13,12 @@
   pointer-events: none;
   z-index: 100;
 }
+.modal-heading > .study-work-status {
+  flex: none;
+}
+.modal-heading > .study-work-status:not(:has(.research-work-status[data-collapsed="true"]:not([data-moved]))) {
+  display: contents;
+}
 .modal .modal-heading h2 {
   flex: 1;
   min-width: 0;

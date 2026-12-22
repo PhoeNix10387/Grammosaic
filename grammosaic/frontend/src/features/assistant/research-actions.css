@@ -5,6 +5,9 @@
   gap: 12px;
   margin: 12px 0;
 }
+.research-actions:has(> .read-feedback:only-child:empty) {
+  display: none;
+}
 .research-question {
   min-width: 0;
   padding: 12px 0;

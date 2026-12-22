@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon, type IconName } from "../shared/Icon";
+import { DisclosureIcon, Icon, type IconName } from "../shared/Icon";
 import type { Placement } from "../shared/WorkspacePanel";
 
 const choices: { placement: Placement; title: string; icon: IconName }[] = [
@@ -60,7 +60,7 @@ export function LayoutMenu({ placement, onPlace, onReset, hasWindows, hidden, on
     }}>
       <button className="study-tool" id="workspace-layout" ref={trigger} type="button" aria-expanded={open}
         aria-label="工作台布局" title="工作台布局" onClick={() => setOpen(!open)}>
-        <Icon name="layout" size={16} /><span>布局</span><Icon name="chevron-down" size={12}/>
+        <Icon name="layout" size={16} /><span>布局</span><DisclosureIcon expanded={open} size={12}/>
       </button>
       {open && <div className="layout-options" role="group" aria-label="工作台布局选项">
         {comparison && <>

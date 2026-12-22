@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, field_validator
+from pydantic import Field, JsonValue, field_validator, model_validator
 
 from grammosaic.app.report_contracts import ReportDiscussion
 from grammosaic.app.research.contracts import Measurement
@@ -103,6 +103,16 @@ class TrialSnapshot(Model):
 
 class LiteratureReference(LiteratureAddress):
     kind: Literal["literature"] = "literature"
+    document_id: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    identity: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def pinned_passage(self):
+        if (self.document_id is None) != (self.identity is None) or (
+            self.identity and self.source_ref
+        ):
+            raise ValueError("A reading position requires an installed work, document and passage")
+        return self
 
 
 class LiteratureSnapshot(Model):

@@ -29,7 +29,8 @@ from grammosaic.assistant.tasks.execution import (
     ResearchModelSlots,
 )
 from grammosaic.assistant.tasks.retrieval import Retrieval
-from grammosaic.assistant.tasks.store import ACTIVE, TaskResult, TaskStore, located_source
+from grammosaic.assistant.tasks.store import ACTIVE, TaskResult, TaskStore
+from grammosaic.research.source_locations import located_source
 from grammosaic.assistant.tasks.surrogate_threads import (
     ResearchThreadBinding,
     ResearchThreadClaimRejected,
@@ -50,7 +51,14 @@ RESEARCH_TASK_WORKERS = 4
 
 class AssistantRuntime:
     def __init__(self, service, config: ResourceConfig, client_factory=None):
+        from grammosaic.platform.codex_connections import CodexConnections
+        from grammosaic.research.private_files import pin_cli
+
         self.store = TaskStore(service, config)
+        self.cli_connections = CodexConnections(
+            capacity=RESEARCH_TASK_WORKERS, pin=lambda rid: pin_cli(config, rid)
+        )
+        service.retire_cli = self.cli_connections.discard
         self.model_slots = ResearchModelSlots(self.store.database)
         self.config = config
         self.client_factory = (
@@ -81,6 +89,7 @@ class AssistantRuntime:
         try:
             with self.gpu:
                 self.retrieval.warmup()
+            self.retrieval.warmup_library()
         except Exception:
             logging.getLogger(__name__).exception("Retrieval resource warmup failed")
             raise
@@ -131,6 +140,7 @@ class AssistantRuntime:
             for ctx in self.contexts.values():
                 ctx.cancel()
         self.turns.shutdown()
+        self.cli_connections.close()
         self.warmup_pool.shutdown(wait=True, cancel_futures=True)
         self.retrieval.release()
 
@@ -280,6 +290,8 @@ class AssistantRuntime:
             "data.assets",
         }
         possible = (set(tools.tools) | {"literature.web"}) - excluded
+        # The resource snapshots belong to this invocation and stay pinned.
+        versions_now = tools.resource_versions()
         prior_tasks = [row] + [task for task in prior_tasks if task["id"] != row["id"]]
         for prior in prior_tasks:
             identity = prior["id"]
@@ -322,8 +334,8 @@ class AssistantRuntime:
                         value["tool"] == "literature.read"
                         and value.get("input", {}).get("source_ref")
                     )
-                    and tools.read_versions(value["tool"], versions)
-                    != tools.read_versions(value["tool"], tools.resource_versions())
+                    and tools.read_versions(value["tool"], versions, value.get("data") or {})
+                    != tools.read_versions(value["tool"], versions_now, value.get("data") or {})
                 ):
                     reusable = False
                 if reusable and value.get("status") == "ok":
@@ -501,6 +513,8 @@ class AssistantRuntime:
             ):
                 client.codex_home = cli_home(self.config, ctx.research_id)
                 client.native_web = tools.web_provider == "codex"
+                if type(client) is ContinuousCodexClient:
+                    client.session = self.cli_connections.transport(ctx.owner, ctx.research_id)
                 return await self._assist_with_client(client, tools, ctx, row, emit)
         return await self._assist_with_client(client, tools, ctx, row, emit)
 
@@ -965,7 +979,13 @@ class AssistantRuntime:
                 self._save_result(tools, ctx, reply(result))
             return None
         finally:
-            await client.close()
+            if (
+                type(client) is ContinuousCodexClient and not self.closing
+                and not ctx.cancelled.is_set() and getattr(client, "thread_id", None)
+            ):
+                await client.session.release(client.thread_id)
+            else:
+                await client.close()
 
     async def _assist_worker(self, tools, ctx, row, emit, logged):
         """Use the native domain loop with a fresh, explicitly bounded context."""

@@ -125,6 +125,8 @@ def install_routes(app, runtime, user, config):
                 event["data"] = {"name": data.get("name")}
                 if data.get("source") == "surrogate":
                     event["data"]["source"] = "surrogate"
+            elif event["kind"] == "evidence_inherited":
+                event["data"] = {"count": len(event["data"]["result_refs"])}
             elif event["kind"] == "model_progress":
                 event["data"] = {key: event["data"][key] for key in ("state", "code")
                                  if key in event["data"]}
@@ -233,17 +235,27 @@ def install_routes(app, runtime, user, config):
         release: str,
         current: CurrentUser,
         identity: str | None = None,
+        chapter_id: str | None = None,
         offset: int = Query(default=0, ge=0),
         view: Literal["units", "overview"] = "units",
     ):
-        check(current.id, research_id, release)
+        store.service.get(current.id, research_id)
         try:
             with LiteratureKnowledgeBase(config.literature_root) as library:
+                if not library.accepts_reading(release, document_id):
+                    raise HTTPException(409, "文献证据版本已变化。")
                 if identity:
                     value = library.reading_context(document_id, identity)
+                    if chapter_id is not None and value["source"].get("chapter", {}).get("id") != chapter_id:
+                        raise KeyError("Source identity outside chapter")
                 else:
-                    entry = library.contents(document_id, offset=offset, limit=30, view=view)
+                    entry = library.contents(
+                        document_id, offset=offset, limit=30, view=view, chapter_id=chapter_id
+                    )
                     value = {"source": entry.pop("source"), "content": entry}
+                from grammosaic.assistant.tasks.source_reading import present_book
+
+                present_book(value, library, getattr(store.service, "evidence", None))
                 value["source"].pop("pdf_path", None)
                 value["source"].pop("source_path", None)
                 return {"release": release, **value}
@@ -255,9 +267,11 @@ def install_routes(app, runtime, user, config):
             raise HTTPException(409, "来源版本或校验不匹配。") from exc
 
     def source_file(research_id, document_id, release, current, *, pdf_only=False):
-        check(current.id, research_id, release)
+        store.service.get(current.id, research_id)
         try:
             with LiteratureKnowledgeBase(config.literature_root) as library:
+                if not library.accepts_reading(release, document_id):
+                    raise HTTPException(409, "文献证据版本已变化。")
                 source = library.document_source(document_id)
                 source_format = source.get("source_format", "pdf")
                 if source_format not in {"pdf", "html"} or (pdf_only and source_format != "pdf"):

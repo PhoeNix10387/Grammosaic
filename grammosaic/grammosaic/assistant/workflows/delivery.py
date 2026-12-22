@@ -385,7 +385,7 @@ class ResearchDelivery:
             return {"kind": "variable", "measurement": reference["measurement"]}
         return reference
 
-    def finish_turn(self, report, disposition, next_steps=()):
+    def finish_turn(self, report, disposition, next_steps=(), wait_groups=None):
         from grammosaic.assistant.workflows.contracts import DeliveryItem
 
         def pending_item(item):
@@ -490,6 +490,10 @@ class ResearchDelivery:
         if pending:
             self.delivery.status = "partial"
             self.delivery.items.extend(pending_item(item) for item in pending)
+            if disposition == "wait_background" and wait_groups:
+                from grammosaic.research.background_work import group_calculations
+
+                self.delivery.wait_groups = group_calculations(wait_groups, pending)
         result = {**result, "disposition": disposition, "delivery": self.delivery.model_dump()}
         if (
             next_steps

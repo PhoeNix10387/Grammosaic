@@ -464,6 +464,13 @@ def saved_literature_context(service, owner, research_id, reference):
             if not value or not observed or observed["scope"] not in {"uploaded_preview", "uploaded_passage"}:
                 raise ValueError("Select an exact passage of an uploaded literature file.")
             return artifact, LocatedValue(reference, value)
+        if artifact["tool"] == "variables.source":
+            from grammosaic.research.source_locations import selected_publication_text
+
+            selected = selected_publication_text(artifact, pointer)
+            if not selected:
+                raise ValueError("Select the text of one installed publication.")
+            return artifact, LocatedValue(reference, selected)
         unit = saved_library_unit(artifact, pointer)
         if unit is not None:
             return artifact, LocatedValue(reference, unit)
@@ -491,6 +498,10 @@ def saved_literature_context(service, owner, research_id, reference):
                 raise ValueError("Select an exact text location or a source reading.")
             field = pointer.rsplit("/", 1)[-1]
             value = {"source": item["source"], "content": {field: value}, "reading": observation}
+        if artifact["tool"] == "literature.contents" and value["source"].get("chapter") and value.get("units"):
+            first = value["units"][0]
+            location = {k: first[k] for k in ("id", "chapter", "section_path", "anchor") if k in first}
+            value = {**value, "reading": {**(value.get("reading") or {}), "location": location}}
         if value["source"].get("kind") == "web":
             value = {**value, "reading": web_reading_metadata(value)}
         return artifact, LocatedValue(reference if pointer else reference + "#/data/value", value)
@@ -823,10 +834,10 @@ def resolve_source(reference, config):
         isinstance(v, str) and v for v in value.values()
     ):
         raise ValueError("A source reference requires a fixed readable location")
-    current = json.loads((config.literature_root / "current.json").read_text())["sha256"]
-    if current != value["release"]:
-        raise ValueError("Source release changed")
     with LiteratureKnowledgeBase(config.literature_root) as library:
+        if not library.accepts_reading(value["release"], value["document_id"]):
+            raise ValueError("Source release changed")
         result = library.reading_context(value["document_id"], value["identity"])
         result["source"].pop("pdf_path", None)
+        result["source"].pop("source_path", None)
         return result

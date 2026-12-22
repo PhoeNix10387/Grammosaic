@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from grammosaic.assistant.retrieval_metrics import stage
 from grammosaic.assistant.variables.representation import REPRESENTATION_POLICY, SCHEMA
 from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE as PROFILE
 
@@ -214,12 +215,14 @@ class VariableIndex:
         )
         if lexical and lexical[0]["method"] == "exact":
             return lexical[:limit]
-        vector = np.asarray(encoder.encode(query), dtype=np.float32)
+        with stage("query_embedding", device=True):
+            vector = np.asarray(encoder.encode(query), dtype=np.float32)
         if vector.shape != (self.vectors.shape[1],) or not np.isfinite(vector).all():
             raise ValueError("Invalid query vector")
         if not np.isclose(np.linalg.norm(vector), 1, atol=2e-4):
             raise ValueError("Query vector must be L2 normalized")
-        similarities = self.vectors @ vector
+        with stage("variable_similarity"):
+            similarities = self.vectors @ vector
         best, own_rows = {}, {}
         for ordinal, row in enumerate(self.rows):
             eid, entry, _ = self.cards[row["entry_index"]]
@@ -241,7 +244,10 @@ class VariableIndex:
                     entry = self.cards[row["entry_index"]][1]
                     documents.append(model_text(entry, row))
                     owners.append(mid)
-            values = reranker.score(rerank_query if rerank_query is not None else query, documents)
+            with stage("variable_reranking", device=True):
+                values = reranker.score(
+                    rerank_query if rerank_query is not None else query, documents
+                )
             if len(values) != len(documents) or not np.isfinite(values).all():
                 raise ValueError("Invalid reranker scores")
             for mid, value in zip(owners, values, strict=True):

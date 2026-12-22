@@ -2433,7 +2433,11 @@ export interface components {
              */
             skipped_count: number;
         };
-        /** ArtifactInput */
+        /**
+         * ArtifactInput
+         * @description An exact saved file. If this study's run is active, wait for its registration
+         *     and then run automatically. Name the file the producer will write, including its case key.
+         */
         ArtifactInput: {
             /** Name */
             name: string;
@@ -2606,6 +2610,21 @@ export interface components {
             /** Selected Codes */
             selected_codes: string[];
         };
+        /** CalculationCase */
+        CalculationCase: {
+            /** Key */
+            key: string;
+            /**
+             * Parameters Json
+             * @description JSON object of settings passed to run_case.
+             */
+            parameters_json: string;
+            /**
+             * Seed
+             * @description Pass this seed to each stochastic routine in the script.
+             */
+            seed?: number | null;
+        };
         /** CalculationInput */
         CalculationInput: {
             /**
@@ -2722,6 +2741,18 @@ export interface components {
             status: "available" | "no_matches" | "partial" | "unavailable";
             /** Gaps */
             gaps?: string[];
+        };
+        /** CaseOutcome */
+        CaseOutcome: {
+            /** Key */
+            key: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "succeeded" | "failed" | "interrupted" | "not_run";
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
         };
         /** CatalogueOut */
         CatalogueOut: {
@@ -3225,12 +3256,22 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Files */
-            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Input"] | components["schemas"]["SourceTableInput"] | components["schemas"]["CommonSampleInput"] | components["schemas"]["PredictionFrameInput"] | components["schemas"]["PairingScenarioInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["ArtifactInput"] | components["schemas"]["ChartMembersInput"] | components["schemas"]["FrozenRunInput"] | components["schemas"]["UploadInput"])[];
+            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Input"] | components["schemas"]["SourceTableInput"] | components["schemas"]["CommonSampleInput"] | components["schemas"]["PredictionFrameInput"] | components["schemas"]["PairingScenarioInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["ArtifactInput"] | components["schemas"]["RecoveryFileInput"] | components["schemas"]["ChartMembersInput"] | components["schemas"]["FrozenRunInput"] | components["schemas"]["UploadInput"])[];
             /** Source Refs */
             source_refs?: {
                 [key: string]: unknown;
             }[];
             assessment?: components["schemas"]["PredictionStudy"] | null;
+            /**
+             * Cases
+             * @description Variants sharing a single isolated interpreter and common frozen inputs. Define run_case(parameters, seed, output) once. Use each seed explicitly and save results under output (Python Path or R directory). Refer to key/filename. Exceptions leave other cases runnable. Incompatible with fold assessment.
+             */
+            cases?: components["schemas"]["CalculationCase"][];
+            /**
+             * Case Keys
+             * @description With repeat_run_id only, rerun these exact saved variants in original order.
+             */
+            case_keys?: string[] | null;
             /** @description Author-declared scientific choices for this execution. Null means undeclared. */
             science_choices?: components["schemas"]["CodeScienceChoices"] | null;
             /**
@@ -3473,12 +3514,22 @@ export interface components {
                 [key: string]: unknown;
             };
             /** Files */
-            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Output"] | components["schemas"]["SourceTableInput"] | components["schemas"]["CommonSampleInput"] | components["schemas"]["PredictionFrameInput"] | components["schemas"]["PairingScenarioInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["ArtifactInput"] | components["schemas"]["ChartMembersInput"] | components["schemas"]["FrozenRunInput"] | components["schemas"]["UploadInput"])[];
+            files?: (components["schemas"]["MaterialsInput"] | components["schemas"]["ObservationsInput-Output"] | components["schemas"]["SourceTableInput"] | components["schemas"]["CommonSampleInput"] | components["schemas"]["PredictionFrameInput"] | components["schemas"]["PairingScenarioInput"] | components["schemas"]["AttributesInput"] | components["schemas"]["MatchingInput"] | components["schemas"]["PhylogenyInput"] | components["schemas"]["ArtifactInput"] | components["schemas"]["RecoveryFileInput"] | components["schemas"]["ChartMembersInput"] | components["schemas"]["FrozenRunInput"] | components["schemas"]["UploadInput"])[];
             /** Source Refs */
             source_refs?: {
                 [key: string]: unknown;
             }[];
             assessment?: components["schemas"]["PredictionStudy"] | null;
+            /**
+             * Cases
+             * @description Variants sharing a single isolated interpreter and common frozen inputs. Define run_case(parameters, seed, output) once. Use each seed explicitly and save results under output (Python Path or R directory). Refer to key/filename. Exceptions leave other cases runnable. Incompatible with fold assessment.
+             */
+            cases?: components["schemas"]["CalculationCase"][];
+            /**
+             * Case Keys
+             * @description With repeat_run_id only, rerun these exact saved variants in original order.
+             */
+            case_keys?: string[] | null;
             /** @description Author-declared scientific choices for this execution. Null means undeclared. */
             science_choices?: components["schemas"]["CodeScienceChoices"] | null;
             /**
@@ -3488,6 +3539,14 @@ export interface components {
             background: boolean;
             /** Timeout Seconds */
             timeout_seconds?: number | null;
+            timing?: components["schemas"]["ExecutionTiming"];
+            progress?: components["schemas"]["RunProgress"] | null;
+            /** Dependency Ids */
+            dependency_ids?: string[];
+            /** Case Results */
+            case_results?: components["schemas"]["CaseOutcome"][];
+            /** Recovery Files */
+            recovery_files?: components["schemas"]["RecoveryFile"][];
             /**
              * Auto Background
              * @default false
@@ -3583,6 +3642,11 @@ export interface components {
             error?: string | null;
             /** Artifacts */
             artifacts?: components["schemas"]["CodeArtifact"][];
+            /** Case Results */
+            case_results?: components["schemas"]["CaseOutcome"][] | null;
+            /** Dependency Ids */
+            dependency_ids?: string[] | null;
+            progress?: components["schemas"]["RunProgress"] | null;
         };
         /**
          * CodeScienceChoices
@@ -4643,6 +4707,8 @@ export interface components {
             status: "complete" | "partial" | "blocked";
             /** Items */
             items: components["schemas"]["DeliveryItem"][];
+            /** Wait Groups */
+            wait_groups?: string[][];
         };
         /** DeliveryArtifact */
         DeliveryArtifact: {
@@ -5011,6 +5077,7 @@ export interface components {
             /** Title */
             title: string;
             excerpt?: components["schemas"]["SourceExcerpt"] | null;
+            publication?: components["schemas"]["SourceReference"] | null;
             /** Original */
             original?: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -5079,6 +5146,55 @@ export interface components {
             changed_helpers: string[];
             /** Source References Changed */
             source_references_changed?: boolean | null;
+        };
+        /**
+         * ExecutionTiming
+         * @description Durations nest inside the wall-clock intervals, notably for assessment folds.
+         */
+        ExecutionTiming: {
+            /** Dependencies Ready At */
+            dependencies_ready_at?: string | null;
+            /** Bind Ms */
+            bind_ms?: number | null;
+            /** Dequeued At */
+            dequeued_at?: string | null;
+            /** Environment Ms */
+            environment_ms?: number | null;
+            /**
+             * Process Ms
+             * @default 0
+             */
+            process_ms: number;
+            /**
+             * Processes
+             * @default 0
+             */
+            processes: number;
+            /**
+             * Measured Processes
+             * @default 0
+             */
+            measured_processes: number;
+            /** Cpu Ms */
+            cpu_ms?: number | null;
+            /** Peak Rss Kib */
+            peak_rss_kib?: number | null;
+            /** Blocks In */
+            blocks_in?: number | null;
+            /** Blocks Out */
+            blocks_out?: number | null;
+            /** Program Ms */
+            program_ms?: {
+                [key: string]: number;
+            };
+            /** Collect Ms */
+            collect_ms?: number | null;
+            /** Seal Ms */
+            seal_ms?: number | null;
+            /** Indexing Ms */
+            indexing_ms?: number | null;
+            /** Registered At */
+            registered_at?: string | null;
         };
         /**
          * ExplorationClassificationTopology
@@ -6296,6 +6412,10 @@ export interface components {
              * @enum {string}
              */
             kind: "literature";
+            /** Document Id */
+            document_id?: string | null;
+            /** Identity */
+            identity?: string | null;
         };
         /** LiteratureRevision */
         LiteratureRevision: {
@@ -6552,6 +6672,7 @@ export interface components {
             interpretations: components["schemas"]["Interpretation"][];
             /** Interpretation Refs */
             interpretation_refs: components["schemas"]["ContentReference"][];
+            publication?: components["schemas"]["PublicationLink"] | null;
             /** Material Id */
             material_id: string;
             /** Adopted */
@@ -7410,6 +7531,22 @@ export interface components {
             /** Name */
             name?: string | null;
         };
+        /** ProgramProgress */
+        ProgramProgress: {
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "prepare" | "compile" | "fit" | "sample" | "resample" | "predict" | "diagnose" | "summarize" | "validate" | "save";
+            /** Completed */
+            completed?: number | null;
+            /** Total */
+            total?: number | null;
+            /** Elapsed Ms */
+            elapsed_ms?: {
+                [key: string]: number;
+            };
+        };
         /** ProposalOut */
         ProposalOut: {
             /** Id */
@@ -7444,6 +7581,67 @@ export interface components {
             rationale: string;
             /** Evidence Refs */
             evidence_refs?: string[];
+        };
+        /** PublicationLink */
+        PublicationLink: {
+            /** Database */
+            database: string;
+            /** Version */
+            version: string;
+            /** Variable Id */
+            variable_id: string;
+            /** Release */
+            release: string;
+            /** Work Id */
+            work_id: string;
+            /** Title */
+            title: string;
+            /** Year */
+            year: string | number | null;
+            /** Chapter Unit Id */
+            chapter_unit_id: string;
+            /** Document Id */
+            document_id: string;
+            /** Unit Id */
+            unit_id: string;
+            /** File Sha256 */
+            file_sha256: string;
+            /** Chapter */
+            chapter: {
+                [key: string]: unknown;
+            };
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "measurement" | "group" | "chapter";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "chapter" | "section" | "table";
+            /** Sections */
+            sections: components["schemas"]["PublicationSection"][];
+        };
+        /** PublicationSection */
+        PublicationSection: {
+            /** Title */
+            title: string;
+            /** Section Id */
+            section_id: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "measurement" | "group" | "chapter";
+            /** Variable Ids */
+            variable_ids: string[];
+            /** Unit Id */
+            unit_id: string;
+            /** Offset */
+            offset: number;
+            /** End Offset */
+            end_offset: number;
         };
         /** PublishQuestion */
         PublishQuestion: {
@@ -7871,6 +8069,38 @@ export interface components {
             selection_ids?: string[] | null;
             /** Row Indices */
             row_indices?: number[] | null;
+        };
+        /**
+         * RecoveryFile
+         * @description An exact file from a failed program, with no artifact URL or scientific identity.
+         */
+        RecoveryFile: {
+            /** Name */
+            name: string;
+            /** Size */
+            size: number;
+            /** Sha256 */
+            sha256: string;
+        };
+        /**
+         * RecoveryFileInput
+         * @description Explicitly inspect a file left by a failed calculation in this study.
+         *
+         *     Copy the mount supplied by code.read. File integrity does not imply a correct or complete
+         *     fit. Check inputs, shape, chain count, settings and diagnostics before using the data.
+         */
+        RecoveryFileInput: {
+            /** Name */
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "recovery_file";
+            /** Run Id */
+            run_id: string;
+            /** Filename */
+            filename: string;
         };
         /** ReductionCoefficient */
         ReductionCoefficient: {
@@ -8859,7 +9089,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "materials" | "context" | "sample" | "common_sample" | "prediction_frame" | "pairing_scenario" | "observations" | "source_table" | "attributes" | "matching" | "phylogeny" | "artifact" | "chart_members" | "upload";
+            kind: "materials" | "context" | "sample" | "common_sample" | "prediction_frame" | "pairing_scenario" | "observations" | "source_table" | "attributes" | "matching" | "phylogeny" | "artifact" | "recovery_file" | "chart_members" | "upload";
             /** Path */
             path: string;
             /** Format */
@@ -9124,6 +9354,23 @@ export interface components {
                 [key: string]: string;
             };
             research: components["schemas"]["ResearchOut"];
+        };
+        /** RunProgress */
+        RunProgress: {
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "preparing" | "waiting_files" | "queued" | "environment" | "running" | "registering";
+            /** Elapsed Seconds */
+            elapsed_seconds?: number | null;
+            /** Waiting For */
+            waiting_for?: string[];
+            program?: components["schemas"]["ProgramProgress"] | null;
+            /** Case Number */
+            case_number?: number | null;
+            /** Cases */
+            cases?: number | null;
         };
         /** SampleCell */
         SampleCell: {
@@ -10098,6 +10345,7 @@ export interface components {
             interpretations: components["schemas"]["Interpretation"][];
             /** Interpretation Refs */
             interpretation_refs: components["schemas"]["ContentReference"][];
+            publication?: components["schemas"]["PublicationLink"] | null;
         };
         /** SourceOut */
         SourceOut: {
@@ -10182,11 +10430,14 @@ export interface components {
             };
             /** Identity */
             identity?: string | null;
-            /**
-             * Page
-             * @default 1
-             */
-            page: number;
+            /** Page */
+            page?: number | null;
+            /** Chapter */
+            chapter?: {
+                [key: string]: unknown;
+            } | null;
+            /** Section */
+            section?: string | null;
         };
         /**
          * SourceTableInput
@@ -12213,6 +12464,7 @@ export interface operations {
             query: {
                 release: string;
                 identity?: string | null;
+                chapter_id?: string | null;
                 offset?: number;
                 view?: "units" | "overview";
             };

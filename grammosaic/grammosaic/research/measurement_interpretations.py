@@ -21,6 +21,7 @@ from grammosaic.data.measurements.store import (
 )
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.publication import PublicationLink
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
 
 
@@ -31,6 +32,7 @@ class SourceMeasurementReading(Model):
     measurement_ref: ContentReference
     interpretations: list[Interpretation]
     interpretation_refs: list[ContentReference]
+    publication: PublicationLink | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MeasurementReading(SourceMeasurementReading):

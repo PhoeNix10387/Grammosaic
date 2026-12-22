@@ -429,8 +429,8 @@ def test_workbench_poll_lists_saved_scientific_files_during_the_turn(clients, mo
             run = CodeRun(
                 id=identity, research_id=research_id, status=status, operation_id=identity,
                 title="区间比较", language="python", created_at="2026-12-09", code="print('done')",
-                artifacts=_artifacts(outputs.parent.parent, research_id, identity),
             )
+            run.artifacts = _artifacts(outputs.parent.parent, run)
             payload = {
                 **run.model_dump(mode="json"),
                 "task_context": {"task_id": task_id, "generation": generation},

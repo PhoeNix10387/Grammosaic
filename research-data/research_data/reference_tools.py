@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from .access import association_root
 from .linking.language_references import open_language_references
 from .source_catalog import OBJECT_SOURCES
 from .tool_response import ENCODING, continuation, json_safe, next_offset
@@ -65,18 +66,24 @@ def source(data):
 
 
 def protected_paths(data):
-    paths = []
-    for item in data.metadata["inputs"].values():
-        prepared = Path(item["path"]).resolve()
-        paths.append(prepared.parent)
-        for key in ("metadata_path", "upstream", "upstream_path"):
-            value = item["source"].get(key)
-            if value:
-                target = (prepared.parent / value).resolve()
+    # Metadata identifies the original build. Protect the current installation
+    # even when an external consumer supplies the association file directly.
+    root = association_root(data.path, data.database)
+    paths = [] if root is None else [root]
+    for name, item in data.metadata["inputs"].items():
+        locations = {Path(item["path"]).resolve().parent}
+        if root is not None:
+            locations.add((root / "databases" / name / "prepared" / "data.sqlite").resolve().parent)
+        for parent in locations:
+            paths.append(parent)
+            for key in ("metadata_path", "upstream", "upstream_path"):
+                value = item["source"].get(key)
+                if value:
+                    target = (parent / value).resolve()
+                    paths.append(target if target.is_dir() else target.parent)
+            for value in item["source"].get("attachments", {}).values():
+                target = (parent / value).resolve()
                 paths.append(target if target.is_dir() else target.parent)
-        for value in item["source"].get("attachments", {}).values():
-            target = (prepared.parent / value).resolve()
-            paths.append(target if target.is_dir() else target.parent)
     if data.metadata.get("root"):
         paths.append(Path(data.metadata["root"]))
     return paths

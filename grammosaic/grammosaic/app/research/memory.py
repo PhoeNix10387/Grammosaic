@@ -19,7 +19,7 @@ from grammosaic.app.storage import (
     TaskRow,
 )
 from grammosaic.assistant.tasks.memory import snapshot
-from grammosaic.assistant.tasks.store import located_source
+from grammosaic.research.source_locations import located_source
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.memory_contracts import MemoryEntry
 

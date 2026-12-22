@@ -148,8 +148,9 @@ def test_search_scope_priority_feedback_and_distinct_reuse(library_tools, name):
     assert result.status == "ok", result.error
     assert calls[-1][1]["categories"] == ["linguistic-concepts"]
     assert calls[-1][1]["work_ids"] is None
-    assert [call[1].get("priority") for call in calls] == ["P1", None]
-    assert all("prefer_p1" not in call[1] for call in calls)
+    assert len(calls) == 1
+    assert calls[0][1]["prefer_p1"] is True
+    assert "priority" not in calls[0][1]
     assert (
         result.input
         == LiteratureQuery(query="possession", categories=["linguistic-concepts"]).model_dump()
@@ -166,7 +167,7 @@ def test_search_scope_priority_feedback_and_distinct_reuse(library_tools, name):
     supplementary = worker.call(ctx, name, {"query": "possession", "prefer_p1": False})
     assert supplementary.status == "ok", supplementary.error
     assert "priority" not in calls[-1][1]
-    assert "prefer_p1" not in calls[-1][1]
+    assert calls[-1][1]["prefer_p1"] is False
     assert calls[-1][1]["categories"] is None
     assert calls[-1][1]["work_ids"] is None
 
@@ -242,15 +243,15 @@ def test_reader_uses_external_package_and_selected_library(tools, monkeypatch, t
     assert reader.check.call_count == 2
 
 
-@pytest.mark.parametrize("prefer_p1,expected", [(True, [2, 1, 3]), (False, [1, 2, 3])])
-def test_application_priority_policy_deduplicates_without_mutating_scope(prefer_p1, expected):
+@pytest.mark.parametrize("prefer_p1", [True, False])
+def test_priority_is_a_single_ranking_preference_without_mutating_scope(prefer_p1):
     from grammosaic.assistant.literature import search_literature
 
     calls = []
 
     def search(**kwargs):
         calls.append(kwargs)
-        identities = [2] if kwargs.get("priority") == "P1" else [1, 2, 3]
+        identities = [1, 2, 3]
         return [{"hit": {"ordinal": identity}} for identity in identities]
 
     arguments = {
@@ -261,14 +262,14 @@ def test_application_priority_policy_deduplicates_without_mutating_scope(prefer_
         "work_ids": ["a", "b"],
     }
     hits = search_literature(search, arguments)
-    assert [hit["hit"]["ordinal"] for hit in hits] == expected
+    assert [hit["hit"]["ordinal"] for hit in hits] == [1, 2, 3]
     assert arguments["prefer_p1"] is prefer_p1
     assert all(call["categories"] == arguments["categories"] for call in calls)
     assert all(call["work_ids"] == arguments["work_ids"] for call in calls)
-    assert len(calls) == (2 if prefer_p1 else 1)
+    assert calls == [arguments]
 
 
-def test_full_p1_page_does_not_search_other_priorities():
+def test_default_search_preference_never_filters_less_curated_works():
     from grammosaic.assistant.literature import search_literature
 
     calls = []
@@ -278,4 +279,4 @@ def test_full_p1_page_does_not_search_other_priorities():
         return [{"hit": {"ordinal": 2}}]
 
     assert search_literature(search, {"query": "kinship", "limit": 1})
-    assert [call.get("priority") for call in calls] == ["P1"]
+    assert calls == [{"query": "kinship", "limit": 1, "prefer_p1": True}]

@@ -228,7 +228,10 @@ def test_runtime_warmup_shares_gpu_lock_and_future():
         assert runtime.gpu.locked()
         loaded.set()
 
-    runtime.retrieval = SimpleNamespace(warmup=warmup)
+    warmed = []
+    runtime.retrieval = SimpleNamespace(
+        warmup=warmup, warmup_library=lambda: warmed.append(not runtime.gpu.locked()),
+    )
     runtime.gpu.acquire()
     try:
         future = runtime.start_retrieval_warmup()
@@ -239,6 +242,7 @@ def test_runtime_warmup_shares_gpu_lock_and_future():
     try:
         future.result(timeout=5)
         assert loaded.is_set()
+        assert warmed == [True]
     finally:
         runtime.warmup_pool.shutdown()
 
@@ -258,6 +262,7 @@ def test_runtime_logs_and_propagates_failure(caplog):
 
 
 def test_retrieval_wait_is_measured_separately_and_keyword_search_bypasses_it(monkeypatch):
+    from grammosaic.assistant.retrieval_metrics import stage
     from grammosaic.assistant.tasks import execution
 
     tools = execution.DurableTools.__new__(execution.DurableTools)
@@ -265,10 +270,17 @@ def test_retrieval_wait_is_measured_separately_and_keyword_search_bypasses_it(mo
     tools.emit = lambda *args: True
     tools.runtime = SimpleNamespace(gpu=gpu)
     tools.check = lambda ctx: None
-    clock = iter([0.0, 0.8, 0.9, 1.2, 1.2, 1.3])
+    clock = iter([0.0, 0.1, 0.9, 1.1, 1.2, 1.3])
     monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     timing = {}
-    tools.execute_handler(None, "variables.semantic", {}, lambda *a: None, None, timing=timing)
+    def hybrid(*_):
+        assert not gpu.locked()
+        with stage("query_embedding", device=True):
+            assert gpu.locked()
+        assert not gpu.locked()
+
+    tools.execute_handler(None, "variables.semantic", {}, hybrid, None, timing=timing)
+    assert timing.pop("query_embedding_ms") >= 0
     assert timing == {"retrieval_wait_ms": 800, "retrieval_ms": 300}
     assert not gpu.locked()
     tools.runtime.gpu = None  # A keyword search cannot acquire the device.
@@ -309,8 +321,14 @@ def test_gpu_wait_reports_only_changed_stages_and_checks_stop(tool, subject):
             }
         ),
     )
+    def query(*_):
+        from grammosaic.assistant.retrieval_metrics import stage
+
+        with stage("query_embedding", device=True):
+            pytest.fail("Cancelled while waiting for the device")
+
     with pytest.raises(ToolFailure, match="stopped"):
-        tools.execute_handler(SimpleNamespace(), tool, {}, handler=None, parsed=None, timing={})
+        tools.execute_handler(SimpleNamespace(), tool, {}, handler=query, parsed=None, timing={})
     waits = [data["text"] for kind, data in events if kind == "progress"]
     assert events[0] == ("tool_started", {"tool": tool, "arguments": {}})
     assert waits == [f"正在准备查找{subject}"]

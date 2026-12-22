@@ -20,7 +20,11 @@ def test_literature_hybrid_does_not_contaminate_shared_variable_encoder():
     service = Retrieval(SimpleNamespace(runtime_root=Path(".")))
     service._encoder = encoder
     hit = {"hit": {"ordinal": 1}}
-    library = SimpleNamespace(release={}, hybrid=lambda **kwargs: calls.append(kwargs) or [hit])
+    def rank(*, vector, **kwargs):
+        calls.append({**kwargs, "vector": vector()})
+        return [hit]
+
+    library = SimpleNamespace(release={}, hybrid=rank)
     host = SimpleNamespace(retrieval_service=lambda: service, library=lambda: library)
     arguments = {"query": "possession", "limit": 5}
     args = SimpleNamespace(
@@ -35,6 +39,7 @@ def test_literature_hybrid_does_not_contaminate_shared_variable_encoder():
     assert calls == [
         {
             **arguments,
+            "prefer_p1": False,
             "vector": f"Instruct: {PROFILE['instruction']}\nQuery: possession",
         }
     ]

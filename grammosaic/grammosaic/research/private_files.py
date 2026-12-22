@@ -81,6 +81,17 @@ def writing(service, research_id, *areas, owner):
         yield
 
 
+@contextmanager
+def pin_cli(config, research_id):
+    """Extend an authorized writer's locks only while its CLI is still running."""
+    scope = config.cli_scope or config.environment
+    with ExitStack() as held:
+        for area in ("codex-surrogate", f"cli-state/{scope}/researches"):
+            path = private_directory(config.runtime_root, area, research_id)
+            held.enter_context(_hold(path, fcntl.LOCK_SH))
+        yield
+
+
 def cli_home(config, research_id):
     """A separate history, logs and thread index. Only the scope login is shared."""
     scope = config.cli_scope or config.environment

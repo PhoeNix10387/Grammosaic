@@ -15,7 +15,7 @@ from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
 
-from ..access import open_database
+from ..access import association_root, open_database
 from ..source_catalog import OBJECT_SOURCES, PUBLIC_SOURCES
 
 FORMAT = "language-references-v1"
@@ -362,8 +362,7 @@ class LanguageReferencesReader:
             }
             # A relocated installation resolves dependencies from its selected root.
             # A standalone association file keeps the source recorded at preparation.
-            standard = self.path.parts[-4:] == ("associations", "language-references", "prepared", "data.sqlite")
-            base = root if root is not None else (self.path.parents[3] if standard else None)
+            base = root if root is not None else association_root(self.path, "language-references")
             self.edge_path = (
                 Path(base) / "databases/edge/prepared/data.sqlite"
                 if base is not None else Path(self.metadata["inputs"]["edge"]["path"])

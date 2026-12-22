@@ -240,7 +240,7 @@ export function VariableBag({
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.height > 0)
-        // Long names may wrap. Use the minimum row pitch for pagination.
+        // Measure the whole page: selecting a row must not change the page boundaries.
         setPageSize(Math.max(1, Math.floor(entry.contentRect.height / 60)));
     });
     observer.observe(element);
@@ -407,7 +407,6 @@ export function VariableBag({
           type="button"
           className="bag-item-label"
           aria-pressed={checked}
-          title={title}
           {...tooltipProps(title)}
           onClick={(event) => toggle(measurement, event.shiftKey)}
         >
@@ -650,7 +649,6 @@ export function VariableBag({
                   <button
                     type="button"
                     aria-label="寻找与添加变量"
-                    title="寻找与添加变量"
                     {...tooltipProps("寻找与添加变量")}
                     onClick={discover}
                   >
@@ -658,15 +656,79 @@ export function VariableBag({
                   </button>
                 </div>
                 {(kinds.size > 1 || group !== "全部") && filters()}
-                <div className="bag-list-pane" ref={pane}>
-                  <ul className="bag-items">{pageItems.map(row)}</ul>
-                  {!visible.length && (
-                    <div className="bag-empty">
-                      <p>没有匹配的变量</p>
-                      <button type="button" onClick={() => { setQuery(""); setGroup("全部"); setPage(0); }}>
-                        显示全部变量
-                      </button>
-                    </div>
+                <div className="bag-page" ref={pane}>
+                  <div className="bag-list-pane">
+                    <ul className="bag-items">{pageItems.map(row)}</ul>
+                    {!visible.length && (
+                      <div className="bag-empty">
+                        <p>没有匹配的变量</p>
+                        <button type="button" onClick={() => { setQuery(""); setGroup("全部"); setPage(0); }}>
+                          显示全部变量
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {selectedItems.length > 0 && (
+                    <footer className="bag-selection" aria-label="所选材料操作">
+                      <div className="bag-selection-summary">
+                        <span aria-live="polite">
+                          已选 {selectedItems.length}
+                        </span>
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => setSelected([])}
+                        >
+                          清除选择
+                        </button>
+                        <button
+                          type="button"
+                          className="text-button bag-remove"
+                          aria-label={`移出材料架（${selectedItems.length}）`}
+                          title="从材料架移除所选材料"
+                          disabled={busy || !!removal?.unread}
+                          onClick={() => void remove(selectedItems)}
+                        >
+                          移出材料架
+                        </button>
+                      </div>
+                      {hiddenSelected.length > 0 && (
+                        <details className="bag-hidden-selection">
+                          <summary>含 {hiddenSelected.length} 项未显示</summary>
+                          <ul aria-label="未显示的所选材料">
+                            {hiddenSelected.map((item) => (
+                              <li key={item.id}>{item.name}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                      <div className="bag-next">
+                        <CiteSelection researchId={study.server.id} reference={materialReference(selectedItems[0])}
+                          contextReferences={selectedItems.slice(1).map(materialReference)} />
+                        {onExplore && (
+                          <button
+                            type="button"
+                            className="primary"
+                            aria-label={
+                              soleSelection
+                                ? `探索分布：${soleSelection.name}`
+                                : undefined
+                            }
+                            onClick={() => onExplore(selectedItems.map(identity))}
+                          >
+                            {soleSelection ? "探索分布" : "探索共同分布"}
+                          </button>
+                        )}
+                        {onProcess && (
+                          <button
+                            type="button"
+                            onClick={() => onProcess(selectedItems.map(identity))}
+                          >
+                            加工
+                          </button>
+                        )}
+                      </div>
+                    </footer>
                   )}
                 </div>
                 {pages > 1 && (
@@ -693,68 +755,6 @@ export function VariableBag({
                       <Icon name="chevron-right" size={16} />
                     </button>
                   </nav>
-                )}
-                {selectedItems.length > 0 && (
-                  <footer className="bag-selection" aria-label="所选材料操作">
-                    <div className="bag-selection-summary">
-                      <span aria-live="polite">
-                        已选 {selectedItems.length}
-                      </span>
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => setSelected([])}
-                      >
-                        清除选择
-                      </button>
-                      <button
-                        type="button"
-                        className="text-button bag-remove"
-                        aria-label={`移出材料架（${selectedItems.length}）`}
-                        title="从材料架移除所选材料"
-                        disabled={busy || !!removal?.unread}
-                        onClick={() => void remove(selectedItems)}
-                      >
-                        移出材料架
-                      </button>
-                    </div>
-                    {hiddenSelected.length > 0 && (
-                      <details className="bag-hidden-selection">
-                        <summary>含 {hiddenSelected.length} 项未显示</summary>
-                        <ul aria-label="未显示的所选材料">
-                          {hiddenSelected.map((item) => (
-                            <li key={item.id}>{item.name}</li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                    <div className="bag-next">
-                      <CiteSelection researchId={study.server.id} reference={materialReference(selectedItems[0])}
-                        contextReferences={selectedItems.slice(1).map(materialReference)} />
-                      {onExplore && (
-                        <button
-                          type="button"
-                          className="primary"
-                          aria-label={
-                            soleSelection
-                              ? `探索分布：${soleSelection.name}`
-                              : undefined
-                          }
-                          onClick={() => onExplore(selectedItems.map(identity))}
-                        >
-                          {soleSelection ? "探索分布" : "探索共同分布"}
-                        </button>
-                      )}
-                      {onProcess && (
-                        <button
-                          type="button"
-                          onClick={() => onProcess(selectedItems.map(identity))}
-                        >
-                          加工
-                        </button>
-                      )}
-                    </div>
-                  </footer>
                 )}
               </>
             ) : (

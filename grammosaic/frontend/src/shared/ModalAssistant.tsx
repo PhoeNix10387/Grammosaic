@@ -128,7 +128,8 @@ export function ModalAssistantProvider({
     const placeWork = () => {
       if (!mounted) return;
       const dialog = slots.at(-1)?.element.closest("dialog");
-      const destination = dialog ?? workStatusHome?.current ?? document.body;
+      const destination = dialog?.querySelector<HTMLElement>(":scope > .modal-main > .modal-heading > .study-work-status")
+        ?? dialog ?? workStatusHome?.current ?? document.body;
       if (workHost.parentElement === destination) return;
       const focused = document.activeElement;
       destination.appendChild(workHost);

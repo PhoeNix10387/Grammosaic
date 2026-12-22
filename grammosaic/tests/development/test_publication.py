@@ -24,6 +24,8 @@ from scripts.ops import codex_surrogate, publish_internal
 
 @pytest.fixture
 def publication(tmp_path, monkeypatch):
+    monkeypatch.delenv("GRAMMOSAIC_FRONTEND_PORT", raising=False)
+    monkeypatch.delenv("GRAMMOSAIC_BACKEND_PORT", raising=False)
     monkeypatch.setattr(sys, "argv", ["publish_internal"])
     project = tmp_path / "project"
     for directory in ("grammosaic", "scripts", "frontend", "tests/fixtures", "data"):
@@ -120,6 +122,33 @@ def publication(tmp_path, monkeypatch):
         config=config, commands=commands, database=database, asset_pointer=asset_pointer,
         states=states,
     )
+
+
+def test_installed_ports_reach_both_service_launchers(publication, monkeypatch):
+    monkeypatch.setenv("GRAMMOSAIC_FRONTEND_PORT", "9021")
+    monkeypatch.setenv("GRAMMOSAIC_BACKEND_PORT", "9022")
+    publish_internal.main()
+    root = publication.config.runtime_root
+    release = root / "current-release"
+    assert "--host 127.0.0.1 --port 9022" in (release / "launch.sh").read_text()
+    frontend = json.loads((root / "internal-service.json").read_text())["apps"][1]
+    assert frontend["env"]["GRAMMOSAIC_FRONTEND_PORT"] == "9021"
+    assert frontend["env"]["GRAMMOSAIC_BACKEND_PORT"] == "9022"
+    settings = json.loads((release / "deployment.json").read_text())
+    assert "http://127.0.0.1:9021" in settings["extra_browser_origins"]
+
+
+def test_isolated_build_reserves_installed_ports(publication, monkeypatch):
+    monkeypatch.setenv("GRAMMOSAIC_FRONTEND_PORT", "9021")
+    monkeypatch.setenv("GRAMMOSAIC_BACKEND_PORT", "9022")
+    target = publication.config.runtime_root.parent / "trial"
+    monkeypatch.setattr(sys, "argv", [
+        "publish_internal", "--build-only", "--verification-root", str(target),
+        "--frontend-port", "19021", "--backend-port", "9021",
+    ])
+    with pytest.raises(SystemExit):
+        publish_internal.main()
+    assert not target.exists()
 
 
 def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publication):

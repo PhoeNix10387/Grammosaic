@@ -301,11 +301,8 @@ def test_source_page_bound_checked_by_host(owned, monkeypatch):
         def __exit__(self, *_args):
             pass
 
-        def reader(self, *_args):
-            return self
-
-        def get(self, *_args):
-            return {"pages": [{}, {}, {}]}
+        def page_count(self, document_id):
+            return None if document_id == "chapters" else 3
 
     monkeypatch.setattr(knowledge_base, "LiteratureKnowledgeBase", Library)
     navigation.config = SimpleNamespace(literature_root="saved-test-fixture")
@@ -319,6 +316,10 @@ def test_source_page_bound_checked_by_host(owned, monkeypatch):
     )
     with pytest.raises(ConflictError):
         navigation._validate_source_page(position)
+    navigation._validate_source_page(position.model_copy(update={"page": 3}))
+    navigation._validate_source_page(position.model_copy(update={"document_id": "chapters", "page": 1}))
+    with pytest.raises(ConflictError):
+        navigation._validate_source_page(position.model_copy(update={"document_id": "chapters", "page": 2}))
 
 
 @pytest.mark.parametrize("generation", [1, 2])

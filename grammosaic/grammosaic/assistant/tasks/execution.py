@@ -5,10 +5,11 @@ import fcntl
 import hashlib
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from uuid import uuid4
 
 from grammosaic.app.evidence.references import reading_target
+from grammosaic.assistant.retrieval_metrics import measure
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
 from grammosaic.assistant.tools.types import IssuedObservation, tool_effect
 
@@ -106,20 +107,15 @@ class DurableTools(ResearchTools):
 
         if name == "web.fetch":
             try:
-                return handler(ctx, parsed)
+                with measure(timing):
+                    return handler(ctx, parsed)
             except ToolFailure as exc:
                 if reason := getattr(exc, "reason", None):
                     timing["web_failure"] = reason
                 raise
 
-        def retrieve():
-            start = time.monotonic()
-            try:
-                return handler(ctx, parsed)
-            finally:
-                timing["retrieval_ms"] = round((time.monotonic() - start) * 1000)
-
-        if name in {"variables.semantic", "literature.hybrid"}:
+        @contextmanager
+        def device():
             search_object = "变量" if name == "variables.semantic" else "文献"
             previous = None
             waiting = time.monotonic()
@@ -133,16 +129,26 @@ class DurableTools(ResearchTools):
                     self.emit("progress", {"text": text})
                     previous = text
             try:
-                timing["retrieval_wait_ms"] = round((time.monotonic() - waiting) * 1000)
+                timing["retrieval_wait_ms"] = timing.get("retrieval_wait_ms", 0) + round(
+                    (time.monotonic() - waiting) * 1000
+                )
                 self.check(ctx)
                 if previous is not None:
                     self.emit("progress", {"text": f"正在查找{search_object}"})
-                return retrieve()
+                yield
             finally:
                 self.runtime.gpu.release()
-        if name in {"variables.keyword", "variables.source.search", "literature.catalogue",
-                    "literature.keyword"}:
-            return retrieve()
+        if name in {"variables.keyword", "variables.source.search", "variables.semantic",
+                    "literature.catalogue", "literature.keyword", "literature.hybrid",
+                    "literature.read", "literature.contents"}:
+            start = time.monotonic()
+            try:
+                with measure(timing, device):
+                    return handler(ctx, parsed)
+            finally:
+                timing["retrieval_ms"] = max(
+                    0, round((time.monotonic() - start) * 1000) - timing.get("retrieval_wait_ms", 0)
+                )
         return handler(ctx, parsed)
 
     def on_tool_completed(self, ctx, name, arguments, result, started, *, timing):

@@ -6,7 +6,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { Icon, type IconName } from "./Icon";
+import { DisclosureIcon, Icon, type IconName } from "./Icon";
 import { hasResearchElementDrag } from "./ResearchElement";
 import "./workspace-panel.css";
 
@@ -72,7 +72,7 @@ export function WorkspacePanel({
   bottom?: boolean;
   draft?: string;
   reveal?: object;
-  questionMode?: "short" | "full";
+  questionMode?: "full";
   onToggleQuestion?: () => void;
   onDetach?: () => void;
 }) {
@@ -206,9 +206,9 @@ export function WorkspacePanel({
             if (collapsible && !(event.target as Element).closest("button")) setFolded(!folded);
           }}>
           <Icon name={icon} size={16} />
-          <strong>{questionMode === "short" ? "询问助手" : title}</strong>
+          <strong>{title}</strong>
           {questionMode && <button className="toggle-discussion" type="button" onClick={onToggleQuestion}>
-            {questionMode === "short" ? "展开讨论" : "返回提问"}
+            返回提问
           </button>}
           {compact && draft && <span className="folded-draft">草稿 · {draft}</span>}
           {floating && floatingHeaderActions && <div className="workspace-panel-actions">{floatingHeaderActions}</div>}
@@ -236,7 +236,7 @@ export function WorkspacePanel({
           </button>}
           {collapsible && <button type="button" title={foldLabel} aria-label={foldLabel}
             aria-expanded={!compact} onClick={() => setFolded(!folded)}>
-            <Icon name={compact ? "chevron-up" : "chevron-down"} size={15}/>
+            <DisclosureIcon expanded={!compact} size={15}/>
           </button>}
           <button type="button" title={`收起${title}`} aria-label={`收起${title}`} onClick={close}>
             <Icon name="close" size={16} />
@@ -244,7 +244,7 @@ export function WorkspacePanel({
         </header>
         <div hidden={compact} className="workspace-panel-content">{children}</div>
       </aside>
-      {open && !floating && !fullPage && !compact && questionMode !== "short" && (
+      {open && !floating && !fullPage && !compact && (
         <div className="workspace-panel-divider" role="separator"
           aria-label={`调整${title}${horizontal ? "高度" : "宽度"}`}
           aria-orientation={horizontal ? "horizontal" : "vertical"}

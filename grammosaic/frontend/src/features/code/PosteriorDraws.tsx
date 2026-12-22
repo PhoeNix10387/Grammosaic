@@ -150,11 +150,6 @@ export function PosteriorDraws({
             </>
           )}
           <div className="sampling-controls">
-            {part && (
-              <button type="button" onClick={() => select(undefined)}>
-                查看全部抽取
-              </button>
-            )}
             <button
               type="button"
               disabled={selectedPosition <= 0}
@@ -205,6 +200,11 @@ export function PosteriorDraws({
             >
               引用本次抽取和图中估计
             </button>
+            {part && (
+              <button type="button" onClick={() => select(undefined)}>
+                查看全部抽取
+              </button>
+            )}
           </div>
           <dl aria-live="polite">
             {source.draw_column && (

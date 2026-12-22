@@ -23,6 +23,8 @@ def variable_read_view(receipt, *, directory=False):
 
 
 def candidate_definition_summaries(items, items_ref, *, directory=False):
+    from .literature_feedback import publication_view
+
     summaries = []
     for index, item in enumerate(items):
         definition = item["definition"]
@@ -67,6 +69,7 @@ def candidate_definition_summaries(items, items_ref, *, directory=False):
             {
                 "measurement": item["measurement"],
                 "definition": shown,
+                **({"publication": publication_view(item["publication"])} if item.get("publication") else {}),
                 **domain_ref,
                 **(
                     {

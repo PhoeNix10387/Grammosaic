@@ -185,7 +185,11 @@ def object_readings(service, ctx, screen):
     readings = []
     for ref, captured, source in subjects:
         try:
-            if ref["kind"] == "literature" and ref.get("source_ref"):
+            if ref["kind"] == "literature" and ref.get("identity"):
+                from grammosaic.research.publication import pinned_passage
+
+                reading = pinned_passage(service.config, ref)
+            elif ref["kind"] == "literature" and ref.get("source_ref"):
                 try:
                     reading = literature_selection(service, ctx, ref["source_ref"])
                 except ValueError:

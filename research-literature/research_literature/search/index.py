@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -19,15 +20,25 @@ def _readonly(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
+def _index_files(folder: Path) -> tuple[dict, Path]:
+    """Offline worker output and published index share the same SQLite schema."""
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    if "search" in manifest:
+        spec, path, complete = manifest["search"], folder / "search.sqlite", "complete"
+    else:
+        spec, path, complete = manifest, folder / "index.sqlite", "complete_not_selected"
+    if spec["status"] != complete or spec["profile"] != PROFILE["id"]:
+        raise ValueError("Unsupported literature search release")
+    return spec, path
+
+
 def verify_release(release: Path) -> dict:
     """Read back a published index without changing its bytes."""
     release = Path(release)
-    manifest = json.loads((release / "manifest.json").read_text())
-    if manifest["status"] != "complete_not_selected" or manifest["profile"] != PROFILE["id"]:
-        raise ValueError("Unsupported index manifest")
+    manifest, database = _index_files(release)
     if sha256(release / "vectors.npy") != manifest["vectors_sha256"]:
         raise ValueError("Vector index checksum changed")
-    if sha256(release / "index.sqlite") != manifest["database_sha256"]:
+    if sha256(database) != manifest["database_sha256"]:
         raise ValueError("BM25 index checksum changed")
     vectors = np.load(release / "vectors.npy", mmap_mode="r", allow_pickle=False)
     if (
@@ -39,7 +50,16 @@ def verify_release(release: Path) -> dict:
         np.linalg.norm(vectors, axis=1), 1.0, atol=2e-4
     ):
         raise ValueError("Vector index contains invalid or non-unit rows")
-    with _readonly(release / "index.sqlite") as db:
+    structural = {}
+    with closing(_readonly(database)) as db:
+        if database.name == "search.sqlite":
+            count = db.execute("SELECT count(*) FROM structures").fetchone()[0]
+            if manifest.get("fields") != count:
+                raise ValueError("Structural field coverage differs from manifest")
+            structural = dict(
+                fields=count,
+                chapter_rows=db.execute("SELECT count(*) FROM passage_chapters").fetchone()[0],
+            )
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("BM25 index integrity failed")
         expected = 0
@@ -55,6 +75,7 @@ def verify_release(release: Path) -> dict:
             if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != expected:
                 raise ValueError(f"{table} coverage differs")
     return {
+        **structural,
         "status": "verified",
         "documents": manifest["documents"],
         "rows": expected,
@@ -98,13 +119,8 @@ class LiteratureSearchIndex:
 
     def __init__(self, release: Path):
         self.root = Path(release)
-        self.manifest = json.loads((self.root / "manifest.json").read_text())
-        if (
-            self.manifest["status"] != "complete_not_selected"
-            or self.manifest["profile"] != PROFILE["id"]
-        ):
-            raise ValueError("Unsupported literature search release")
-        self.db = _readonly(self.root / "index.sqlite")
+        self.manifest, database = _index_files(self.root)
+        self.db = _readonly(database)
         self._vectors = None
 
     @property
@@ -161,7 +177,12 @@ class LiteratureSearchIndex:
         return result
 
     def dense(
-        self, query: np.ndarray, limit: int = 20, *, work_ids: list[str] | None = None
+        self,
+        query: np.ndarray,
+        limit: int = 20,
+        *,
+        work_ids: list[str] | None = None,
+        chapter_id=None,
     ) -> list[tuple[int, float]]:
         query = np.asarray(query, dtype=np.float32)
         if query.shape != (self.manifest["vector_dimension"],) or not np.isfinite(query).all():
@@ -173,7 +194,10 @@ class LiteratureSearchIndex:
         limit = max(0, min(limit, len(self.vectors)))
         if not limit:
             return []
-        if work_ids is None:
+        if chapter_id is not None:
+            ordinals = np.asarray(sorted(self.chapter_rows(chapter_id, work_ids)), dtype=np.int64)
+            count = len(ordinals)
+        elif work_ids is None:
             ordinals = None
             count = len(self.vectors)
         else:
@@ -205,13 +229,31 @@ class LiteratureSearchIndex:
             best = sorted(best, key=lambda item: (-item[1], item[0]))[:limit]
         return best
 
-    def _lexical_channel(self, table, match, limit, allowed):
+    def chapter_rows(self, chapter_id, work_ids):
+        return {
+            r[0]
+            for r in self.db.execute(
+                "SELECT ordinal FROM passage_chapters JOIN passages USING(ordinal) "
+                "WHERE chapter_id=? AND (? IS NULL OR work_id IN (SELECT value FROM json_each(?)))",
+                (str(chapter_id), 1 if work_ids is not None else None, json.dumps(work_ids)),
+            )
+        }
+
+    def _lexical_channel(self, table, match, limit, allowed, chapter=None):
         # BM25 uses corpus statistics. Removing out-of-scope rows preserves the
         # relative order and scores of all remaining rows, including ties.
         query = (
             f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
             f"ORDER BY bm25({table}),rowid"
         )
+        if chapter is not None:
+            from itertools import islice
+
+            return list(
+                islice(
+                    (row for row in self.db.execute(query, (match,)) if row[0] in chapter), limit
+                )
+            )
         if allowed is None:
             return list(self.db.execute(query + " LIMIT ?", (match, limit)))
         # Drive the lookup from the inverted index. An IN subquery on FTS rowid
@@ -220,11 +262,13 @@ class LiteratureSearchIndex:
         hits = []
         rows = self.db.execute(query, (match,))
         while candidates := rows.fetchmany(64):
-            works = dict(self.db.execute(
-                "SELECT ordinal,work_id FROM passages WHERE ordinal IN "
-                "(SELECT value FROM json_each(?))",
-                (json.dumps([ordinal for ordinal, _ in candidates]),),
-            ))
+            works = dict(
+                self.db.execute(
+                    "SELECT ordinal,work_id FROM passages WHERE ordinal IN "
+                    "(SELECT value FROM json_each(?))",
+                    (json.dumps([ordinal for ordinal, _ in candidates]),),
+                )
+            )
             for ordinal, score in candidates:
                 if works[ordinal] in allowed:
                     hits.append((ordinal, score))
@@ -233,7 +277,7 @@ class LiteratureSearchIndex:
         return hits
 
     def lexical(
-        self, query: str, limit: int = 20, *, work_ids: list[str] | None = None
+        self, query: str, limit: int = 20, *, work_ids: list[str] | None = None, chapter_id=None
     ) -> list[tuple[int, float]]:
         """Return lower-is-better BM25 scores, or negated RRF scores for mixed queries."""
         if limit <= 0 or not query.strip() or work_ids == []:
@@ -245,12 +289,13 @@ class LiteratureSearchIndex:
             if word.casefold() not in _COMMON
         ]
         allowed = None if work_ids is None else set(work_ids)
+        chapter = self.chapter_rows(chapter_id, work_ids) if chapter_id is not None else None
         channels = {}
         for table, terms in (("fts_words", words), ("fts_trigrams", phrases)):
             if not terms:
                 continue
             match = " OR ".join(f'"{term}"' for term in sorted(set(terms)))
-            channels[table] = self._lexical_channel(table, match, limit, allowed)
+            channels[table] = self._lexical_channel(table, match, limit, allowed, chapter)
         if len(channels) <= 1:
             return next(iter(channels.values()), [])
         # BM25 scores from different tokenizers are not directly comparable.
@@ -264,10 +309,11 @@ class LiteratureSearchIndex:
         limit: int = 20,
         *,
         work_ids: list[str] | None = None,
+        chapter_id=None,
     ) -> list[dict]:
         if limit <= 0:
             return []
-        dense = self.dense(vector, max(limit, 100), work_ids=work_ids)
-        lexical = self.lexical(query, max(limit, 100), work_ids=work_ids)
+        dense = self.dense(vector, max(limit, 100), work_ids=work_ids, chapter_id=chapter_id)
+        lexical = self.lexical(query, max(limit, 100), work_ids=work_ids, chapter_id=chapter_id)
         ranked = fuse_rrf({"dense": dense, "bm25": lexical}, 60)[:limit]
         return [self.get(int(item["row"])) | item for item in ranked]

@@ -27,7 +27,7 @@
   background: var(--color-chrome);
 }
 .modal.research-picker-dialog .modal-heading h2 {
-  font: 550 24px/1.35 var(--research-reading-title-font);
+  font: 550 21px/1.35 var(--research-reading-title-font);
 }
 .research-picker-dialog .research-picker,
 .research-picker-dialog .picker-confirm {
@@ -96,7 +96,7 @@
   overflow: hidden;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  font: 600 18px/1.55 var(--research-reading-title-font);
+  font: 600 var(--text-section)/1.55 var(--research-reading-title-font);
 }
 .picker-question.expanded {
   display: block;
@@ -172,7 +172,7 @@
   flex: none;
 }
 .picker-create .picker-question-field label {
-  font: 600 clamp(24px, 2.5vw, 36px)/1.4 var(--research-reading-title-font);
+  font: 600 clamp(21px, 2.15vw, 30px)/1.4 var(--research-reading-title-font);
   text-wrap: balance;
 }
 .picker-question-heading p {
@@ -186,7 +186,7 @@
   min-height: clamp(128px, 16vh, 174px);
   width: 100%;
   padding: 16px 20px;
-  font-size: 17px;
+  font-size: var(--text-prose);
   line-height: 1.8;
   resize: vertical;
   border: 1px solid var(--color-border);
@@ -237,7 +237,7 @@
 }
 .picker-confirm blockquote {
   margin: 0;
-  font: 550 20px/1.55 var(--research-reading-title-font);
+  font: 550 18px/1.55 var(--research-reading-title-font);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -287,13 +287,13 @@
 .picker-list > .picker-unavailable { margin-block: 0 4px; }
 .picker-row + .picker-unavailable { margin-top: 18px; }
 
-.picker-imprint { display: flex; align-items: center; gap: 8px; font: 600 23px/1.25 var(--font-imprint); letter-spacing: -.025em; order: -1; }
+.picker-imprint { display: flex; align-items: center; gap: 8px; font: 600 21px/1.25 var(--font-imprint); letter-spacing: -.025em; order: -1; }
 .picker-imprint::after { content: ""; width: 1px; height: 20px; background: var(--color-border); margin-left: 9px; }
 .modal.research-picker-dialog .modal-heading h2 { font: 600 var(--text-section)/1.5 var(--research-reading-title-font); }
 .picker-unsent {
   min-width: 0;
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.5;
   font-weight: 400;
   text-wrap: pretty;

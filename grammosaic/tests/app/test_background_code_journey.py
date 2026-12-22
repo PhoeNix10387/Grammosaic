@@ -5,6 +5,7 @@ import hashlib
 import json
 import threading
 from contextlib import ExitStack
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -219,8 +220,13 @@ def test_real_background_code_native_tools_resume_original_request_once(
     if pause == "auto":
         monkeypatch.setattr(code, "FOREGROUND_WAIT_SECONDS", 0.05)
     blockers = [
-        lane.submit("other-study", release_numerical.wait)
-        for lane in {service.numerical_executor.long, service.numerical_executor.short}
+        submit(
+            SimpleNamespace(
+                id=str(i), research_id="other-study", background=False, assessment=None
+            ),
+            release_numerical.wait,
+        )
+        for i in range(service.numerical_executor.slots)
     ]
     try:
         # Run the actual foreground worker synchronously. Its background code

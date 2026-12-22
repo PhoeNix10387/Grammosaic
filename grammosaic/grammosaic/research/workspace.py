@@ -885,7 +885,9 @@ class ResearchService:
     def measurement_reading(self, owner, research_id, material_id):
         from grammosaic.research.measurement_interpretations import read
 
-        return read(self, owner, research_id, material_id)
+        from grammosaic.research.publication import linked_reading
+
+        return linked_reading(self, read(self, owner, research_id, material_id))
 
     def source_measurement_reading(self, identifier):
         from grammosaic.errors import InvalidInputError
@@ -893,7 +895,9 @@ class ResearchService:
 
         if identifier not in self.evidence.cards:
             raise InvalidInputError("Unknown measurement in the installed source catalogue")
-        return source_read(self, identifier)
+        from grammosaic.research.publication import linked_reading
+
+        return linked_reading(self, source_read(self, identifier))
 
     def source_measurement_details(
         self, identifier, *, document_id=None, section_id=None, include_codes=False
@@ -901,20 +905,26 @@ class ResearchService:
         """Read source documentation on demand, independently of research interpretation."""
         from grammosaic.data.variables.source_details import source_details
 
-        return source_details(
+        from grammosaic.research.publication import linked_details
+
+        result = source_details(
             self.evidence,
             identifier,
             document_id=document_id,
             section_id=section_id,
             include_codes=include_codes,
         )
+        return linked_details(self, result, document_id=document_id, section_id=section_id)
 
     def save_measurement_interpretation(
         self, owner, research_id, material_id, command, *, task_context=None
     ):
         from grammosaic.research.measurement_interpretations import save
 
-        return save(self, owner, research_id, material_id, command, task_context=task_context)
+        from grammosaic.research.publication import linked_reading
+
+        result = save(self, owner, research_id, material_id, command, task_context=task_context)
+        return linked_reading(self, result)
 
     def transform_materials(self, owner, research_id, command, *, task_context=None):
         from grammosaic.research.transforms import execute

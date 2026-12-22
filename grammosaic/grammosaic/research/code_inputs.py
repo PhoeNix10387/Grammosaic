@@ -133,6 +133,10 @@ class PhylogenyInput(NamedInput):
 
 
 class ArtifactInput(NamedInput):
+    """An exact saved file. If this study's run is active, wait for its registration
+    and then run automatically. Name the file the producer will write, including its case key.
+    """
+
     kind: Literal["artifact"]
     row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
         default=None,
@@ -148,6 +152,18 @@ class ArtifactInput(NamedInput):
     )
     run_id: str = Field(min_length=1)
     artifact_name: str = Field(min_length=1)
+
+
+class RecoveryFileInput(NamedInput):
+    """Explicitly inspect a file left by a failed calculation in this study.
+
+    Copy the mount supplied by code.read. File integrity does not imply a correct or complete
+    fit. Check inputs, shape, chain count, settings and diagnostics before using the data.
+    """
+
+    kind: Literal["recovery_file"]
+    run_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
 
 
 class ChartMembersInput(NamedInput):
@@ -182,6 +198,7 @@ CodeFileInput = Annotated[
     | MatchingInput
     | PhylogenyInput
     | ArtifactInput
+    | RecoveryFileInput
     | ChartMembersInput
     | FrozenRunInput
     | UploadInput,
@@ -213,6 +230,7 @@ class ResolvedCodeFile(Model):
         "matching",
         "phylogeny",
         "artifact",
+        "recovery_file",
         "chart_members",
         "upload",
     ]
@@ -459,10 +477,10 @@ def value_manifest(inputs):
     ]
 
 
-def resolve_files(service, owner, research_id, requests, directory):
+def resolve_files(service, owner, research_id, requests, directory, *, append=False, seal=True):
     from grammosaic.research import code
 
-    directory.mkdir()
+    directory.mkdir(exist_ok=append)
     resolved = []
     populations = {}
     previous_files = {}
@@ -801,6 +819,16 @@ def resolve_files(service, owner, research_id, requests, directory):
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt, rows = "json", sum(len(t["rows"]) for t in payload["tables"])
             provenance = item.model_dump(exclude={"name", "kind"})
+        elif item.kind == "recovery_file":
+            data, saved = code.recovery_input(
+                service, owner, research_id, item.run_id, item.filename
+            )
+            fmt = path_format(item.filename)
+            provenance = {
+                "run_id": item.run_id,
+                "failed_output": saved.model_dump(),
+                "requires_validation": True,
+            }
         elif item.kind == "upload":
             from grammosaic.research.files import verified_original
 
@@ -824,18 +852,10 @@ def resolve_files(service, owner, research_id, requests, directory):
                     item.source_pointer,
                 )
                 item = item.model_copy(update={**location, "source_pointer": None})
-            path, media_type = code.read_artifact(
+            data, artifact = code.calculation_input(
                 service, owner, research_id, item.run_id, item.artifact_name
             )
-            data = path.read_bytes()
-            catalog = code.read_run_fields(service, owner, research_id, item.run_id, "artifacts")
-            artifact = next(
-                code.CodeArtifact.model_validate(a)
-                for a in catalog["artifacts"]
-                if a["name"] == item.artifact_name
-            )
-            if hashlib.sha256(data).hexdigest() != artifact.sha256:
-                raise ConflictError("Saved code artifact changed")
+            media_type = artifact.media_type
             fmt = {
                 "text/csv": "csv",
                 "text/tab-separated-values": "tsv",
@@ -899,5 +919,6 @@ def resolve_files(service, owner, research_id, requests, directory):
                 ),
             )
         )
-    directory.chmod(0o555)
+    if seal:
+        directory.chmod(0o555)
     return resolved

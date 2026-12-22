@@ -50,6 +50,7 @@ class DeliveryItem(Model):
 class Delivery(Model):
     status: Literal["complete", "partial", "blocked"]
     items: list[DeliveryItem]
+    wait_groups: list[list[str]] = Field(default_factory=list, exclude_if=lambda groups: not groups)
 
 
 class ComparisonSketch(Model):

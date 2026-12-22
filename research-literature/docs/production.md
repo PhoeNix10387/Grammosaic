@@ -4,7 +4,7 @@
 
 ## 解析输入与文字完整性
 
-[parsing-policy.json](../research_literature/commands/parsing-policy.json) 是显式维护配置。`preflight.py ROOT CLASSIFICATION POLICY NEW_OUTPUT` 读取本次分类导出与 policy，核对分类和目录一致，再检查所选物理文件及原 hash、原生文字与页面，冻结新输入。分类导出通过[维护入口](maintenance.md)取得，不能将旧机器清单视作当前目录。
+[parsing-policy.json](../research_literature/commands/parsing-policy.json) 是显式维护配置。这里的解析、分块与编码工作目录为可写的独立生产目录。生产目录中的 `parsed/current.json` 只选择该次处理输入，正式馆藏没有此指针。`preflight.py ROOT CLASSIFICATION POLICY NEW_OUTPUT` 读取本次分类导出与 policy，核对分类和目录一致，再检查所选物理文件及原 hash、原生文字与页面，冻结新输入。分类导出通过[维护入口](maintenance.md)取得，不能将旧机器清单视作当前目录。
 
 只有被明确选择的 active 文件进入计划。同一确认作品组选择一个文件，其他版次 suppressed；补充材料和独立发表不因标题相似合并。缺 metadata、U 等级、新登记或文档长本身不阻止适宜的原生文本解析。native/OCR 缺陷保留 hold；分类不确定与文件资格分开。
 
@@ -38,12 +38,26 @@ heading 输出按原 candidate ID 核对 role/level/evidence，section level 为
 
 `build_search_index.py` 校验已完成向量与 prose 行后，在新 release 中原子发布同一行集的 NumPy 精确矩阵和 FTS5 SQLite，已有目标或 `.building` 拒绝覆盖。`verify_search_index.py` 核对输出、文本、行身份和向量；知识库选择是之后的独立动作。完整性校验不证明 prose 分类、检索质量或科学解释正确。
 
+PDF 生产目录中保留可写目录库、原件及解析任务的选择。将已完成的分块目录和向量目录交给封装器，构造逐篇阅读、逐篇向量、结构字段、整库索引及版本清单。封装过程核对各篇来源及内容身份，在独立目标路径生成可移动的根目录。
+
+```bash
+python -m research_literature.commands.lock_knowledge_base \
+  --root "$WORKSPACE" --chunks "$CHUNK_DIR" --embeddings "$VECTOR_DIR" \
+  --output "$NEW_LIBRARY" --id "$RELEASE_ID"
+```
+
 ## 原生HTML书籍与增量入库
 
-`python -m research_literature.commands.import_wals --cldf <WALS原始CLDF目录> --output <新目录>`将现有原始WALS整理为一本参考书。输入是152份完整章节及书目／出版信息，输出包含带目录的原生HTML、完整来源文件、共用parse表示及`prose-only-v4`分片。原生结构直接提取，不运行MinerU或模型改写。
+WALS 的 CLDF 快照和原始章节由 `research-data` 保存。先在数据项目准备测量发现索引并导出[出版关系](../../research-data/docs/measurement-discovery.md#出版关系导出)。`CLDF` 指向与该索引同一版本的 `upstream/cldf`，`RELATIONS` 为新文件，`IMPORT_DIR` 为新的独立工作目录。以下命令在包含两个子项目的开发根目录执行。
 
-新分片中的可检索块按SQLite `ORDER BY id`顺序，经`QwenEncoder.documents()`以当前profile编码，不加查询前缀。保存真实行身份与向量文件。随后调用`append_book(root, imported, vectors_path, output, release_id)`生成独立候选库，追加新文本和向量，保留原有行序号与向量。核对目录、全文／引文、关键词与混合查询后再安装选择。输入根目录与候选输出分开，原有hold文件不进入新处理队列。
+```bash
+(cd research-data && python -m research_data.publication --root "$PWD" --output "$RELATIONS")
+(cd research-literature && python -m research_literature.commands.import_wals \
+  --cldf "$CLDF" --relations "$RELATIONS" --output "$IMPORT_DIR")
+```
 
-WALS属于普通书籍资源，不以变量数量重复登记或增加检索通道。HTML中的标题、表格和例子按原结构保留，检索只使用现有分块策略认定的prose。完整章节与支持文件均可回读。
+导出只含测量、章节、分节、适用范围、版本及输入摘要。导入核对 152 份章节、地图编号、编码和观测表的来源，生成可独立阅读的 HTML 整书、阅读表示、分块与导入记录。章节保留贡献者、标题、出版网址和原锚点，表格及例句取自原生结构。无需解析 PDF 或调用语言模型，原始 CLDF 文件不复制到正式馆藏。
 
-维护客户端使用独立项目配置，不导入Grammosaic模型客户端。源码目录变更只影响新生产任务的代码指纹，已有选中产物保持原内容身份。
+将新书可检索正文块按 SQLite `ORDER BY id` 顺序交给 `QwenEncoder.documents()`，保存与当前配置匹配的向量。调用 `preparation.append_assets.append_book(root, imported, vectors_path, output, release_id)` 在独立目标组装候选馆藏。原书目快照和既有文档的阅读、编码资产可复用，新目录建立本版索引和双向关系。组合后全量核验再安装。重复导入同一书籍会被拒绝。
+
+正式运行时仅需文献库即可阅读、检索和引用。名称相似、正文中偶然提及的变量或另一版数据都不能替代显式绑定。工作台按测量绑定的来源版本决定能否附加原文入口。

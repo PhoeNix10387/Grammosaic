@@ -12,8 +12,8 @@ import tempfile
 from pathlib import Path
 
 from ..access import open_database
-from ..source_catalog import MEASUREMENT_SOURCES
 from ..discovery import VERSION, fingerprint, logical_id
+from ..source_catalog import MEASUREMENT_SOURCES
 
 
 def sections(text):
@@ -105,13 +105,19 @@ def section_role(headings, field, text):
 
 
 def section_membership(headings, variables, text):
-    """Only explicit Map headings narrow chapter membership, never inline mentions."""
+    """Use explicit map headings or coding table captions, never prose mentions."""
     for heading in reversed(headings):
-        match = re.match(r"^\s*(?:\*\*)?Map\s+(\d+[A-Z])\s*:", heading)
-        if match and match.group(1) in variables:
+        match = re.match(
+            r"^\s*(?:\*\*)?(?:\d+(?:\.\d+)*\.?\s+)?(?:\*\*)?Map\s+(\d+[A-Z])\s*:",
+            heading,
+        )
+        if match:
+            # Some chapters reproduce a second publication's map in full.
+            target = match.group(1)
+            belongs = target in variables
             return (
-                [match.group(1)],
-                "measurement",
+                [target] if belongs else [],
+                "measurement" if belongs else "other",
                 {"kind": "map_heading", "heading": heading},
             )
     captions = list(
@@ -160,6 +166,8 @@ def prepare(database, *, root=None, path=None, output=None):
                 "Unicode character offsets in exact prepared reading; end exclusive"
             ),
         }
+        if database == "wals":
+            metadata["map_assignment"] = "explicit-heading-or-caption-v2"
         if target.exists():
             try:
                 with sqlite3.connect(

@@ -12,10 +12,12 @@ from pathlib import Path
 from research_literature.errors import SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE as LITERATURE_PROFILE
 
+from grammosaic.assistant.retrieval_metrics import stage
 from grammosaic.assistant.variables.index import TEXT_POLICY, VariableIndex, sha256
 from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE
 from grammosaic.assistant.variables.search import VariableSearch
 from grammosaic.config import variable_search_root
+from grammosaic.data.sources.frozen import signature
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,7 @@ class Retrieval:
         self._index = self._encoder = self._reranker = self._literature_encoder = None
         self._status_lock = threading.Lock()
         self._manifest_lock = threading.Lock()
+        self._verified_lexical = None
         self._load_lock = threading.RLock()
         self._closing = threading.Event()
         self._state = "idle"
@@ -87,6 +90,27 @@ class Retrieval:
         """Leave the current library call to finish, then skip all further loads."""
         self._closing.set()
 
+    def warmup_library(self):
+        """Prime only the selected public catalogue and mapping, never a study's reads."""
+        from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+        root = self.config.literature_root
+        if self._closing.is_set() or not (root / "current.json").is_file():
+            return
+        started = time.monotonic()
+        try:
+            with LiteratureKnowledgeBase(root) as library:
+                if library.release.get("empty") or self._closing.is_set():
+                    return
+                if not self.lexical_only and self.status()["semantic_state"] == "ready":
+                    _ = library.index.vectors
+        except Exception:
+            # The library is optional. A missing or partial installation must
+            # never prevent searches in the independent measurement catalogue.
+            logger.warning("Optional literature warmup incomplete", exc_info=True)
+        else:
+            logger.info("Literature warmup finished in %.2fs", time.monotonic() - started)
+
     def release(self):
         """Drop model and index references after all consumers have joined."""
         with self._load_lock:
@@ -103,7 +127,7 @@ class Retrieval:
         logger.info("Retrieval warmup: %s", stage)
 
     def warmup(self):
-        """Prepare keyword cache and load installed semantic resources, never vectorize."""
+        """Prime installed public resources without reading any study or changing indexes."""
         with self._load_lock:
             if self.status()["state"] == "ready":
                 return
@@ -135,12 +159,17 @@ class Retrieval:
                         self._finished = time.monotonic()
                     return
                 self._check_open()
-                self.encoder()
+                embedding = self.encoder()
                 self._check_open()
-                self.encoder(True)
+                ranking = self.encoder(True)
                 self._report("读取并核验现有变量索引")
                 if self._index is None:
                     self._index = VariableIndex(self.manifest_path.parent)
+                self._report("预热查询编码和候选重排")
+                for model in (embedding, ranking):
+                    self._check_open()
+                    if prepare := getattr(model, "warmup", None):
+                        prepare()
             except CancelledError:
                 logger.info("Retrieval warmup cancelled during service shutdown")
                 return
@@ -197,8 +226,12 @@ class Retrieval:
             raise ValueError("Install vectors built from structured measurement discovery")
         if (self.root / "current.json").read_bytes() != self.pointer:
             raise ValueError("Variable release changed")
-        if sha256(self.lexical_path) != self.manifest["lexical_sha256"]:
-            raise ValueError("Variable lexical index changed")
+        stamp = signature(self.lexical_path)
+        if stamp != self._verified_lexical:
+            if (sha256(self.lexical_path) != self.manifest["lexical_sha256"]
+                    or signature(self.lexical_path) != stamp):
+                raise ValueError("Variable lexical index changed")
+            self._verified_lexical = stamp
         self._check_catalogue(self.lexical_path)
 
     def _check_catalogue(self, path):
@@ -239,7 +272,9 @@ class Retrieval:
     def _load_encoder(self, attribute, profile, *, reranker=False):
         from research_literature.search.qwen import QwenEncoder
 
-        with self._load_lock:
+        if (model := getattr(self, attribute)) is not None:
+            return model
+        with stage("load_encoder", device=True), self._load_lock:
             model = getattr(self, attribute)
             if model is None:
                 label = "重排模型" if reranker else "语义模型"
@@ -269,14 +304,18 @@ class Retrieval:
             model = self.encoder()
         else:
             model = self._load_encoder("_literature_encoder", LITERATURE_PROFILE)
-        return model.encode(query, instruction=LITERATURE_PROFILE["instruction"])
+        with stage("query_embedding", device=True):
+            return model.encode(query, instruction=LITERATURE_PROFILE["instruction"])
 
     def semantic(self, query, limit, rerank, *, keywords=None, rerank_query=None):
         if self.status()["state"] == "failed":
             raise RuntimeError("Retrieval resource initialization failed; inspect service logs")
-        self.check()
-        if self._index is None:
-            self._index = VariableIndex(self.manifest_path.parent)
+        with stage("variable_index"):
+            self.check()
+            if self._index is None:
+                with self._load_lock:
+                    if self._index is None:
+                        self._index = VariableIndex(self.manifest_path.parent)
         results = self._index.search(
             query,
             self.encoder(),

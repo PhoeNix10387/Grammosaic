@@ -10,7 +10,8 @@ A title or link identifies a candidate. A search excerpt or service summary can 
 
 Reuse a known reading by its original reference. If the address was lost, evidence.sources recovers earlier readings offline. Optional leads identify native links and excerpts. A link in chat does not save the underlying text.
 
-- In the library, open a relevant hit or locate its chapter. Priority guides discovery. Use prefer_p1=false for relevance across all priorities when appropriate.
+- Follow the publication links on a measurement for its coding table and original wording. A section may define one measurement, several together or the whole chapter. Check shared qualifications as needed. Cite the chapter author for coding and the versioned dataset for observations.
+- For competing interpretations, group search results by work or chapter, then expand promising matches. A related article can inform interpretation without being the source of a coding rule.
 - For a private PDF, use the study file's own text and physical pages. For public wording needed later, web.fetch can save a public page or text PDF when available.
 - Within a saved document, evidence.find_passages can locate text and context. include_text returns the wording next to its source_ref. Check the scope of the selected passage. Use that exact reference for the claim, including report source_refs. Keep the work, edition and location clear to the reader.
 

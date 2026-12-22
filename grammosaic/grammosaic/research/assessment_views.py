@@ -88,7 +88,11 @@ def write_assessment(out, run, frame, plans):
                 labels[f"unassigned_{j}"] = f"无法核对{_AXES.get(k, k)}的留出对象"
         summaries.append(summary)
         details = f"{base}.json"
-        _json(out / details, {k: v for k, v in plan.items() if k not in {"cases", "summary"}})
+        # This host-written audit survives a failed assessment. Expose it only
+        # after the full set of fold outcomes has been written and closed.
+        staging = out / f".{details}.tmp"
+        _json(staging, {k: v for k, v in plan.items() if k not in {"cases", "summary"}})
+        staging.replace(out / details)
         relations = [
             dict(role="design", source=dict(file="assessment.design.json"), note="候选及采用依据"),
             dict(role="folds", source=dict(file=details), note="各次训练与检验的划分和选择"),

@@ -42,10 +42,10 @@
   cursor: pointer;
 }
 .reference-member-summary::before {
-  content: "▸";
+  content: "▾";
 }
 details[open] > .reference-member-summary::before {
-  content: "▾";
+  content: "▴";
 }
 .reference-member-summary > span:first-child {
   flex: 1 0 100px;

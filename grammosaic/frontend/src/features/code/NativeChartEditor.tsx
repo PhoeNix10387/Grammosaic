@@ -52,7 +52,10 @@ export function NativeChartEditor({
   const changed = !!stored && JSON.stringify(stored.definition) !== JSON.stringify(value);
   const [tab, setTab] = useState("数据映射");
   const form = useRef<HTMLFormElement>(null);
-  useEffect(() => form.current?.focus(), []);
+  useLayoutEffect(() => {
+    form.current?.focus({ preventScroll: true });
+    form.current?.scrollIntoView?.({ block: "start", inline: "nearest" });
+  }, []);
   const update = (patch: Partial<Definition["chart"]>) =>
     setValue({ ...value, chart: { ...value.chart, ...patch } });
   const originalCategories = (column: string) => [
@@ -113,7 +116,7 @@ export function NativeChartEditor({
       ref={form}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.stopPropagation();
         if (!saving && !unknown) close();
@@ -155,7 +158,8 @@ export function NativeChartEditor({
         }
       }}
     >
-      <nav aria-label="绘图设置">
+      <header className="chart-editor-bar">
+        <nav aria-label="绘图设置">
         {tabs.map((name) => (
           <button
             key={name}
@@ -166,7 +170,19 @@ export function NativeChartEditor({
             {name}
           </button>
         ))}
-      </nav>
+        </nav>
+        <div className="chart-editor-actions">
+          <button type="button" disabled={saving} onClick={close}>
+            {unknown ? "关闭编辑" : stored && changed ? "放弃后续修改" : "取消"}
+          </button>
+          <button type="submit" className="primary" disabled={saving} formNoValidate={!!unknown}>
+            {saving ? "正在保存…" : unknown ? "核对上次保存" : stored && !changed ? "打开已保存的图形" : "保存图形"}
+          </button>
+        </div>
+        {unknown ? <p role="status">尚未确认「{unknown.definition.title}」是否保存。核对时只补交当时的版本，保留之后的修改。</p>
+          : !saving && changed && <p role="status">已保存「{stored?.definition.title}」，当前修改尚未保存。</p>}
+        {error && <p role="alert">{error}</p>}
+      </header>
       <div className="chart-editor-grid" hidden={tab !== "数据映射"}>
         <label>
           图形形式
@@ -421,17 +437,6 @@ export function NativeChartEditor({
           <p>当前浏览器无法在预览中显示类别抖动。</p>
         )}
       </section>
-      <footer>
-        {unknown ? <p role="status">尚未确认「{unknown.definition.title}」是否保存。核对时只补交当时的版本，保留之后的修改。</p>
-          : !saving && changed && <p role="status">已保存「{stored?.definition.title}」，当前修改尚未保存。</p>}
-        {error && <p role="alert">{error}</p>}
-        <button type="submit" disabled={saving} formNoValidate={!!unknown}>
-          {saving ? "正在保存…" : unknown ? "核对上次保存" : stored && !changed ? "打开已保存的图形" : "保存图形"}
-        </button>
-        <button type="button" disabled={saving} onClick={close}>
-          {unknown ? "关闭编辑" : stored && changed ? "放弃后续修改" : "取消"}
-        </button>
-      </footer>
     </form>
   );
 }

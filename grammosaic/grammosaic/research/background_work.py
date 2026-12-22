@@ -168,7 +168,7 @@ def latest_background_turn(session, source, *, skip=None):
         source = successor
 
 
-def _origin_turns(session, research_id, task_id, generation):
+def origin_turns(session, research_id, task_id, generation):
     """Inherit only the host's explicit background-work continuation relationship."""
     origins = {(task_id, generation)}
     task = session.get(TaskRow, task_id)
@@ -229,7 +229,7 @@ def snapshot_for_task(service, owner, research_id, task_id, generation):
                 if _pending_notice(session, identity, kind, row):
                     notices.add((kind, row.id, state["generation"], state["status"]))
             return work, notices
-        origins = _origin_turns(session, research_id, task_id, generation)
+        origins = origin_turns(session, research_id, task_id, generation)
         work = []
         candidates = (
             session.scalars(select(TaskRow).where(TaskRow.research_id == research_id))
@@ -286,6 +286,62 @@ def pending_delivery_ids(source):
         for item in (result.get("delivery") or {}).get("items", [])
         if item["id"].startswith("pending:") and item["state"] == "blocked"
     }
+
+
+def group_calculations(request, pending):
+    """Group only runs in this receipt. An overlap joins two parts of the same decision."""
+    ids = {item["id"] for item in pending if item["kind"] == "code"}
+    groups = []
+    for requested in ([ids] if request == "all" else request):
+        group = ids.intersection(requested)
+        if len(group) < 2:
+            continue
+        for previous in groups[:]:
+            if group.intersection(previous):
+                group.update(previous)
+                groups.remove(previous)
+        groups.append(group)
+    return sorted(sorted(group) for group in groups)
+
+
+def deferred_notices(session, source):
+    """Keep promises on the original records until their decision is ready.
+
+    Only successful computations can be held. A failure can change the plan.
+    A user stop removes a prerequisite from the wait without generating a new
+    delivery for that stopped run. Never join work across requests.
+    """
+    if source is None:
+        return set()
+    ids = pending_delivery_ids(source)
+    if len(ids) < 2:
+        return set()
+    rows = session.execute(select(
+        CodeRunRow.id,
+        CodeRunRow.payload["status"].as_string(),
+        CodeRunRow.payload["dependency_ids"],
+    ).where(CodeRunRow.research_id == source.research_id, CodeRunRow.id.in_(ids)))
+    active, complete, parents = set(), set(), {}
+    for identity, status, dependencies in rows:
+        if status in ACTIVE:
+            active.add(identity)
+        elif status == "succeeded":
+            complete.add(identity)
+        parents[identity] = dependencies or ()
+    if not active or not complete:
+        return set()
+    delivery = (source.payload.get("result") or {}).get("delivery") or {}
+    covered = set(active)
+    for group in delivery.get("wait_groups") or ():
+        if active.intersection(group):
+            covered.update(group)
+    queue = list(covered)
+    while queue:
+        for parent in parents.get(queue.pop(), ()):
+            if parent in complete and parent not in covered:
+                covered.add(parent)
+                queue.append(parent)
+    return covered & complete
 
 
 def outstanding_code_ids(session, origin, current):
@@ -367,7 +423,7 @@ def stop_for_task(session, service, record, task_id, generation):
     """Cancel only work authorized by this precise ordinary user turn."""
     from grammosaic.research.workspace import now
 
-    origins = _origin_turns(session, record.id, task_id, generation)
+    origins = origin_turns(session, record.id, task_id, generation)
     for row in session.scalars(select(TaskRow).where(TaskRow.research_id == record.id)):
         worker = row.payload.get("worker") or {}
         if (worker.get("parent_task_id"), worker.get("parent_generation")) in origins:
@@ -470,6 +526,9 @@ def deliver(service, owner, research_id, *, task_id=None, recovery_id=None):
                             _record_delivery(row, parent.id)
                             continue
                     notices.append((kind, row))
+            if notices:
+                deferred = deferred_notices(session, source)
+                notices = [(kind, row) for kind, row in notices if row.id not in deferred]
             if not notices:
                 session.commit()
                 continue

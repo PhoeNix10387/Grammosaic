@@ -1,6 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { CiteSelection } from "../../shared/ResearchElement";
+import type { ResearchObjectReference } from "../../shared/api/workspace";
+import {
+  type Chapter,
+  type Publication,
+  type PublishedTable,
+  chapterLabel,
+  PublicationTable,
+  RelatedMeasurements,
+} from "./PublicationReading";
 import { request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import type { ResearchContinuity } from "../../shared/api/continuity";
@@ -27,18 +37,24 @@ type Unit = {
   next_id?: string;
   block_ordinal?: number;
   anchor?: string;
-  chapter?: { page_idx: number; anchor: string; title: string };
+  chapter?: Chapter;
+  native_anchor?: string;
+  table?: PublishedTable;
 };
 export function SourceReader({
   study,
   onResume,
   embedded = false,
+  onPassage,
+  openMeasurement,
   returnLabel,
   onReturn,
 }: {
   study: Study;
   onResume?: (position: ReadingPosition) => void;
   embedded?: boolean;
+  onPassage?: (reference: ResearchObjectReference | null) => void;
+  openMeasurement?: (id: string) => void;
   returnLabel?: string;
   onReturn?: () => void;
 }) {
@@ -83,7 +99,11 @@ export function SourceReader({
   const [directoryDocument, setDirectoryDocument] = useState<string | null>(
     null,
   );
-  useEffect(() => setDirectoryDocument(null), [documentKey]);
+  const [related, setRelated] = useState(false);
+  useEffect(() => {
+    setDirectoryDocument(null);
+    setRelated(false);
+  }, [documentKey, reader.identity, reader.offset]);
   const readingRequest = useRef(false);
   const requestIdentity = useRef("");
   const offset = reader.offset ?? 0;
@@ -138,7 +158,16 @@ export function SourceReader({
   // Restore before the first visible frame, including a retry or a return
   // from the original document. Do not replay the offset while scrolling.
   useLayoutEffect(() => {
-    if (value && scroll.current) scroll.current.scrollTop = reader.scroll;
+    if (!value || !scroll.current) return;
+    const container = scroll.current;
+    container.scrollTop = reader.scroll;
+    if (!reader.scroll && reader.identity) {
+      const focus = container.querySelector<HTMLElement>(".source-passage.focused");
+      if (focus) {
+        const shift = focus.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        if (shift > container.clientHeight / 3) container.scrollTop = Math.max(0, shift - 40);
+      }
+    }
   }, [value, reader.mode]);
   const patch = (p: Partial<typeof reader>) =>
     study.updateContext({ reader: { ...reader, ...p } });
@@ -161,6 +190,7 @@ export function SourceReader({
           ...(content.adjacent_blocks ?? []).filter(
             (u) =>
               u.id === hit?.previous_id ||
+              (u.chapter && (u.block_ordinal ?? 0) < (hit?.block_ordinal ?? 0)) ||
               (u.page != null &&
                 (u.page < (hit?.page ?? hit?.pages?.[0] ?? 0) ||
                   (u.page === hit?.page &&
@@ -170,6 +200,7 @@ export function SourceReader({
           ...(content.adjacent_blocks ?? []).filter(
             (u) =>
               u.id === hit?.next_id ||
+              (u.chapter && (u.block_ordinal ?? 0) > (hit?.block_ordinal ?? 0)) ||
               (u.page != null &&
                 (u.page > (hit?.page ?? hit?.pages?.[0] ?? 0) ||
                   (u.page === hit?.page &&
@@ -186,15 +217,32 @@ export function SourceReader({
         authors?: unknown[];
         year?: string;
         source_format?: "pdf" | "html";
-        chapter?: { page_idx: number; anchor: string; title: string };
+        work_id?: string;
+        chapter?: Chapter;
+        publication?: Publication;
       }
     | undefined;
   const html = source?.source_format === "html";
-  const chapter =
-    units.find((u) => (u.page ?? u.pages?.[0]) === reader.page)?.chapter ??
-    units[0]?.chapter ??
-    source?.chapter ??
-    hit?.chapter;
+  const chapter = hit?.chapter ?? source?.chapter ?? units[0]?.chapter;
+  const selected = reader.identity && hit?.id === reader.identity ? hit : undefined;
+  const workId = source?.work_id;
+  const activeId = selected?.id;
+  const address = workId && activeId ? {
+    kind: "literature" as const,
+    work_id: workId,
+    document_id: reader.document_id,
+    release: reader.release,
+    identity: activeId,
+  } : null;
+  useLayoutEffect(() => {
+    onPassage?.(address);
+    return () => onPassage?.(null);
+  }, [workId, activeId, reader.document_id, reader.release, onPassage]);
+  const nativeAnchor = selected?.native_anchor ?? chapter?.anchor;
+  const byline = chapter ? chapterLabel(chapter) : "";
+  const info = source?.publication;
+  const openUnit = (identity: string) =>
+    patch({ identity, offset: 0, scroll: 0, mode: "text" });
   const originalUrl = `/api/researches/${study.server.id}/sources/${encodeURIComponent(reader.document_id)}/file?release=${encodeURIComponent(reader.release)}`;
   return (
     <section className="source-reader" aria-label="来源阅读器">
@@ -254,22 +302,43 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
 : original && saved?.return_to?.kind === "code" ? "原图表与数表"
 : original && saved?.return_to?.kind === "visualization" ? "原分布图"
 : study.context.reader_return === "analysis" ? "分析"
-: study.context.reader_return === "candidates" ? "候选测量" : "图形"
+: study.context.reader_return === "candidates" ? "候选测量"
+: study.context.reader_return === "overview" ? "研究图" : "图形"
                   }`}
           </button>
         )}
         <div>
-          <strong>{source?.title ?? "读取来源…"}</strong>
-          <small>{source?.year ?? ""}</small>
+          <strong title={chapter?.title ?? source?.title}>
+            {chapter?.title ?? source?.title ?? "读取来源…"}
+          </strong>
+          <small>{[byline, source?.year].filter(Boolean).join("　")}</small>
         </div>
+        {address && (
+          <CiteSelection
+            researchId={study.server.id} reference={address}
+            selectionLabel={selected?.table?.caption || chapter?.title || source?.title}
+          />
+        )}
         <div className="reader-switch">
+          {info && info.measurements.length > 0 && openMeasurement && (
+            <button
+              type="button" aria-expanded={related}
+              onClick={() => {
+                setDirectoryDocument(null);
+                setRelated(!related);
+              }}
+            >
+              关联测量
+            </button>
+          )}
           <button
             aria-expanded={directoryDocument === documentKey}
-            onClick={() =>
+            onClick={() => {
+              setRelated(false);
               setDirectoryDocument(
                 directoryDocument === documentKey ? null : documentKey,
-              )
-            }
+              );
+            }}
           >
             {html ? "章节目录" : "标题目录"}
           </button>
@@ -291,6 +360,9 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
           </button>
         )}
       </header>
+      {related && info && openMeasurement && (
+        <RelatedMeasurements publication={info} open={openMeasurement} />
+      )}
       {directoryDocument === documentKey && (
         <SourceDirectory
           key={documentKey}
@@ -299,7 +371,7 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
           release={reader.release}
           select={(item) => {
             patch({
-              identity: null,
+              identity: html ? item.unit_id : null,
               offset: item.offset,
               scroll: 0,
               mode: "text",
@@ -328,7 +400,7 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
             title={`${source?.title ?? "来源"} HTML 原文`}
             sandbox=""
             referrerPolicy="no-referrer"
-            src={`${originalUrl}${chapter?.anchor ? `#${encodeURIComponent(chapter.anchor)}` : ""}`}
+            src={`${originalUrl}${nativeAnchor ? `#${encodeURIComponent(nativeAnchor)}` : ""}`}
           />
         </>
       ) : reader.mode === "pdf" ? (
@@ -364,11 +436,14 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
                   u.id === hit?.id ? "source-passage focused" : "source-passage"
                 }
               >
-                {(i === 0 || page !== previousPage) && (
+                {(i === 0 || page !== previousPage ||
+                  unitChapter?.id !== units[i - 1]?.chapter?.id) && (
                   <div className="source-page-marker">
                     <span>
                       {html
-                        ? (unitChapter?.title ?? "章节")
+                        ? (i === 0 && unitChapter?.title === chapter?.title
+                          ? source?.title ?? "章节"
+                          : unitChapter?.title ?? "章节")
                         : `第 ${page ?? "—"} 页`}
                     </span>
                     {page != null && (
@@ -378,7 +453,9 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
                     )}
                   </div>
                 )}
-                {role === "heading" ||
+                {u.table ? (
+                  <PublicationTable value={u.table} />
+                ) : role === "heading" ||
                 u.kind === "doc_title" ||
                 u.kind === "paragraph_title" ? (
                   <h2>{u.source_text ?? u.text}</h2>
@@ -386,6 +463,11 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
                   <p>
                     {u.source_text ?? u.text ?? "该来源单元没有可展示的正文。"}
                   </p>
+                )}
+                {html && u.id && u.id !== selected?.id && (
+                  <button type="button" className="passage-select" onClick={() => openUnit(u.id!)}>
+                    定位此处
+                  </button>
                 )}
               </article>
             );

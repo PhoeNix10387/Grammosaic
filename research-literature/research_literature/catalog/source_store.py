@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from research_literature.releases import catalog_path
+
 
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -157,7 +159,7 @@ class SourceStore:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect((self.root / "catalog.sqlite").as_uri() + "?mode=ro", uri=True)
+        db = sqlite3.connect(catalog_path(self.root).as_uri() + "?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         try:
             yield db
@@ -366,7 +368,7 @@ class SourceStore:
             raise ValueError("Private research evidence must be persisted by its research owner")
         if any(v is False for v in self.validate(binding.source).values()):
             raise ValueError("Unresolved citation")
-        with sqlite3.connect(self.root / "catalog.sqlite") as db:
+        with sqlite3.connect(catalog_path(self.root, write=True)) as db:
             db.execute(
                 "INSERT OR REPLACE INTO public_bindings VALUES (?,?)",
                 (
@@ -444,7 +446,7 @@ class SourceStore:
         return record
 
     def set_topic(self, work_id, topic, description=""):
-        with sqlite3.connect(self.root / "catalog.sqlite") as db:
+        with sqlite3.connect(catalog_path(self.root, write=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("INSERT OR IGNORE INTO topics VALUES (?,?)", (topic, description))
             db.execute("INSERT OR IGNORE INTO work_topics VALUES (?,?)", (work_id, topic))
@@ -452,7 +454,7 @@ class SourceStore:
     def add_member(self, collection, description, source: SourceReference, reason):
         if any(v is False for v in self.validate(source).values()):
             raise ValueError("Unresolved collection member")
-        with sqlite3.connect(self.root / "catalog.sqlite") as db:
+        with sqlite3.connect(catalog_path(self.root, write=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("INSERT OR IGNORE INTO collections VALUES (?,?)", (collection, description))
             db.execute(
@@ -462,7 +464,7 @@ class SourceStore:
 
     def set_topics(self, work_id, topics: dict[str, str]):
         """Apply an explicit curator decision, without reclassifying any other work."""
-        with sqlite3.connect(self.root / "catalog.sqlite") as db:
+        with sqlite3.connect(catalog_path(self.root, write=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             if not db.execute("SELECT 1 FROM works WHERE work_id=?", (work_id,)).fetchone():
                 raise KeyError(work_id)
@@ -478,7 +480,7 @@ class SourceStore:
     def set_resource_type(self, work_id, resource_type):
         if not resource_type.strip():
             raise ValueError("A resource type is required")
-        with sqlite3.connect(self.root / "catalog.sqlite") as db:
+        with sqlite3.connect(catalog_path(self.root, write=True)) as db:
             row = db.execute("SELECT payload FROM works WHERE work_id=?", (work_id,)).fetchone()
             if not row:
                 raise KeyError(work_id)
@@ -487,7 +489,7 @@ class SourceStore:
             db.execute("UPDATE works SET payload=? WHERE work_id=?", (encoded(value), work_id))
 
     def remove_member(self, collection, source: SourceReference):
-        with sqlite3.connect(self.root / "catalog.sqlite") as db:
+        with sqlite3.connect(catalog_path(self.root, write=True)) as db:
             db.execute(
                 "DELETE FROM collection_members WHERE collection_id=? AND source_json=?",
                 (collection, source.model_dump_json()),

@@ -213,7 +213,11 @@ it("selects actual Area point identities, zooms to their original sites and retu
   expect(area.querySelector(".member-area-segment")?.getAttribute("fill")).toBe(
     "#123456",
   );
-  fireEvent.click(screen.getByRole("button", { name: "高亮 2 个地图点" }));
+  const highlight = screen.getByRole("button", { name: "高亮 2 个地图点" });
+  const navigation = [...highlight.parentElement!.querySelectorAll("button")];
+  expect(navigation.slice(0, 3)).toEqual(["地图放大", "地图缩小", "全球"].map(name =>
+    screen.getByRole("button", { name })));
+  fireEvent.click(highlight);
   expect(screen.getAllByRole("checkbox", { name: "选择 原语言" })).toHaveLength(
     2,
   );
