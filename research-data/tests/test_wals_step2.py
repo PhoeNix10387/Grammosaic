@@ -87,11 +87,12 @@ def test_missing_duplicate_and_population(tmp_path):
         )
         assert data.coverage(["39A"], language_ids=[])[0]["object_count"] == 0
         assert data.coverage([]) == []
-        for method in [data.coverage, data.wide]:
+        for method in [data.coverage, data.wide, data.observations]:
             with pytest.raises(ValueError, match="Classification"):
-                method(["39A"], language_ids=["family-1"])
+                method(["39A"], language_ids=["eng", "family-1"])
             with pytest.raises(KeyError):
-                method(["unknown"])
+                method(["39A", "unknown"])
+        assert not list(data.observations(["39A"], language_ids=["fio"]))
         with pytest.raises(DuplicateObservationError) as exc:
             data.wide(["39A"])
         assert exc.value.conflicts[0]["observation_ids"] == ["o1", "dup"]

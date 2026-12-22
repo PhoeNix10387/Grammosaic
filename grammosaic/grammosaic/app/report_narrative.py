@@ -456,12 +456,16 @@ def claim_html(claim, citations, *, workbench_links=()):
         )
         if not source_refs or ref in source_refs or ref in methods or not destination[0].startswith("report-source-")
     )
-    links = " ".join(
-        f'<a href="#{escape(anchor, quote=True)}" aria-label="{escape(label, quote=True)}">'
-        + escape(label)
-        + "</a>"
-        for anchor, label in destinations
-    )
+    # Chapters of one atlas can have identical author, year and section.
+    labels = Counter(label for _, label in destinations)
+
+    def citation_link(anchor, label):
+        if labels[label] > 1 and (source := re.match(r"report-source-(\d+)\b", anchor)):
+            label += f"（文献 {source[1]}）"
+        visible = escape(label, quote=True)
+        return f'<a href="#{escape(anchor, quote=True)}" aria-label="{visible}">{visible}</a>'
+
+    links = " ".join(citation_link(*destination) for destination in destinations)
     links = " ".join(filter(None, [links, *workbench_links]))
     body = PROSE.render(claim.text)
     use_label = {
@@ -1065,6 +1069,14 @@ def render_narrative(materials, created):
     )
     reading_links = {}
     for index, (references, _) in enumerate(bibliography, start=1):
+        # The same locator can cover different passages. Keep the work-local
+        # ordinal stable across paragraphs, the bibliography and backlinks.
+        positions = {
+            ref: _reading_label(evidence_by_ref[ref], ordinal)
+            for ordinal, ref in enumerate(references, 1)
+            if any(target.kind == "passage" for target in evidence_by_ref[ref].workbench_objects)
+        }
+        occurrences = Counter(positions.values())
         for ordinal, (reference, locations) in enumerate(references.items(), 1):
             label = f"文献 {index}"
             item = evidence_by_ref[reference]
@@ -1086,17 +1098,19 @@ def render_narrative(materials, created):
             passages = [t for t in item.workbench_objects if t.kind == "passage"]
             if passages and item.reading_scope not in {"citation_only", "title_only", "search_snippet"}:
                 anchor = f"report-source-{index}-reading-{ordinal}"
-                short = _reading_label(item, ordinal)
+                short = positions[reference]
+                if occurrences[short] > 1:
+                    short += f"（引文 {ordinal}）"
                 reading_links[reference] = (index, anchor, short, locations, passages)
                 citations.setdefault(reference, []).append((anchor, f"{label}　{short}"))
                 continue
             if locations:
-                positions = {}
+                units = {}
                 for location in locations:
                     unit, _, value = location.partition("：")
-                    positions.setdefault(unit, []).append(value)
+                    units.setdefault(unit, []).append(value)
                 position = "；".join(
-                    unit + "：" + "、".join(values) for unit, values in positions.items()
+                    unit + "：" + "、".join(values) for unit, values in units.items()
                 )
                 label += f"（{position}）"
             citations.setdefault(reference, []).append((f"report-source-{index}", label))
@@ -1581,8 +1595,23 @@ background:#fbf1df}
 .citation-unavailable{font-size:.8rem;color:#666666}
 @media print{nav,.citation-return{display:none}details{display:block}}
 .claim-purpose{display:block;color:#685a50;font-size:.85em;margin-top:1rem}
-.result-reading{border-inline-start:2px solid #ccab8c;padding:0 .9em;margin:1em 0;font-size:.94em}
+.result-reading{margin:.75em 0;font-size:.9rem;line-height:1.7}
 .result-reading p{margin:.3em 0}
+.result-reading .result-scope{color:#475c57}
+.result-reading .reading-check{margin:.4rem 0}
+.result-reading .reading-check>summary{color:#156355;padding:.23rem 0;cursor:pointer;
+width:fit-content}
+.reading-check>summary:hover{text-decoration:underline;text-underline-offset:.24em}
+.reading-check>summary:focus-visible{outline:2px solid #e69821;outline-offset:2px}
+.reading-entry{padding:.6rem 0 .75rem;border-bottom:1px solid #dce2de}
+.reading-values{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));
+gap:.28rem 1.6rem;list-style:none;margin:.6rem 0;padding:0;font-variant-numeric:tabular-nums}
+.reading-values li{margin:0;color:#2b4842}
+.reading-check .method-heading{font-weight:600;margin-top:1rem}
+.reading-check ol{margin:.5rem 0;padding-left:1.25rem}
+.reading-check ol span{display:block;color:#53615d}
+@media print{.reading-check::details-content{display:block;content-visibility:visible}
+.reading-check>summary{display:none}.reading-values{display:block}}
 #calculation-sources summary{cursor:pointer}
 #calculation-sources code{overflow-wrap:anywhere;font-size:.85em}
 .report-claim p{margin:.6rem 0}.evidence-links{font-size:.8rem}

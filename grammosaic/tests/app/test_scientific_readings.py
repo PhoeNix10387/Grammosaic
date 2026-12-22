@@ -397,6 +397,52 @@ write_trials(frame,[
     assert failed["diagnostics"][0]["evidence"]["read"]["arguments"]["row_indices"] == [2]
 
 
+def test_frame_writers_agree_on_original_row_positions_and_missing_values(tmp_path):
+    import csv
+
+    import pandas as pd
+    from research_methods.identification import Unknown, configurations
+    from research_methods.sampling import stratified_draws
+    from research_methods.verification import Check, Verification
+
+    from grammosaic.research.identification_views import write_ranges
+    from grammosaic.research.sample_views import write_draws, write_trials
+    from grammosaic.research.verification_views import write_checks
+
+    frame = pd.DataFrame(
+        {"language": ["甲", "乙", "丙"], "code": pd.array([1, None, 0], dtype="Int64")},
+        index=[7, 2, 7],
+    )
+    domain = configurations(
+        [Unknown("b", "missing", [0, 1], [1])],
+        lambda d: (1 + d["b"]) / 3,
+        target="占比",
+        assumptions="原样本每种语言一次",
+    )
+    write_ranges(frame, {"全体": domain}, title="可能范围", unit="占比", directory=tmp_path)
+    write_checks(
+        frame, Verification(domain), {"核查": (Check("second", ("b",)),)},
+        title="核查方案", unit="占比", cost_unit="小时", directory=tmp_path, prefix="verify",
+    )
+    study = stratified_draws(
+        frame, unit="language", quota=1, repeats=5, seed=17, estimate=lambda ids: ids[0]
+    )
+    write_draws(
+        frame, {"一次一种": study}, quantity="原位置", targets={"一次一种": "全部语言"},
+        directory=tmp_path,
+    )
+    write_trials(
+        frame, [{"group": "移除", "label": "乙", "rows": [1], "estimate": .5}],
+        title="移除核对", quantity="占比", member_unit="语言", member_role="移除的语言",
+        scope="原样本", directory=tmp_path,
+    )
+    for prefix in ("range", "verify", "sampling", "checks"):
+        with (tmp_path / f"{prefix}.members.csv").open(encoding="utf-8", newline="") as f:
+            assert list(csv.reader(f)) == [
+                ["language", "code"], ["甲", "1"], ["乙", ""], ["丙", "0"]
+            ]
+
+
 def test_ranges_keep_assumptions_examples_and_original_gaps_distinct_from_inference(analysis):
     from grammosaic.app.report_science import reading_text
 

@@ -5712,7 +5712,7 @@ export interface components {
         };
         /**
          * FrozenRunInput
-         * @description Mount an existing input by its original name. Its original JSON, CSV or other format is retained.
+         * @description Reuse a frozen file without changing its bytes, format or provenance.
          */
         FrozenRunInput: {
             /** Name */
@@ -5724,6 +5724,11 @@ export interface components {
             kind: "run_input";
             /** Run Id */
             run_id: string;
+            /**
+             * Input Name
+             * @description Original name in the source run's resolved_files. Defaults to name. Use a different name as the local mount when comparing files with the same original name.
+             */
+            input_name?: string | null;
         };
         /** GraphComparison */
         GraphComparison: {
@@ -5965,7 +5970,7 @@ export interface components {
             purge_links?: string[];
             /**
              * Folds
-             * @description Omit for one fold per primary block.
+             * @description Omit for one fold per primary block, or one record per cell without blocks.
              */
             folds?: number | null;
         };
@@ -6258,7 +6263,7 @@ export interface components {
             group: string;
             /**
              * Groups
-             * @description Exact group codes and their labels. With two groups also specify focal.
+             * @description Exact group codes and labels. For separate proportions, chart.group must carry these codes on the plotted rows. For a difference use one row per scenario and set focal.
              */
             groups: {
                 [key: string]: string;
@@ -10304,6 +10309,8 @@ export interface components {
             at?: string | null;
             /** Message Id */
             message_id?: string | null;
+            /** Message Role */
+            message_role?: ("user" | "assistant") | null;
             /** Unavailable */
             unavailable?: boolean;
         };
@@ -14406,7 +14413,9 @@ export interface operations {
     };
     trace_evidence_api_researches__research_id__evidence_trace_post: {
         parameters: {
-            query?: never;
+            query?: {
+                include_page?: boolean;
+            };
             header?: never;
             path: {
                 research_id: string;

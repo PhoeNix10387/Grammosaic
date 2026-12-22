@@ -77,7 +77,7 @@ def _by_relevance(kb, query, limit, works, chapter_id, vector, prefer_p1):
             for i, (n, score) in enumerate(index.lexical(query, limit, **args), 1)
         ]
     else:
-        prose = index.hybrid(query, vector, limit, **args)
+        prose = index.hybrid(query, vector, limit, **args, scores_only=True)
     priority = kb.preferred_works if prefer_p1 else set()
     candidates = []
     for i, field in enumerate(fields, 1):
@@ -107,29 +107,19 @@ def _by_relevance(kb, query, limit, works, chapter_id, vector, prefer_p1):
                 },
             )
         )
-    chapter_ids = {}
-    if prose and index.manifest.get("fields"):
-        import json
-
-        chapter_ids = dict(
-            index.db.execute(
-                "SELECT ordinal,chapter_id FROM passage_chapters WHERE ordinal IN "
-                "(SELECT value FROM json_each(?))",
-                (json.dumps([p["ordinal"] for p in prose]),),
-            )
-        )
+    sources = index.passage_sources([p["ordinal"] for p in prose])
     for row in prose:
         n = row["ordinal"]
-        meta = row if "work_id" in row else index.get(n)
+        work, document, chapter = sources[n]
         ranking = {k: v for k, v in row.items() if k.endswith(("_rank", "_score"))}
         candidates.append(
             (
                 61 * row["rrf_score"],
                 {
                     "ordinal": n,
-                    "work_id": meta["work_id"],
-                    "document_id": meta["document_id"],
-                    "chapter_id": chapter_ids.get(n),
+                    "work_id": work,
+                    "document_id": document,
+                    "chapter_id": chapter,
                     "ranking": {**ranking, "match": "passage"},
                 },
             )
@@ -167,11 +157,19 @@ def _select(candidates, group_by, limit):
     return selected
 
 
-def retrieve(kb, query, limit, works, *, vector, chapter_id, group_by, prefer_p1):
+def retrieve(kb, query, limit, works, *, vector, chapter_id, group_by, prefer_p1, literal=False):
     if group_by not in {"passage", "work", "chapter"}:
         raise ValueError("Unknown literature grouping")
     if not query.strip():
         return []
+    if literal:
+        matches = kb.index.literal_matches(
+            query,
+            work_ids=works,
+            chapter_id=chapter_id,
+            preferred=kb.preferred_works if prefer_p1 else (),
+        )
+        return _select(matches, group_by, limit)
     links = kb.concordance.address(query)
     if links is not None:
         return _select(_addresses(kb, links, works, chapter_id), group_by, limit)

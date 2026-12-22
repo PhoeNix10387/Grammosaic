@@ -493,6 +493,7 @@ it("shows the entire material group and preserves exact reasons in the local rea
   expect(onPatternSelection).toHaveBeenLastCalledWith(reasons);
   const details = screen.getByLabelText("所选组合详情");
   expect(details.textContent).toContain("extra:4：语言身份不唯一");
+  expect(details.textContent).toContain("跨库配对先核对条目，再看取值");
   expect(details.textContent).toContain("other：custom_reason");
   expect(details.textContent).toContain("6 固定连接与未配对原记录");
   rerender(

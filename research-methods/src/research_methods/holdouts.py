@@ -8,10 +8,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import chain
-from math import isfinite
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .measurement_values import _identifier, _present
 
 
 class Holdout(BaseModel):
@@ -35,7 +36,9 @@ class Holdout(BaseModel):
         ),
     )
     folds: int | None = Field(
-        default=None, ge=2, description="Omit for one fold per primary block."
+        default=None,
+        ge=2,
+        description="Omit for one fold per primary block, or one record per cell without blocks.",
     )
 
     @model_validator(mode="after")
@@ -52,6 +55,9 @@ class Partition:
     train: tuple[int, ...]
     purged: tuple[int, ...]
     shared: dict[str, tuple[int, ...]]
+    # Purging is based on the original holdout. These withheld records can
+    # explain removals even though they never reach the prediction worker.
+    no_training_peer: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,20 +65,6 @@ class Splits:
     design: Holdout
     partitions: tuple[Partition, ...]
     ineligible: dict[int, str]
-
-
-def _present(value):
-    return value is not None and value != ""
-
-
-def _identity(value):
-    if (
-        not isinstance(value, (int, float, str, bool))
-        or isinstance(value, float)
-        and not isfinite(value)
-    ):
-        raise ValueError("Use a stable scalar identity for each grouping variable.")
-    return type(value).__name__, value
 
 
 def _links(value):
@@ -86,9 +78,9 @@ def _links(value):
         return None
     if not isinstance(value, (list, tuple)):
         raise ValueError("Use a list of link IDs, encoded as a JSON array in CSV")
-    if not value or any(not _present(x) or (isinstance(x, str) and not x.strip()) for x in value):
+    if not value or not all(map(_present, value)):
         return None
-    return frozenset(_identity(x) for x in value)
+    return frozenset(_identifier(x) for x in value)
 
 
 def link_membership(row, fields):
@@ -129,7 +121,7 @@ def split_records(
     valid = []
     values = {k: {} for k in axes}
     for i, r in enumerate(records):
-        if not _present(r.get(unit)) or (identity := _identity(r[unit])) in identifiers:
+        if not _present(r.get(unit)) or (identity := _identifier(r[unit])) in identifiers:
             raise ValueError("Supply one row per original target unit with a unique identity.")
         identifiers.add(identity)
         if target not in r:
@@ -142,7 +134,7 @@ def split_records(
             if field not in r:
                 raise ValueError(f"Missing grouping column {field}")
             if _present(r[field]):
-                values[field][i] = _identity(r[field])
+                values[field][i] = _identifier(r[field])
             elif field in design.blocks or field in design.within:
                 missing.append(field)
         linked[i], unknown = link_membership(r, design.purge_links)
@@ -155,7 +147,7 @@ def split_records(
     strata = defaultdict(lambda: defaultdict(list))
     for i in valid:
         cell = tuple(values[k][i] for k in design.within)
-        block = values[design.blocks[0]][i] if design.blocks else _identity(records[i][unit])
+        block = values[design.blocks[0]][i] if design.blocks else _identifier(records[i][unit])
         # A primary block must never be assigned to two folds, even if its
         # members span several within-group strata.
         strata[() if design.blocks else cell][block].append(i)
@@ -196,5 +188,8 @@ def split_records(
         for key in axes:
             seen = {values[key][i] for i in train if i in values[key]}
             shared[key] = tuple(i for i in sorted(test) if values[key].get(i) in seen)
-        partitions.append(Partition(tuple(sorted(test)), tuple(train), tuple(purged), shared))
+        partitions.append(Partition(
+            tuple(sorted(test)), tuple(train), tuple(purged), shared,
+            no_training_peer=tuple(sorted(set(indices) - test)),
+        ))
     return Splits(design, tuple(partitions), unavailable)

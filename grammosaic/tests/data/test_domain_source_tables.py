@@ -8,6 +8,7 @@ from grammosaic.data.measurements.foundation import FoundationMeasurementSource
 from grammosaic.data.sources.domain_files import read_source_table, source_schema
 from grammosaic.data.sources.foundation import FoundationData
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
+from grammosaic.errors import InvalidInputError
 from tests.fixtures.data.code_foundation import make_sources
 
 
@@ -124,7 +125,7 @@ def test_projection_does_not_change_identity_or_add_unrequested_rows(assets):
 def test_unknown_sources_tables_fields_and_ids_are_explicit(assets):
     for source, selection, error, message in (
         ("../wals", {}, KeyError, "Unknown public source"),
-        ("grambank", {"table": "../observations"}, ValueError, "Unknown table"),
+        ("grambank", {"table": "../observations"}, InvalidInputError, "Unknown table"),
         ("grambank", {"table": "observations", "columns": ["unknown"]}, KeyError, "Unknown raw"),
         (
             "grambank",
@@ -196,3 +197,40 @@ def test_dependency_modification_invalidates_live_reader(tmp_path, monkeypatch, 
         read_source_table(assets, "grambank", table="observations")
     with pytest.raises(FrozenAssetChangedError, match="changed"):
         pinned.check()
+
+
+def test_schema_and_mount_agree_on_unique_table_spelling_and_preserve_case_of_fields(assets):
+    from grammosaic.data.sources.domain_files import _installed_table
+
+    description = source_schema(assets, "autotyp", "Register")
+    assert description == source_schema(assets, "autotyp", "register")
+    assert description["tables"][0]["table"] == "register"
+    got = read_source_table(assets, "autotyp", table="REGISTER", columns=["LID"])
+    assert got == read_source_table(assets, "autotyp", table="register", columns=["LID"])
+    assert got["table"] == "register"
+    with pytest.raises(KeyError, match="Unknown raw fields"):
+        read_source_table(assets, "autotyp", table="Register", columns=["lid"])
+    assert _installed_table(["abc", "ABC"], "public", "abc") == "abc"
+    with pytest.raises(InvalidInputError, match="Ambiguous table"):
+        _installed_table(["abc", "ABC"], "public", "Abc")
+
+
+def test_assistant_recovers_from_unknown_table_instead_of_host_failure(assets):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.tools.types import Invocation
+    from grammosaic.config import ResourceConfig
+
+    service = SimpleNamespace(evidence=None, exploration_assets=lambda: assets)
+    worker = ResearchTools(service, ResourceConfig())
+    worker.resource_versions = lambda: {}
+    ctx = Invocation("owner", "study", {"evidence": None, "view": {}})
+    for args in [{"table": "Register"}, {"source": "autotyp", "table": "absent"}]:
+        reply = worker.call(ctx, "data.source_schema", args)
+        assert reply.status == "error" and reply.error.code == "invalid_input"
+        if "source" in args:
+            assert "register" in reply.error.message
+    good = worker.call(ctx, "data.source_schema", {"source": "autotyp", "table": "Register"})
+    assert good.status == "ok", good.error
+    assert good.data["value"]["tables"][0]["table"] == "register"

@@ -370,7 +370,9 @@ def register_tools(self):
             "the question and outcome; research_methods supports Bernoulli, Gaussian and ordinal "
             "regression. Save artifacts with their provenance. "
             f"Writes are limited to {FILE_LIMIT_BYTES // 1024**2} MiB per file. "
-            "Split large arrays by chain or variable and save a part index.\n\n"
+            "For large Python arrays use "
+            "research_methods.array_files.save_arrays('outputs/fit', arrays) "
+            "and read fit.arrays.json with code.artifact for the complete files list.\n\n"
             "For saved work, use code.workspace to read or fork a script, code.edit to revise it, "
             "and workspace_entry to run it. Use workspace_snapshot with exact file revisions "
             "when choosing custom helper versions or reproducing a prior snapshot. Use inline "
@@ -1291,12 +1293,13 @@ def register_tools(self):
             "literature.keyword",
             (
                 "Find an exact measurement, title, author or passage in installed sources. "
-                "Includes tables and headings. No vector model required."
+                "Includes tables and headings. Use literal for exact forms "
+                "in paragraphs and examples. No vector model required."
             ),
             "Keyword search of installed source text, optionally by category or work. "
             "Use group_by=work or chapter to compare sources and expand a match for its passages. "
             "Priority only favors near ties. Explicit identifiers open their recorded location.",
-            c.LiteratureQuery,
+            c.LiteratureKeywordQuery,
             c.ListOutput,
             self.lexical,
         ),

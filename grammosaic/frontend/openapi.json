@@ -4069,6 +4069,16 @@
               "type": "string",
               "title": "Research Id"
             }
+          },
+          {
+            "name": "include_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Page"
+            }
           }
         ],
         "requestBody": {
@@ -19196,6 +19206,19 @@
             "type": "string",
             "minLength": 1,
             "title": "Run Id"
+          },
+          "input_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Name",
+            "description": "Original name in the source run's resolved_files. Defaults to name. Use a different name as the local mount when comparing files with the same original name."
           }
         },
         "additionalProperties": false,
@@ -19206,7 +19229,7 @@
           "run_id"
         ],
         "title": "FrozenRunInput",
-        "description": "Mount an existing input by its original name. Its original JSON, CSV or other format is retained."
+        "description": "Reuse a frozen file without changing its bytes, format or provenance."
       },
       "GraphComparison": {
         "properties": {
@@ -20001,7 +20024,7 @@
               }
             ],
             "title": "Folds",
-            "description": "Omit for one fold per primary block."
+            "description": "Omit for one fold per primary block, or one record per cell without blocks."
           }
         },
         "additionalProperties": false,
@@ -20888,7 +20911,7 @@
             "maxProperties": 2,
             "minProperties": 1,
             "title": "Groups",
-            "description": "Exact group codes and their labels. With two groups also specify focal."
+            "description": "Exact group codes and labels. For separate proportions, chart.group must carry these codes on the plotted rows. For a difference use one row per scenario and set focal."
           },
           "focal": {
             "anyOf": [
@@ -33556,6 +33579,21 @@
               }
             ],
             "title": "Message Id"
+          },
+          "message_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Role"
           },
           "unavailable": {
             "type": "boolean",

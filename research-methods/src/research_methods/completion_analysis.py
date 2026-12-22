@@ -14,9 +14,10 @@ from scipy.stats import t
 
 from .completion import Scenario
 from .dependence.inference import ClusterDesign
-from .imputation import _category, _finite
+from .measurement_values import _category, _finite, valid_cluster_label
 from .method_references import method_references
 from .missing import pool_scalar_estimates
+from .sampling import frame_records
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,8 @@ class Analysis:
 def _members(frame, rows):
     if rows is None:
         return tuple(dict(frame.row(k), unit_id=k, member_id=k) for k in frame.values)
+    if hasattr(rows, "itertuples"):
+        rows = frame_records(rows)
     members = tuple(dict(row) for row in rows)
     if set(r["unit_id"] for r in members) != set(frame.values):
         raise ValueError(
@@ -97,7 +100,7 @@ def _groups(rows, difference, strata, standard):
     levels = {}
     for i, r in enumerate(rows):
         key = r.get(strata) if strata else None
-        if strata and key is None:
+        if strata and not valid_cluster_label(key):
             raise ValueError("Missing standardization group")
         side = r.get(difference[0]) if difference else None
         if difference and _category(side) not in set(map(_category, difference[1:])):
@@ -144,13 +147,31 @@ def _quantity(y, w, rows, design):
     return float(sum(estimates)), influence, cells
 
 
-def _coefficient(y, w, rows, design):
-    terms = design["terms"]
+def _contrast_design(rows, terms, contrast):
+    """Change the numerical basis, carrying the requested linear functional with it."""
     x = np.array([[1.0, *(_finite(row.get(k), k) for k in terms)] for row in rows])
-    c = np.array([design["contrast"].get(k, 0) for k in ("intercept", *terms)], float)
-    weights = _standard(w) * len(y)
+    c = np.array([contrast.get(k, 0) for k in ("intercept", *terms)], float)
+    # The midpoint avoids adding up many large, nearly equal coordinates.
+    if terms:
+        predictors = x[:, 1:]
+        origin = predictors.min(axis=0) / 2 + predictors.max(axis=0) / 2
+        predictors -= origin
+        scale = np.max(np.abs(predictors), axis=0)
+        if np.any(scale == 0):
+            raise ValueError("Unidentified regression design")
+        predictors /= scale
+        c[1:] = (c[1:] - c[0] * origin) / scale
     if np.linalg.matrix_rank(x) != len(c):
         raise ValueError("Unidentified regression design")
+    # Orthogonal coordinates for the score and variance avoid squaring
+    # the condition number of the original design in the information matrix.
+    q, r = np.linalg.qr(x, mode="reduced")
+    return q, np.linalg.solve(r.T, c)
+
+
+def _coefficient(y, w, rows, design):
+    x, c = _contrast_design(rows, design["terms"], design["contrast"])
+    weights = _standard(w) * len(y)
     if design["link"] == "logit":
         if _separation(x, y):
             raise ValueError("Logistic separation prevents a finite estimate")
@@ -210,6 +231,8 @@ def _two_way(members, indices, score, columns, totals, adjusted):
         if k not in totals:
             continue
         pair = tuple(row.get(c) for c in columns)
+        if not valid_cluster_label(pair):
+            return None, None, "missing_cluster", ()
         sets = values.setdefault(k, (set(), set()))
         for group, label in zip(sets, pair, strict=True):
             group.add(label)
@@ -253,7 +276,7 @@ def _variance(scenario, members, indices, score, cluster):
             if k not in total:
                 continue
             label = row.get(cluster)
-            if label is None or not str(label).strip() or labels.setdefault(k, label) != label:
+            if not valid_cluster_label(label) or labels.setdefault(k, label) != label:
                 return None, None, "missing_or_crossed_cluster", ()
         scores = defaultdict(float)
         for k, value in total.items():

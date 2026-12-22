@@ -41,14 +41,15 @@ if __name__ == "__main__":
     parser.add_argument("--group-by", choices=("passage", "chapter", "work"), default="passage")
     parser.add_argument("--chapter-id")
     parser.add_argument("--lexical", action="store_true", help="Do not encode the query")
+    parser.add_argument("--literal", action="store_true", help="Exact substring in passage text")
     parser.add_argument(
         "--rerank", action="store_true", help="Rerank retrieved hits with local Qwen"
     )
     args = parser.parse_args()
     with LiteratureKnowledgeBase(args.root) as library:
         options = {"chapter_id": args.chapter_id, "group_by": args.group_by}
-        if args.lexical:
-            hits = library.lexical(args.query, args.limit, **options)
+        if args.lexical or args.literal:
+            hits = library.lexical(args.query, args.limit, literal=args.literal, **options)
         else:
             hits = library.hybrid(
                 args.query,

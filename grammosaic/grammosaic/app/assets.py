@@ -1,5 +1,6 @@
 """Lazy installation-bound public assets. No model, account, or scientific recomputation."""
 
+import logging
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -60,6 +61,23 @@ class DataAssets:
             if retry or self._activation is None:
                 self._activation = self._pool.submit(self.foundation_status)
             return self._activation
+
+    def prewarm_classification(self):
+        """Prime the first shared sample read after activation, without gating data availability."""
+        activation = self.warmup()
+
+        def load():
+            if activation.cancelled() or activation.exception() is not None:
+                return
+            try:
+                self.foundation.check()
+                return self.foundation.connections.classification_content_id
+            except (OSError, ValueError, KeyError, sqlite3.Error):
+                logging.getLogger(__name__).warning(
+                    "Classification warmup failed. A direct read will retry.", exc_info=True
+                )
+
+        return self._pool.submit(load)
 
     def status(self, *, retry=False):
         future = self.warmup(retry=retry)

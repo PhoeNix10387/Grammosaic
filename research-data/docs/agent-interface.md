@@ -29,6 +29,8 @@ D-PLACE 长表默认给出观察身份、原值、编码、数值、来源缺失
 
 宽表按 `columns` 的顺序返回行和列定义，并以同一顺序导出。覆盖统计 `form=coverage` 不提供 `_source_row`。如需已存覆盖表的行号，请使用 `form=table`、`table=variable_coverage`。
 
+Glottolog 的 `ancestry`、`subtree` 和 EDGE 的 `tree` 可以在 `columns` 中指定 `_source_row`，回查同一快照 `nodes` 表中的原行。行号不会按请求中的路径顺序重新编号。Glottolog 祖先按从根到父节点的顺序返回，子树内的后代按节点表的顺序返回。EDGE 即使只读取一列，也保留所选末端到原树根的全部节点和共同祖先。若需追踪边，应同时读取节点标识和 `parent_id`。
+
 表级 filters 支持字段等值或列表匹配；在原字段上按来源文字匹配，None 匹配来源声明的 null。派生数值列使用其实际类型，布尔字段按来源声明匹配。通用表筛选与 long/wide 的变量、社会选择分别使用，不静默忽略不适用的参数。
 
 宽表保留所选对象全集及实际表示。D-PLACE 的对象是 society，Grambank 的对象是来源 languages 记录，可能属于 language、dialect 或 family 层级；长表以 observation 行计数。null_cells 表示输出列中的空值。原始表 raw 模式及 Grambank 的 raw 宽表保留原缺失标记，不能单凭 JSON null 数量判断来源缺失。
@@ -54,6 +56,8 @@ research-data --database dplace read --form discovery --discovery-kind codes --v
 导出使用相同的 `--mode export --output-path <消费者文件> --output-format jsonl`，不写回源 prepared。源定义的位置、原顺序和嵌套字段保留。此目录是资料读取入口，尚无语义向量排名。
 
 ## 数据库与对象选择
+
+WALS、Grambank 和 D-PLACE 的长表、宽表与覆盖率按来源目录核对指定的测量、语言、社会和资料集编号。混入任何未知编号时，整个请求返回 `invalid_request`，避免只读取部分对象而误判资料缺失。有效对象之间没有对应观测时，长表可以为空。直接读取原表时，`filters` 是按字段值查找，允许没有匹配行。
 
 `database` 接受六个来源 dplace、grambank、wals、autotyp、glottolog、edge，以及关联资源 language-references、geographic-areas、language-society，省略时沿用 D-PLACE。目录、定义、明细及导出回执都标明实际数据库；翻页和冲突恢复参数保留原数据库与对象范围。
 

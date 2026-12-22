@@ -187,3 +187,10 @@ def test_unit_can_switch_language_in_point_comparison():
     assert comparison["support"]["language_cluster_changed"] == ["a"]
     assert comparison["bootstrap"]["status"] == "changed_language_cluster"
     assert comparison["bootstrap"]["delta"]["interval"] is None
+
+
+@pytest.mark.parametrize("field", ["unit_key", "language_id", "group", "assignment_key"])
+def test_whitespace_cannot_create_a_shared_identity(field):
+    a = row("a", 0)
+    with pytest.raises(ValueError, match="nonempty"):
+        compare_sensitivity([dict(a, **{field: "   "})], {"alt": [a]}, target_key="mean")

@@ -29,6 +29,32 @@ def rows():
     ]
 
 
+def test_block_and_overlap_identity_ignores_numpy_storage_types():
+    import numpy as np
+
+    frame = rows()
+    native = [dict(r, area=f"g{r['area']}", book=[i // 5]) for i, r in enumerate(frame)]
+    mixed = [
+        dict(r, area=np.str_(r["area"]), book=[np.int32(r["book"][0])]) if i < 15 else r
+        for i, r in enumerate(native)
+    ]
+    spec = dict(blocks=["area"], purge_links=["book"])
+    trial = split(mixed, **spec)
+    assert trial == split(native, **spec)
+    assert len(trial.partitions) == 4
+    for p in trial.partitions:
+        for field in ("area", "book"):
+            def check(i, key=field):
+                return str(mixed[i][key]) if key == "area" else int(mixed[i][key][0])
+
+            assert set(map(check, p.train)).isdisjoint(map(check, p.test))
+    with pytest.raises(ValueError, match="unique"):
+        split([*mixed, dict(native[0], id=np.int64(0))], **spec)
+    unresolved = split([dict(native[0], area="   "), *mixed[1:]], **spec)
+    assert unresolved.ineligible == {0: "unresolved_group:area"}
+    assert all(0 not in p.train and 0 not in p.test for p in unresolved.partitions)
+
+
 def test_different_prediction_targets_imply_different_train_support():
     f = rows()
     for options in [
@@ -178,6 +204,21 @@ def test_multi_source_overlap_uses_any_shared_identifier_and_preserves_id_types(
     masked = split(frame, purge_links=["originals"], within=["language"])
     assert masked.ineligible[0] == "no_training_peer"
     assert masked.ineligible[1] == "no_training_peer"
+
+
+def test_link_purge_can_come_from_an_unscored_member_of_the_original_holdout():
+    records = [
+        dict(unit="A", y=1, block=0, region="r1", works=["book 1"]),
+        dict(unit="B", y=0, block=0, region="r2", works=["book 2"]),
+        dict(unit="C", y=0, block=1, region="r2", works=["book 1"]),
+        dict(unit="D", y=1, block=1, region="r2", works=["book 3"]),
+    ]
+    design = Holdout(name="regional", blocks=["block"], within=["region"], purge_links=["works"])
+    trial = split_records(records, unit="unit", target="y", design=design)
+    part = next(p for p in trial.partitions if 1 in p.test)
+    assert part.no_training_peer == (0,)
+    assert part.test == (1,) and part.purged == (2,) and part.train == (3,)
+    assert trial.ineligible[0] == "no_training_peer"
 
 
 def test_several_links_are_independent_axes_and_are_not_available_for_stratifying():

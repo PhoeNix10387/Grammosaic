@@ -94,3 +94,31 @@ def test_selected_artifact_rows_can_be_reused_without_changing_their_order():
     assert reread(original, view["selection_ref"].split("#")[1]) == selection
     assert reread(original, view["selection"]["rows_ref"].split("#")[1]) == [[5], [2]]
     assert "complete_file" not in view["selection"]
+
+
+def test_record_and_discussion_point_to_the_same_exact_file_locations():
+    from grammosaic.assistant.workflows.code_feedback import code_target_reads
+    from grammosaic.research.cited_objects import original_reader
+
+    base = {"kind": "code", "id": "run", "artifact_name": "table.csv"}
+    targets = [
+        {**base, "row_indices": [9, 4]},
+        {**base, "row_indices": [4], "column": "numerator"},
+        {**base, "artifact_name": "study.json", "pointer": "/effects/3"},
+        {**base, "artifact_name": "figure.view.json", "selection_ids": ["b", "a"]},
+        {**base, "version": "confirmed"},
+        {"kind": "code", "id": "run", "pointer": "/stdout"},
+    ]
+    reads = code_target_reads(targets + targets)
+    run = {"tool": "code.read", "arguments": {"run_id": "run"}}
+    assert reads.count(run) == 1
+    exact = [item for item in reads if item != run]
+    assert exact == [original_reader(t) for t in targets]
+    assert exact[0]["arguments"]["row_indices"] == [9, 4]
+    assert exact[2]["arguments"]["pointer"] == "/effects/3"
+    assert exact[3]["arguments"]["selection_ids"] == ["b", "a"]
+    for index in (1, 4, 5):
+        assert exact[index] == {
+            "tool": "workspace.read",
+            "arguments": {"part": "evidence", "target": targets[index]},
+        }

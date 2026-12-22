@@ -60,6 +60,28 @@ def test_http_and_assistant_read_same_saved_connections(foundation_app):
     assert matching["items"] == decisions[2:5]
     assert matching["total"] == sum(matching["summary"]["states"].values()) == len(decisions)
     assert matching["next_offset"] == 5
+    scoped = {
+        "kind": "matching",
+        "language_source": "grambank",
+        "society_collection_id": "dplace-dataset-sccs",
+    }
+    one = "dplace:dplace-dataset-sccs:SCCS1"
+    two = "dplace:dplace-dataset-sccs:SCCS2"
+    assert read({**scoped, "object_ids": [one]})["summary"]["states"] == {"matched": 1}
+    filtered = read({**scoped, "object_ids": [two, "grambank:juho1239", one], "limit": 1})
+    assert filtered["summary"]["states"] == {"matched": 2}
+    assert filtered["total"] == 2 and len(filtered["items"]) == 1
+    assert filtered["next_offset"] == 1
+    invalid = client.post(
+        f"/api/researches/{research_id}/data-connections/read",
+        json={**scoped, "object_ids": [one, "grambank:does-not-exist"]},
+    )
+    assert invalid.status_code == 400
+    assert "does-not-exist" in invalid.text
+    unpaired = read({**scoped, "object_ids": ["grambank:abad1241"]})
+    assert unpaired["total"] == 0
+    assert unpaired["summary"]["states"] == {}
+    assert not unpaired["items"]
 
     for society, target, relation in (
         ("SCCS2", "juho1239", "exact_glottocode"),

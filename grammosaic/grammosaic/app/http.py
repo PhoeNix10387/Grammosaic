@@ -99,7 +99,10 @@ def create_app(
         recover_notices(runtime)
         deliveries = runtime.store.recover()
         researches.upload_preparation.recover(researches)
-        assets.warmup()
+        if prewarm_calculations:
+            assets.prewarm_classification()
+        else:
+            assets.warmup()
         if prewarm_retrieval:
             runtime.start_retrieval_warmup()
         for owner, research_id, task_id in deliveries:

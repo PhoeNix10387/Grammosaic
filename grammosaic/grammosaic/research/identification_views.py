@@ -5,6 +5,7 @@ from itertools import islice
 
 from research_methods.identification import Interval, RangeResult
 from research_methods.results import save_results
+from research_methods.sampling import frame_records
 
 from .sample_views import _csv, _json, _out
 
@@ -124,6 +125,7 @@ def write_ranges(
     Each value in a choice column is encoded as JSON. For rational calculations the
     endpoints and case estimates retain the exact fraction in their source records.
     """
+    frame = frame_records(frame)
     out = _out(directory, prefix)
     originals = f"{prefix}.members.csv"
     if frame:

@@ -234,6 +234,8 @@ def test_paragraph_excerpts_keep_row_offsets_file_versions_and_the_original_ques
     assert row["label"] == selected["label"] and row["row"]["file_id"] != selected["row"]["file_id"]
     assert bad_index["unavailable"] and missing["unavailable"]
     assert message["message_id"] == "17" and message["text"] == "请保留原值。"
+    assert message["message_role"] == "user"
+    assert "message_role" not in row
     assert not whole.get("row") and "first" not in str(whole)
     assert other.post(path+"/excerpts", json=targets).status_code == 404
     assert client.post(path+"/trace", json=first).json()["excerpt"]["row"] == row["row"]
@@ -289,3 +291,13 @@ def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clien
     assert "The first sample." not in result.text
     foreign = create(client)["id"]
     assert client.post(f"/api/researches/{foreign}/evidence/trace", json=address.model_dump()).status_code == 404
+
+
+def test_excerpt_identifies_assistant_prose_without_rewriting_it():
+    from grammosaic.research.source_excerpts import _message
+
+    for kind in ("reply", "result"):
+        text = "**对照**\n\n[文献](https://example.org/)"
+        reply = _message({"kind": kind, "event_id": 23, "text": text})
+        assert reply.message_role == "assistant"
+        assert reply.text == text and reply.message_id == "23"

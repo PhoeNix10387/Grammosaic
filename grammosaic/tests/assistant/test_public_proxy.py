@@ -167,7 +167,7 @@ def test_tls_failure_closes_tunnel_before_request(network, monkeypatch):
     calls = network([[IP]], wire)
     with pytest.raises(public_text.PageUnavailable) as exc:
         public_text.acquire(SITE)
-    assert exc.value.reason == "connection"
+    assert exc.value.reason == "site_tls"
     assert calls == [("127.0.0.1", 7890)] and wire.closed
     assert b"GET " not in wire.sent
 
@@ -189,3 +189,38 @@ def test_unset_project_proxy_stays_direct_despite_shell_proxy(network, monkeypat
     assert public_text.acquire(SITE)["value"]["passages"] == ["Text\n"]
     assert calls == [(IP, 443)] and wire.names == ["paper.example"]
     assert wire.sent.startswith(b"GET /full?q=1 HTTP/1.1")
+
+
+def test_total_deadline_advances_by_received_bytes_not_claimed_length(network, monkeypatch):
+    import asyncio
+
+    class Deadline:
+        def __init__(self):
+            self.advances = []
+
+        def when(self):
+            return 100
+
+        def expired(self):
+            return False
+
+        def reschedule(self, when):
+            self.advances.append(when - 100)
+
+    part = public_text._BYTES_PER_EXTRA_SECOND
+    header = b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: %d\r\n\r\n"
+    stream = Wire(TUNNEL, header % (part * 3), b"x" * (part - 1), b"y", b"z" * (part * 2))
+    network([[IP]], stream)
+    deadline = Deadline()
+    _, _, data = asyncio.run(public_text._transfer(SITE, None, deadline))
+    assert len(data) == part * 3
+    assert deadline.advances == [1, 3]
+    assert stream.closed
+
+    # A server can announce a large file and disconnect immediately.
+    broken = Wire(TUNNEL, header % (part * 10), b"x")
+    network([[IP]], broken)
+    deadline = Deadline()
+    with pytest.raises(httpcore.RemoteProtocolError):
+        asyncio.run(public_text._transfer(SITE, None, deadline))
+    assert deadline.advances == [] and broken.closed

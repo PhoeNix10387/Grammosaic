@@ -6,12 +6,14 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from research_literature.errors import LiteratureUnavailableError
 from research_literature.reading.identity import sha256, text_hash
+from research_literature.reading.validation import catalog_signature
 from research_literature.search.fusion import fuse_rrf
 from research_literature.search.profile import PROFILE
 
@@ -86,7 +88,7 @@ def verify_release(release: Path) -> dict:
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 
 
-_HAN = re.compile(r"[\u3400-\u9fff]{3,}")
+_HAN = re.compile(r"[\u3400-\u9fff]+")
 
 
 _COMMON = {
@@ -114,6 +116,16 @@ _COMMON = {
 }
 
 
+@lru_cache(maxsize=4)
+def _han_vocabulary(signature: tuple) -> tuple[str, ...]:
+    """Expand short Han fragments inside unicode61 words without scanning all passages."""
+    with closing(_readonly(Path(signature[0][0]))) as db:
+        db.execute("CREATE VIRTUAL TABLE temp.tokens USING fts5vocab('main','fts_words','row')")
+        return tuple(
+            r[0] for r in db.execute("SELECT term FROM tokens WHERE term GLOB '*[㐀-鿿]*'")
+        )
+
+
 class LiteratureSearchIndex:
     """Read-only index access; query encoding and reranking remain separate adapters."""
 
@@ -121,6 +133,7 @@ class LiteratureSearchIndex:
         self.root = Path(release)
         self.manifest, database = _index_files(self.root)
         self.db = _readonly(database)
+        self._database = database
         self._vectors = None
 
     @property
@@ -187,10 +200,15 @@ class LiteratureSearchIndex:
         query = np.asarray(query, dtype=np.float32)
         if query.shape != (self.manifest["vector_dimension"],) or not np.isfinite(query).all():
             raise ValueError("Query vector has wrong shape or non-finite values")
-        norm = float(np.linalg.norm(query))
+        with np.errstate(over="ignore", under="ignore"):
+            norm = float(np.linalg.norm(query))
+        if not np.isfinite(norm) or norm < np.sqrt(np.finfo(np.float32).tiny):
+            # Recover when float32 squares overflow or lose significant bits.
+            query = query.astype(np.float64)
+            norm = float(np.linalg.norm(query))
         if norm == 0:
             raise ValueError("Zero query vector")
-        query = query / norm
+        query = (query / norm).astype(np.float32, copy=False)
         limit = max(0, min(limit, len(self.vectors)))
         if not limit:
             return []
@@ -224,7 +242,9 @@ class LiteratureSearchIndex:
                 self.vectors[start : start + 4096] if ordinals is None else self.vectors[selected]
             )
             scores = np.asarray(matrix) @ query
-            candidates = np.argpartition(-scores, min(limit, len(scores)) - 1)[:limit]
+            # selected is ascending. Stable selection also resolves ties on the
+            # cutoff itself, before this block is merged with earlier blocks.
+            candidates = np.argsort(-scores, kind="stable")[:limit]
             best.extend((int(selected[i]), float(scores[i])) for i in candidates)
             best = sorted(best, key=lambda item: (-item[1], item[0]))[:limit]
         return best
@@ -242,39 +262,83 @@ class LiteratureSearchIndex:
     def _lexical_channel(self, table, match, limit, allowed, chapter=None):
         # BM25 uses corpus statistics. Removing out-of-scope rows preserves the
         # relative order and scores of all remaining rows, including ties.
-        query = (
-            f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ? "
-            f"ORDER BY bm25({table}),rowid"
-        )
+        # Unary + keeps FTS5 on its inverted index. A bare rowid IN constraint
+        # makes SQLite run the text search again for each candidate passage.
+        # Apply the scope before LIMIT and never fetch the excluded texts.
+        scope = ""
+        params = [match]
         if chapter is not None:
-            from itertools import islice
+            if not chapter:
+                return []
+            scope = f" AND +{table}.rowid IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(list(chapter)))
+        elif allowed is not None:
+            scope = (
+                f" AND +{table}.rowid IN (SELECT ordinal FROM passages WHERE work_id IN "
+                "(SELECT value FROM json_each(?)))"
+            )
+            params.append(json.dumps(list(allowed)))
+        query = (
+            f"SELECT rowid,bm25({table}) FROM {table} WHERE {table} MATCH ?{scope} "
+            f"ORDER BY bm25({table}),rowid LIMIT ?"
+        )
+        return list(self.db.execute(query, (*params, limit)))
 
-            return list(
-                islice(
-                    (row for row in self.db.execute(query, (match,)) if row[0] in chapter), limit
-                )
+    def literal_matches(self, text, *, work_ids=None, chapter_id=None, preferred=()):
+        """Find the supplied code points in indexed paragraphs and numbered examples."""
+        if not text.strip() or work_ids == []:
+            return
+        if "\x00" in text:
+            raise ValueError("Literal search requires text without NUL bytes")
+        joins, clauses, args = [], ["instr(p.text, ?) > 0"], [text]
+        # Trigrams narrow the candidates. instr checks exact case, punctuation and accents.
+        # At one or two characters there is no trigram and a filtered scan is necessary.
+        if len(text) >= 3:
+            joins.append("JOIN fts_trigrams ON fts_trigrams.rowid=p.ordinal")
+            clauses.append("fts_trigrams MATCH ?")
+            args.append('"' + text.replace('"', '""') + '"')
+        fields = self.manifest.get("fields")
+        chapter = "NULL"
+        if fields:
+            joins.append("LEFT JOIN passage_chapters ch ON ch.ordinal=p.ordinal")
+            chapter = "ch.chapter_id"
+        matches = (
+            f"SELECT p.work_id,p.document_id,{chapter} AS chapter_id,p.ordinal,NULL AS unit_id "
+            f"FROM passages p {' '.join(joins)} WHERE {' AND '.join(clauses)}"
+        )
+        if fields:
+            # Numbered examples are indexed by unit, outside the prose vector channel.
+            matches += (
+                " UNION ALL SELECT work_id,document_id,chapter_id,NULL,unit_id FROM structures "
+                "WHERE field='example' AND instr(label, ?) > 0"
             )
-        if allowed is None:
-            return list(self.db.execute(query + " LIMIT ?", (match, limit)))
-        # Drive the lookup from the inverted index. An IN subquery on FTS rowid
-        # makes SQLite scan all passage bodies and reopen the FTS cursor per row.
-        # Continue to exhaustion when the selected works rank below the first page.
-        hits = []
-        rows = self.db.execute(query, (match,))
-        while candidates := rows.fetchmany(64):
-            works = dict(
-                self.db.execute(
-                    "SELECT ordinal,work_id FROM passages WHERE ordinal IN "
-                    "(SELECT value FROM json_each(?))",
-                    (json.dumps([ordinal for ordinal, _ in candidates]),),
-                )
-            )
-            for ordinal, score in candidates:
-                if works[ordinal] in allowed:
-                    hits.append((ordinal, score))
-                    if len(hits) == limit:
-                        return hits
-        return hits
+            args.append(text)
+        scope = ["1"]
+        if work_ids is not None:
+            scope.append("work_id IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(work_ids))
+        if chapter_id is not None:
+            scope.append("chapter_id=?")
+            args.append(str(chapter_id))
+        order = "work_id, document_id, chapter_id, ordinal, unit_id"
+        if preferred:
+            order = "work_id IN (SELECT value FROM json_each(?)) DESC, " + order
+            args.append(json.dumps(sorted(preferred)))
+        rows = self.db.execute(
+            f"SELECT * FROM ({matches}) WHERE {' AND '.join(scope)} ORDER BY {order}", args
+        )
+        for work, document, chapter, ordinal, unit in rows:
+            yield {
+                "work_id": work,
+                "document_id": document,
+                "chapter_id": chapter,
+                "ranking": {
+                    "match": "literal",
+                    "field": "example" if unit else "passage",
+                    "exact": True,
+                },
+                **({"unit_id": unit} if unit else {"ordinal": ordinal}),
+            }
 
     def lexical(
         self, query: str, limit: int = 20, *, work_ids: list[str] | None = None, chapter_id=None
@@ -282,12 +346,19 @@ class LiteratureSearchIndex:
         """Return lower-is-better BM25 scores, or negated RRF scores for mixed queries."""
         if limit <= 0 or not query.strip() or work_ids == []:
             return []
-        phrases = _HAN.findall(query)
+        han = set(_HAN.findall(query))
+        phrases = [term for term in han if len(term) >= 3]
         words = [
             word.casefold()
             for word in _WORDS.findall(_HAN.sub(" ", query))
             if word.casefold() not in _COMMON
         ]
+        if short := {term for term in han if len(term) < 3}:
+            words.extend(
+                word
+                for word in _han_vocabulary(catalog_signature(self._database))
+                if any(term in word for term in short)
+            )
         allowed = None if work_ids is None else set(work_ids)
         chapter = self.chapter_rows(chapter_id, work_ids) if chapter_id is not None else None
         channels = {}
@@ -302,6 +373,20 @@ class LiteratureSearchIndex:
         ranked = fuse_rrf(channels, 60)[:limit]
         return [(int(item["row"]), -float(item["rrf_score"])) for item in ranked]
 
+    def passage_sources(self, ordinals):
+        """Fetch just the grouping keys in one query. Text is read for final hits."""
+        if not ordinals:
+            return {}
+        select, join = "NULL", ""
+        if self.manifest.get("fields"):
+            select, join = "chapter_id", " LEFT JOIN passage_chapters USING(ordinal)"
+        rows = self.db.execute(
+            f"SELECT ordinal, work_id, document_id, {select} FROM passages{join} "
+            "WHERE ordinal IN (SELECT value FROM json_each(?))",
+            (json.dumps(ordinals),),
+        )
+        return {n: (work, document, chapter) for n, work, document, chapter in rows}
+
     def hybrid(
         self,
         query: str,
@@ -310,10 +395,13 @@ class LiteratureSearchIndex:
         *,
         work_ids: list[str] | None = None,
         chapter_id=None,
+        scores_only: bool = False,
     ) -> list[dict]:
         if limit <= 0:
             return []
         dense = self.dense(vector, max(limit, 100), work_ids=work_ids, chapter_id=chapter_id)
         lexical = self.lexical(query, max(limit, 100), work_ids=work_ids, chapter_id=chapter_id)
         ranked = fuse_rrf({"dense": dense, "bm25": lexical}, 60)[:limit]
+        if scores_only:
+            return [{"ordinal": item["row"], **item} for item in ranked]
         return [self.get(int(item["row"])) | item for item in ranked]

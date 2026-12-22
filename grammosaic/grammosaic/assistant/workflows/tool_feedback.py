@@ -347,6 +347,10 @@ def compact(result, *, candidate_read=False, result_lookup=None):
 
         return {**result, "data": {"value": missing_records_reading(
             data["value"], result["result_ref"] + "#/data/value")}}
+    if name == "code.artifact" and (data.get("value") or {}).get("array_bundle"):
+        value = {key: v for key, v in data["value"].items() if key != "content"}
+        value["full_read_ref"] = result["result_ref"] + "#/data/value/content"
+        return {**result, "data": {**data, "value": value}}
     if name == "code.artifact" and (data.get("value") or {}).get("visual_selection"):
         value = data["value"]
         table = tabular_overview(result) or value

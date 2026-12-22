@@ -78,4 +78,13 @@ def test_quoted_translate_and_missing_lengths(tmp_path):
         assert result["nodes"][0]["source_name"] == "Root"
         assert result["nodes"][1]["branch_length"] == Decimal("1.000000000000000000001")
         assert result["nodes"][2]["branch_length"] is None
+        root, tip, _ = result["nodes"]
+        anchored = db.tree("source", node_ids=[root["node_id"]])
+        assert anchored["nodes"] == [root] and not anchored["leaves"] and not anchored["edges"]
+        assert db.tree("source", node_ids=[tip["node_id"]]) == db.tree("source", ["1"])
+        assert not db.tree("source", node_ids=[])["nodes"]
+        with pytest.raises(KeyError, match="Unknown EDGE nodes"):
+            db.tree("source", node_ids=["not-on-this-tree"])
+        with pytest.raises(ValueError, match="either"):
+            db.tree("source", ["1"], node_ids=[tip["node_id"]])
         assert db.rawtree() == source.read_text()

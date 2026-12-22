@@ -3,7 +3,7 @@ from statistics import mean
 
 import pytest
 
-from research_methods.sampling import stratified_draws
+from research_methods.sampling import frame_records, stratified_draws
 
 
 def frame():
@@ -46,6 +46,23 @@ def test_units_carry_all_contributions_seed_is_independent_of_file_order():
         assert a.rows.count(2) == a.rows.count(3) == int(4 not in a.rows)
         assert a.estimate == b.estimate
         assert set(a.rows) == {5 - i for i in b.rows}
+
+
+def test_frame_locations_follow_order_not_index_and_keep_nullable_columns():
+    pd = pytest.importorskip("pandas")
+    data = pd.DataFrame(frame())
+    data["ref"] = pd.array([2**60 + 1, None, 0, 1, 2, 3], dtype="Int64")
+    data.index = [16, 3, 3, 99, 7, 5]
+    rows = frame_records(data)
+    assert [r["ref"] for r in rows] == [2**60 + 1, None, 0, 1, 2, 3]
+    assert [r["language"] for r in rows] == [r["language"] for r in frame()]
+    result = sample(data, estimate=lambda ids: mean(rows[i]["event"] for i in ids))
+    assert result.draws == sample().draws
+    with pytest.raises(ValueError, match="distinct"):
+        frame_records(data.rename(columns={"ref": "language"}))
+    data.loc[16, "family"] = pd.NA
+    with pytest.raises(ValueError, match="unit and stratum"):
+        sample(data)
     assert [u["inclusion"] for u in result.units] == [1.0, 1.0, 0.5, 0.5, 1.0]
 
 

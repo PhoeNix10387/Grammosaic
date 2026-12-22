@@ -7,7 +7,8 @@ from collections import defaultdict
 import numpy as np
 from scipy.linalg import helmert
 
-from .imputation import _category, _finite, _kind, _value, in_numeric_hull
+from .imputation import _kind, in_numeric_hull
+from .measurement_values import _category, _finite, _value
 
 
 def _domain(train, test, numeric):

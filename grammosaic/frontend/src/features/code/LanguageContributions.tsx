@@ -156,7 +156,13 @@ export function LanguageContributions({
     return Math.min(1, Math.max(0.25, Math.ceil(largest * 4 - 1e-12) / 4));
   }, [table, spec, opts]);
   const x = view.columns.indexOf(view.chart.x);
-  const scenario = (i: number) => view.rows[opts[i].plot_row][x];
+  const scenario = (i: number) => {
+    const { plot_row, groups } = opts[i];
+    const name = view.rows[plot_row][x];
+    return view.chart.group && groups.length === 1
+      ? name + "（" + spec.groups[groups[0].group] + "）"
+      : name;
+  };
   const previous =
     table && from !== undefined
       ? contributions(spec, opts[from], table).flatMap((g) => g.members)

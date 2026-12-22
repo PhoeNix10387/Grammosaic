@@ -4,7 +4,34 @@ from grammosaic.app.evidence.references import EvidenceHandles as SharedHandles
 from grammosaic.app.evidence.references import resolve
 
 
+# These argument roles carry evidence locators. A chart's comparison
+# "reference" is a label, whereas input_refs[].reference mounts an original.
+_LOCATION_FIELDS = frozenset({
+    "result_ref", "result_refs", "evidence_refs", "source_ref", "source_refs",
+    "basis_refs", "selection_ref", "same_work_as", "keep_readings", "recommended_ref",
+    "references",
+})
+
+
 class EvidenceHandles(SharedHandles):
+    def decode_inputs(self, value):
+        """Expand only addresses. Example numbers, codes and prose are literal data."""
+        def visit(item, owner=None, field=None):
+            if isinstance(item, dict):
+                return {
+                    key: self.decode_object(item, key, visit(v, field, key))
+                    for key, v in item.items()
+                }
+            if isinstance(item, list):
+                return [visit(v, owner, field) for v in item]
+            if isinstance(item, str) and (
+                field in _LOCATION_FIELDS or (owner == "input_refs" and field == "reference")
+            ):
+                return self.decode(item)
+            return item
+
+        return visit(value)
+
     def thread_addresses(self):
         return {
             "references": dict(self.references), "locations": dict(self.locations),

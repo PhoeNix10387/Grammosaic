@@ -106,6 +106,23 @@ def coverage_stages(population, sample=None):
             "languages": sample["counts"]["language_count"],
             "societies": sample["counts"]["society_count"],
         }
+        if len(joint["language_columns"]) > 1:
+            sources = {
+                object_source(v, population.observations)
+                for v in population.variables if v.column_id in joint["language_columns"]
+            }
+            if len(sources) > 1:
+                joint["language_alignment"] = {
+                    "key": "published_glottocode",
+                    "requires": (
+                        "Exactly one original language object per source for that code "
+                        "in the enumerated populations, before filtering usable values."
+                    ),
+                    "ambiguous_language_identity": (
+                        "A shared code can exclude even a single observed value if another "
+                        "entry in the same source has that code but lacks the measurement."
+                    ),
+                }
     return {
         "columns": [
             {

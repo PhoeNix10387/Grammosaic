@@ -1,6 +1,7 @@
 """Compact readings of the *selected* sources behind a paragraph or a trace."""
 
 import re
+from typing import Literal
 
 from pydantic import Field
 
@@ -26,6 +27,9 @@ class SourceExcerpt(Model):
     text: str | None = None
     at: str | None = None
     message_id: str | None = None
+    message_role: Literal["user", "assistant"] | None = Field(
+        default=None, exclude_if=lambda role: role is None
+    )
     unavailable: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
 
 
@@ -90,6 +94,7 @@ def _message(item):
         return None
     return SourceExcerpt(
         label="研究者原话" if kind == "message" else "助手原回复",
+        message_role="user" if kind == "message" else "assistant",
         message_id=str(item["event_id"]),
         text=item["text"],
         at=item.get("at"),

@@ -125,6 +125,12 @@ save_results("outputs/quantities.science.json",title="Two directions",
     assert report.html.count("分母 268") == 2
     assert report.html.count("区间无法取得") == 2
     assert report.html.count("Scope caveat") == 2
+    assert report.html.count('<details class="reading-check">') == 2
+    for part in report.html.split('<aside class="result-reading">')[1:]:
+        visible, checks = part.split("</aside>", 1)[0].split("<details", 1)
+        assert "Installed snapshot" in visible and "Scope caveat" in visible
+        assert "区间无法取得" in visible and "0.21641791044776118" in checks
+        assert "查看计算原件" in checks and "分母 268" in checks
     assert "待检验的假设" in report.html
     assert "Unrelated issue" not in report.html and "分母 77" not in report.html
     assert "Do not publish this text" not in report.html

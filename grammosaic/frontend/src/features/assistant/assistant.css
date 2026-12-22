@@ -117,6 +117,10 @@
     letter-spacing: normal;
     text-wrap: balance;
   }
+  .assistant-output .research-markdown .research-table-scroll tr:has(> :nth-child(5):last-child) > :is(th, td) {
+    min-inline-size: calc(4em + 6px);
+    padding-inline: 2px;
+  }
 }
 .assistant-output .research-markdown li::marker {
   color: var(--color-text-secondary);

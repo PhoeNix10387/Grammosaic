@@ -27,7 +27,7 @@ GPU 与付费模型步骤必须显式运行，下面的清单本身不授权重�
 | prose 候选检查 | `audit_prose_eligibility.py --chunks CHUNK_RELEASE --output NEW_DIRECTORY` | 只读标记，不自动排除来源 |
 | embedding 输入／执行 | `prepare_embeddings.py`、`run_embeddings.py` | 前者冻结行与模型身份，后者显式 CUDA 推断 |
 | 检索索引生产／校验 | `build_search_index.py --plan PLAN --embeddings EMBEDDINGS`、`verify_search_index.py` | 只生产新独立 release，不默认切换 |
-| 检索核查 | `query_search_index.py QUERY [--lexical] [--group-by passage\|chapter\|work] [--chapter-id ID] [--rerank]` | 精确地址和词法检索无需模型。开放混合查询按需编码，重排须另行指定 |
+| 检索核查 | `query_search_index.py QUERY [--lexical] [--literal] [--group-by passage\|chapter\|work] [--chapter-id ID] [--rerank]` | 精确地址和词法检索无需模型。`--literal` 在正文与编号例句中按原字符查找。开放混合查询按需编码，重排须另行指定 |
 
 各入口用 `--help` 查看参数。当前已锁定的 [KB release](reading.md)
 包括1,436份PDF及1部原生HTML书籍，共98,948个searchable prose blocks和152,182个context-only blocks。

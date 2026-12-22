@@ -1,13 +1,17 @@
 """Thin, read-only application projections of the research-data 0.2 readers."""
 
 import re
-from functools import cached_property
 from pathlib import Path
 
 from research_data.source_catalog import MEASUREMENT_SOURCES as VARIABLE_DATABASES
 from research_data.source_catalog import PUBLIC_SOURCES as DATABASES
 
-from grammosaic.data.sources.frozen import FrozenAssetChangedError, identity, signature
+from grammosaic.data.sources.frozen import (
+    FrozenAssetChangedError,
+    PinnedProperty,
+    identity,
+    signature,
+)
 from grammosaic.errors import NotFoundError
 
 
@@ -67,7 +71,7 @@ class FoundationData:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
 
-    @cached_property
+    @PinnedProperty
     def _installation(self):
         """Pin live files on first use, even for a schema-only request."""
         from research_data.linking import (
@@ -92,7 +96,7 @@ class FoundationData:
                 include(name, reader)
         return files
 
-    @cached_property
+    @PinnedProperty
     def id(self):
         """Only a frozen result or explicit activation needs the portable row digest."""
         from research_data.snapshot import prepared_digest
@@ -113,7 +117,7 @@ class FoundationData:
         if changed:
             raise FrozenAssetChangedError("Prepared foundation changed; reopen the source reader")
 
-    @cached_property
+    @PinnedProperty
     def connections(self):
         from grammosaic.data.sources.connections import FoundationConnections
 

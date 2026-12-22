@@ -14,9 +14,9 @@ from scipy.optimize import linprog
 from scipy.stats import t
 
 from .holdouts import Holdout, split_records
+from .measurement_values import Scalar, _category, _finite, _label, _value
 from .missing import pool_scalar_estimates
 
-type Scalar = str | int | float | bool
 type Cell = tuple[object, ...]
 
 _KIND = {
@@ -69,38 +69,6 @@ def _kind(kind):
     if not isinstance(kind, str) or kind not in _KIND:
         raise ValueError("Kinds must be numeric, continuous, categorical, binary or ordinal")
     return _KIND[kind]
-
-
-def _label(value, name):
-    if value is not None and (not isinstance(value, str) or not value.strip()):
-        raise ValueError(f"{name} must be a nonempty string or null")
-    return value
-
-
-def _finite(value, name):
-    if type(value) not in (int, float):
-        raise ValueError(f"{name} must be a finite number")
-    try:
-        number = float(value)
-    except OverflowError as exc:
-        raise ValueError(f"{name} must be a finite number") from exc
-    if not isfinite(number):
-        raise ValueError(f"{name} must be a finite number")
-    return number
-
-
-def _value(value, kind, name):
-    if value is None:
-        return None
-    if kind == "numeric":
-        return _finite(value, name)
-    if type(value) not in (str, int, float, bool) or (type(value) is float and not isfinite(value)):
-        raise ValueError(f"{name} must be a finite scalar category or null")
-    return value
-
-
-def _category(value):
-    return type(value).__name__, value
 
 
 def _unit(row, target_kind, predictor_kinds, group_fields, cluster_fields=(), *, read_target=True):

@@ -93,7 +93,7 @@ def bind_comparison(session, study, content: ResearchComparison, prior):
     """Check new references at save time. A new comparison never adopts a judgment."""
     from grammosaic.research import code
     from grammosaic.research.inquiry import visible_revision
-    from grammosaic.research.records import validate_targets
+    from grammosaic.research.records import read_basis_records, validate_targets
 
     before = prior.content if prior else None
     if before and before.question_id == content.question_id:
@@ -111,12 +111,8 @@ def bind_comparison(session, study, content: ResearchComparison, prior):
         if version is None:
             raise NotFoundError("请指定本研究中需要比较的问题。")
     if content.record_id and (not before or content.record_id != before.record_id):
-        finding = session.get(s.MemoryRow, content.record_id)
-        if (
-            finding is None
-            or finding.research_id != study.id
-            or finding.payload.get("record_type") != "finding"
-        ):
+        finding = read_basis_records(session, study, {content.record_id}).get(content.record_id)
+        if finding is None or finding.record_type != "finding":
             raise NotFoundError("请指定这项研究中要核对的原判断。")
 
     prior_sources = (

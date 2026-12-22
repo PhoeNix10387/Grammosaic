@@ -191,3 +191,75 @@ def test_source_specific_directories_and_trees(source_database):
         assert selected["rows"][0]["node_id"] == selected["summary"]["tree"]["root_id"]
         assert selected["rows"][1]["source_name"] == "Unary"
         assert selected["rows"][2]["branch_length"] == "1.000000000000000000001"
+
+
+def test_node_paths_project_stored_rows_in_order(source_database):
+    database, _, _ = source_database
+    if database == "autotyp":
+        # AUTOTYP has source rows but no tree views.
+        register = invoke(
+            source_database,
+            "data_read",
+            form="table",
+            table="register",
+            mode="full",
+            columns=["_source_row"],
+        )
+        assert len({r["_source_row"] for r in register["rows"]}) == 2
+        return
+    direct = invoke(
+        source_database,
+        "data_read",
+        form="table",
+        table="nodes",
+        columns=["_source_row", "glottocode" if database == "glottolog" else "node_id"],
+        mode="full",
+    )["rows"]
+    if database == "glottolog":
+        # The source order of descendant md.ini paths differs from ancestry order.
+        by_code = {r["glottocode"]: r for r in direct}
+        descendants = [r for r in direct if r["glottocode"] != "root1234"]
+        cases = [
+            (
+                {"form": "ancestry", "node_id": "dial1234"},
+                [by_code["root1234"], by_code["chil1234"]],
+            ),
+            (
+                {"form": "subtree", "node_id": "chil1234"},
+                [by_code["root1234"], *descendants],
+            ),
+            (
+                {"form": "subtree", "node_id": "chil1234", "include_ancestors": False},
+                descendants,
+            ),
+        ]
+    else:
+        cases = [
+            (
+                {"form": "tree", "tree_id": "source", "language_ids": ["1", "1"]},
+                direct[:3],
+            ),
+            (
+                {"form": "tree", "tree_id": "source", "language_ids": ["2"]},
+                [direct[0], direct[3]],
+            ),
+            ({"form": "tree", "tree_id": "source"}, direct),
+        ]
+    for query, expected in cases:
+        result = invoke(
+            source_database,
+            "data_read",
+            **query,
+            mode="full",
+            columns=["_source_row"],
+        )
+        assert result["rows"] == [{"_source_row": r["_source_row"]} for r in expected]
+        assert result["columns"] == [{"field": "_source_row", "datatype": "integer"}]
+        complete = invoke(
+            source_database,
+            "data_read",
+            **query,
+            mode="full",
+            columns=list(direct[0]),
+        )
+        assert complete["rows"] == expected

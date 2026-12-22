@@ -10,9 +10,9 @@ from math import isfinite
 from statistics import mean
 from typing import Literal
 
-type Scalar = str | int | float | bool
+from .measurement_values import Scalar, _category, _label, _value
+
 type Kind = Literal["categorical", "numeric"]
-type Category = tuple[str, Scalar]
 
 _NEIGHBORS = 5
 
@@ -24,36 +24,6 @@ class _Unit:
     predictors: tuple[Scalar | None, ...]
     family: str | None
     area: str | None
-
-
-def _label(value: object, name: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a nonempty string or null")
-    return value
-
-
-def _value(value: object, kind: Kind, name: str) -> Scalar | None:
-    if value is None:
-        return None
-    if kind == "numeric":
-        if type(value) not in (int, float):
-            raise ValueError(f"{name} must contain finite numbers or null")
-        try:
-            number = float(value)
-        except OverflowError as exc:
-            raise ValueError(f"{name} must contain finite numbers or null") from exc
-        if not isfinite(number):
-            raise ValueError(f"{name} must contain finite numbers or null")
-        return number
-    if type(value) not in (str, int, float, bool) or (type(value) is float and not isfinite(value)):
-        raise ValueError(f"{name} must contain finite scalar categories or null")
-    return value
-
-
-def _category(value: Scalar) -> Category:
-    return type(value).__name__, value
 
 
 def _unit_signature(unit: _Unit) -> str:

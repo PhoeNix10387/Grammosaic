@@ -51,6 +51,7 @@
     "loo"
   ],
   "diagnostics": [
+    "mcmc-diagnostics",
     "ppc-discrepancy",
     "predictive-check",
     "ppc-statistics",

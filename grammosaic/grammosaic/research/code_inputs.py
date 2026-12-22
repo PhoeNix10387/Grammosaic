@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, model_validator
 
+from grammosaic.data.exploration.observation_evidence import published_work_keys
 from grammosaic.data.exploration.sampling import coverage_stages
 from grammosaic.data.exploration.types import ExplorationQuery, MatchingLanguageSource
 from grammosaic.data.sources.domain_files import PublicSource
@@ -20,8 +21,11 @@ from grammosaic.research.sample_filters import AuditPosition, AuditQuery
 from grammosaic.research.sample_table import SampleSelection, tabulate
 
 
+MountName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
+
+
 class NamedInput(Model):
-    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+    name: MountName
 
 
 class MaterialsInput(NamedInput):
@@ -176,10 +180,25 @@ class ChartMembersInput(NamedInput):
 
 
 class FrozenRunInput(NamedInput):
-    """Mount an existing input by its original name. Its original JSON, CSV or other format is retained."""
+    """Reuse a frozen file without changing its bytes, format or provenance."""
 
     kind: Literal["run_input"]
     run_id: str = Field(min_length=1)
+    input_name: MountName | None = Field(
+        default=None,
+        description="Original name in the source run's resolved_files. Defaults to name. "
+        "Use a different name as the local mount when comparing files with the same original name.",
+    )
+
+
+def frozen_file(files, run_id, name):
+    if name not in files:
+        options = ", ".join(files) or "(none)"
+        raise InvalidInputError(
+            f"No frozen input {name!r} in run {run_id}. Its resolved_files names are {options}. "
+            "For a different local name, set input_name to one of those original names."
+        )
+    return files[name]
 
 
 class UploadInput(NamedInput):
@@ -477,6 +496,16 @@ def value_manifest(inputs):
     ]
 
 
+def _observation_payload(population):
+    payload = population.model_dump(mode="json")
+    payload["coverage_stages"] = coverage_stages(population)
+    for row in payload["observations"]:
+        works = published_work_keys(row["source"], row.get("raw_record"))
+        if works is not None:
+            row["source_works"] = works
+    return payload
+
+
 def resolve_files(service, owner, research_id, requests, directory, *, append=False, seal=True):
     from grammosaic.research import code
 
@@ -493,22 +522,32 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 previous_files[item.run_id] = {
                     f["name"]: ResolvedCodeFile.model_validate(f) for f in fields["resolved_files"]
                 }
-            original = previous_files[item.run_id].get(item.name)
-            if original is None:
-                raise InvalidInputError(f"Choose a resolved_files name from run {item.run_id}")
+            original = frozen_file(
+                previous_files[item.run_id], item.run_id, item.input_name or item.name
+            )
             path = code._safe_file(
                 code._root(service, research_id, item.run_id) / "files", original.name
             )
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != original.sha256:
                 raise ConflictError("Saved code input changed")
-            target = directory / original.name
+            target = directory / item.name
             target.write_bytes(data)
             target.chmod(0o444)
             # Downstream adoption and sample readers use the original kind and provenance.
+            updates = {}
             if original.preview is None:
-                original = original.model_copy(update={"preview": file_preview(data, original.format)})
-            resolved.append(original)
+                updates["preview"] = file_preview(data, original.format)
+            if item.name != original.name:
+                path = "/work/files/" + item.name
+                updates.update(
+                    name=item.name,
+                    path=path,
+                    read_examples=read_examples(
+                        path, original.format, upload=data if original.kind == "upload" else None
+                    ),
+                )
+            resolved.append(original.model_copy(update=updates))
             continue
         rows = None
         payload = None
@@ -574,8 +613,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 "variables": [v.model_dump(mode="json") for v in population.variables],
             }
             if item.kind == "materials":
-                payload = population.model_dump(mode="json")
-                payload["coverage_stages"] = coverage_stages(population)
+                payload = _observation_payload(population)
                 rows = len(population.observations)
                 provenance["row_meaning"] = (
                     "original observation display rows; includes missing observations and repeats. "
@@ -690,8 +728,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     "material_ids. Unavailable source IDs: " + ", ".join(unavailable)
                 )
             population = read_observations(foundation, service.evidence, query)
-            payload = population.model_dump(mode="json")
-            payload["coverage_stages"] = coverage_stages(population)
+            payload = _observation_payload(population)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt, rows = "json", len(population.observations)
             provenance = {key: payload[key] for key in ("read_assets_id", "query", "variables")}
@@ -726,7 +763,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 if key in payload
             }
             provenance.update(
-                table=item.table,
+                table=payload.get("table"),
                 record_ids=item.record_ids,
                 **({"filters": [f.model_dump() for f in item.filters]} if item.filters else {}),
                 row_meaning="original table row"

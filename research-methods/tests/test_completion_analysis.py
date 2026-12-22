@@ -11,6 +11,44 @@ from research_methods.completion import Draw, Population
 from research_methods.completion_analysis import Estimate, analyze
 
 
+def test_numpy_and_nullable_frame_values_keep_codes_units_and_positions_distinct():
+    pd = pytest.importorskip("pandas")
+    frame = pd.DataFrame({
+        "unit_id": ["a", "b", "c", "d"],
+        "target": pd.array([1, 0, 1, None], dtype="Int64"),
+        "area": ["X", "Y", "X", "Y"],
+    }, index=[40, 90, 40, 80])
+    pop = Population.from_rows(frame, kind="binary", levels=np.array([0, 1]))
+    assert pop.positions == {"a": 0, "b": 1, "c": 2, "d": 3}
+    assert pop.values == {"a": 1, "b": 0, "c": 1, "d": None}
+    weights = np.array([1, 4, 3, 2], dtype=np.float32)
+    members = [
+        dict(unit_id=k, member_id=k, mass=w) for k, w in zip(pop.values, weights, strict=True)
+    ]
+    for sheet in (members, pd.DataFrame(members, index=[1, 1, 0, 3])):
+        item = analyze(
+            pop.complete_case(), estimand="observed share", members=sheet,
+            event=np.int32(1), weight="mass",
+        )
+        assert item.summary["estimate"] == 0.5
+        assert item.included_keys == ("a", "b", "c")
+
+
+def test_unbox_scalar_categories_without_boolean_numeric_or_array_coercion():
+    pop = Population.from_rows(
+        [dict(unit_id=str(i), target=x) for i, x in enumerate(
+            [np.bool_(True), np.int64(1), np.float64(1), np.str_("1")]
+        )], kind="categorical", levels=[True, 1, 1.0, "1"],
+    )
+    assert list(map(type, pop.values.values())) == [bool, int, float, str]
+    for event in pop.levels:
+        item = analyze(pop.complete_case(), estimand="single code", event=event)
+        assert item.summary["estimate"] == 0.25
+    for bad in (np.array([1]), np.float64(np.inf), np.bool_(False), np.timedelta64(1, "D")):
+        with pytest.raises(ValueError, match="finite"):
+            Population.from_rows([dict(unit_id="a", target=bad)], kind="numeric")
+
+
 def population():
     return Population.from_rows(
         [
@@ -292,6 +330,41 @@ def test_paired_calibration_respects_availability_target_and_pairing():
     assert scored["bias_when_interval_reported"]["mean"] == pytest.approx(0)
 
 
+@pytest.mark.parametrize("link", ["identity", "logit"])
+@pytest.mark.parametrize("offset,scale", [(2e6, 1), (1900, 2**-20), (0, 1e-10), (0, -1e10)])
+def test_cluster_scores_preserve_original_units_after_translating_predictors(link, offset, scale):
+    from math import log
+
+    y = np.array([[0, 0, 1, 1, 1, 0], [1, 0, 0, 1, 1, 1]])
+    w = np.array([[2, 3, 4, 2, 1, 1], [1, 2, 1, 2, 4, 1]], float)
+    frame = Population.from_rows(
+        [
+            dict(unit_id=f"{g}-{i}", target=int(y[g, i]), x=offset + scale * g,
+                 area=str(i), w=float(w[g, i]))
+            for g, i in np.ndindex(y.shape)
+        ],
+        kind="binary", levels=[0, 1],
+    )
+    # Derive the two cell estimates and six area influences directly.
+    rel = w / w.sum(axis=1, keepdims=True)
+    p = (rel * y).sum(axis=1)
+    scores = rel * (y - p[:, None])
+    cell = p
+    if link == "logit":
+        cell = [log(x / (1 - x)) for x in p]
+        scores /= (p * (1 - p))[:, None]
+    for contrast, expected, influence in (
+        ({"x": scale}, cell[1] - cell[0], scores[1] - scores[0]),
+        ({"intercept": 1, "x": offset}, cell[0], scores[0]),
+    ):
+        result = analyze(
+            frame.complete_case(), estimand="cell contrast", event=1,
+            terms=["x"], weight="w", cluster="area", contrast=contrast, link=link,
+        )
+        assert result.summary["estimate"] == pytest.approx(expected, abs=1e-10)
+        assert result.summary["total_variance"] == pytest.approx(6 / 5 * influence @ influence)
+
+
 def test_logistic_score_recovers_finite_contrasts_and_still_rejects_separation():
     def slope(cells):
         frame = Population.from_rows(
@@ -342,3 +415,20 @@ def test_clustered_saturated_strata_do_not_turn_roundoff_into_an_interval():
     assert result.summary["estimate"] == pytest.approx(0.3)
     assert result.summary["interval"] is None
     assert analyze(observed, **opts).summary["interval"] is not None
+
+
+@pytest.mark.parametrize("unknown", [None, "  ", np.nan, np.inf, np.datetime64("NaT", "ns"), []])
+def test_incomplete_composite_groups_preserve_points_but_cannot_support_intervals(unknown):
+    rows = [
+        dict(unit_id=str(i), target=i % 3 == 0, block=("A", unknown if i == 2 else i % 2),
+             region=i % 4)
+        for i in range(9)
+    ]
+    frame = Population.from_rows(rows, kind="binary", levels=[False, True])
+    for scenario in (frame.complete_case(), frame.weighted(by=["region"])):
+        for grouping in ("block", ("region", "block")):
+            fit = analyze(scenario, cluster=grouping, estimand="population share", event=True)
+            assert fit.summary["status"] == "point_only"
+            assert fit.summary["estimate"] == pytest.approx(1 / 3)
+            assert fit.summary["interval"] is None and fit.cluster_counts == ()
+            assert fit.sets[0].problem.startswith("missing")

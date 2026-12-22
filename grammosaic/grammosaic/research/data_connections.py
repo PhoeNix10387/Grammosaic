@@ -213,19 +213,14 @@ def read_connections(service, query, *, owner=None, research_id=None):
                 [query.society_collection_id] if query.society_collection_id else None,
             )
         elif query.kind == "matching":
-            decision = connections.decisions(query.language_source, query.society_collection_id)
+            decision = connections.decisions(
+                query.language_source, query.society_collection_id, object_ids=query.object_ids
+            )
             profile, rows = decision["profile"], decision["matches"]
             summary = {
                 "profile": profile, "states": dict(Counter(r["state"] for r in rows)),
                 "selection_rule": decision["selection_rule"],
             }
-            if query.object_ids is not None:
-                selected = set(query.object_ids)
-                rows = [
-                    r
-                    for r in rows
-                    if r["society_object_id"] in selected or r["language_object_id"] in selected
-                ]
             page = rows[query.offset : query.offset + query.limit]
             if page:
                 example = next((row for row in page if row["state"] == "matched"), page[0])
@@ -282,11 +277,9 @@ def read_connections(service, query, *, owner=None, research_id=None):
                 return {"kind": query.kind, "value": _classification_node(node)}
             if query.include_subtree or query.classification_view == "topology":
                 # Explicit subtree reading retains the real edges and ancestors.
-                subtree = connections.classification_subtree(query.glottocode)
-                subtree["nodes"] = [
-                    {key: row[key] for key in ("glottocode", "name", "level", "parent_id")}
-                    for row in subtree["nodes"]
-                ]
+                subtree = connections.classification_subtree(
+                    query.glottocode, columns=("glottocode", "name", "level", "parent_id")
+                )
                 return {
                     "kind": query.kind,
                     "value": subtree,

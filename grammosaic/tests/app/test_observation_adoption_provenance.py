@@ -91,6 +91,7 @@ def test_source_exports_ignore_shelf_and_readings_but_materials_freeze_adoption(
     monkeypatch.setitem(lab.service.evidence.cards, lab.material["measurement"]["id"], {})
     calls = []
     raw = {
+        "source": "synthetic",
         "object_id": "original-1",
         "object_key": "synthetic:original-1",
         "column_id": lab.material["measurement"]["id"],

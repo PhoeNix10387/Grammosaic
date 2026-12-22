@@ -21,6 +21,31 @@ def invoke(path, name="data_read", **arguments):
     return result
 
 
+def test_object_lookup_respects_profile_and_decodes_only_selected_rows(prepared, monkeypatch):
+    from research_data.linking.language_society import LanguageSocietyReader
+
+    path, _ = prepared
+    args = {"form": "objects", "profile_id": PROFILE, "side": "society", "mode": "full"}
+    row = invoke(path, **args)["rows"][-1]
+    ids = [row["object_id"]]
+    original = LanguageSocietyReader._decode_object
+    decoded = []
+
+    def track(item):
+        decoded.append(item["object_id"])
+        return original(item)
+
+    monkeypatch.setattr(LanguageSocietyReader, "_decode_object", staticmethod(track))
+    assert invoke(path, **args, object_ids=ids)["rows"] == [row]
+    detail = invoke(path, "data_describe", kind="object", identifier=ids[0], profile_id=PROFILE)
+    assert detail["data"] == row
+    assert decoded == ids * 2
+    failed = call_tool(
+        "data_read", {"database": DATABASE, **args, "side": "language", "object_ids": ids}, path=path
+    )
+    assert not failed["ok"] and failed["error"]["code"] == "invalid_request"
+
+
 def test_catalog_continuation_and_profile_detail(prepared):
     path, _ = prepared
     first = invoke(path, "data_catalog", kind="profiles", limit=1)

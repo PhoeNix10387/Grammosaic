@@ -74,6 +74,7 @@ def test_multiple_societies_require_every_selected_value_and_reweight(assets):
     coverage = coverage_stages(population, sample)
     assert coverage["columns"][0]["source_observed_objects"] == 1
     assert coverage["matched_sample"]["unit"] == "language_society_pair"
+    assert "language_alignment" not in coverage["matched_sample"]
     assert sample["matching"]["matching_id"] == "saved"
     assert [m["weight"] for m in sample["members"]] == [0.5, 0.5]
     rows.pop()
@@ -174,3 +175,28 @@ def test_cross_source_code_keeps_originals_distinct_across_material_scopes():
         for members in candidate["variable_members"].values()
         for member in members
     } == {"gb:a", "gb:b", "wals:w"}
+
+
+def test_cross_source_identity_is_evaluated_before_measurement_coverage():
+    cards = [card("W", "wals", "language"), card("G", "grambank", "language")]
+    rows = [
+        observation("W", "wals:first", "language"),
+        observation("W", "wals:second", "language", usable=False),
+        observation("G", "grambank:third", "language"),
+    ]
+    for row in rows:
+        row.unit_observation_count = 1
+        row.glottocode = "lang0001"
+    rows[1].status = "no_observation"
+    rows[1].observation_id = rows[1].ordinal = None
+    rows[1].unit_observation_count = 0
+    variables = [NS(**vars(c), column_name=c.column_id) for c in cards]
+    sample = select_sample(cards, rows, ["G", "W"], None)
+    summary = coverage_stages(NS(variables=variables, observations=rows), sample)
+    assert [c["usable_objects"] for c in summary["columns"]] == [1, 1]
+    assert summary["matched_sample"]["common_units"] == 0
+    assert sample["candidates"][0]["reasons"] == {"W": "ambiguous_language_identity"}
+    rule = summary["matched_sample"]["language_alignment"]
+    assert rule["key"] == "published_glottocode"
+    assert "before filtering" in rule["requires"]
+    assert "lacks the measurement" in rule["ambiguous_language_identity"]

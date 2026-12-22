@@ -6,6 +6,7 @@ from typing import Literal
 import numpy as np
 from scipy.special import logsumexp
 
+from .measurement_values import valid_cluster_label
 from .posterior import (
     bernoulli_log_likelihood,
     bernoulli_probability,
@@ -23,7 +24,7 @@ def within_between(values, groups, *, weights=None):
     groups = tuple(groups)
     if data.ndim not in (1, 2) or len(groups) != len(data) or not len(groups):
         raise ValueError("Use one group per observation")
-    if not np.isfinite(data).all() or any(k is None or k == "" for k in groups):
+    if not np.isfinite(data).all() or not all(map(valid_cluster_label, groups)):
         raise ValueError("Supply complete measurements and group membership")
     w = np.ones(len(groups)) if weights is None else np.asarray(weights, dtype=float)
     if w.shape != (len(groups),) or not np.isfinite(w).all() or (w <= 0).any():

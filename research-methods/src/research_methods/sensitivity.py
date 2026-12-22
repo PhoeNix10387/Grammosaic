@@ -21,12 +21,12 @@ def _index_rows(rows, statistic, category):
     indexed = {}
     for row in rows:
         key = row["unit_key"]
-        if not isinstance(key, str) or not key or key in indexed:
+        if not isinstance(key, str) or not key.strip() or key in indexed:
             raise ValueError("Sensitivity requires unique nonempty unit keys in each scenario")
         language_id, group = row.get("language_id"), row.get("group")
         assignment = row.get("assignment_key")
         if any(
-            item is not None and (not isinstance(item, str) or not item)
+            item is not None and (not isinstance(item, str) or not item.strip())
             for item in (language_id, group, assignment)
         ):
             raise ValueError("Language, group and assignment identifiers must be nonempty strings")
@@ -291,7 +291,7 @@ def compare_sensitivity(
     if contrast is not None and (
         not isinstance(contrast, (tuple, list))
         or len(contrast) != 2
-        or any(not isinstance(group, str) or not group for group in contrast)
+        or any(not isinstance(group, str) or not group.strip() for group in contrast)
         or contrast[0] == contrast[1]
     ):
         raise ValueError("A contrast requires two distinct group codes in reference order")

@@ -55,6 +55,8 @@ Read the unstratified contrast (`all`), pooling retained rows (`pooled`) and ave
 
 ## Stratified random draws
 
+抽样总体可以是按顺序排列的记录，也可以是列名唯一的 pandas DataFrame。两种输入都按当前行序从 0 编号。同一个抽样单位的多条记录保留各自的位置。DataFrame 的索引标签不参与定位，需要保留来源行号或语言标识时，请将它们作为列传入。用 `research_methods.sampling.frame_records` 可取得相同顺序的记录，缺失单元为 `None`。使用 DataFrame 计算统计量时，回调收到的位置应交给 `iloc`，不要用索引标签选择。
+
 `research_methods.sampling.stratified_draws` takes records and a sampling unit key. All records for a unit travel together and must share strata. Use nonempty identifiers including explicit labels for unknown strata retained in the design. Document frame exclusions and preserve row order.
 
 ```python

@@ -16,6 +16,26 @@ def native_tools():
     return {item["name"]: item for item in agent.native_surface()[0]}
 
 
+def test_execution_input_limits_are_visible_before_choosing_mounts():
+    from grammosaic.assistant.tools.handlers.code import CodeExecute
+    from grammosaic.research.code import CodeCommand
+
+    fields = native_tools()["code__execute"]["parameters"]["properties"]
+    command = CodeCommand.model_json_schema()["properties"]
+    for tool_field, host_field in (("files", "files"), ("input_refs", "source_refs")):
+        limit = command[host_field]["maxItems"]
+        assert fields[tool_field]["maxItems"] == limit
+        assert "inherited" in fields[tool_field]["description"]
+        assert str(limit) in fields[tool_field]["description"]
+    with pytest.raises(ValidationError) as exc:
+        CodeExecute(
+            title="Compare fitted samples", language="python", code="pass",
+            files=[{"name": f"part_{i}", "kind": "run_input", "run_id": "original"}
+                   for i in range(command["files"]["maxItems"] + 1)],
+        )
+    assert [e["loc"] for e in exc.value.errors()] == [("files",)]
+
+
 def test_native_material_and_result_descriptions_explain_existing_operations():
     tools = native_tools()
     scope = tools["materials__scope"]["description"]

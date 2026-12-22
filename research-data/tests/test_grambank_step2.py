@@ -128,11 +128,12 @@ def test_wide_representations_and_metadata(boundary_reader):
 
 def test_explicit_selection_validation(boundary_reader):
     reader = boundary_reader
-    for method in (reader.coverage, reader.wide):
+    for method in (reader.coverage, reader.wide, reader.observations):
         with pytest.raises(KeyError):
             method(["unknown"])
         with pytest.raises(KeyError):
-            method(["GB001"], language_ids=["unknown"])
+            method(["GB001"], language_ids=["f1", "unknown"])
+    assert not list(reader.observations(["GB001"], language_ids=["f1"]))
     with pytest.raises(ValueError):
         reader.wide([])
     with pytest.raises(ValueError):

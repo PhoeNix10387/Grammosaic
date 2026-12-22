@@ -290,6 +290,32 @@ def test_source_classification_on_hit_and_reading_preserves_text_identity(librar
     assert library.hit(6)["source"]["classification"] == {}
 
 
+@pytest.mark.parametrize("mode", ["lexical", "hybrid"])
+def test_grouped_candidates_fetch_only_returned_texts(library, mode, monkeypatch):
+    reads = []
+    read = library.index.get
+
+    def tracked(ordinal):
+        reads.append(ordinal)
+        return read(ordinal)
+
+    monkeypatch.setattr(library.index, "get", tracked)
+    hits = _search(library, mode, limit=2, group_by="work")
+    assert len(hits) == 2
+    assert reads == [hit["hit"]["ordinal"] for hit in hits]
+
+
+def test_equal_dense_scores_are_stable_at_cutoff_and_extreme_scales(tmp_path):
+    rows = [(str(i), "kinship", 1.0 if i % 3 else 0.0) for i in range(150)]
+    with _index(tmp_path / "search", rows) as index:
+        for scale in (1, 1e-38, 1e35):
+            q = np.array([scale, 0], dtype=np.float32)
+            assert index.dense(q, 3) == [(1, 1.0), (2, 1.0), (4, 1.0)]
+            assert index.dense(q, 30)[:3] == index.dense(q, 3)
+        with pytest.raises(ValueError, match="Zero"):
+            index.dense(np.zeros(2))
+
+
 def test_index_filters_before_each_channel_top_k_and_reads_only_selected_vectors(tmp_path):
     rows = [(f"outside-{i}", "kinship", 1.0) for i in range(130)]
     rows.append(("target", "kinship " + "context " * 100, 0.1))

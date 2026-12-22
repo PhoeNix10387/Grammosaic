@@ -786,6 +786,12 @@ class EvidenceHandles:
 
         return visit(value)
 
+    def decode_object(self, parent, key, value):
+        field = _object_ref_field(key, parent)
+        if field in self.object_addresses and isinstance(value, str):
+            return self.object_addresses[field].get(value, value)
+        return value
+
     def decode(self, value):
         if isinstance(value, str):
             if value in self.locations:
@@ -800,12 +806,10 @@ class EvidenceHandles:
         if isinstance(value, dict):
             output = {}
             for key, item in value.items():
-                field = _object_ref_field(key, value)
-                output[key] = (
-                    self.object_addresses[field].get(item, item)
-                    if field in _OBJECT_REFS and isinstance(item, str)
-                    else self.decode(item)
-                )
+                if _object_ref_field(key, value) in self.object_addresses and isinstance(item, str):
+                    output[key] = self.decode_object(value, key, item)
+                else:
+                    output[key] = self.decode(item)
             return output
         return value
 

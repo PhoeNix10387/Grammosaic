@@ -2,7 +2,6 @@
 
 import json
 from copy import deepcopy
-from pathlib import Path
 
 import pytest
 
@@ -111,21 +110,56 @@ def test_failed_and_invalid_sources_are_not_successful_reads():
 
 
 @pytest.mark.parametrize(
-    "name",
-    ["responses-web-only", "responses-read-only", "product-combined-read", "client-search-wire"],
+    ("action", "kind", "scope"),
+    [
+        ({"type": "search", "query": "demonstratives"}, "search", "search_snippet"),
+        ({"type": "openPage"}, "open_page", "citation_only"),
+        ({"type": "findInPage", "pattern": "stem"}, "find_in_page", "citation_only"),
+        ({"type": "other"}, "other", "citation_only"),
+    ],
 )
-def test_saved_native_response_fixture(name):
-    path = Path("runtime/development/native-web-20261115") / (name + "-response.json")
-    if not path.exists():
-        pytest.skip("Local native provider probe fixture is not installed")
-    response = json.loads(path.read_text())
-    results = web_artifacts(response, research_id="isolated-probe")
-    assert results
-    for result in results:
-        ToolResult.model_validate(result)
-        value = result["data"]["value"]
-        assert "signature" not in value["content"]
-        assert value["source"]["authors"] == []
+def test_native_web_receipts_preserve_the_observed_reading_scope(action, kind, scope):
+    """Replay the four CLI event shapes without relying on a private session export."""
+    from grammosaic.platform.codex_web import WebSearch
+
+    url = "https://wals.info/chapter/42"
+    item = {
+        "type": "Extension", "kind": "web.search", "id": "call-one",
+        "query": "demonstratives",
+        "action": {**action, **({"url": url} if kind in {"open_page", "find_in_page"} else {})},
+        "results": [{
+            "ref_id": "ref-one", "url": url, "title": "Demonstratives",
+            "snippet": "A line of text", "signature": "opaque", "authors": ["unverified"],
+        }],
+    }
+    web = WebSearch(enabled=True)
+    web.observe(item, done=False)
+    web.observe(item, done=True)
+    web.observe(item, done=True)
+    response = {"web_calls": list(web.completed.values())}
+    [result] = web_artifacts(response, research_id="isolated-probe")
+    ToolResult.model_validate(result)
+    value = result["data"]["value"]
+    assert value["source"]["url"] == url
+    assert value["source"]["authors"] == []
+    assert value["reading"]["action"] == kind
+    assert value["reading"]["scope"] == scope
+    assert value["reading"]["full_text_available"] is False
+    assert value["content"] == ({"snippet": "A line of text"} if kind == "search" else {})
+    assert "opaque" not in json.dumps(result)
+
+
+def test_empty_native_search_creates_no_evidence_from_query_text():
+    from grammosaic.platform.codex_web import WebSearch
+
+    web = WebSearch(enabled=True)
+    web.observe(
+        {"id": "no-hits", "action": {"type": "search", "query": "grammar"}, "results": []},
+        done=True,
+    )
+    response = {"web_calls": list(web.completed.values())}
+    assert web.metrics()["codex_web_actions"] == 1
+    assert web_artifacts(response, research_id="isolated-probe") == []
 
 
 def test_native_receipts_saved_atomically_in_owned_artifact_store(tools):

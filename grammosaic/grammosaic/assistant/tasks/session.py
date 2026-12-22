@@ -1319,7 +1319,7 @@ class ResearchPrompt:
                 frame.pop("memory_refresh_note", None)
         _link_selected_recommendation(frame, text)
         if prior := frame.get("previous_subject"):
-            from grammosaic.assistant.tasks.discussion_scope import original_reader
+            from grammosaic.research.cited_objects import original_reader
 
             frame["previous_subject"] = {
                 **{k: v for k, v in prior.items() if k != "targets"},

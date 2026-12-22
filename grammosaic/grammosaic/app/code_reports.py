@@ -216,6 +216,10 @@ def render_saved_artifact(
     if media in {"image/png", "image/jpeg", "image/webp"}:
         body = f'<img alt="{title}" style="max-width:100%" src="data:{media};base64,{data}">'
     elif media == "image/svg+xml":
+        if "view_manifest" in item or "visualization_key" in item:
+            from grammosaic.app.report_fonts import with_plot_font
+
+            data = base64.b64encode(with_plot_font(base64.b64decode(data))).decode()
         body = f'<img alt="{title}" style="max-width:100%" src="data:image/svg+xml;base64,{data}">'
     elif media == "text/html":
         source = base64.b64decode(data).decode("utf-8")

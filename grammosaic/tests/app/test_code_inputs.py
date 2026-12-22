@@ -251,6 +251,49 @@ def test_manifest_uses_actual_format_for_extensionless_artifact(clients, languag
     assert value["mount_again"] == {"kind": "run_input", "name": "table", "run_id": result.id}
 
 
+def test_same_input_name_from_two_runs_preserves_each_origin(clients):
+    a, _, _ = clients
+    rid = create(a)["id"]
+    owner = a.get("/api/auth/me").json()["id"]
+    service = a.app.state.research
+
+    def do(script="pass", files=()):
+        return code.execute(service, owner, rid, command(script, files=files))
+
+    source = do(
+        "from pathlib import Path\n"
+        "for i in (1, 2): Path(f'outputs/{i}.csv').write_text(f'x\\n{i}\\n')"
+    )
+    assert source.status == "succeeded", source.error
+    old = [
+        do(files=[{"kind": "artifact", "name": "folds", "run_id": source.id,
+                   "artifact_name": f"{i}.csv"}])
+        for i in (1, 2)
+    ]
+    mounts = [
+        {"kind": "run_input", "run_id": r.id, "input_name": "folds", "name": alias}
+        for r, alias in zip(old, ("prior", "updated"), strict=True)
+    ]
+    result = do(
+        "import csv\n"
+        "assert [list(csv.DictReader(open('files/' + k)))[0]['x'] "
+        "for k in ('prior', 'updated')] == ['1', '2']",
+        files=mounts,
+    )
+    assert result.status == "succeeded", (result.error, result.stderr)
+    for r, binding, f in zip(old, mounts, result.resolved_files, strict=True):
+        original, = r.resolved_files
+        assert original.name == "folds" and f.name == binding["name"]
+        assert original.sha256 == f.sha256 and original.provenance == f.provenance
+        assert f.path == "/work/files/" + f.name
+        assert all(f.path in f.read_examples[key] for key in ("python", "r"))
+        assert code.read_bound_input(service, result, f.name)["preview"] == original.preview
+    wrong = do(files=[{**mounts[0], "input_name": "unknown"}])
+    assert wrong.status == "failed" and "folds" in wrong.error and "unknown" in wrong.error
+    with pytest.raises(ValidationError):
+        command(files=[{**mounts[0], "input_name": "../folds"}])
+
+
 def test_artifact_reuse_and_cross_research_rejection(clients):
     a, b, config = clients
     rid = create(a)["id"]

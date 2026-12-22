@@ -1,7 +1,12 @@
 """Open-code inputs, artifacts and execution outcomes."""
 
 import re
+import sys
+from pathlib import Path
 
+import research_methods
+
+from grammosaic.research.cited_objects import original_reader
 from grammosaic.research.code_inputs import matching_input_read
 
 from .analysis_evidence import evidence_read
@@ -13,11 +18,27 @@ _FILE_READ_NOTE = (
 _INLINE_STDOUT_CHARACTERS = 8000
 _INLINE_STDOUT_LINES = 80
 _INLINE_STDERR_CHARACTERS = 8000
+_INSTALLED_ROOTS = (
+    (str(Path(__file__).resolve().parents[2]) + "/", "grammosaic/"),
+    (str(Path(research_methods.__file__).resolve().parent) + "/", "research_methods/"),
+    (str(Path(sys.prefix).resolve()) + "/", "<runtime>/"),
+    (str(Path(sys.base_prefix).resolve()) + "/", "<runtime>/"),
+)
 _WORKSPACE_LOCATION = re.compile(
     r'^[ \t]*File "(?:/work/)?scripts/(?P<python>[^"/\n]+)", line (?P<py_line>[1-9][0-9]{0,8})\b'
     r'|^[ \t]*(?:Error[^\n]*?:[ \t]+)?(?:/work/)?scripts/(?P<r>[^:/\n]+):(?P<r_line>[1-9][0-9]{0,8}):',
     re.MULTILINE,
 )
+
+
+def _diagnostic_preview(text):
+    """Make system traceback frames portable. Keep script paths and output data intact."""
+    if not text:
+        return text
+    for root, label in _INSTALLED_ROOTS:
+        if root in text:
+            text = text.replace('File "' + root, 'File "' + label)
+    return text
 
 
 def workspace_failure(value, snapshot):
@@ -118,14 +139,8 @@ def code_target_reads(targets):
         if target.get("kind") != "code":
             continue
         args = {"run_id": target["id"]}
-        if target.get("artifact_name"):
-            artifact = {
-                "tool": "code.artifact",
-                "arguments": {
-                    **args, "name": target["artifact_name"],
-                    **{key: target[key] for key in ("row_indices", "selection_ids") if key in target},
-                },
-            }
+        if target.get("artifact_name") or target.get("pointer"):
+            artifact = original_reader(target)
             if artifact not in reads:
                 reads.append(artifact)
         run = {"tool": "code.read", "arguments": args}
@@ -141,6 +156,13 @@ def code_run_feedback(result, name, data, value):
     csv_files = [item["name"] for item in value.get("artifacts", [])
                  if str(item.get("name", "")).lower().endswith(".csv")]
     details = {}
+    if environment := view.get("environment"):
+        identity = {"executable", "runtime_sha256", "invocation_sha256"}
+        if identity.intersection(environment):
+            view["environment"] = {k: v for k, v in environment.items() if k not in identity}
+            details["environment"] = evidence_read(
+                result["result_ref"] + "#/data/value/environment"
+            )
     for field in ("timing", "cases"):
         if view.pop(field, None):
             details[field] = evidence_read(result["result_ref"] + "#/data/value/" + field)
@@ -250,6 +272,9 @@ def code_run_feedback(result, name, data, value):
                 "arguments": {"action": "fork", "from_run_id": run_id},
                 "required": "name",
             }
+    if (preview := _diagnostic_preview(view.get("stderr"))) != view.get("stderr"):
+        view["stderr"] = preview
+        details.setdefault("stderr", evidence_read(result["result_ref"] + "#/data/value/stderr"))
     if value.get("id") and name == "code.read":
         if (value.get("environment") or {}).get("runtime_sha256"):
             view["environment_read"] = {
@@ -277,7 +302,9 @@ def code_run_feedback(result, name, data, value):
                 elif origin and item.get("kind") == "run_input":
                     source["source_read"] = {
                         "tool": "code.read",
-                        "arguments": {"run_id": origin, "input_file": item["name"]},
+                        "arguments": {
+                            "run_id": origin, "input_file": item.get("input_name") or item["name"],
+                        },
                     }
                 view["files"].append(source)
     base = result["result_ref"] + "#/data/value"

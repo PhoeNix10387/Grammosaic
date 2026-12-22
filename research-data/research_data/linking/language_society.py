@@ -481,6 +481,25 @@ class LanguageSocietyReader:
                 parameters.extend(selected)
         return self._rows(table, " AND ".join(conditions), parameters)
 
+    def incident_matches(self, profile_id, object_ids):
+        """Decisions touching either selected endpoint, in profile order, each once."""
+        if object_ids is None:
+            return self.matches(profile_id)
+        objects = self.objects(profile_id, object_ids=object_ids)
+        if not objects:
+            return []
+        conditions, parameters = [], [profile_id]
+        for side in ("language", "society"):
+            keys = [
+                row["object_id"] for row in objects
+                if (row["source"] == "dplace") == (side == "society")
+            ]
+            if keys:
+                placeholders = ",".join("?" for _ in keys)
+                conditions.append(f"{side}_object_id IN ({placeholders})")
+                parameters.extend(keys)
+        return self._rows("matches", "profile_id=? AND (" + " OR ".join(conditions) + ")", parameters)
+
     def matches(self, profile_id, language_object_ids=None, society_object_ids=None, state=None):
         rows = self._filter(profile_id, "matches", language_object_ids, society_object_ids)
         if state is not None:

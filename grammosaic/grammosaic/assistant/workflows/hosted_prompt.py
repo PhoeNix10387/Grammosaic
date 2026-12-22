@@ -79,6 +79,26 @@ def _after_compaction(previous, frame):
     return previous
 
 
+def _separate_reading_links(frame):
+    """A new file in focus changes citation matches, not the underlying judgment."""
+    memory = frame.get("research_memory") or {}
+    records = memory.get("entries") or []
+    if not records or not all(isinstance(r, dict) and r.get("id") for r in records):
+        return
+    if len({r["id"] for r in records}) != len(records):
+        return
+    contextual = ("focus_relation", "evidence_objects")
+    entries, links = [], []
+    for record in records:
+        if any(key in record for key in contextual):
+            link = {key: record[key] for key in contextual if key in record}
+            links.append({"id": record["id"], **link})
+            record = {key: v for key, v in record.items() if key not in contextual}
+        entries.append(record)
+    if links:
+        frame["research_memory"] = {**memory, "entries": entries, "record_links_in_focus": links}
+
+
 class HostedPrompt(ResearchPrompt):
     def __init__(self, frame, history, registry, state, handles):
         super().__init__(frame, history, registry)
@@ -123,11 +143,16 @@ class HostedPrompt(ResearchPrompt):
         ]
         self.exchanges = [item for item in self.exchanges if item.get("role") == "developer"]
         if outcomes:
-            self.exchanges.append({"role": "developer", "content": _json({"completed_operations": outcomes})})
+            self.exchanges.append(
+                {"role": "developer", "content": {"completed_operations": outcomes}}
+            )
         return self.messages(*self.current_projection)
 
     def render(self, frame, guidance, text, continuation):
+        # The CLI receives one JSON envelope. State and receipts are already
+        # structured. Keep the user and document strings inside it verbatim.
         frame.pop("context_update_protocol", None)
+        _separate_reading_links(frame)
         if self.state.get("compacted"):
             self.shared_replies.clear()
         if self.shared_replies and (resume := frame.get("resume_original_work")):
@@ -159,20 +184,24 @@ class HostedPrompt(ResearchPrompt):
                 # Its digest still belongs to the view for future comparisons.
                 frame["inquiry"] = {k: v for k, v in frame["inquiry"].items()
                                     if k != "original_interest"}
-            messages.append({"role": "developer", "content": _json({
+            messages.append({"role": "developer", "content": {
                 "research_context": {**frame, **history},
-            })})
+            }})
         else:
             changes = []
             if self.state.get("compacted"):
                 previous = _after_compaction(previous, frame)
             _changes(previous, snapshot, frame, [], changes)
             if changes:
-                messages.append({"role": "developer", "content": _json({"research_state_changes": changes})})
+                messages.append(
+                    {"role": "developer", "content": {"research_state_changes": changes}}
+                )
         if not self.question_sent and text is not None:
             messages.append({
                 "role": "developer" if continuation else "user",
-                "content": _json({"source": "host_continuation", "feedback": text}) if continuation else text,
+                "content": (
+                    {"source": "host_continuation", "feedback": text} if continuation else text
+                ),
             })
         self.question_sent = True
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
@@ -189,7 +218,7 @@ class HostedPrompt(ResearchPrompt):
                 result = reference_call_input(result, call_id, item["submitted"])
                 messages.append({"type": "function_call_output", "call_id": call_id,
                                  "name": item["name"], "call_position": item["call_position"],
-                                 "output": _json(result)})
+                                 "output": result})
             elif item.get("role") == "developer":
                 messages.append(item)
         return messages
@@ -204,9 +233,9 @@ class HostedPrompt(ResearchPrompt):
         ]
         self.exchanges = [item for item in self.exchanges if item.get("role") == "developer"]
         if receipts:
-            self.exchanges.append({"role": "developer", "content": _json({
+            self.exchanges.append({"role": "developer", "content": {
                 "original_task_operation_receipts": receipts,
-            })})
+            }})
 
     def extend(self, output):
         # The CLI thread already owns the assistant output. Keep only the current
@@ -216,7 +245,7 @@ class HostedPrompt(ResearchPrompt):
 
     def append_output(self, call_id, result, *, submitted=None, is_read=True, navigation=False):
         if not call_id:
-            self.exchanges.append({"role": "developer", "content": _json(result)})
+            self.exchanges.append({"role": "developer", "content": result})
             return
         if result.get("result_ref"):
             self.seen_refs.add(result["result_ref"])

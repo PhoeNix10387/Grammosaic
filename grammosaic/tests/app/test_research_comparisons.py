@@ -1,6 +1,6 @@
 """Compare existing and pending work without changing the analyst's answer or its scope."""
 
-from grammosaic.app.storage import CodeRunRow, ResearchRecord
+from grammosaic.app.storage import CodeRunRow, MemoryRow, ResearchRecord, TaskRow
 from grammosaic.research.discussion import discussion_frame
 from grammosaic.research.evidence_trace import read_trace
 from grammosaic.research.objects import RecordTarget
@@ -104,6 +104,49 @@ def test_comparison_revisions_link_attempts_and_keep_the_question_they_checked(s
         ).status_code
         == 409
     )
+
+
+def test_compare_exact_reply_finding_and_exclude_notices_workers_and_foreign_replies(saved_csv):
+    client, service, owner, study, _, _ = saved_csv
+    root = f"/api/researches/{study}"
+    foreign = create(client)["id"]
+    question = save(client, root, {"kind": "question", "text": "改变判据后方向是否一致？"})
+    with service.database.session() as session:
+        for key, research in (("reply", study), ("worker", study), ("foreign", foreign)):
+            session.add(
+                TaskRow(
+                    id=key,
+                    research_id=research,
+                    kind="assistant",
+                    status="succeeded",
+                    version=1,
+                    generation=1,
+                    payload={
+                        "created_at": "2026-12-20T00:00:00+00:00",
+                        "worker": "internal" if key == "worker" else None,
+                        "result": {
+                            "claims": [
+                                {"text": "已核对", "basis": "operation"},
+                                {"text": "两组比例不同", "basis": "inference"},
+                            ]
+                        },
+                    },
+                )
+            )
+        session.commit()
+    for missing in ("reply:claim:0", "worker:claim:1", "foreign:claim:1", "reply:claim:2"):
+        content = {**proposed(question), "record_id": f"task:{missing}"}
+        assert client.post(root + "/inquiry", json=op(content=content)).status_code == 404
+    identity = "task:reply:claim:1"
+    comparison = save(client, root, {**proposed(question), "record_id": identity})
+    assert comparison["content"]["record_id"] == identity
+    trace = read_trace(
+        service, owner, study, RecordTarget(kind="inquiry", id=comparison["id"], version="1")
+    )
+    assert any(link.target.id == identity for link in trace.inputs)
+    with service.database.session() as session:
+        assert session.get(MemoryRow, identity) is None
+    assert answers(client, root, question["id"]) == {}
 
 
 def test_compare_rejects_missing_or_foreign_links_and_ambiguous_reference(saved_csv):

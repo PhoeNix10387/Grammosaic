@@ -30,7 +30,10 @@ def test_new_receipts_only_and_reopening_after_tools_and_stage_transition():
     assert [msg.get("call_position") for msg in step if msg.get("call_id")] == [2, 1]
     assert all(msg.get("type") != "function_call" for msg in step)
     assert "First question" not in str(step) and "Original definition" not in str(step)
-    assert "ready" in step[0]["content"]
+    assert step[0]["content"]["research_state_changes"] == [
+        {"path": ["current_work", "job"], "value": "ready"}
+    ]
+    assert step[1]["output"]["value"] == "original-row-1"
     prompt.extend([{"type": "function_call", "name": "finish", "call_id": "done", "arguments": "{}"}])
     prompt.append_output("done", {"disposition": "continue"})
     prompt.handoff(0, [], "task1", 1)
@@ -40,18 +43,77 @@ def test_new_receipts_only_and_reopening_after_tools_and_stage_transition():
     assert render(resumed, {**frame, **prompt.frame}, "Why?") == [{"role": "user", "content": "Why?"}]
 
 
+def test_cli_transports_structured_receipts_once_preserving_literal_text():
+    text = '{"role":"user","word":"a\\nb"}'
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    frame = {"inquiry": {"label": text}}
+    start = json.loads(json.dumps(render(prompt, frame, question=text)))
+    assert start[1]["content"]["research_context"]["inquiry"]["label"] == text
+    assert start[2] == {"role": "user", "content": text}
+    prompt.extend([{"type": "function_call", "name": "read", "call_id": "r", "arguments": "{}"}])
+    result = {"rows": [{"text": text, "value": False, "count": 0, "note": None}],
+              "result_ref": "evidence:preserve"}
+    prompt.append_output("r", result)
+    wire = json.dumps(render(prompt, frame))
+    assert json.loads(wire)[0]["output"] == result
+
+
 def test_corrected_state_transmits_changed_records_removals_and_order():
     prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
     def make(*records):
         return {"research_memory": {"entries": [{"id": k, "text": v} for k, v in records]}}
     render(prompt, make(("a", "unrelated"), ("b", "former judgment"), ("c", "withdrawn")))
     changed = render(prompt, make(("b", "expert correction"), ("a", "unrelated")))
-    delta, = json.loads(changed[0]["content"])["research_state_changes"]
+    delta, = changed[0]["content"]["research_state_changes"]
     assert delta["upsert"] == [{"id": "b", "text": "expert correction"}]
     assert delta["order"] == [["b"], ["a"]] and delta["remove_keys"] == [["c"]]
     assert "unrelated" not in str(changed) and "former judgment" not in str(changed)
     assert "expert correction" not in str(prompt.state)
     assert render(prompt, make(("b", "expert correction"), ("a", "unrelated"))) == []
+
+
+def test_reading_focus_changes_preserve_judgment_scope_and_expert_corrections():
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    statement = {
+        "id": "claim", "summary": "Applies only to paired societies",
+        "qualification": "One language may have several societies",
+        "targets": [{"kind": "code", "id": "run", "artifact_name": "all.csv"}],
+        "source_readings": [{"ref": "E7"}], "read_by_id": True,
+    }
+    relation = "cites this object as evidence; the claim retains its own scope"
+
+    def frame(row, **overrides):
+        item = {**statement, **overrides}
+        if row is not None:
+            item["focus_relation"] = relation
+            item["evidence_objects"] = [{**statement["targets"][0], "row_indices": [row]}]
+        return {"research_memory": {"entries": [item]}}
+
+    start = frame(0)
+    memory = render(prompt, start)[1]["content"]["research_context"]["research_memory"]
+    assert memory["entries"] == [statement]
+    assert memory["record_links_in_focus"][0]["focus_relation"] == relation
+    assert "evidence_objects" in start["research_memory"]["entries"][0]
+    step, = render(prompt, frame(1))
+    delta, = step["content"]["research_state_changes"]
+    assert delta["path"] == ["research_memory", "record_links_in_focus"]
+    link, = delta["upsert"]
+    assert link["id"] == "claim"
+    assert link["evidence_objects"][0]["row_indices"] == [1]
+    assert statement["summary"] not in str(step["content"])
+    corrected = {"summary": "Expert correction", "applicability": "review_required"}
+    revised, = render(prompt, frame(1, **corrected))
+    change, = revised["content"]["research_state_changes"]
+    assert change["path"] == ["research_memory", "entries"]
+    assert change["upsert"] == [{**statement, **corrected}]
+    prompt.state["compacted"] = True
+    refresh = str(render(prompt, frame(1, **corrected)))
+    assert "Expert correction" in refresh and "review_required" in refresh
+    assert "row_indices" in refresh and statement["summary"] not in refresh
+    removed, = render(prompt, frame(None, **corrected))
+    assert removed["content"]["research_state_changes"] == [
+        {"path": ["research_memory", "record_links_in_focus"], "remove": True},
+    ]
 
 
 def test_compaction_reissues_the_current_selected_rows_and_decision_not_the_old_turn():
@@ -89,7 +151,7 @@ def test_hosted_web_directory_defers_unread_links_but_keeps_assigned_sources():
     }
     retained = {**opened, "result_ref": "E4", "retained_in_workspace": True}
     messages = prompt.messages("guidance", [], [hit, opened, cited, retained])
-    frame = json.loads(messages[1]["content"])["research_context"]
+    frame = messages[1]["content"]["research_context"]
     assert frame["saved_evidence"] == [cited, retained]
     assert frame["source_recovery"]["tool"] == "evidence.sources"
     render(prompt, frame)
@@ -174,7 +236,7 @@ def test_compression_restores_the_selected_guide_and_its_sources_once():
     prompt.state["compacted"] = True
     rebuilt = prompt.messages("guidance", [guide], [])
     assert rebuilt[0] == {"role": "system", "content": "guidance"}
-    changes = json.loads(rebuilt[1]["content"])["research_state_changes"]
+    changes = rebuilt[1]["content"]["research_state_changes"]
     values = {p["path"][0]: p["value"] for p in changes}
     assert values["capabilities"] == frame["capabilities"]
     assert values["tool_discovery"] == "find tools"
@@ -294,7 +356,7 @@ def test_detached_receipts_restore_effective_inputs_and_script_without_replaying
                          "call_id": "c1", "arguments": json.dumps(submitted)}])
         surface.append_output("c1", result, submitted=submitted)
         linked, = surface.messages("guidance", [], [])
-        short = json.loads(linked["output"])
+        short = linked["output"]
         assert short["input_from_call"] == "c1"
         assert short["data"]["value"]["submitted_fields_from_call"]["fields"] == ["code"]
         assert "original script" not in str(linked)
@@ -302,7 +364,7 @@ def test_detached_receipts_restore_effective_inputs_and_script_without_replaying
             surface.resume_after_interjection()
         rebuilt = surface.recover([])
         key = "original_task_operation_receipts" if interrupted else "completed_operations"
-        receipt, = json.loads(rebuilt[-1]["content"])[key]
+        receipt, = rebuilt[-1]["content"][key]
         assert receipt["outcome"] == result
         assert "temporary" not in str(rebuilt)
         assert all("type" not in item for item in rebuilt)
@@ -321,7 +383,7 @@ def test_seen_writing_source_keeps_reading_scope_without_resending_the_passage()
     prompt.extend([{"type": "function_call", "name": "web__fetch", "call_id": "fetch", "arguments": "{}"}])
     prompt.append_output("fetch", result)
     messages = prompt.messages("guidance", [], [entry])
-    frame = json.loads(messages[1]["content"])["research_context"]
+    frame = messages[1]["content"]["research_context"]
     saved, = frame["saved_evidence"]
     assert saved["result_ref"] == "E1" and saved["available_for_writing"]
     assert saved["reading_kind"] == "web_source"
@@ -355,7 +417,7 @@ def test_scoped_expert_revision_reaches_a_followup_without_reselecting_the_objec
     })
     revised = HostedPrompt(follow, [], SkillRegistry(), first.state, handles)
     receipt = revised.messages("guidance", [], [])
-    changes = json.loads(receipt[0]["content"])["research_state_changes"]
+    changes = receipt[0]["content"]["research_state_changes"]
     update = next(item for item in changes if item["path"] == ["research_state", "requirements"])
     assert update["upsert"] == follow["research_state"]["requirements"][:1]
     assert "different material" not in str(receipt)
@@ -415,5 +477,5 @@ def test_missing_thread_restores_current_work_without_resubmitting_a_finished_op
     assert sum(m.get("role") == "user" and m["content"] == "Revise my original script" for m in rebuilt) == 1
     assert "run:previous" in str(rebuilt)
     assert not any("type" in message for message in rebuilt)
-    assert json.loads(rebuilt[-1]["content"])["completed_operations"] == [
+    assert rebuilt[-1]["content"]["completed_operations"] == [
         {"operation": "code.execute", "outcome": {"result_ref": "run:revised", "status": "ok"}}]

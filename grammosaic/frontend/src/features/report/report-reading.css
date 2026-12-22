@@ -12,7 +12,9 @@ body {
   padding: clamp(20px, 3vw, 38px) clamp(24px, 4vw, 54px);
   background: #fffdf8;
   color: #203532;
-  font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "DejaVu Sans", "Noto Serif SC", system-ui, sans-serif;
+  /* Put a CJK face before generic Latin fallbacks. Chromium may otherwise
+     retain missing-glyph runs in the sandboxed reader after fonts load. */
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "Noto Serif SC", Inter, "Segoe UI", "DejaVu Sans", system-ui, sans-serif;
   font-size: clamp(15px, 1.3vw, 16px);
   line-height: 1.85;
   overflow-wrap: anywhere;
@@ -26,7 +28,7 @@ body > header {
   border-block-end: 1px solid #c4d5cd;
 }
 header h1, section h2, .finding h3 {
-  font-family: Georgia, "Times New Roman", "Noto Serif SC", "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+  font-family: "Noto Serif SC", "Noto Serif CJK SC", "Songti SC", SimSun, Georgia, "Times New Roman", serif;
   font-weight: 600;
   color: #203532;
   text-wrap: balance;

@@ -74,7 +74,8 @@ async def repair_links(agent, conversation, call_id, directory, update, receipt)
     if len(calls) != 1 or calls[0].get("name") != tool["name"]:
         return update
     try:
-        patch = LinkRepair.model_validate(agent.handles.decode(json.loads(calls[0]["arguments"])))
+        decoded = agent.handles.decode_inputs(json.loads(calls[0]["arguments"]))
+        patch = LinkRepair.model_validate(decoded)
     except (ValueError, TypeError, KeyError):
         return update
     agent.record_decision(

@@ -4,6 +4,7 @@ from collections import Counter
 
 from . import reference_tools
 from .linking.geographic_areas import SOURCES, open_geographic_areas
+from .linking.selection import require_objects
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = ("objects", "reference_points", "areas")
@@ -203,10 +204,7 @@ def rows(data, query):
         raise ValueError("source/object_ids/collection_ids apply only to form=objects")
     if form != "reference_points" and query["reference_ids"] is not None:
         raise ValueError("reference_ids applies only to form=reference_points")
-    if query["object_ids"] is not None:
-        unknown = set(query["object_ids"]) - {r["object_id"] for r in data.objects()}
-        if unknown:
-            raise KeyError(f"Unknown namespaced object IDs: {sorted(unknown)}")
+    require_objects(data.connection, query["object_ids"])
     result = (
         list(data.objects(query["source"], query["object_ids"], query["collection_ids"]))
         if form == "objects"

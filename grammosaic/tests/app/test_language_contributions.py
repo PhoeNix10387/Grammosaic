@@ -96,6 +96,63 @@ def test_contribution_sources_and_explicit_or_generated_marks(saved_csv):
 
 
 @pytest.mark.parametrize(
+    "saved_csv", [b"key,answer,side\nA,0,b\nB,0,a\nA,75,a\nB,100,b\n"], indirect=True,
+)
+def test_grouped_shares_bind_each_bar_to_its_own_member_rows(saved_csv):
+    ctx, command = inputs(saved_csv)
+    command.chart.group = "side"
+    command.chart.contributions.focal = None
+    command.selections = []
+    art = save_chart(*ctx, command)
+    view = read_view(*ctx, art.name)
+    assert view.group_rates is None  # Numbers of languages are not weighted rates.
+    assert [
+        (r.plot_row, r.groups[0].group, r.groups[0].rate)
+        for r in view.contribution_readings
+    ] == [
+        (0, "b", 0), (1, "a", 0), (2, "a", 0.75), (3, "b", 1),
+    ]
+    for i, expected in enumerate(([1], [4], [0, 2], [3])):
+        selection = read_visual_selection(*ctx, art.name, [f"row:{i}"])
+        source, = [s for s in selection.items[0].sources if s.sample_members]
+        assert source.selection.row_indices == expected
+
+
+@pytest.mark.parametrize(
+    "saved_csv", [b"key,answer,side\nA,50,a\nA,0,b\nB,0,a\nB,100,b\n"], indirect=True,
+)
+def test_grouped_unweighted_shares_use_each_eligible_denominator(saved_csv):
+    ctx, command = inputs(saved_csv)
+    command.chart.group = "side"
+    command.chart.contributions.focal = command.chart.contributions.weight = None
+    command.selections = []
+    art = save_chart(*ctx, command)
+    rates = read_view(*ctx, art.name).group_rates
+    assert not rates.partition
+    assert [(c.count, c.total) for c in rates.cells] == [(1, 2), (0, 1), (0, 1), (1, 1)]
+
+
+@pytest.mark.parametrize(
+    "saved_csv, group, reason",
+    [
+        (b"key,answer,side\nA,0,b\n", None, "focal"),
+        (b"key,answer,side\nA,0,other\n", "side", "group code"),
+        (b"key,answer,side\nA,0,b\nA,0,b\n", "side", "one plotted row"),
+        (b"key,answer,side\nA,75,b\n", "side", "Member records"),
+        (b"key,answer,side\nC,0,b\n", "side", "No positive weight"),
+    ],
+    indirect=["saved_csv"],
+)
+def test_grouped_shares_do_not_infer_sides_or_borrow_another_group(saved_csv, group, reason):
+    ctx, command = inputs(saved_csv)
+    command.chart.group = group
+    command.chart.contributions.focal = None
+    command.selections = []
+    with pytest.raises(InvalidInputError, match=reason):
+        save_chart(*ctx, command)
+
+
+@pytest.mark.parametrize(
     ("saved_csv", "weight"),
     [(b"key,answer\nA,50\nB,0\n", None), (b"key,answer\nA,75\nB,0\n", "wt")],
     indirect=["saved_csv"],

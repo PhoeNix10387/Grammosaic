@@ -143,3 +143,13 @@ def test_aggregate_concentration_is_distinct_from_assumed_covariance():
     assert x["diagonal_only"] == 0.5 and x["ratio"] == 1.5
     assert x["interpretation"] == "sensitivity_under_supplied_covariance"
     assert variance_projection(dict(a=1, b=-1), grouped=grouped)["variance"] == 0
+
+
+def test_composite_groups_require_known_components():
+    assert ClusterDesign([("a", 0), ("b", 0), ("a", 0)]).counts == (2,)
+    for missing in [None, " ", np.nan, np.inf, np.datetime64("NaT", "ns"), []]:
+        with pytest.raises(ValueError, match="nonmissing cluster"):
+            ClusterDesign([("a", 0), ("a", missing)])
+    pd = pytest.importorskip("pandas")
+    with pytest.raises(ValueError, match="nonmissing cluster"):
+        ClusterDesign([1, pd.NA])

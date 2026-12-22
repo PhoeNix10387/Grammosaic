@@ -9,6 +9,29 @@ from random import Random
 from .method_references import method_references
 
 
+def frame_records(frame) -> Sequence[Mapping]:
+    """Address rows by position, preserving repeated units and optional pandas columns.
+
+    DataFrame index labels are not row locations. Include source identifiers as
+    columns, just as for a sequence of records. No pandas dependency is needed
+    for the ordinary record interface.
+    """
+    if isinstance(frame, Sequence) and not isinstance(frame, (str, bytes)):
+        return frame
+    if hasattr(frame, "itertuples") and hasattr(frame, "columns"):
+        if not frame.columns.is_unique or not all(
+            isinstance(k, str) and k.strip() for k in frame.columns
+        ):
+            raise ValueError("Supply distinct, nonempty string column names")
+        if not len(frame.columns):
+            raise ValueError("A sampling frame needs at least one column")
+        # Keep extension dtypes and large integers out of a floating point
+        # matrix. A nullable value must not become the literal string '<NA>'.
+        values = frame.astype(object).where(frame.notna(), None)
+        return values.to_dict(orient="records")
+    raise TypeError("Pass a sequence of row mappings or a pandas DataFrame")
+
+
 @dataclass(frozen=True)
 class Draw:
     repeat: int
@@ -141,6 +164,7 @@ def stratified_draws(
         or (callable(reject) and isinstance(constraint, str) and constraint.strip())
     ):
         raise ValueError("Additional attempts require a named rejection rule")
+    frame = frame_records(frame)
     units, groups = _index(frame, unit, strata)
     cells, problems = _allocation(groups, strata, quota, replacement, shortfall)
     design = dict(

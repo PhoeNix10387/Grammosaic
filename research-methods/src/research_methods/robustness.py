@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from itertools import combinations, pairwise
 from math import fsum, isfinite
 
+from .measurement_values import valid_cluster_label
 from .sensitivity import _difference, _estimate, _index_rows
 
 
@@ -197,7 +198,7 @@ def group_contrasts(
     unknown = []
     for i, row in enumerate(rows):
         key = tuple(row[field] for field in names)
-        if any(v is None or not str(v).strip() for v in key):
+        if not valid_cluster_label(key):
             unknown.append(i)
         else:
             indices[key].append(i)

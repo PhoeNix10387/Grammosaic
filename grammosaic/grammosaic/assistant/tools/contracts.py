@@ -76,6 +76,15 @@ class LiteratureQuery(LiteratureScope):
     )
 
 
+class LiteratureKeywordQuery(LiteratureQuery):
+    literal: bool = Field(
+        default=False,
+        description="Match an exact substring in an indexed paragraph "
+        "or numbered example line. Preserve case, "
+        "diacritics, punctuation and spacing. No title or address expansion.",
+    )
+
+
 class SemanticQuery(Query):
     keywords: str | None = Field(
         default=None,
@@ -271,6 +280,11 @@ class PassageLookup(Model):
     )
     outline: bool = Field(default=False, description="List headings and tables with offset and limit, without reading bodies.")
     text: str | None = Field(default=None, min_length=1, description="Literal phrase, ignoring case and line wrapping.")
+    ignore_spacing: bool = Field(
+        default=False,
+        description="Find OCR-split words or example numbers by ignoring all whitespace in text. "
+        "Check the original spelling and word boundaries in the returned passage.",
+    )
     include_text: bool = Field(default=False, description="Return exact source ranges with their citable references.")
     page: int | None = Field(default=None, ge=1, description="Physical PDF page as recorded in this reading.")
     section: str | None = Field(default=None, min_length=1, description="Heading text or part thereof.")

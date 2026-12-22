@@ -14,11 +14,17 @@ import httpx
 from pydantic import Field
 
 from grammosaic.assistant.retrieval_metrics import stage
-from grammosaic.assistant.tools.handlers.public_proxy import PublicProxyTransport
+from grammosaic.assistant.tools.handlers.public_proxy import (
+    PublicProxyTransport,
+    PublicSiteTLSFailure,
+)
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.platform.contracts import Model
 
 _MAX_BYTES = 50 * 1024**2
+_REQUEST_SECONDS = 45
+# Extend only for complete increments actually read, never a declared length.
+_BYTES_PER_EXTRA_SECOND = 256 * 1024
 _PDF_READ = threading.Lock()
 
 
@@ -75,6 +81,11 @@ def download(address, *, cancelled=None):
             "timeout",
             "Source timed out. No text saved. Try a library copy or another public edition."
         ) from exc
+    except PublicSiteTLSFailure:
+        raise PageUnavailable(
+            "site_tls", "The site TLS connection failed after opening the proxy tunnel. "
+            "No text saved. Try the library or a different public edition."
+        ) from None
     except httpx.ProxyError:
         raise PageUnavailable(
             "proxy", "The project proxy could not open the page. No text saved."
@@ -90,8 +101,8 @@ def download(address, *, cancelled=None):
 
 
 async def _download(address, cancelled):
-    async with asyncio.timeout(45):
-        transfer = asyncio.create_task(_transfer(address, cancelled))
+    async with asyncio.timeout(_REQUEST_SECONDS) as deadline:
+        transfer = asyncio.create_task(_transfer(address, cancelled, deadline))
         try:
             while not transfer.done():
                 if cancelled is not None and cancelled.is_set():
@@ -104,7 +115,7 @@ async def _download(address, cancelled):
                 await asyncio.gather(transfer, return_exceptions=True)
 
 
-async def _transfer(address, cancelled):
+async def _transfer(address, cancelled, deadline):
     proxy = os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()
     url = httpx.URL(urldefrag(address).url)
     for _ in range(6):
@@ -146,10 +157,17 @@ async def _transfer(address, cancelled):
             if length.isdecimal() and int(length) > _MAX_BYTES:
                 raise too_large()
             body = bytearray()
-            async for chunk in response.aiter_raw():
-                if len(body) + len(chunk) > _MAX_BYTES:
-                    raise too_large()
-                body.extend(chunk)
+            initial = deadline.when()
+            credited = 0
+            with stage("web_body"):
+                async for chunk in response.aiter_raw():
+                    if len(body) + len(chunk) > _MAX_BYTES:
+                        raise too_large()
+                    body.extend(chunk)
+                    elapsed_credit = len(body) // _BYTES_PER_EXTRA_SECOND
+                    if elapsed_credit > credited and not deadline.expired():
+                        credited = elapsed_credit
+                        deadline.reschedule(initial + credited)
             return str(url), response.headers.get("content-type", ""), bytes(body)
     raise PageUnavailable("redirects", "Too many redirects. Locate a direct public edition.")
 

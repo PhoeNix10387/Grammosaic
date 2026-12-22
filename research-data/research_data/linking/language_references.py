@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ..access import association_root, open_database
 from ..source_catalog import OBJECT_SOURCES, PUBLIC_SOURCES
+from .selection import reference_records
 
 FORMAT = "language-references-v1"
 GRAMBANK_EXCLUSIONS = frozenset(("cent2060", "east2449", "ocea1241", "poly1242"))
@@ -404,28 +405,15 @@ class LanguageReferencesReader:
             yield json.loads(data)
 
     def references(self, reference_ids=None):
-        selected = (
-            None
-            if reference_ids is None
-            else {reference_ids}
-            if isinstance(reference_ids, str)
-            else set(reference_ids)
-        )
-        known = set()
-        for ref_id, data in self.connection.execute(
-            "SELECT reference_id,data FROM refs ORDER BY reference_id"
-        ):
-            if selected is None or ref_id in selected:
-                known.add(ref_id)
-                row = json.loads(data)
-                if row["branch_length"] is not None:
-                    row["branch_length"] = Decimal(str(row["branch_length"]))
-                yield row
-        if selected is not None and selected - known:
-            raise KeyError(f"Unknown language references: {sorted(selected - known)}")
+        for data in reference_records(self.connection, reference_ids, "language references"):
+            row = json.loads(data)
+            if row["branch_length"] is not None:
+                row["branch_length"] = Decimal(str(row["branch_length"]))
+            yield row
 
     def summary(self):
         counts = {}
+        selected = set()
         for row in self.objects(include_excluded=True):
             value = counts.setdefault(
                 row["source"],
@@ -440,12 +428,12 @@ class LanguageReferencesReader:
             value["source_count"] += 1
             value["eligible_count" if row["eligible"] else "excluded_count"] += 1
             if row["eligible"]:
+                selected.add(row["reference_id"])
                 match = row["match_kind"]
                 value["match_kind_counts"][match] = value["match_kind_counts"].get(match, 0) + 1
             if not row["eligible"]:
                 reason = row["exclusion_reason"]
                 value["exclusions"][reason] = value["exclusions"].get(reason, 0) + 1
-        selected = {r["reference_id"] for r in self.objects()}
         kinds = defaultdict(int)
         for ref in self.references(selected):
             kinds[ref["kind"]] += 1
@@ -529,9 +517,10 @@ class LanguageReferencesReader:
         if ref and ref["kind"] == "grafted_leaf":
             if not hasattr(self, "_edge_nodes"):
                 with open_database("edge", path=self.edge_path) as reader:
-                    self._edge_nodes = {
-                        n["node_id"]: n for n in reader.tree(self.metadata["tree_id"])["nodes"]
-                    }
+                    _, nodes = reader.tree_nodes(
+                        self.metadata["tree_id"], columns=["node_id", "parent_id", "branch_length"]
+                    )
+                    self._edge_nodes = {n["node_id"]: n for n in nodes}
             for row in rows:
                 current, distance = row["node_id"], Decimal(0)
                 while current != ref["parent_id"]:
@@ -550,15 +539,9 @@ class LanguageReferencesReader:
         original = {r["node_id"] for r in refs if r["kind"] == "exact_leaf"}
         anchors = {r["parent_id"] for r in refs if r["kind"] == "grafted_leaf"}
         with open_database("edge", path=self.edge_path) as reader:
-            tree = reader.tree(self.metadata["tree_id"])
-        by_id = {n["node_id"]: n for n in tree["nodes"]}
-        keep = set()
-        for node_id in [*original, *anchors]:
-            while node_id is not None and node_id not in keep:
-                keep.add(node_id)
-                node_id = by_id[node_id]["parent_id"]
-        nodes = [n for n in tree["nodes"] if n["node_id"] in keep]
-        edges = [e for e in tree["edges"] if e["child_id"] in keep]
+            tree = reader.tree(self.metadata["tree_id"], node_ids=original | anchors)
+        nodes = tree["nodes"]
+        edges = tree["edges"]
         exact_refs = {r["node_id"]: r["reference_id"] for r in refs if r["kind"] == "exact_leaf"}
         leaves = [
             {**leaf, "reference_id": exact_refs[leaf["node_id"]], "synthetic": False}

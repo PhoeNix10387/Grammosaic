@@ -951,6 +951,40 @@ def test_terminal_finish_delivers_one_unambiguous_body(
     assert result["delivery"]["status"] == ("complete" if expected else "partial")
 
 
+def test_literal_research_codes_survive_native_delivery_and_input_decoding(tools):
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]))
+    handles = agent.handles
+    handles.locations.update({"H1": "result:book", "E1": "result:one", "E2": "web-result:two"})
+    finish = {
+        "type": "function_call", "name": "finish", "call_id": "terminal",
+        "arguments": json.dumps({"disposition": "answer", "text": "E1"}),
+    }
+    result = asyncio.run(agent.run(None, {}, saved=[{"output": [finish]}]))
+    assert result["text"] == "E1"
+    given = {
+        "step": {
+            "kind": "tool",
+            "arguments": {
+                "text": "E2", "result_ref": "H1", "query": "H1", "values": ["E1", "E2"],
+                "code": "E2", "measure": {"focal": "H1", "reference": "E1"},
+                "input_refs": [{"name": "E1", "reference": "E2#/data/value"}],
+                "next_steps": [{"title": "H1", "references": ["E1", "attachment:1"]}],
+                "claim": {"evidence_refs": ["E1"], "source_refs": ["E2"], "text": "E1"},
+            },
+        },
+    }
+    args = handles.decode_inputs(given)["step"]["arguments"]
+    for field in ["text", "query", "values", "code", "measure"]:
+        assert args[field] == given["step"]["arguments"][field]
+    assert args["input_refs"] == [{"name": "E1", "reference": "web-result:two#/data/value"}]
+    assert args["result_ref"] == "result:book"
+    assert args["next_steps"] == [{"title": "H1", "references": ["result:one", "attachment:1"]}]
+    assert args["claim"] == {
+        "evidence_refs": ["result:one"], "source_refs": ["web-result:two"], "text": "E1",
+    }
+
+
 @pytest.mark.parametrize("disposition", ["answer", "deliver"])
 def test_terminal_structured_text_is_authoritative_in_one_response(tools, disposition):
     study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .access import _TableReader
+from .access import _quote, _TableReader
 
 
 class GlottologReader(_TableReader):
@@ -43,8 +43,8 @@ class GlottologReader(_TableReader):
             if row[1]:
                 yield row[0], row[1]
 
-    def node(self, glottocode: str) -> dict:
-        rows = list(self.nodes(glottocodes=[glottocode]))
+    def node(self, glottocode: str, *, columns=None) -> dict:
+        rows = list(self.nodes(glottocodes=[glottocode], columns=columns))
         if not rows:
             raise ValueError(f"Unknown Glottocode: {glottocode}")
         return rows[0]
@@ -56,18 +56,32 @@ class GlottologReader(_TableReader):
         self.node(glottocode)
         return self.nodes(parent_id=glottocode)
 
-    def ancestors(self, glottocode: str):
+    def ancestors(self, glottocode: str, *, columns=None):
         """Return ancestors in source root-to-parent order."""
-        return [self.node(code) for code in self.node(glottocode)["ancestors"]]
+        codes = self.node(glottocode, columns=["ancestors"])["ancestors"]
+        return [self.node(code, columns=columns) for code in codes]
 
-    def subtree(self, glottocode: str, *, include_ancestors: bool = True) -> dict:
+    def subtree(
+        self, glottocode: str, *, include_ancestors: bool = True, columns=None
+    ) -> dict:
         """Return a connected source subtree and, by default, its ancestral context."""
-        root = self.node(glottocode)
-        sql = """WITH RECURSIVE descendants(id) AS (
+        root = self.node(glottocode, columns=["root_id", "ancestors"])
+        names = self._columns("nodes", columns, raw=False)
+        if columns is None:
+            # A complete subtree includes a source locator on ancestors as well as descendants.
+            names.append("_source_row")
+        # Connectivity uses the same rows even if callers only want an attribute.
+        fields = list(dict.fromkeys([*names, "glottocode", "parent_id"]))
+        projection = ", ".join("n." + _quote(name) for name in fields)
+        sql = f"""WITH RECURSIVE descendants(id) AS (
             SELECT ? UNION ALL SELECT n.glottocode FROM nodes n JOIN descendants d ON n.parent_id=d.id)
-            SELECT n.* FROM nodes n JOIN descendants d ON n.glottocode=d.id ORDER BY n._source_row"""
+            SELECT {projection} FROM nodes n JOIN descendants d ON n.glottocode=d.id ORDER BY n._source_row"""
         nodes = list(self._rows("nodes", sql, [glottocode]))
-        ancestors = self.ancestors(glottocode) if include_ancestors else []
+        ancestors = (
+            [self.node(code, columns=fields) for code in root["ancestors"]]
+            if include_ancestors
+            else []
+        )
         nodes = ancestors + nodes
         selected = {n["glottocode"] for n in nodes}
         edges = [
@@ -77,9 +91,11 @@ class GlottologReader(_TableReader):
         ]
         return {
             "root_id": ancestors[0]["glottocode"] if ancestors else glottocode,
-            "selected_root_id": root["glottocode"],
+            "selected_root_id": glottocode,
             "source_root_id": root["root_id"],
             "ancestor_ids": [n["glottocode"] for n in ancestors],
-            "nodes": nodes,
+            "nodes": nodes
+            if fields == names
+            else [{key: n[key] for key in names} for n in nodes],
             "edges": edges,
         }

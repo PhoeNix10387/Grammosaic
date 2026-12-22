@@ -56,6 +56,22 @@ def test_phrase_across_lines_preserves_offsets_and_disjoint_hits():
             resolve({ROOT: doc}, invalid)
 
 
+def test_ocr_spacing_is_opt_in_and_preserves_exact_ranges_and_block_boundaries():
+    words = "E 1 0 7\nStra ß e  sa\n  ğ\nother\n"
+    doc = saved(passages=[words, "E 10", "7", "E 1 0 7"])
+    assert find(doc, text="E107")["matching_ranges"] == 0
+    assert find(doc, text="STRASSE sag", ignore_spacing=True)["matching_ranges"] == 0
+    proof = find(doc, text="STRASSE sağ", ignore_spacing=True)
+    ref, = proof["matched_passages"]
+    assert resolve({ROOT: doc}, ref) == proof["original_text"][ref] == "Stra ß e  sa\n  ğ\n"
+    assert "word boundaries" in proof["matching"]
+    first = find(doc, text="E 107", ignore_spacing=True, limit=1)
+    assert first["matching_ranges"] == 2 and first["next_offset"] == 1
+    assert list(first["original_text"].values()) == ["E 1 0 7\n"]
+    assert locate(doc, PassageLookup(result_ref=ref, text="E107", ignore_spacing=True),
+                  within=ref.partition("#")[2])["matching_ranges"] == 0
+
+
 def test_no_paragraphs_and_no_spaces_can_be_read_without_loss():
     text = "词" * 8000 + "关键例子" + "语" * 8000
     doc = saved(passages=[text])
@@ -449,6 +465,18 @@ def test_url_reuse_follows_only_the_current_research_branch(tools, monkeypatch):
         assert len(calls) == 3
     finally:
         host.close()
+
+
+def test_pdf_directory_keeps_blocks_lines_and_page_numbers_distinct():
+    doc = saved(
+        format="pdf", page_count=9, passages=["## Appendix\nfirst\n", "甲" * 3321],
+        locations=[{"page": 7}, {"page": 9}],
+    )
+    view = compact(doc)["data"]["value"]
+    assert view["headings"][0]["page"] == 7
+    assert view["passage_count"] == 2
+    assert view["line_count"] == find(doc, page=9)["line_count"] == 5
+    assert "passages" not in view and view["page_count"] == 9
 
 
 def test_large_outline_is_navigable_without_resending_it():

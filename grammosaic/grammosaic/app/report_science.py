@@ -188,13 +188,15 @@ def _location(part):
     )
 
 
-def reading_text(item):
+def _readings(item):
     """Preserve recorded strings and floating point round trips, including signed zeros."""
-    values = "，".join(
-        f"{(item.labels or {}).get(field, _FIELDS.get(field, field))} {value}"
-        for field, value in item.values.items()
-        if value is not None and value != ""
-    )
+    for field, value in item.values.items():
+        if value is not None and value != "":
+            yield (item.labels or {}).get(field, _FIELDS.get(field, field)), value
+
+
+def reading_text(item, *, include_values=True):
+    values = "，".join(f"{key} {v}" for key, v in _readings(item)) if include_values else ""
     return "。".join(
         dict.fromkeys(
             s.rstrip("。")
@@ -207,7 +209,7 @@ def reading_text(item):
                 f"权重规则为{item.weighting}" if item.weighting else None,
                 values,
                 item.unit,
-                item.scope,
+                item.scope if include_values else None,
                 item.method,
                 item.interval_method,
             )
@@ -216,13 +218,33 @@ def reading_text(item):
     )
 
 
+def _method_sources(references):
+    if not references:
+        return ""
+    citations = []
+    for source in references:
+        url = source.url
+        anchor = escape(source.citation)
+        if web_source(url, None):
+            anchor = f'<a href="{escape(url, quote=True)}">{anchor}</a>'
+        citations.append(f"<li>{anchor} <span>{escape(source.supports)}</span></li>")
+    return '<p class="method-heading">方法依据</p><ol>' + "".join(citations) + "</ol>"
+
+
 def at_use(science, path, link):
+    """Keep qualifications at the claim, with all exact readings available together."""
     if not science:
         return ""
-    parts = []
-    for result in science.results:
-        if path not in result.uses:
-            continue
+    selected = [result for result in science.results if path in result.uses]
+    if not selected:
+        return ""
+    first = selected[0].item
+    same_scope = all(r.item.scope == first.scope for r in selected)
+    same_sources = all(r.item.references == first.references for r in selected)
+    context, parts = [], []
+    if same_scope and first.scope:
+        context.append(f'<p class="result-scope">{escape(first.scope)}</p>')
+    for result in selected:
         item = result.item
         target = RecordTarget(
             kind="code",
@@ -230,19 +252,32 @@ def at_use(science, path, link):
             artifact_name=result.manifest,
             pointer=f"/items/{item.position}",
         )
-        links = link(target, "查看估计与诊断") + link(_location(item.source), "查看计算原件")
-        lines = [f"<p>{escape(reading_text(item))}{links}</p>"]
-        lines += [f'<p class="qualification">{escape(note)}</p>' for note in _issues(item)]
-        for source in item.references:
-            url = source.url
-            anchor = escape(source.citation)
-            if web_source(url, None):
-                anchor = f'<a href="{escape(url, quote=True)}">{anchor}</a>'
-            lines.append(
-                f'<p class="evidence-links">方法依据　{anchor}　{escape(source.supports)}</p>'
-            )
-        parts.append('<aside class="result-reading">' + "".join(lines) + "</aside>")
-    return "".join(parts)
+        label = escape(item.label or item.target) + "　" if len(selected) > 1 else ""
+        if not same_scope and item.scope:
+            context.append(f'<p class="result-scope">{label}{escape(item.scope)}</p>')
+        for issue in _issues(item):
+            context.append(f'<p class="qualification">{label}{escape(issue)}</p>')
+        parts.append('<div class="reading-entry">')
+        parts.append(f"<p>{escape(reading_text(item, include_values=False))}</p>")
+        values = [
+            f"<li>{escape(key)} {escape(str(value))}</li>" for key, value in _readings(item)
+        ]
+        if values:
+            parts.append('<ul class="reading-values">' + "".join(values) + "</ul>")
+        parts.append(link(target, "查看估计与诊断") + link(_location(item.source), "查看计算原件"))
+        if not same_sources:
+            parts.append(_method_sources(item.references))
+        parts.append("</div>")
+    if same_sources:
+        parts.append(_method_sources(first.references))
+    title = "核对计算" if len(selected) == 1 else f"核对 {len(selected)} 项计算"
+    if any(r.item.references for r in selected):
+        title += "与方法依据"
+    return (
+        '<aside class="result-reading">' + "".join(context)
+        + f'<details class="reading-check"><summary>{title}</summary>'
+        + "".join(parts) + "</details></aside>"
+    )
 
 
 def calculation_list(science, link):

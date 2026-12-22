@@ -50,3 +50,29 @@ When the source already contains a ratio, map `numerator` and `denominator` to o
 - A diagnostic identifies the affected aspect (`point`, `interval`, `membership`, `prediction`, `calculation`, or `unknown`), a `message`, optional `severity` and optional source. Place messages without a verified assignment in the run's `unassigned` array. Give each method reference a `citation`, `url` and specific `supports` statement.
 
 The workbench resolves each item independently. Missing records or unsupported locations are reported alongside readable items. A partially readable set remains inspectable, including the original description. Reusing a selection preserves its source order in the submitted list and records the selection alongside the frozen input.
+
+## Check simulation accuracy for a reported contrast
+
+When using Markov chain Monte Carlo, retain chain and draw indices after warmup. Compute both predictions and their difference within each joint draw. Check sampler warnings and look at the chains for the reported difference as well as for influential parameters. Rank-normalized split R-hat evaluates agreement between chains. Effective sample sizes for the bulk and the relevant quantiles help assess simulation accuracy. These diagnostics measure properties of the simulation, independent of the number of languages or societies in the study. [Vehtari et al. (2021)](https://doi.org/10.1214/20-BA1221).
+
+For example, let `delta` be a two-dimensional NumPy array of paired differences ordered by chain and draw. To check the endpoints of an equal-tailed 95% interval in the workbench environment, use `arviz.ess(delta, method="tail", prob=(0.025, 0.975))`. This returns the smaller of the two quantile effective sample sizes. Use `method="quantile"` with a single probability to inspect each one separately. Change the probabilities when the reported endpoints change. [ArviZ array interface](https://python.arviz.org/projects/stats/en/stable/api/generated/arviz_stats.base.array_stats.ess.html).
+
+## Preserve joint draws under a per-file limit
+
+A posterior comparison needs the same draw for every component of a contrast. To write named NumPy arrays without thinning or reducing precision, keep axis definitions and settings alongside an indexed set.
+
+```python
+from research_methods.array_files import load_arrays, save_arrays
+
+# The first two axes of both arrays are chain and draw.
+index = save_arrays("outputs/fit", {
+    "effects": effects,
+    "diverging": divergences,
+    "language": language_codes,
+})
+restored = load_arrays(index)
+```
+
+The parent directory must exist. Choose a fresh prefix. The writer creates numbered NPZ parts and finishes with `fit.arrays.json`. It respects the smaller of the requested `max_bytes` (default 16 MiB, minimum 4096 bytes) and the process file-size limit. Each array is stored in C order and can span several parts. Part numbers have no statistical meaning. Use numeric, Boolean, datetime or fixed-width string arrays. Convert object columns to a suitable dtype explicitly, retaining missingness separately where needed.
+
+Move the index and all its parts together with their original basenames. `array_manifest(index, content)` checks the index layout and returns the declared shapes and part identities without opening the parts. `load_arrays` also checks sizes, digests, dtypes and lengths before returning a dictionary with the original shapes. Keep model settings, units, chain order, parameter labels and observation identifiers with the analysis. This binary storage index and a named scientific result set serve different purposes.

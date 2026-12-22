@@ -1,4 +1,5 @@
-import { useContext } from "react";
+import { useContext, useState } from "react";
+import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ReplyReading } from "../assistant/ReplyReading";
 import type { components } from "../../shared/api/generated";
 import "./source-readings.css";
@@ -46,16 +47,28 @@ export function CitedMessage({ research, excerpt, index, navigate }: {
   navigate?:boolean;
 }) {
   const reader=useContext(ReplyReading);
+  const [expanded, setExpanded] = useState(false);
   const jump=navigate && reader?.research===research && reader.openMessage;
   const at=excerpt.at && new Date(excerpt.at);
+  const assistant = excerpt.message_role === "assistant";
+  const folded = assistant && navigate;
+  const caption = <>
+    {excerpt.label}
+    {at && Number.isFinite(at.valueOf()) && <time dateTime={at.toISOString()}>{at.toLocaleString("zh-CN",
+      {year:"numeric",month:"long",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}</time>}
+  </>;
+  const quote = <blockquote>{assistant
+    ? <MarkdownReading text={excerpt.text ?? ""}/>
+    : excerpt.text}</blockquote>;
   return <figure className="cited-message">
-    <blockquote>{excerpt.text}</blockquote>
-    <figcaption>
-      {excerpt.label}
-      {at && Number.isFinite(at.valueOf()) && <time dateTime={at.toISOString()}>{at.toLocaleString("zh-CN",
-        {year:"numeric",month:"long",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}</time>}
+    {folded ? <details onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{caption}</summary>
+      {expanded && quote}
+    </details> : quote}
+    {(!folded || (jump && excerpt.message_id)) && <figcaption>
+      {!folded && caption}
       {jump && excerpt.message_id && <button type="button" className="source-action"
         data-return-index={index} onClick={()=>jump(excerpt.message_id!)}>查看当时的讨论</button>}
-    </figcaption>
+    </figcaption>}
   </figure>
 }

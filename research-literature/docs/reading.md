@@ -71,6 +71,8 @@ with LiteratureKnowledgeBase(Path("library")) as library:
 
 默认 `prefer_p1=False`，Grammosaic 的开放检索默认启用此偏好，在聚合前将 P1 候选的相关性权重乘以 1.005。`priority="P1"` 则明确限制检索范围。范围内其他等级和未分类资料均有机会凭相关性排在前面。研究者还可以查看 `source.classification` 中的分类依据。
 
+普通检索先按作品和章节限制候选，再在限定集合中截取各通道的最高排名。词项统计仍来自整个索引。对候选归组时只读取作品、文献和章节标识，选定返回项后读取完整文字和来源位置。向量得分相同的段落按索引内序号排序，包含落在返回数量边界上的并列项。序号仅用于该版索引内的排序，持久引用须保留原件及位置。
+
 ### 可选重排与模型复用
 
 `rerank(query, hits, scorer, *, instruction=None)`接收本库检索命中及调用方的评分函数（如`QwenEncoder.score`），对命中的完整检索文本打分，稳定降序排列。原始命中、来源、定位和召回排名保留，新增`ranking.relevance_score`。它是模型相关性分数，不是证据质量或科学正确性的概率。传入空命中不调用模型；评分数量不符或非有限数值明确报错。
@@ -92,9 +94,11 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 `search_text`、`semantic_text`、`rerank_text` 是同一段 prose。正文命中返回冻结 ordinal、chunk/work/document ID、原文件与文本 hash、页码或章节位置、section path 和另行标识的邻近上下文。`lexical`、`hybrid` 使用同一冻结块身份，`hit` 解析原块与来源；空间上的邻近不表示内容支持。
 
-向量索引是 L2 归一化 Qwen3-Embedding-4B 的连续 float32 矩阵，以内积精确扫描。BM25 使用 SQLite FTS5 的 `unicode61` 和 `trigram`，后者支持三个及以上字符的汉字短语；短汉字查询和分词困难语言的词法召回有限。底层正文 hybrid 将两路候选以 RRF 合并，自身不隐式调用重排器；需要重排时显式调用`rerank`。保存的 `rerank_text` 不代表执行了重排。`LiteratureSearchIndex` 的 lexical/dense/hybrid/get 不自行加载编码模型。
+向量索引是 L2 归一化 Qwen3-Embedding-4B 的连续 float32 矩阵，以内积精确扫描。BM25 使用 SQLite FTS5 的 `unicode61` 和 `trigram`，后者支持三个及以上字符的汉字短语。底层正文 hybrid 将两路候选以 RRF 合并，自身不隐式调用重排器；需要重排时显式调用`rerank`。保存的 `rerank_text` 不代表执行了重排。`LiteratureSearchIndex` 的 lexical/dense/hybrid/get 不自行加载编码模型。
 
-词法查询会在各自的索引中匹配全部关键词，命中任意一个关键词即可进入候选。三字及以上的连续汉字用 trigram 做短语匹配，其余词用 unicode61。一两个汉字作为独立词时可以命中 unicode61 的完整词元。混合查询以 RRF 合并两路排名并去重。`lexical` 在单索引查询时返回 BM25 分数，在混合查询时返回取负的 RRF 分数，两者都以较小值为优。
+普通词法查询中，任一关键词命中即可进入正文候选。三字及以上的连续汉字用 trigram 做短语匹配。一两个汉字会在该版 unicode61 词表中找到含此片段的词元，再通过倒排索引定位。其他词沿用 unicode61，可能合并大小写及变音符号。标题等结构字段按字段内交集匹配，汉字允许在字段中连续出现。词表按索引文件及其 WAL 的版本在进程内复用。混合查询用 RRF 合并两路排名并去重。底层 `lexical` 在单索引查询时返回 BM25 分数，在混合查询时返回取负的 RRF 分数，两者都以较小值为优。
+
+需要核对词形时，使用 `LiteratureKnowledgeBase.lexical(query, literal=True)`。查询串必须在同一条已索引正文或编号例句首行中连续出现，大小写、变音符、连字符、空格和 Unicode 码位均须一致。正文可由三元组缩小候选，再逐项核实原字符。编号例句从结构索引返回原单元。返回的 `ranking.field` 区分 `passage` 和 `example`，同样支持按章节、作品和分类限定，按作品或章节分组时只留首条。此模式不扩展书名、作者和测量地址，亦不调用向量模型。结果表示当前可检索材料中的位置。重叠段落可指向同一出现，未命中也不能排除图像、表内其他单元或未编入检索的材料中有该词形。
 
 `query_search_index.py QUERY --root ROOT` 按需加载本项目的 Qwen 编码器，增加 `--lexical` 可禁止查询编码，增加`--rerank`才加载重排器；普通lexical/block读取无需GPU。助手文献查询复用已加载的Qwen权重，每次明确传入文献`PROFILE.instruction`，不修改共用编码器的默认变量指令。变量索引预热失败不再阻止访问共用编码模型，模型本身的加载错误仍会返回。查询向量必须与所选embedding profile相容。
 

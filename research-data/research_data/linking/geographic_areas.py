@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..access import open_database
 from ..source_catalog import OBJECT_SOURCES as SOURCES
+from .selection import reference_records
 
 FORMAT = "geographic-areas-v1"
 EARTH_RADIUS_KM = 6378.388
@@ -291,22 +292,8 @@ class GeographicAreasReader:
             yield _decode(data)
 
     def reference_points(self, reference_ids=None):
-        selected = (
-            None
-            if reference_ids is None
-            else {reference_ids}
-            if isinstance(reference_ids, str)
-            else set(reference_ids)
-        )
-        known = set()
-        for ref_id, data in self.connection.execute(
-            "SELECT reference_id,data FROM refs ORDER BY reference_id"
-        ):
-            if selected is None or ref_id in selected:
-                known.add(ref_id)
-                yield _decode(data)
-        if selected is not None and selected - known:
-            raise KeyError(f"Unknown geographic reference points: {sorted(selected - known)}")
+        for data in reference_records(self.connection, reference_ids, "geographic reference points"):
+            yield _decode(data)
 
     def areas(self):
         return [

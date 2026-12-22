@@ -29,6 +29,24 @@ def invoke(path, name="data_read", **arguments):
     return result
 
 
+def test_selected_object_read_decodes_only_requested_records(prepared, monkeypatch):
+    path, _ = prepared
+    rows = invoke(path, form="objects", mode="full")["rows"]
+    chosen = [rows[-1]["object_id"], rows[0]["object_id"]]
+    decoded = []
+    original = geography._decode
+
+    def track(data):
+        row = original(data)
+        decoded.append(row["object_id"])
+        return row
+
+    monkeypatch.setattr(geography, "_decode", track)
+    selected = invoke(path, form="objects", mode="full", object_ids=chosen)
+    assert selected["rows"] == [rows[0], rows[-1]]
+    assert decoded == chosen[::-1]
+
+
 def test_catalog_query_pagination_keeps_source_collection_and_query(prepared):
     path, _ = prepared
     first = invoke(

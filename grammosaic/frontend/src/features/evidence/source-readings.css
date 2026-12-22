@@ -20,7 +20,16 @@ figure.cited-message {
   margin: .28rem 0; padding:1px 0 1px 14px; border:0;border-left:3px solid #8fc5ae;
   border-radius:0;text-align:left;background:transparent;
 }
-.cited-message blockquote {white-space:pre-wrap; border:none; background:none; font:inherit; color:inherit; text-align:left; margin:0; padding:0;}
+.cited-message :is(details,summary) {margin:0; border:0; padding:0; background:transparent;}
+.cited-message summary {display:list-item; cursor:pointer; color:#10685f; font:inherit;}
+.cited-message summary time {margin-inline-start:1em;color:#596b65; font-size:.94em;}
+.cited-message summary:focus-visible {outline:2px solid #dc8519; outline-offset:3px;}
+.cited-message details[open] summary {margin-block-end:.6rem;}
+.cited-message > blockquote, .cited-message > details > blockquote {
+  white-space:pre-wrap; border:none; background:none; font:inherit; color:inherit;
+  text-align:left; margin:0; padding:0;
+}
+.cited-message .markdown-reading :is(h1,h2,h3,h4,h5,h6) {font-size:1.04em;}
 .cited-message figcaption {
   margin:.4rem 0 0; padding:0; display:flex; align-items:baseline; flex-wrap:wrap;
   gap:.3rem .9rem; text-align:left; color:#596b65; font-size:.94em;

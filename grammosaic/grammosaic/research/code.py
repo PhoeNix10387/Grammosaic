@@ -96,6 +96,8 @@ class CodeScienceChoices(Model):
 
 
 FOREGROUND_WAIT_SECONDS = 30
+MAX_MOUNTED_FILES = 30
+MAX_INPUT_REFERENCES = 100
 
 
 class CodeSettings(Model):
@@ -109,8 +111,8 @@ class CodeSettings(Model):
     fresh_inputs: bool = False
     repeat_run_id: str | None = Field(default=None, min_length=1)
     inputs: dict = Field(default_factory=dict)
-    files: list[CodeFileInput] = Field(default_factory=list, max_length=30)
-    source_refs: list[dict] = Field(default_factory=list, max_length=100)
+    files: list[CodeFileInput] = Field(default_factory=list, max_length=MAX_MOUNTED_FILES)
+    source_refs: list[dict] = Field(default_factory=list, max_length=MAX_INPUT_REFERENCES)
     assessment: PredictionStudy | None = None
     cases: list[CalculationCase] = Field(
         default_factory=list,
@@ -862,10 +864,12 @@ def _execution_source(service, owner, research_id, command):
         source_refs = [
             ref for ref in previous["source_refs"] if ref.get("name") not in command.inputs
         ] + command.source_refs
-        if len(files) > 30 or len(source_refs) > 100:
+        if len(files) > MAX_MOUNTED_FILES or len(source_refs) > MAX_INPUT_REFERENCES:
             raise InvalidInputError(
-                "Inherited and explicit inputs together exceed the execution limit "
-                "of 30 files or 100 source references"
+                f"After merging inherited inputs by name, this run would mount "
+                f"{len(files)} files (limit {MAX_MOUNTED_FILES}) and "
+                f"{len(source_refs)} source references (limit {MAX_INPUT_REFERENCES}). "
+                "Use fresh_inputs with only the required bindings, or split the calculation."
             )
         fields.update(
             files=[item.model_dump() for item in files.values()],
@@ -1568,10 +1572,13 @@ def calculation_input(service, owner, research_id, run_id, name):
 
 def _verified_product(service, owner, research_id, run_id, name):
     # This catalogue excludes unverified files left behind by failed scripts.
-    catalog = read_run_fields(service, owner, research_id, run_id, "artifacts")
+    catalog = read_run_fields(service, owner, research_id, run_id, "artifacts", "status")
     item = next((a for a in catalog["artifacts"] or [] if a["name"] == name), None)
     if item is None:
-        raise NotFoundError("Artifact unavailable")
+        raise NotFoundError(
+            f"Run {run_id} ({catalog['status']}) has no registered artifact {name!r}. "
+            "Use code.read on this run to check its status and available files."
+        )
     artifact = CodeArtifact.model_validate(item)
     root = _root(service, research_id, run_id)
     directory = root / "views" if artifact.origin == "authored_view" else root / "work" / "outputs"
@@ -1705,11 +1712,9 @@ def _bound_assignment_summary(payload, run_id, name):
 
 
 def read_bound_input(service, run, name):
-    from grammosaic.research.code_inputs import file_preview
+    from grammosaic.research.code_inputs import file_preview, frozen_file
 
-    item = next((f for f in run.resolved_files if f.name == name), None)
-    if item is None:
-        raise InvalidInputError(f"Choose a resolved_files name from run {run.id}")
+    item = frozen_file({f.name: f for f in run.resolved_files}, run.id, name)
     data = _safe_file(_root(service, run.research_id, run.id) / "files", item.name).read_bytes()
     if hashlib.sha256(data).hexdigest() != item.sha256:
         raise ConflictError("Saved code input changed")

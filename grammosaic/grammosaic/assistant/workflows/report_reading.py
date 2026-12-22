@@ -16,7 +16,12 @@ class _ReportText(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "details":
-            self.details.append("open" in dict(attrs))
+            # Check the exact published quantities even when the workbench
+            # folds their typography. Optional source tables remain opt-in.
+            fields = dict(attrs)
+            self.details.append(
+                "open" in fields or "reading-check" in (fields.get("class") or "").split()
+            )
         if tag == "summary":
             self.summary_depths.append(len(self.details))
         if self._folded():

@@ -570,8 +570,9 @@ def test_reader_index_only_actual_words_in_this_branch_and_owned_trace(study):
     host, ctx, store = study
     root = source(ctx, store, "web.fetch", {
         "title": "Grammar", "url": "https://example.org/book",
-        "passages": ["Previous page", "one\nactual wording\nnext", "Same page"],
-        "locations": [{"page": 42}, {"page": 43}, {"page": 43}],
+        "format": "pdf",
+        "passages": ["Previous page", "one\nactual wording\nnext\n", "Same page", "Other page"],
+        "locations": [{"page": 42}, {"page": 43}, {"page": 43}, {"page": 44}],
     })
     for word, include in (("Previous", False), ("actual", True), ("actual", True)):
         receipt = call(host, ctx, "evidence.find_passages", result_ref=root, text=word,
@@ -590,7 +591,17 @@ def test_reader_index_only_actual_words_in_this_branch_and_owned_trace(study):
     )).original
     assert original["text"].strip() == "actual wording"
     assert original["web_excerpt"]["location"]["page"] == 43
+    assert original["web_excerpt"]["more_on_page"]
     assert "Previous page" not in str(original)
+    assert "Same page" not in str(original)
+    expanded = read_trace(*args, RecordTarget(
+        kind="passage", id=root, pointer=position.reference.partition("#")[2],
+    ), include_page=True).original
+    assert expanded["text"] == original["text"]
+    assert expanded["web_excerpt"]["location"] == original["web_excerpt"]["location"]
+    assert expanded["web_excerpt"]["after"] == "next\nSame page"
+    assert "Previous page" not in str(expanded)
+    assert "Other page" not in str(expanded)
     assert store.write(follow.task_id, follow.task_generation, "result", {"text": "Done."}, status="succeeded")
     other = host.begin(ctx.owner, ctx.research_id)
     task(host, other, store)

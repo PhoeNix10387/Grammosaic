@@ -3,19 +3,36 @@
 from research_data.source_catalog import PUBLIC_SOURCES, PublicSource, source_directory
 
 from grammosaic.data.sources.foundation import FoundationData
+from grammosaic.errors import InvalidInputError
+
+
+def _installed_table(names, source, requested):
+    """Resolve an installed identifier, never a source path or a guessed synonym."""
+    if requested in names:
+        return requested
+    matches = [name for name in names if name.casefold() == requested.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    reason = "Ambiguous table" if matches else "Unknown table"
+    raise InvalidInputError(
+        f"{reason} {requested!r} in {source}. Choose an installed name: {', '.join(names)}"
+    )
 
 
 def source_schema(foundation, source, table=None):
     """Describe the exact fields exported by a raw source_table mount, without scanning rows."""
     if source is None:
         if table is not None:
-            raise ValueError("Select a source for the requested table")
+            raise InvalidInputError(
+                "Select a source for the requested table. Omit both to list sources."
+            )
         return {"sources": source_directory()}
     foundation.check()
     with foundation.open(source) as reader:
         names = reader.metadata["tables"]
         entries = []
-        for name in [table] if table else names:
+        selected = [_installed_table(names, source, table)] if table is not None else names
+        for name in selected:
             schema = reader.schema(name)
             pk = schema.get("primary_key")
             columns = schema["columns"]
@@ -25,7 +42,7 @@ def source_schema(foundation, source, table=None):
                 "columns": [*columns, "_source_row"],
                 "record_id_column": pk if isinstance(pk, str) else "_source_row",
             }
-            if table:
+            if table is not None:
                 entry["field_definitions"] = columns
             entries.append(entry)
     foundation.check()
@@ -106,6 +123,7 @@ def _foundation_source_table(foundation, source, table, columns, record_ids, con
             directory = {**common, "tables": [info(name) for name in reader.metadata["tables"]]}
             foundation.check()
             return directory
+        table = _installed_table(reader.metadata["tables"], source, table)
         details = info(table)
         available = details["columns"]
         unknown = (set(columns or []) | set(conditions)) - set(available)

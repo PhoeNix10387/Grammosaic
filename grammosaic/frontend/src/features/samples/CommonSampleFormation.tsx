@@ -150,7 +150,7 @@ export function RecordIdentity({ record }: { record: FormationRecord }) {
     <>
       {record.kind === "derived" && <span>加工记录</span>}
       {record.observation_time && (
-        <span>该条取值的年份　{record.observation_time.raw || "未注明"}</span>
+        <span>这条记录所指的时期　{String(record.observation_time.raw ?? "").trim() || "未注明"}</span>
       )}
       {source && (
         <span>

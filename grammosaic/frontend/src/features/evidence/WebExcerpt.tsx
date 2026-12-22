@@ -1,8 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { request } from "../../shared/api/client";
+import type { components } from "../../shared/api/generated";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { readingUrl } from "../../shared/literature";
 import "./web-reading.css";
 
+type Trace = components["schemas"]["EvidenceTrace"];
+
 type Excerpt = {
+  more_on_page?: boolean;
   url: string;
   before?: string;
   after?: string;
@@ -15,23 +22,94 @@ type Excerpt = {
   };
 };
 
+function locate(text: string, query: string, ignoreSpaces: boolean) {
+  if (!query) return [text];
+  // PDF extraction can split one example label across glyphs. Map hits
+  // back to their original UTF-16 offsets, including spaces and accents.
+  const offsets: number[] = [];
+  const compact = (value: string) => value.replace(/\s/g, "");
+  if (ignoreSpaces) {
+    for (let i = 0; i < text.length; i++)
+      if (!/\s/.test(text[i])) offsets.push(i);
+  }
+  const literal = ignoreSpaces ? compact(query) : query;
+  const find = new RegExp(literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  const parts: string[] = [];
+  let position = 0;
+  for (const hit of (ignoreSpaces ? compact(text) : text).matchAll(find)) {
+    const left = hit.index;
+    const right = left + hit[0].length;
+    const start = ignoreSpaces ? offsets[left] : left;
+    const end = ignoreSpaces ? offsets[right - 1] + 1 : right;
+    parts.push(text.slice(position, start), text.slice(start, end));
+    position = end;
+  }
+  return [...parts, text.slice(position)];
+}
+
 export function WebExcerpt({
   original,
+  target,
+  research,
 }: {
   original: Record<string, unknown>;
+  target: Trace["target"];
+  research: string;
 }) {
-  const { url, location, before, after } = original.web_excerpt as Excerpt;
+  const saved = original.web_excerpt as Excerpt;
+  const [expanded, setExpanded] = useState(false);
+  const address = JSON.stringify(target);
+  const page = useObjectRead(
+    expanded ? research + address : null,
+    (signal) =>
+      request<Trace>(
+        `/researches/${research}/evidence/trace?include_page=true`,
+        {
+          method: "POST",
+          readOnly: true,
+          signal,
+          body: address,
+        },
+      ),
+    undefined,
+    { reuseCompleted: true },
+  );
+  const longer = page.value?.original?.web_excerpt as Excerpt | undefined;
+  const { url, location, before, after } = longer ?? saved;
+  const id = useId();
+  const wording = useRef<HTMLDivElement>(null);
   const text = String(original.text);
   const external = readingUrl({ origin: "web", url, location });
   const [term, setTerm] = useState("");
-  const first = useRef<HTMLElement>(null);
-  const escaped = term.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const chunks = escaped
-    ? text.split(new RegExp("(" + escaped + ")", "iu"))
-    : [text];
-  useEffect(() => {
-    if (escaped) first.current?.scrollIntoView?.({ block: "center" });
-  }, [escaped]);
+  const query = term.trim();
+  const matches = (ignoreSpaces: boolean) =>
+    [before ?? "", text, after ?? ""].map((part, index) =>
+      longer || index === 1 ? locate(part, query, ignoreSpaces) : [part],
+    );
+  const exact = matches(false);
+  const fallback = location.page && query && exact.every((v) => v.length === 1);
+  const parts = fallback ? matches(true) : exact;
+  const hits = parts.reduce((n, chunks) => n + (chunks.length - 1) / 2, 0);
+  const render = (index: number) =>
+    parts[index].map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
+  useLayoutEffect(() => {
+    const area = wording.current;
+    if (!area) return;
+    const match = query ? area.querySelector("mark") : null;
+    if (!longer) {
+      area.scrollTop = 0;
+      match?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const focus = match ?? area.querySelector("blockquote");
+    if (!focus) return;
+    const rect = focus.getBoundingClientRect();
+    area.scrollTop +=
+      rect.top -
+      area.getBoundingClientRect().top -
+      Math.max(0, (area.clientHeight - rect.height) / 2);
+  }, [query, longer]);
+  const searchLabel = longer ? "在本页文字中查找" : "在这段原文中查找";
   const position = [
     location.section_path?.at(-1),
     location.page && "文件第 " + location.page + " 页",
@@ -54,46 +132,60 @@ export function WebExcerpt({
       <div className="web-search-head">
         <header>
           <strong>{position || "保存的原文"}</strong>
+          {saved.more_on_page && (
+            <button
+              type="button"
+              aria-controls={id}
+              aria-expanded={expanded}
+              onClick={() => {
+                setExpanded(!expanded);
+                setTerm("");
+              }}
+            >
+              {expanded ? "只看摘录" : "展开本页"}
+            </button>
+          )}
           {external && (
             <a href={external} target="_blank" rel="noopener noreferrer">
-              打开原网站 ↗
+              {location.page ? "查看原页" : "打开原网站"} ↗
             </a>
           )}
         </header>
-        {text.length > 240 && (
+        {expanded && <ReadFeedback {...page} label="整页文字" />}
+        {(longer || text.length > 240) && (
           <label>
             <input
               type="search"
               value={term}
-              placeholder="在这段原文中查找"
-              aria-label="在这段原文中查找"
+              placeholder={searchLabel}
+              aria-label={searchLabel}
               onChange={(event) => setTerm(event.currentTarget.value)}
             />
-            {escaped && (
-              <small role="status">{(chunks.length - 1) / 2} 处</small>
+            {query && (
+              <small role="status">
+                {fallback && hits > 0 ? "忽略空白后 " : ""}
+                {hits} 处
+              </small>
             )}
           </label>
         )}
       </div>
-      <div className="web-wording">
-        {before && <p>{before}</p>}
-        <blockquote>
-          {chunks.map((part, i) =>
-            i % 2 ? (
-              <mark key={i} ref={i === 1 ? first : undefined}>
-                {part}
-              </mark>
-            ) : (
-              part
-            ),
-          )}
-        </blockquote>
-        {after && <p>{after}</p>}
+      <div
+        id={id}
+        ref={wording}
+        className="web-wording"
+        data-page={longer ? "full" : undefined}
+      >
+        {before && <p>{render(0)}</p>}
+        <blockquote>{render(1)}</blockquote>
+        {after && <p>{render(2)}</p>}
       </div>
       <small>
         高亮区域来自保存时的原文。
         {(before || after) && "灰色文字为相邻上下文。"}
-        原网站无法访问时仍可在这里阅读。
+        {location.page
+          ? "文字取自 PDF，字形和排版请对照原页。"
+          : "原网站无法访问时仍可在这里阅读。"}
       </small>
     </section>
   );

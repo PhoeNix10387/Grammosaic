@@ -1,8 +1,8 @@
 """Check saved original associations; tests never rebuild foundation assets."""
 
 import json
-import sqlite3
-from pathlib import Path
+import math
+from collections import Counter, defaultdict
 
 import pytest
 
@@ -136,44 +136,59 @@ def test_readers_do_not_modify_saved_assets(foundation):
     assert before == {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in paths}
 
 
-def test_original_ten_profiles_preserve_all_3700_decisions(foundation):
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "runtime/data/retained-foundation/connections/language-society/data/profiles.sqlite"
-    )
-    if not path.exists():
-        pytest.skip("original saved matching profiles unavailable")
-    count = 0
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as reader:
-        profiles = reader.execute(
-            "SELECT source,collection_id,population,matching FROM matching_profiles"
-        ).fetchall()
-    assert len(profiles) == 10
-    for source, collection, population, matching in profiles:
-        population, matching = json.loads(population), json.loads(matching)
-        languages = {r["object_key"]: f"{source}:{r['object_id']}" for r in population["languages"]}
-        societies = {
-            r["object_key"]: f"dplace:{collection}:{r['object_id']}"
-            for r in population["societies"]
-        }
-        decisions = foundation.decisions(source, collection)
-        current = {r["society_object_id"]: r for r in decisions["matches"]}
-        assert len(current) == len(matching["societies"])
-        for old in matching["societies"]:
-            new = current[societies[old["society_object_key"]]]
-            expected_state = {"missing_society_code": "missing_glottocode"}.get(
-                old["state"], old["state"]
-            )
-            assert new["state"] == expected_state
-            assert new["language_object_id"] == languages.get(old["language_object_key"])
-            if old["nearest_distance_km"] is None:
-                assert new["distance_km"] is None
-            else:
-                assert new["distance_km"] == pytest.approx(old["nearest_distance_km"], abs=1e-9)
-            selected = next((r for r in old["candidates"] if r["selected"]), None)
-            assert new["qualification"] == (selected["qualification"] if selected else None)
-            count += 1
-    assert count == 3700
+def test_every_fixed_assignment_against_its_current_source_population(foundation):
+    """Check all source units even when their measurement values would be missing."""
+    def point(obj):
+        lat, lon = (math.radians(float(obj[k])) for k in ("latitude", "longitude"))
+        return math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)
+
+    def distance(a, b):
+        # Independent of the reader's haversine expression.
+        return 2 * 6371.0088 * math.asin(min(1.0, math.dist(point(a), point(b)) / 2))
+
+    counts = Counter()
+    ties = []
+    for profile in foundation.profiles():
+        result = foundation.matching(
+            profile["language_source"], profile["collection_id"], include_candidates=False
+        )
+        by_code = defaultdict(list)
+        for language in result["languages"]:
+            if language["eligible"] and language["glottocode"]:
+                by_code[language["glottocode"]].append(language)
+        decisions = {r["society_object_id"]: r for r in result["matches"]}
+        assert len(decisions) == len(result["matches"]) == len(result["societies"])
+        for society in result["societies"]:
+            key = society["object_id"]
+            row = decisions[key]
+            code = society["glottocode"]
+            candidates = by_code[code]
+            rule = "exact_glottocode"
+            if not candidates and society["glottolog_level"] == "dialect":
+                candidates = [
+                    r for parent in society["language_level_glottocodes"] for r in by_code[parent]
+                ]
+                rule = "language_to_dialect"
+            if not candidates:
+                assert row["state"] == ("no_eligible_candidate" if code else "missing_glottocode")
+                assert row["language_object_id"] is None and row["qualification"] is None
+                assert row["distance_km"] is None and row["tie_count"] == 0
+                counts[row["state"]] += 1
+                continue
+            distances = {r["object_id"]: distance(society, r) for r in candidates}
+            nearest = min(distances.values())
+            winners = {k for k, v in distances.items() if abs(v - nearest) <= 1e-9}
+            assert row["state"] == "matched" and row["qualification"] == rule
+            assert row["distance_km"] == pytest.approx(nearest, abs=1e-8)
+            assert row["language_object_id"] in winners and row["tie_count"] == len(winners)
+            if len(winners) > 1:
+                ties.append((key, row["language_object_id"]))
+            counts[rule] += 1
+    assert counts == {
+        "exact_glottocode": 2919, "language_to_dialect": 707,
+        "no_eligible_candidate": 1570, "missing_glottocode": 2,
+    }
+    assert ties == [("dplace:dplace-dataset-ea:Ab18", "wals:shn")]
 
 
 def test_unknown_objects_and_direct_candidates(foundation):

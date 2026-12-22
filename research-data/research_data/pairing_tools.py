@@ -211,10 +211,7 @@ def describe(kind, identifier, excluded, *, profile_id=None, **location):
             value = (
                 data.assignment(profile_id, identifier)
                 if kind == "match"
-                else next(
-                    (r for r in data.objects(profile_id) if r["object_id"] == identifier),
-                    None,
-                )
+                else next(iter(data.objects(profile_id, object_ids=[identifier])), None)
             )
             if value is None:
                 raise KeyError(f"Unknown object: {identifier}")
@@ -273,12 +270,9 @@ def rows(data, query):
         if form == "objects":
             if query["side"] not in (None, "language", "society"):
                 raise ValueError("side must be language or society")
-            result = list(data.objects(query["profile_id"], side=query["side"]))
-            if query["object_ids"] is not None:
-                unknown = set(query["object_ids"]) - {r["object_id"] for r in result}
-                if unknown:
-                    raise KeyError(f"Unknown object IDs for profile/side: {sorted(unknown)}")
-                result = [r for r in result if r["object_id"] in query["object_ids"]]
+            result = data.objects(
+                query["profile_id"], side=query["side"], object_ids=query["object_ids"]
+            )
         else:
             filters = {key: query[key] for key in ("language_object_ids", "society_object_ids")}
             if form == "matches":

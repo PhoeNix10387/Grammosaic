@@ -2,11 +2,50 @@
 
 import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
 from grammosaic.assistant.tasks.session import SessionPrompt, reference_code_submission
 from grammosaic.assistant.workflows.code_feedback import code_run_feedback
+
+
+def test_inline_receipt_uses_portable_frames_and_defers_machine_identifiers():
+    import sys
+
+    import research_methods
+
+    package = Path(research_methods.__file__).resolve().parent
+    runtime = Path(sys.prefix).resolve()
+    value = {
+        "id": "X", "status": "failed",
+        "environment": {
+            "executable": str(runtime / "bin/python"), "python_version": "3.12",
+            "runtime_sha256": "abc", "invocation_sha256": "def", "file_limit_bytes": 100,
+            "runtime_matches_original": False,
+        },
+        "stderr": (
+            '  File "/work/scripts/measure.py", line 15\n'
+            f'  File "{package}/sampling.py", line 20\n'
+            f'  File "{runtime}/lib/stdlib.py", line 44\n'
+            'ValueError: unknown column\n'
+        ),
+    }
+    before = deepcopy(value)
+    result = code_run_feedback({"result_ref": "E3"}, "code.execute", {}, value)
+    view = result["data"]["value"]
+    assert view["environment"] == {
+        "python_version": "3.12", "file_limit_bytes": 100, "runtime_matches_original": False,
+    }
+    assert view["stderr"] == (
+        '  File "/work/scripts/measure.py", line 15\n'
+        '  File "research_methods/sampling.py", line 20\n'
+        '  File "<runtime>/lib/stdlib.py", line 44\n'
+        'ValueError: unknown column\n'
+    )
+    for field in ("environment", "stderr"):
+        assert result["detail_reads"][field]["arguments"]["result_ref"] == f"E3#/data/value/{field}"
+    assert value == before
 
 
 def test_failed_workspace_receipt_pins_traceback_reads_and_preserves_helper_bindings():
@@ -220,6 +259,19 @@ def test_evidence_directory_identifies_explicit_stdout_and_keeps_the_exact_reade
     assert entry["stdout_read"]["arguments"]["result_ref"] == "E1#/data/value/stdout"
     result["input"] = {}
     assert evidence_reading(result, {"E1": result})["reading_kind"] == "execution_receipt"
+
+
+def test_frozen_input_alias_reads_original_and_remounts_the_local_copy():
+    receipt = code_run_feedback({"result_ref": "run-result"}, "code.read", {}, {
+        "id": "comparison", "status": "succeeded",
+        "files": [{"name": "prior", "input_name": "folds", "kind": "run_input", "run_id": "old"}],
+        "resolved_files": [{"name": "prior", "sha256": "digest", "kind": "artifact"}],
+    })
+    value = receipt["data"]["value"]
+    assert value["files"][0]["source_read"]["arguments"] == {"run_id": "old", "input_file": "folds"}
+    assert value["resolved_files"][0]["mount_again"] == {
+        "kind": "run_input", "run_id": "comparison", "name": "prior",
+    }
 
 
 def test_matching_input_overview_supplies_exact_read_and_database_scope():

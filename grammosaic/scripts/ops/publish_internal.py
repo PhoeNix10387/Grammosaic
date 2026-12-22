@@ -269,6 +269,13 @@ def publish(config, args, scratch, destination):
     # Reports read the same cartography locally as the browser downloads.
     public = release / "frontend/public"
     public.mkdir()
+    # SVG images in saved reports cannot use the page's external font links.
+    from grammosaic.app.report_fonts import FONT_FILE, FRONTEND_FONT, RELEASE_FONT
+
+    for asset in (FONT_FILE, "LICENSE"):
+        target = release / "frontend" / RELEASE_FONT / asset
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(build / FRONTEND_FONT / asset, target)
     (public / "world-reference.topo.json").hardlink_to(
         release / "frontend/dist/world-reference.topo.json"
     )

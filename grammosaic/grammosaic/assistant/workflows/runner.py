@@ -1185,13 +1185,13 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
         from grammosaic.assistant.tasks.discussion_scope import (
             DiscussionScope,
             inquiry_readers,
-            original_reader,
         )
         from grammosaic.assistant.tasks.followup import (
             applicable_requirements,
             ordinary_turn,
             scoped_state,
         )
+        from grammosaic.research.cited_objects import original_reader
         from grammosaic.research.measurement_interpretations import adopted_context
 
         self.brief_delivery = (
@@ -1344,7 +1344,7 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                 subjects = dict(surface.frame)
                 for key in ("current_request", "previous_subject"):
                     if key in subjects:
-                        subjects[key] = self.handles.decode(subjects[key])
+                        subjects[key] = self.handles.decode_inputs(subjects[key])
                 scope = DiscussionScope.resolve(
                     subjects, self.ctx.research, references=self.ctx.references,
                     operations=self.ctx.trace[observed_through:],
@@ -1539,7 +1539,9 @@ class ResearchAgent(NativeBindings, ResearchDelivery):
                                 if template["kind"] == "tool"
                                 else {**arguments, **template}
                             )
-                            decision = Decision.model_validate(self.handles.decode({"step": data}))
+                            decision = Decision.model_validate(
+                                self.handles.decode_inputs({"step": data})
+                            )
                             if (
                                 len(calls) == 1
                                 and isinstance(decision.step, FinishStep)

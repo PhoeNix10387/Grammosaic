@@ -343,6 +343,47 @@ def test_read_only_delivery_searches_pinned_script_from_attached_run(tools):
         delivery.close()
 
 
+def test_large_arrays_round_trip_in_another_run_using_only_the_index_receipt(tools):
+    ctx = begin(tools)
+    code = """import numpy as np
+from research_methods.array_files import save_arrays
+x = np.arange(4*1600*430, dtype=np.float64).reshape(4,1600,430)
+save_arrays("outputs/fit", {"joint": x, "ids": ["甲", "乙"]})
+"""
+    producer = _script_call(tools, ctx, "code.execute", title="Fit", language="python", code=code)
+    run = compact(producer.model_dump())["data"]["value"]
+    assert run["status"] == "succeeded", run.get("stderr")
+    assert len(run["artifacts"]) == 3
+    assert all(item["size"] <= 16 * 1024**2 for item in run["artifacts"])
+    args = {"run_id": run["id"], "name": "fit.arrays.json"}
+    source = _script_call(tools, ctx, "code.artifact", **args).model_dump()
+    receipt = compact(source)["data"]["value"]
+    assert "content" in source["data"]["value"] and "content" not in receipt
+    bundle = receipt["array_bundle"]
+    assert bundle["arrays"][0]["shape"] == [4, 1600, 430]
+    assert {m["name"] for m in bundle["files"]} == {i["name"] for i in run["artifacts"]}
+    check = bundle["python"] + """
+import numpy as np
+np.testing.assert_array_equal(arrays["joint"], np.arange(4*1600*430).reshape(4,1600,430))
+assert arrays["ids"].tolist() == ["甲", "乙"]
+print("intact")
+"""
+    reader = _script_call(
+        tools, ctx, "code.execute", title="Reuse", language="python",
+        code=check, files=bundle["files"],
+    ).data["value"]
+    assert reader["status"] == "succeeded", reader.get("stderr")
+    assert reader["stdout"].strip() == "intact"
+    part = _script_call(
+        tools, ctx, "code.artifact", run_id=run["id"], name="fit.0001.npz",
+    ).data["value"]
+    assert "image" not in part["message"]
+    assert part["complete_file"]["artifact_name"] == "fit.0001.npz"
+    missing = tools.call(ctx, "code.artifact", {"run_id": run["id"], "name": "absent.npz"})
+    assert missing.status == "error"
+    assert "succeeded" in missing.error.message and "code.read" in missing.error.message
+
+
 def test_execute_small_table_receipt_reads_the_saved_csv_not_stdout(tools):
     ctx = begin(tools)
     code = r"""from pathlib import Path

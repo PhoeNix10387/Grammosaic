@@ -16,6 +16,7 @@ from grammosaic.data.exploration.code_measurements import (
 from grammosaic.data.exploration.types import (
     CodeMeasurementAnchor,
     CodeMeasurementCoverage,
+    ExplorationObservation,
     ObservationPopulation,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
@@ -32,10 +33,17 @@ from grammosaic.research.transforms import output_scope, product_storage, saved_
 from grammosaic.research.workspace import now, output
 
 
+class FrozenSourceObservation(ExplorationObservation):
+    """The script's work index is derived from the original citation on this row."""
+
+    source_works: list[str] | None = Field(default=None, exclude=True)
+
+
 class FrozenObservationInput(ObservationPopulation):
     """Read the population fields from a hash-verified, host-exported code file."""
 
     model_config = ConfigDict(extra="ignore")
+    observations: list[FrozenSourceObservation]
 
 
 class SaveCodeMeasurement(Model):

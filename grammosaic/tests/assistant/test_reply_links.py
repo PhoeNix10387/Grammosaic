@@ -42,7 +42,9 @@ def test_inline_citation_survives_delivery_and_points_back_to_the_answer(tools, 
     assert trace.original["reading"]["location"]["page"] == 8
     assert trace.original["content"]["text"] == "Selected text."
     answer = RecordTarget(kind="task", id=ctx.task_id)
-    assert any(link.target == answer for link in trace.uses)
+    [used] = [link for link in trace.uses if link.target == answer]
+    assert used.label == "助手答复"
+    assert used.detail == "Check the cited works."
     [link] = [item for item in read_trace(tools.service, *ctx_ids, answer).inputs
               if item.target == passage]
     assert link.detail == "原文"

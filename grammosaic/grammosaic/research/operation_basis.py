@@ -21,23 +21,12 @@ class OperationBasis(Model):
 
 def resolve_basis(session, record, basis):
     """Resolve exact saved identities in this research before any work starts."""
-    from grammosaic.app.storage import MemoryRow
     from grammosaic.errors import NotFoundError
-    from grammosaic.research.memory_contracts import MemoryEntry
-    from grammosaic.research.records import _guidance, read_records
+    from grammosaic.research.records import _guidance, read_basis_records
 
     basis = OperationBasis.model_validate(basis or {})
     guidance = {item.id: item for item in _guidance(record)} if basis.guidance_ids else {}
-    records = {}
-    for identity in dict.fromkeys(basis.record_ids):
-        row = session.get(MemoryRow, identity)
-        if row is not None and row.research_id == record.id:
-            records[identity] = MemoryEntry.from_saved(row.payload)
-    unresolved = set(basis.record_ids) - records.keys()
-    if unresolved:
-        records.update(
-            (item.id, item) for item in read_records(session, record) if item.id in unresolved
-        )
+    records = read_basis_records(session, record, basis.record_ids)
     result = {"reason": basis.reason, "guidance": [], "records": []}
     for identity in dict.fromkeys(basis.guidance_ids):
         item = guidance.get(identity)

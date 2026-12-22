@@ -266,7 +266,9 @@ def record(root, run, executable):
             )
     key = _store(root.parent.parent / "environments", manifest)
     return {
-        "executable": executable,
+        # Runtime identity is sealed by the binary and package hashes. A local
+        # installation path is neither part of that identity nor a script input.
+        "executable": Path(executable).name,
         "sandbox": "bubblewrap",
         "file_limit_bytes": FILE_LIMIT_BYTES,
         "network": False,

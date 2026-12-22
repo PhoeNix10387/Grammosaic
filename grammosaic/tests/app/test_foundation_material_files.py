@@ -7,6 +7,7 @@ import pytest
 
 from grammosaic.app.storage import ResearchRecord
 from grammosaic.data.sources.domain_files import read_source_table
+from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_inputs import MaterialsInput, ObservationsInput, resolve_files
 from tests.fixtures.foundation import foundation_app as foundation_app
 
@@ -65,7 +66,9 @@ def test_material_observation_context_files_without_preparations(foundation_app,
         "adopted_materials",
         "public_source",
     ]
-    for field in ("object_id", "object_key", "raw_value", "raw_record", "raw_code"):
+    assert "source_works" not in absent
+    assert any(row.get("source_works") for row in original["observations"])
+    for field in ("object_id", "object_key", "raw_value", "raw_record", "raw_code", "source_works"):
         assert [row.get(field) for row in original["observations"]] == [
             row.get(field) for row in payloads["observations"]["observations"]
         ]
@@ -74,6 +77,7 @@ def test_material_observation_context_files_without_preparations(foundation_app,
     }
     for file in (resolved[0], resolved[-1]):
         sources = file.layout["column_sources"]
+        assert "page locators" in sources["observations.source_works"]
         assert "AUTOTYP" in sources["observations.society_area"]
         assert "language record's coordinates" in sources["observations.society_area"]
         assert "Glottolog" in sources["observations.family_root"]
@@ -93,10 +97,31 @@ def test_area_names_the_geographic_endpoint_in_mixed_observation_file(foundation
     meaning = file.layout["column_sources"]["observations.society_area"]
     assert all(term in meaning for term in ("AUTOTYP", "language record", "society record"))
     observations = json.loads((tmp_path / "mixed" / "both").read_text())["observations"]
+    for source in ("dplace", "wals"):
+        row = next(
+            r for r in observations
+            if r["source"] == source and (r.get("raw_record") or {}).get("source")
+        )
+        assert row["source_works"] == sorted(
+            {s.split("[", 1)[0].strip() for s in row["raw_record"]["source"].split(";")}
+        )
     assert {row["unit"] for row in observations} == {
         "original_language_record",
         "original_society_record",
     }
+
+
+def test_work_keys_preserve_raw_pages_and_skip_unrelated_uploads():
+    from grammosaic.data.exploration.observation_evidence import published_work_keys
+
+    text = "a[pp. 12–15]; b; a[93]; c[47[?]]"
+    raw = {"source": text}
+    for source in ("grambank", "wals", "dplace"):
+        assert published_work_keys(source, raw) == ["a", "b", "c"]
+        assert published_work_keys(source, {"source": ""}) == []
+        assert published_work_keys(source, None) is None
+    assert published_work_keys("uploaded", raw) is None
+    assert raw["source"] == text
 
 
 @pytest.mark.parametrize("source", ["grambank", "wals", "dplace", "autotyp", "glottolog", "edge"])
@@ -234,8 +259,11 @@ def test_raw_catalog_exposes_native_fields_and_locations_before_code(foundation_
     assert detail["record_id_column"] == "observation_id"
     assert detail["field_definitions"]["value_raw"]["null"] == ["?"]
     assert detail["field_definitions"]["comment"]["name"] == "Comment"
-    with pytest.raises(ValueError, match="choose from"):
+    with pytest.raises(InvalidInputError, match="Unknown table") as invalid:
         source_schema(data, "grambank", "not-a-table")
+    message = str(invalid.value)
+    assert "not-a-table" in message and "grambank" in message
+    assert all(t["table"] in message for t in listing["tables"])
 
 
 def test_raw_field_filter_applies_before_projection_and_preserves_original_rows(foundation_app, tmp_path):

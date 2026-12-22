@@ -3,30 +3,8 @@
 from dataclasses import dataclass
 
 from grammosaic.assistant.tasks.memory import discussion_targets
+from grammosaic.research.cited_objects import original_reader
 from grammosaic.research.objects import RecordTarget
-
-
-def original_reader(target):
-    """The same saved coordinates work after a view change or thread loss."""
-    if (
-        target["kind"] == "code"
-        and target.get("artifact_name")
-        and not target.get("version")
-        and not target.get("column")
-    ):
-        return {
-            "tool": "code.artifact",
-            "arguments": {
-                "run_id": target["id"],
-                "name": target["artifact_name"],
-                **{
-                    k: target[k]
-                    for k in ("row_indices", "selection_ids", "pointer")
-                    if target.get(k)
-                },
-            },
-        }
-    return {"tool": "workspace.read", "arguments": {"part": "evidence", "target": target}}
 
 
 def inquiry_readers(inquiry):

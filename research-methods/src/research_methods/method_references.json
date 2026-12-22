@@ -204,6 +204,11 @@
     "url": "https://numdam.org/item/RSA_2004__52_4_93_0/",
     "supports": "Joint factor analysis and standardization of quantitative and qualitative variables."
   },
+  "mcmc-diagnostics": {
+    "citation": "Vehtari, Gelman, Simpson, Carpenter & Bürkner (2021). Rank-normalization, folding, and localization: An improved R-hat for assessing convergence of MCMC.",
+    "url": "https://doi.org/10.1214/20-BA1221",
+    "supports": "Diagnosing multiple chains with rank-normalized split R-hat and effective sample sizes for central and tail quantities."
+  },
   "ppc-discrepancy": {
     "citation": "Gelman, Meng & Stern (1996). Posterior predictive assessment of model fitness via realized discrepancies.",
     "url": "https://www3.stat.sinica.edu.tw/statistica/j6n4/j6n41/j6n41.htm",

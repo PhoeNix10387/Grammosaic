@@ -77,11 +77,19 @@ def field_matches(db, query, *, work_ids=None, chapter_id=None, limit=20):
     if len(exact) >= limit:
         return exact
     # An intersection keeps high-frequency individual title words from displacing prose.
-    match = " AND ".join(f'"{t}"' for t in dict.fromkeys(key.split()))
+    # unicode61 treats an uninterrupted Han phrase as one token. Keep its exact
+    # substring within the field, intersecting it with all other query terms.
+    tokens = dict.fromkeys(key.split())
+    han = [term for term in tokens if re.search(r"[㐀-鿿]", term)]
+    match = " AND ".join(f'"{term}"' for term in tokens if term not in han)
+    join = "JOIN fts_fields ON s.rowid=fts_fields.rowid" if match else ""
+    where = "fts_fields MATCH ? AND " if match else ""
+    order = "bm25(fts_fields)," if match else ""
     rows = db.execute(
-        f"SELECT {cols} FROM fts_fields JOIN structures s ON s.rowid=fts_fields.rowid "
-        f"WHERE fts_fields MATCH ? AND s.normal<>? AND {scope} "
-        "ORDER BY bm25(fts_fields),s.weight DESC,s.rowid LIMIT ?",
-        (match, key, *args, limit - len(exact)),
+        f"SELECT {cols} FROM structures s {join} "
+        f"WHERE {where}s.normal<>? AND {scope} "
+        + "AND instr(s.normal, ?) > 0 " * len(han)
+        + f"ORDER BY {order}s.weight DESC,s.rowid LIMIT ?",
+        (*([match] if match else []), key, *args, *han, limit - len(exact)),
     )
     return exact + pack(rows, False)

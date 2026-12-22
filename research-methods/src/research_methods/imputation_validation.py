@@ -9,13 +9,12 @@ from statistics import mean
 from .holdouts import Holdout, link_membership
 from .imputation import (
     _GROUPS,
-    Scalar,
-    _category,
     _configuration,
     donor_distribution,
     fit_donor_model,
 )
 from .masked_validation import _split, _Unit
+from .measurement_values import Scalar, _category
 
 _PREDICTIVE_COVERAGE = 0.9
 _RELIABILITY_BINS = 10

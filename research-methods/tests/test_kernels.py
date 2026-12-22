@@ -92,6 +92,21 @@ def test_empirical_quantile_is_independent_of_weight_units():
         assert inverse_empirical_quantile(rows, 0.1) == 0
 
 
+def test_equal_group_median_is_invariant_to_dividing_a_group_into_many_members():
+    for n in (1, 500, 2000, 5000):
+        for small, big in ((0, 1), (1, 0)):
+            rows = [(big, 1 / n)] * n + [(small, 1)]
+            result = weighted_distribution("continuous", rows)
+            assert result["numeric"]["median"] == 0
+            assert result["numeric"]["mean"] == 0.5
+            assert result["weight"] == sum(b["weight"] for b in result["histogram"]) == 2
+            table = weighted_distribution("ordinal", rows, category_order=[0, 1])
+            assert [r["cumulative_proportion"] for r in table["categories"]] == [0.5, 1.0]
+    for p in (-0.1, 1.1, math.nan):
+        with pytest.raises(ValueError, match="probability"):
+            inverse_empirical_quantile([(1, 1)], p)
+
+
 def test_category_order_is_explicit_scientific_input():
     rows = [("a", 1), ("b", 3), ("z", 0)]
     result = weighted_distribution("ordinal", rows, display_order=["b", "a"])

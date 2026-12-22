@@ -5,6 +5,7 @@ import { useFigureTable } from "./figureComparison";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { chartReading } from "./chartMeasure";
+import { pinChartLegend } from "./pinChartLegend";
 import { CompositionChart, compositionComparison, compositionLayout, type BarChoice } from "./CompositionChart";
 import "./composition-reading.css";
 import { barContrast, FigureCaption, pairedBarReading } from "./FigureCaption";
@@ -239,6 +240,10 @@ export function NativeCodeView({
   const [legendPreview, setLegendPreview] = useState<string>();
   useEffect(() => setLegendPreview(undefined), [value, distribution, editing, tableOpen]);
   const [plotSize, setPlotSize] = useState<{width: number; available?: number}>({width: 800});
+  useLayoutEffect(() => {
+    if (!draft && !editing && !tableOpen && !distribution && !error && svg.current)
+      return pinChartLegend(svg.current);
+  }, [draft, editing, tableOpen, distribution, error, value, plotSize.width]);
   useEffect(() => {
     const element = svg.current;
     const view = element?.closest(".native-code-view");
@@ -805,7 +810,7 @@ export function NativeCodeView({
   };
   const startBrush = (event: PointerEvent<SVGSVGElement>) => {
     ignoreClick.current = false;
-    if (event.button !== 0) return;
+    if (event.button !== 0 || (event.target as Element).closest(".native-code-legend")) return;
     const extend = event.shiftKey || event.ctrlKey || event.metaKey;
     if (!extend && (event.target as Element).closest('[aria-pressed="true"]')) return;
     const start = locate(event);
@@ -918,6 +923,7 @@ export function NativeCodeView({
       drawing.appendChild(note);
     }
     drawing.querySelector(".native-code-brush")?.remove();
+    drawing.querySelector("[data-key-backdrop]")?.remove();
     drawing.querySelectorAll("[data-row-wash]").forEach(node => node.remove());
     drawing.querySelectorAll("[data-legend-muted]").forEach(node => node.removeAttribute("data-legend-muted"));
     // XMLSerializer writes the SVG namespace from the element itself.
@@ -1490,7 +1496,9 @@ export function NativeCodeView({
             </text>
           </g>}
           {showLegend && !composition && (
-            <g className="native-code-legend" role="group" aria-label="图例">
+            <g className="native-code-legend" role="group" aria-label="图例" data-height={legendHeight + 6}>
+              {categorical && <rect data-key-backdrop="" y="-1" width="100%" height={legendHeight + 7}
+                display="none" fill={plotColors.surface} />}
               {legendItems.map(({ group, lines, x: lx, y: ly }) => (
                 <g key={group} transform={`translate(${lx},${legendY + ly})`}
                   {...(!draft && groups.length > 1 && plottedGroups.has(group) ? {

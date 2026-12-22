@@ -74,11 +74,21 @@ it("opens multiple cited passages from a single control while preserving both pa
   const links = screen.getByRole("navigation", { name: "已查阅的来源和位置" });
   const positions = links.querySelectorAll("button[aria-current]");
   expect(positions).toHaveLength(1);
-  const other = [...links.querySelectorAll("button")].find(button => button.textContent?.includes("45"))!;
+  const other = [...links.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("45"),
+  )!;
   fireEvent.click(other);
   await screen.findByRole("searchbox");
-  expect(request).toHaveBeenLastCalledWith("/researches/r/evidence/trace",
-    expect.objectContaining({ body: JSON.stringify({kind: "passage", id: "result:one", pointer: second.split("#")[1]}) }));
+  expect(request).toHaveBeenLastCalledWith(
+    "/researches/r/evidence/trace",
+    expect.objectContaining({
+      body: JSON.stringify({
+        kind: "passage",
+        id: "result:one",
+        pointer: second.split("#")[1],
+      }),
+    }),
+  );
 });
 
 it("uses an explicit reference and recovers from a failed original read", async () => {
@@ -105,4 +115,61 @@ it("only links to public web URL forms and keeps named fragments", () => {
   expect(
     readingUrl({ origin: "web", url: url + "#name", location: { page: 4 } }),
   ).toBe(url + "#name");
+});
+
+it("loads surrounding page text on request and keeps the addressed quote separate", async () => {
+  const brief = {
+    text: "Exact quotation",
+    web_excerpt: { url, more_on_page: true, location: { page: 45 } },
+  };
+  const whole = {
+    ...brief,
+    web_excerpt: {
+      ...brief.web_excerpt,
+      before: "Earlier line",
+      after: "Later line\nE 1 0 7\n𐌀 é (b)\nE 1 07",
+    },
+  };
+  vi.mocked(request)
+    .mockResolvedValueOnce([doc])
+    .mockResolvedValueOnce({ original: brief })
+    .mockResolvedValueOnce({ original: whole });
+  render(
+    <WebReadings research="r" task="turn" text={`[Grammar](${url}#page=45)`} />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "第 45 页" }));
+  const toggle = await screen.findByRole("button", { name: "展开本页" });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Earlier line")).toBeNull();
+  fireEvent.click(toggle);
+  expect(await screen.findByText("Earlier line")).toBeTruthy();
+  expect(request).toHaveBeenLastCalledWith(
+    "/researches/r/evidence/trace?include_page=true",
+    expect.objectContaining({
+      body: JSON.stringify({
+        kind: "passage",
+        id: "result:one",
+        pointer: second.split("#")[1],
+      }),
+    }),
+  );
+  expect(screen.getByRole("blockquote").textContent).toBe("Exact quotation");
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "line" },
+  });
+  expect(screen.getByText("2 处")).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "e107" },
+  });
+  expect(screen.getByText("忽略空白后 2 处")).toBeTruthy();
+  expect([...document.querySelectorAll("mark")].map((m) => m.textContent))
+    .toEqual(["E 1 0 7", "E 1 07"]);
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "𐌀é(b)" },
+  });
+  expect(document.querySelector("mark")?.textContent).toBe("𐌀 é (b)");
+  expect(screen.getByRole("blockquote").textContent).toBe("Exact quotation");
+  fireEvent.click(screen.getByRole("button", { name: "只看摘录" }));
+  expect(screen.queryByText("Earlier line")).toBeNull();
+  expect(screen.getByRole("blockquote").textContent).toBe("Exact quotation");
 });

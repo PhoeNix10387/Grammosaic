@@ -4,6 +4,7 @@ from dataclasses import asdict
 from fractions import Fraction
 
 from research_methods.results import save_results
+from research_methods.sampling import frame_records
 
 from .sample_views import _csv, _json, _out
 
@@ -22,6 +23,7 @@ def write_checks(
     frame, study, plans, *, title, unit, cost_unit, directory="outputs", prefix="checks", **options
 ):
     """Map labels to tuples of Check objects using a common domain and optional joint model."""
+    frame = frame_records(frame)
     if not plans or not frame or not cost_unit.strip():
         raise ValueError("Provide the original frame, check plans and a common cost unit")
     out = _out(directory, prefix)

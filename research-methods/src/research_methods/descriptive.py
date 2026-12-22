@@ -6,6 +6,8 @@ from math import fsum, isclose, isfinite, sqrt
 
 def inverse_empirical_quantile(values, p):
     """First observed value reaching p, with explicit caller-owned record weights."""
+    if not 0 <= p <= 1:
+        raise ValueError("Quantile probability must be between zero and one")
     values = list(values)
     if any(not isfinite(w) or w < 0 for _, w in values):
         raise ValueError("Quantile weights must be finite and nonnegative")
@@ -15,11 +17,15 @@ def inverse_empirical_quantile(values, p):
     if p == 1:
         return values[-1][0]
     scale = max(weight for _, weight in values)
-    values = [(value, weight / scale) for value, weight in values]
-    cutoff = p * sum(weight for _, weight in values)
-    running = 0.0
+    cutoff = p * fsum(weight / scale for _, weight in values)
+    # A large family split into many small equal shares must still reach
+    # its exact boundary. Compensate the prefix, not just the total.
+    running = correction = 0.0
     for value, weight in values:
-        running += weight
+        addend = weight / scale - correction
+        updated = running + addend
+        correction = (updated - running) - addend
+        running = updated
         if running >= cutoff or isclose(running, cutoff, rel_tol=1e-15):
             return value
     return None
@@ -40,7 +46,7 @@ def weighted_distribution(
         raise ValueError("Distribution weights must be finite and nonnegative")
     if kind == "continuous" and any(not isfinite(float(v)) for v, _ in rows):
         raise ValueError("Continuous distribution values must be finite")
-    weight = sum(w for _, w in rows)
+    weight = fsum(w for _, w in rows)
     result = dict(
         kind=kind, valid_units=len(rows), weight=weight, numeric=None, histogram=[], categories=[]
     )
@@ -50,7 +56,7 @@ def weighted_distribution(
         def quantile(p):
             return inverse_empirical_quantile(values, p)
 
-        mean = sum(v * w for v, w in values) / weight if weight else None
+        mean = fsum(v * w for v, w in values) / weight if weight else None
         if values:
             low, high = values[0][0], values[-1][0]
             count = min(10, max(1, int(sqrt(len(values))))) if low < high else 1
@@ -59,9 +65,12 @@ def weighted_distribution(
                 dict(lower=low + i * width, upper=low + (i + 1) * width, weight=0.0)
                 for i in range(count)
             ]
+            by_bin = [[] for _ in bins]
             for value, w in values:
                 index = min(count - 1, int((value - low) / width)) if width else 0
-                bins[index]["weight"] += w
+                by_bin[index].append(w)
+            for entry, masses in zip(bins, by_bin, strict=True):
+                entry["weight"] = fsum(masses)
             result["histogram"] = bins
         result["numeric"] = dict(
             minimum=values[0][0] if values else None,
@@ -70,14 +79,15 @@ def weighted_distribution(
             median=quantile(0.5),
             q75=quantile(0.75),
             mean=mean,
-            standard_deviation=sqrt(sum(w * (v - mean) ** 2 for v, w in values) / weight)
+            standard_deviation=sqrt(fsum(w * (v - mean) ** 2 for v, w in values) / weight)
             if weight
             else None,
         )
     else:
-        counts = defaultdict(float)
+        by_value = defaultdict(list)
         for value, w in rows:
-            counts[str(value)] += w
+            by_value[str(value)].append(w)
+        counts = {code: fsum(masses) for code, masses in by_value.items()}
         labels = {str(k): str(v) for k, v in (category_labels or {}).items()}
         declared_order = list(map(str, category_order)) if category_order is not None else []
         ranks = set(declared_order)

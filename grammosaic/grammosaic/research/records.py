@@ -24,7 +24,7 @@ from grammosaic.app.storage import (
     VisualizationRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
-from grammosaic.research.cited_objects import cited_objects
+from grammosaic.research.cited_objects import cited_objects, original_reader
 from grammosaic.research.claims import ClaimBasis, reply_findings
 from grammosaic.research.judgment_state import ScopeBasis
 from grammosaic.research.key_comparisons import KeyComparison, read_key_comparisons
@@ -825,6 +825,27 @@ def read_records(
     return entries
 
 
+def read_basis_records(session, research, record_ids):
+    """Resolve saved findings and reasons, including those attached to delivered replies."""
+    identities = set(record_ids)
+    if not identities:
+        return {}
+    rows = session.scalars(
+        select(MemoryRow).where(
+            MemoryRow.research_id == research.id, MemoryRow.id.in_(identities)
+        )
+    )
+    records = {row.id: MemoryEntry.from_saved(row.payload) for row in rows}
+    unresolved = identities - records.keys()
+    if unresolved:
+        # The reply is itself the saved authority. Apply the same visibility and
+        # deduplication rules as the research graph without copying its claims.
+        records.update(
+            (item.id, item) for item in read_records(session, research) if item.id in unresolved
+        )
+    return records
+
+
 def read_selected_records(session, research, record_ids):
     """Return the same complete reading for each selected record, resolving shared evidence once."""
     entries = read_records(session, research, include_citations=True)
@@ -1378,19 +1399,18 @@ def save(
             ) if remaining and command.related_record_ids else []
             for target in remaining:
                 if target not in associated:
-                    if target.artifact_name:
-                        reader = (
-                            f"code.artifact(run_id={target.id!r}, name={target.artifact_name!r})"
-                        )
+                    if target.artifact_name or target.pointer or target.version:
+                        reader = original_reader(target.model_dump(mode="json", exclude_none=True))
                     else:
-                        reader = f"code.read(run_id={target.id!r})"
+                        reader = {"tool": "code.read", "arguments": {"run_id": target.id}}
                     raise InvalidInputError(
                         "A code finding must cite successful read evidence from its exact run "
                         "or a successful run consuming its exact saved artifact. "
                         f"Target run: {target.id}; directly read runs: "
                         f"{', '.join(sorted(read_runs)) or '(none)'}. "
-                        f"Read the saved target using {reader}. "
-                        "Cite the result_ref returned by that read in evidence_refs."
+                        "A selected read covers only the cited marks, rows or fields. "
+                        "Add the result_ref of a matching read to evidence_refs. "
+                        f"Read target: {json.dumps(reader, ensure_ascii=False)}"
                     )
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))

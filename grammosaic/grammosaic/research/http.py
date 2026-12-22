@@ -104,8 +104,10 @@ def install_routes(app, research, user):
         return web_documents(research, current.id, research_id, task_id)
 
     @app.post(base + "/evidence/trace", response_model=EvidenceTrace)
-    def trace_evidence(research_id: str, body: RecordTarget, current: CurrentUser):
-        return read_trace(research, current.id, research_id, body)
+    def trace_evidence(
+        research_id: str, body: RecordTarget, current: CurrentUser, include_page: bool = False
+    ):
+        return read_trace(research, current.id, research_id, body, include_page=include_page)
 
     @app.post(base + "/evidence/excerpts", response_model=list[SourceExcerpt | None])
     def selected_excerpts(research_id: str, body: list[RecordTarget], current: CurrentUser):

@@ -216,7 +216,8 @@ def connection_facts(value):
         else:
             # A historical observation may have counts but no saved member identity.
             facts["joint_sample"] = fields(
-                joint, "column_ids", "common_units", "languages", "societies", "unit", "sample_ref"
+                joint, "column_ids", "common_units", "languages", "societies", "unit", "sample_ref",
+                "language_alignment",
             )
             if match := joint.get("matching"):
                 facts["joint_sample"].update(

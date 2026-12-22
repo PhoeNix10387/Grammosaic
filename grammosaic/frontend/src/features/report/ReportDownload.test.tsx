@@ -186,3 +186,27 @@ it("keeps shared conditions reachable in both directions without carrying hidden
   expect(doc.getElementById(data)?.querySelector("td")?.textContent).toBe("20/88");
   expect(doc.querySelector(".comparison-results th")?.getAttribute("scope")).toBe("row");
 });
+
+
+it("keeps cited methods with every use, excluding the underlying work and hidden attachments", async () => {
+  const entry = '<p class="method-heading">方法依据</p><ol>' +
+    '<li><a href="https://doi.org/10.1/article">Author (2026)</a> <span>适用条件</span></li></ol>';
+  const uses = (items: string) =>
+    '<aside class="result-reading"><p>仅限共同样本</p><details class="reading-check">' +
+    '<summary>核对计算</summary><div class="reading-entry"><p>private result</p>' +
+    items + '</div></details></aside>';
+  const doc = new DOMParser().parseFromString(
+    await readingCopy(
+      uses(entry) + uses(entry + entry + entry.replace("适用条件", "计算方法")) +
+      '<details>' + entry.replace("Author", "hidden") + "</details>", "日期",
+    ),
+    "text/html",
+  );
+  expect(doc.querySelectorAll("a[href='https://doi.org/10.1/article']")).toHaveLength(2);
+  expect(doc.body.textContent).not.toMatch(/private|hidden/);
+  const notes = doc.querySelectorAll("aside");
+  expect(notes[0].textContent).toContain("仅限共同样本方法依据 [1]");
+  expect(notes[1].textContent).toContain("方法依据 [1] [2]");
+  for (const link of doc.querySelectorAll<HTMLAnchorElement>("aside a"))
+    expect(doc.getElementById(link.hash.slice(1))?.textContent).toContain("Author (2026)");
+});

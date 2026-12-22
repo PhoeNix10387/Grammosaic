@@ -376,6 +376,39 @@ def _append(links, link):
         links.append(link)
 
 
+def _identify_replies(session, rid, links):
+    """Name each cited answer by the actual question, including background continuations."""
+    from sqlalchemy.orm import aliased
+
+    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, request_event_id
+
+    replies = {
+        link.target.id: link for link in links
+        if link.role == "cited" and link.target and link.target.kind == "task"
+    }
+    if not replies:
+        return
+    original = aliased(db.TaskRow)
+    event = db.EventRow
+    for answer, question in session.execute(
+        select(db.TaskRow.id, func.substr(event.payload["data"]["text"].as_string(), 1, 97))
+        .join(event, event.id == request_event_id())
+        .join(original, original.id == event.task_id)
+        .where(
+            db.TaskRow.research_id == rid,
+            db.TaskRow.id.in_(replies),
+            original.research_id == rid,
+            func.coalesce(original.payload["withdrawn"].as_boolean(), False).is_(False),
+            event.payload["kind"].as_string() == "message",
+            event.payload["data"]["source"].as_string().in_(USER_INPUT_SOURCES),
+            event.payload["data"]["role"].as_string() == "user",
+        )
+    ):
+        if question:
+            excerpt = " ".join(question.split())
+            replies[answer].detail = excerpt[:64].rstrip() + ("…" if len(excerpt) > 64 else "")
+
+
 def _trace_links(ctx, trace):
     service, owner, rid = ctx
     t = trace.target
@@ -402,6 +435,7 @@ def _trace_links(ctx, trace):
                 _append(trace.inputs, link)
             if source.evidence_for(t):
                 _append(trace.uses, EvidenceLink(target=product, role=role, label=label))
+        _identify_replies(session, rid, trace.uses)
         if t.kind == "measurement" and t.version:
             for ref, columns in session.execute(
                 select(db.CommonSampleRow.ref, db.CommonSampleRow.basis["columns"]).where(
@@ -685,7 +719,7 @@ def _trace_sample(ctx, trace):
             )
 
 
-def _trace_source(ctx, trace):
+def _trace_source(ctx, trace, *, include_page):
     from grammosaic.app.evidence.references import (
         read_saved_evidence,
         resolve_owned,
@@ -733,7 +767,7 @@ def _trace_source(ctx, trace):
     if t.kind == "passage" and isinstance(selected, str):
         from grammosaic.research.web_readings import web_excerpt
 
-        if excerpt := web_excerpt(saved, t.pointer):
+        if excerpt := web_excerpt(saved, t.pointer, include_page=include_page):
             trace.original["web_excerpt"] = excerpt
             trace.title = " ".join(excerpt["title"].split())
 
@@ -832,6 +866,7 @@ def _read_other(ctx, trace):
         return
     with service.database.session() as session:
         study = service.owned(session, owner, rid)
+        _identify_replies(session, rid, trace.uses)
         if t.kind == "measurement" and t.version:
             from grammosaic.data.measurements.models import ContentReference
             from grammosaic.research.measurement_interpretations import store_for
@@ -889,7 +924,7 @@ def _read_other(ctx, trace):
     raise NotFoundError("本研究中没有这份可读取的原件。")
 
 
-def read_trace(service, owner, research_id, target):
+def read_trace(service, owner, research_id, target, *, include_page=False):
     """Read a single hop. Only the address being opened may materialize original rows."""
     ctx = service, owner, research_id
     if target.version and target.kind not in {"measurement", "inquiry"}:
@@ -904,7 +939,7 @@ def read_trace(service, owner, research_id, target):
         or target.kind == "measurement"
         and not target.version
     ):
-        _trace_source(ctx, trace)
+        _trace_source(ctx, trace, include_page=include_page)
     else:
         _read_other(ctx, trace)
     _trace_links(ctx, trace)

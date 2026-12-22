@@ -2,6 +2,8 @@
 
 Compare a common target over explicitly eligible original societies. Keep conflicting, inapplicable, unresolved and excluded records separate. Never write estimated values into the original data. Language measurements remain unfilled in the workbench.
 
+`Population.from_rows` and `analyze(..., members=...)` accept records or a pandas DataFrame with unique column names. Put identifiers in columns. DataFrame index labels do not identify members. Nullable cells become `None`. NumPy integer, floating, boolean and string scalars are read as their Python counterparts. As in masked prediction, a category distinguishes integer `1`, floating `1.0`, boolean `True` and string `"1"`. Specify levels and events on the same scale.
+
 ```python
 from research_methods.completion import Population
 from research_methods.completion_analysis import analyze, attainable
@@ -24,6 +26,8 @@ The observed mean describes recorded societies. Inverse response weights use obs
 The conditional model uses a Gaussian regression for numeric outcomes and categorical or proportional-odds regression for discrete outcomes. It retains missing predictor patterns, supports group coefficients with stated prior scales, squares and interactions. Discrete posterior sampling uses importance resampling. Inspect proposal concentration, effective count and sensitivity to priors. Joint support is the default. Marginal checks permit extrapolation. Paired changes in log odds or numeric location are assumptions. No change is informative if the event cannot vary.
 
 The same original is completed once before expansion to keyed `members`. Set `weight` and `cluster` separately. For contrasts use `difference=(field, positive, reference)`, optional strata and standard masses, or regression terms and contrast coefficients. Pool link-scale estimates before exponentiating. Scalar pooling requires compatible repeated completions and valid within-set variances. A failed set, missing variance and lack of support have distinct outcomes. Explicit partial estimates apply only to the supported population. Bounds concern the fixed frame and are independent of sampling intervals. Use `calibration.calibration` with truth and summary pairs from all scheduled repetitions, including failures.
+
+Linear and logistic regressions use centered, scaled predictors and an orthogonal basis internally. The same change of coordinates is applied to the requested coefficient contrast, including its intercept contribution. The estimate and its variance refer to the user's original units. A rank-deficient design has no estimate.
 
 For logistic contrasts the implementation checks complete and quasi-complete separation, solves the weighted score equations with their analytic derivative and checks the remaining correction on the linear predictor scale. It reports the cluster sandwich variance on the link scale. If aggregation within groups cancels all influence up to floating-point precision, a finite point estimate can remain usable but its interval is unavailable. This can occur when standardization strata are also used as the variance clusters. Reconsider what is sampled and which groups can vary independently before interpreting an interval.
 

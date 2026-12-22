@@ -421,8 +421,16 @@ def document_directory(result):
         return None
     root = result["result_ref"]
     headings, tables = document_outline(result, units)
+    coordinates = {}
+    if result["tool"] == "web.fetch" and result["data"]["value"].get("format") == "pdf":
+        coordinates = {
+            "line_count": sum(1 for unit in units for _ in reading_lines(unit.text)),
+            "coordinates": "PDF pages are physical. Reading lines count across all blocks. "
+            "For OCR-split letters or numbers, try text with ignore_spacing=true.",
+        }
     if len(headings) + len(tables) > 20:
         return {
+            **coordinates,
             "locate_text": {"tool": "evidence.find_passages", "result_ref": root},
             "heading_count": len(headings), "table_count": len(tables),
             "outline": {"tool": "evidence.find_passages",
@@ -431,6 +439,7 @@ def document_directory(result):
                             "section, table, page or line. Set include_text for the original.",
         }
     return {
+        **coordinates,
         "locate_text": {"tool": "evidence.find_passages", "result_ref": root},
         "reading_note": "Read by text, section, table, PDF page or reading lines. Use include_text "
                         "to see the original in the same call. The full reference includes all saved text.",

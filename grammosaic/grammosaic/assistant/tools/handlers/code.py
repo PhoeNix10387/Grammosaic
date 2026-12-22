@@ -1,6 +1,7 @@
 """Open analysis uses the same owned execution and artifact readers as the workbench."""
 
 import json
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -15,11 +16,13 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research import code_cases
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.code import (
+    MAX_INPUT_REFERENCES,
+    MAX_MOUNTED_FILES,
     CodeCommand,
     CodeScienceChoices,
     ReplaceArtifact,
 )
-from grammosaic.research.code_inputs import CodeFileInput
+from grammosaic.research.code_inputs import ArtifactInput, CodeFileInput
 from grammosaic.research.code_workspace import WorkspaceReplacement
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
@@ -30,9 +33,52 @@ class SourceSchemaRead(Model):
     source: PublicSource | None = Field(default=None, description="Leave null to list public sources and their reading capabilities.")
     table: str | None = Field(
         default=None, min_length=1,
-        description="Exact installed table name for its original field definitions. Null lists "
+        description="Installed table name, case-insensitive when unambiguous, for "
+        "its original field definitions. Null lists "
         "tables and their native export columns.",
     )
+
+
+def _array_bundle(service, ctx, run_id, name, content):
+    """Offer only same-directory parts registered with the same run and digest."""
+    from research_methods.array_files import array_manifest
+
+    from grammosaic.research.code import read_run_fields
+
+    try:
+        meta = array_manifest(name, content)
+    except (ValueError, RecursionError):
+        return {}  # A user-defined JSON file can also carry this suffix.
+    root = PurePosixPath(name)
+    catalog = read_run_fields(service, ctx.owner, ctx.research_id, run_id, "artifacts")
+    registered = {a["name"]: a for a in catalog["artifacts"]}
+    names = [root.name]
+    for part in meta["parts"]:
+        saved = registered.get(str(root.with_name(part["file"])))
+        if not saved or any(saved[k] != part[k] for k in ("size", "sha256")):
+            return {"array_issue": f"Part absent or changed: {part['file']}"}
+        names.append(part["file"])
+    try:
+        files = [
+            ArtifactInput(
+                kind="artifact", name=key, run_id=run_id, artifact_name=str(root.with_name(key))
+            ).model_dump(exclude_none=True)
+            for key in names
+        ]
+    except ValidationError:
+        return {"array_issue": "Index and part basenames must be valid mount names."}
+    return {
+        "array_bundle": {
+            "arrays": [
+                {k: field[k] for k in ("name", "shape", "dtype")} for field in meta["arrays"]
+            ],
+            "files": files,
+            "python": (
+                "from research_methods.array_files import load_arrays\n"
+                f"arrays = load_arrays('/work/files/{root.name}')"
+            ),
+        },
+    }
 
 
 class InlineCodeInput(Model):
@@ -105,12 +151,18 @@ class CodeExecute(Model):
         description="Use only inputs supplied in this call, without prior values or files.",
     )
     inputs: list[InlineCodeInput] = Field(default_factory=list)
-    input_refs: list[EvidenceCodeInput] = Field(default_factory=list)
+    input_refs: list[EvidenceCodeInput] = Field(
+        default_factory=list, max_length=MAX_INPUT_REFERENCES,
+        description=f"At most {MAX_INPUT_REFERENCES} evidence references after merging by name "
+        "with inherited inputs.",
+    )
     files: list[CodeFileInput] = Field(
         default_factory=list,
+        max_length=MAX_MOUNTED_FILES,
         description="Each execution has a fresh filesystem. /work/files.json is an array of named "
-        "descriptors with path and format. "
-        "Reuse an exact previous mount with kind=run_input, its run_id and original name.",
+        f"descriptors with path and format. At most {MAX_MOUNTED_FILES} files after merging "
+        "by name with inherited files. "
+        "Reuse kind=run_input with run_id and name. Set input_name when renaming a prior input.",
     )
     assessment: PredictionStudy | None = Field(
         default=None,
@@ -767,18 +819,22 @@ class CodeTools:
             or media in {"application/json", "image/svg+xml"}
             or path.suffix.lower() == ".r"
         ):
-            return {
-                "value": {
-                    **value,
-                    "content": path.read_text(),
-                }
-            }
+            content = path.read_text()
+            if args.name.endswith(".arrays.json"):
+                value.update(_array_bundle(self.service, ctx, args.run_id, args.name, content))
+            return {"value": {**value, "content": content}}
         return {
             "value": {
                 **value,
+                "complete_file": {
+                    "kind": "artifact", "name": "source", "run_id": args.run_id,
+                    "artifact_name": args.name,
+                },
                 "message": (
                     "Binary image; inspect in the workbench. "
                     "Use saved numeric tables for exact values."
+                    if media.startswith("image/") else
+                    "Binary file. Mount complete_file in code.execute to read /work/files/source."
                 ),
             }
         }

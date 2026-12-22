@@ -4,7 +4,7 @@ from pydantic import Field, field_validator
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code_views import SaveChart, ViewChart, ViewObject, save_chart
-from grammosaic.research.contributions import LanguageContributions
+from grammosaic.research.contributions import GROUP_INSTRUCTION, LanguageContributions
 from grammosaic.research.key_comparisons import ComparisonRef, KeyComparison
 
 
@@ -19,7 +19,7 @@ class ChartGroupKey(Model):
 
 
 class ContributionSettings(LanguageContributions):
-    groups: list[ChartLabel] = Field(min_length=1, max_length=2)
+    groups: list[ChartLabel] = Field(min_length=1, max_length=2, description=GROUP_INSTRUCTION)
     category_labels: list[ChartLabel] = Field(default_factory=list)
 
     @field_validator("groups", "category_labels")

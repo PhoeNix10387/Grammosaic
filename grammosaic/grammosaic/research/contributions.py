@@ -8,6 +8,11 @@ from pydantic import Field
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
+GROUP_INSTRUCTION = (
+    "Exact group codes and labels. For separate proportions, chart.group must carry these "
+    "codes on the plotted rows. For a difference use one row per scenario and set focal."
+)
+
 
 class LanguageContributions(Model):
     """One row per language within a group, keyed to the exact plotted scenario."""
@@ -21,7 +26,7 @@ class LanguageContributions(Model):
     groups: dict[str, str] = Field(
         min_length=1,
         max_length=2,
-        description=("Exact group codes and their labels. With two groups also specify focal."),
+        description=GROUP_INSTRUCTION,
     )
     focal: str | None = Field(
         default=None, description="Exact group code to put first in the subtraction."
@@ -58,13 +63,16 @@ class ContributionReading(Model):
 def resolve_contributions(spec, chart, columns, rows, table):
     """Accept only exact joins. Do not invent allocations for aggregate-only scenarios."""
     group_order = list(spec.groups)
-    if (
-        len(group_order) == 2
-        and spec.focal is None
-        or spec.focal is not None
-        and spec.focal not in spec.groups
-    ):
-        raise InvalidInputError("Identify the focal group for a two-group contrast.")
+    grouped_rates = len(group_order) == 2 and spec.focal is None
+    if grouped_rates and not chart.group:
+        raise InvalidInputError(
+            "For a difference, set focal to the first group in the subtraction. "
+            "For separate proportions, set chart.group to the column of original group codes."
+        )
+    if grouped_rates and chart.measure and chart.measure.unit != spec.scale:
+        raise InvalidInputError("Separate group proportions must use their declared scale.")
+    if spec.focal is not None and spec.focal not in spec.groups:
+        raise InvalidInputError("Identify the focal group by its original group code.")
     if spec.focal is not None:
         group_order.sort(key=lambda code: code != spec.focal)
     required = (
@@ -83,18 +91,29 @@ def resolve_contributions(spec, chart, columns, rows, table):
     ]:
         raise InvalidInputError(f"Identify distinct saved member columns for {missing}.")
     x, y = columns.index(chart.x), columns.index(chart.y)
-    scenarios = {row[x]: i for i, row in enumerate(rows)}
-    if len(rows) != len(scenarios) or any(not s.strip() for s in scenarios):
-        raise InvalidInputError("Use one plotted row per distinct nonempty contribution scenario.")
+    group_column = columns.index(chart.group) if grouped_rates else None
+    scenarios = {}
+    for i, row in enumerate(rows):
+        side = row[group_column] if grouped_rates else None
+        if grouped_rates and (not side.strip() or side not in spec.groups):
+            raise InvalidInputError(f"Unknown plotted group code at row_indices [{i}].")
+        key = (row[x], side)
+        if key in scenarios or not row[x].strip():
+            raise InvalidInputError(
+                "Use one plotted row per scenario and group for separate proportions, "
+                "or one row per scenario for a difference."
+            )
+        scenarios[key] = i
     grouped = {}
     for index, row in zip(table.row_indices, table.rows, strict=True):
         if len(row) != len(table.columns):
             raise InvalidInputError(f"Incomplete member record at row_indices [{index}].")
         item = dict(zip(table.columns, row, strict=True))
         scenario, side = item[spec.scenario], item[spec.group]
-        if scenario not in scenarios or side not in spec.groups:
+        scenario_key = (scenario, side if grouped_rates else None)
+        if scenario_key not in scenarios or side not in spec.groups:
             continue
-        members = grouped.setdefault(scenario, {}).setdefault(side, {})
+        members = grouped.setdefault(scenario_key, {}).setdefault(side, {})
         key = item[spec.key]
         if not key.strip() or key in members or not item[spec.category].strip():
             raise InvalidInputError(
@@ -110,13 +129,14 @@ def resolve_contributions(spec, chart, columns, rows, table):
         members[key] = (index, weight, item[spec.category] == spec.target)
 
     results = []
-    for scenario, position in scenarios.items():
-        if scenario not in grouped:
+    for scenario_key, position in scenarios.items():
+        scenario, side = scenario_key
+        if not grouped_rates and scenario_key not in grouped:
             continue
         groups = []
         keys = set()
-        for code in group_order:
-            members = grouped[scenario].get(code, {})
+        for code in ([side] if grouped_rates else group_order):
+            members = grouped.get(scenario_key, {}).get(code, {})
             keys.update(members)
             positives = [w for _, w, hit in members.values() if hit]
             try:

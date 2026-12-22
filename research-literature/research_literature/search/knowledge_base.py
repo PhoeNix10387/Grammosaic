@@ -562,6 +562,7 @@ class LiteratureKnowledgeBase:
         prefer_p1,
         group_by,
         chapter_id,
+        literal=False,
     ):
         from functools import cache
 
@@ -579,6 +580,7 @@ class LiteratureKnowledgeBase:
                 chapter_id=chapter_id,
                 group_by=group_by,
                 prefer_p1=prefer_p1,
+                literal=literal,
             ),
             limit,
             categories=categories,
@@ -598,11 +600,13 @@ class LiteratureKnowledgeBase:
         chapter_id: str | None = None,
         group_by: str = "passage",
         prefer_p1: bool = False,
+        literal: bool = False,
     ) -> list[dict]:
         return self._find(
             query,
             limit,
             vector=None,
+            literal=literal,
             categories=categories,
             work_ids=work_ids,
             priority=priority,

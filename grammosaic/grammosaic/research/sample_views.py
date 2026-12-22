@@ -9,6 +9,7 @@ from pathlib import Path
 from statistics import fmean
 
 from research_methods.results import save_results
+from research_methods.sampling import frame_records
 
 
 def _out(directory, prefix):
@@ -56,6 +57,7 @@ def write_draws(
     Baseline and neutral are optional common reference values. No differences or
     confidence intervals are inferred from the distribution across samples.
     """
+    frame = frame_records(frame)
     if not series or not frame or set(series) != set(targets):
         raise ValueError("Name a target for each design on the supplied frame")
     out = _out(directory, prefix)
@@ -168,6 +170,7 @@ def write_trials(
     Each trial supplies a label, group, zero-based rows, estimate or reason,
     and optional scalar details. Quantity, scale and target must be common.
     """
+    frame = frame_records(frame)
     out = _out(directory, prefix)
     members = f"{prefix}.members.csv"
     table = f"{prefix}.csv"

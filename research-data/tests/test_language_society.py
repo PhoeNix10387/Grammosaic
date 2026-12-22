@@ -163,6 +163,25 @@ def test_objects_filter_namespaced_ids_within_profile_and_side(prepared):
             db.objects("grambank:c", side="society", object_ids=["grambank:a"])
 
 
+def test_incident_matches_preserve_order_without_counting_both_endpoints_twice(prepared):
+    path, _ = prepared
+    with pairing.open_language_society(path=path) as db:
+        keys = ["dplace:c:missing", "dplace:c:exact", "grambank:a", "grambank:a"]
+        rows = db.matches("grambank:c")
+        selected = db.incident_matches("grambank:c", keys)
+        assert selected == [
+            row for row in rows
+            if row["language_object_id"] in keys or row["society_object_id"] in keys
+        ]
+        assert {r["society_object_id"] for r in selected} >= {
+            "dplace:c:missing", "dplace:c:exact", "dplace:c:sibling",
+        }
+        assert db.incident_matches("grambank:c", []) == []
+        assert db.incident_matches("grambank:c", None) == rows
+        with pytest.raises(ValueError, match="Unknown object IDs"):
+            db.incident_matches("grambank:c", [*keys, "dplace:other:repeated"])
+
+
 def test_multiple_candidates_need_all_distances_and_nearest_is_selected(synthetic, tmp_path):
     root, languages, societies, _ = synthetic
     languages[:] = [

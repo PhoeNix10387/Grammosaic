@@ -8,6 +8,7 @@ import { InlineNotes } from "./InlineNotes";
 import noteStyle from "./source-notes.css?raw";
 import marginStyle from "./report-margins.css?raw";
 import sourceStyle from "../evidence/source-readings.css?raw";
+import markdownStyle from "../../shared/MarkdownReading.css?raw";
 import { arrangeReportNotes } from "./reportNotes";
 import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import { formatNumberText } from "../../shared/formatNumberText";
@@ -188,7 +189,7 @@ function reportPreviewHtml(
   const font = document.createElement("link");
   font.rel = "stylesheet";
   font.href = new URL(titleFonts, window.location.href).href;
-  const screenHead = `<base href="about:srcdoc">${font.outerHTML}<style media="screen">${readingStyle}\n${noteStyle}\n${sourceStyle}\n${marginStyle}</style></head>`;
+  const screenHead = `<base href="about:srcdoc">${font.outerHTML}<style media="screen">${readingStyle}\n${noteStyle}\n${markdownStyle}\n${sourceStyle}\n${marginStyle}</style></head>`;
   return {
     html: preview.replace(/<\/head>/i, () => screenHead),
     hasOriginalLinks,

@@ -10,6 +10,10 @@ import httpx
 from grammosaic.assistant.retrieval_metrics import stage
 
 
+class PublicSiteTLSFailure(httpx.ConnectError):
+    """The public site's TLS session could not be established inside the tunnel."""
+
+
 class PublicProxyTransport(httpx.AsyncBaseTransport):
     """Keep the pinned network address separate from the site's TLS identity.
 
@@ -58,9 +62,14 @@ class PublicProxyTransport(httpx.AsyncBaseTransport):
 
         stream = tunnel.extensions["network_stream"]
         if url.scheme == "https":
-            stream = await stream.start_tls(
-                tls, server_hostname=request.extensions["sni_hostname"], timeout=timeouts["connect"]
-            )
+            with stage("web_tls"):
+                try:
+                    stream = await stream.start_tls(
+                        tls, server_hostname=request.extensions["sni_hostname"],
+                        timeout=timeouts["connect"]
+                    )
+                except (httpcore.ConnectError, httpx.ConnectError) as error:
+                    raise PublicSiteTLSFailure("Site TLS failed") from error
         destination = httpcore.URL(scheme=url.raw_scheme, host=url.raw_host, target=url.raw_path)
         site = await self.stack.enter_async_context(
             httpcore.AsyncHTTP11Connection(destination.origin, stream)

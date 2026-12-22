@@ -207,6 +207,11 @@ export function Workspace({
     },
   );
   const [presented, markPresented] = useState("");
+  // Version one is the untouched default. A saved overview is a reading
+  // position even when an analysis remains open in another tab.
+  const restoredOverview = useRef(
+    study.server.view_version > 1 && study.context.center === "overview",
+  ).current;
   const restoredFile = useRef(
     study.context.center === "analysis" ? study.context.code_reading : null,
   ).current;
@@ -1258,13 +1263,15 @@ export function Workspace({
     if (!latestTarget || presented === targetSignature) return;
     markPresented(targetSignature);
     const reading = context.code_reading;
-    // A late inventory of existing results is not a delivery. Keep the
-    // restored figure or table even when a different figure is primary.
-    if (
+    // A late inventory of existing results must not displace a restored
+    // reading position. A new delivery can still take it over.
+    const stillReadingFile =
       restoredFile?.artifact_name &&
       activeTab === context.active_analysis_id &&
       reading?.run_id === restoredFile.run_id &&
-      reading.artifact_name === restoredFile.artifact_name &&
+      reading.artifact_name === restoredFile.artifact_name;
+    if (
+      (stillReadingFile || (restoredOverview && activeTab === "overview")) &&
       Date.parse(latestTarget.presentedAt) < opened &&
       !(arrival && latestTurn && turnOwnsPresentation(latestTurn, latestTarget))
     )

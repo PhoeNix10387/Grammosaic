@@ -73,6 +73,27 @@ def test_language_reads_and_export(database, tmp_path):
     assert not rejected["ok"]
 
 
+def test_long_export_does_not_silently_drop_unknown_languages(database, tmp_path):
+    dest = tmp_path / "observations.csv"
+    bad = call_tool(
+        "data_read",
+        {
+            "database": "wals", "form": "long", "variable_ids": ["39A"],
+            "language_ids": ["eng", "wals:eng"], "mode": "export",
+            "output_path": str(dest),
+        },
+        path=database,
+    )
+    assert not bad["ok"] and bad["error"]["code"] == "invalid_request"
+    assert "wals:eng" in bad["error"]["message"]
+    assert not dest.exists()
+    empty = invoke(
+        database, "data_read", form="long", variable_ids=["39A"], language_ids=["fio"],
+        mode="full",
+    )
+    assert empty["row_count"] == 0 and empty["rows"] == []
+
+
 def test_cli_chapter(database, capsys):
     assert (
         main(

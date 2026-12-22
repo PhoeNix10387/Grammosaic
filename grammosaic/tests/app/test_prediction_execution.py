@@ -260,3 +260,33 @@ def test_all_phases_share_a_single_clock(experiment):
     result = execute(code=delayed, timeout_seconds=1)
     assert result.status == "timed_out"
     assert not any(a.name == "assessment.science.json" for a in result.artifacts)
+
+
+def test_sealed_fold_keeps_unscored_holdout_separate_from_worker_and_test(experiment, tmp_path):
+    ctx, execute = experiment
+    path = tmp_path / "observations.csv"
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    for i, row in enumerate(rows):
+        row["region"] = "single observation" if i == 0 else "shared"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    with path.open("rb") as stream:
+        saved = save_upload(*ctx, stream, path.name, "data", uuid4().hex)
+    run = execute(
+        files=[dict(name="observations", kind="upload", file_id=saved["id"])],
+        assessment=study(designs=[dict(name="regional", blocks=["area"], within=["region"])]),
+        code=SCRIPT.replace("assert len(rows)==4", "assert len(rows) in (3, 4)"),
+    )
+    assert run.status == "succeeded", (run.error, run.stderr)
+    file, _ = code.read_artifact(*ctx, run.id, "assessment-1.json")
+    evidence = json.loads(file.read_bytes())
+    assert evidence["not_tested"] == {"0": "no_training_peer"}
+    fold = next(f for f in evidence["folds"] if 2 in f["test"])
+    assert fold["no_training_peer"] == [0]
+    assert set(fold["test"]) == {2, 4, 6} and set(fold["train"]) == {1, 3, 5, 7}
+    assert all(not f["failure"] for f in evidence["folds"])
+    item = code_results.read_results(*ctx, run.id, "assessment.science.json").items[0]
+    assert item.values["supported"] == 7 and item.values["not_tested"] == 1

@@ -5,8 +5,11 @@ to each source object, never copied from the selected matching endpoint.
 """
 
 from collections import Counter, defaultdict
-from functools import cached_property
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
+
+from grammosaic.data.sources.frozen import PinnedProperty
 
 
 def _safe(value):
@@ -39,9 +42,24 @@ def explain_assignment(assignment):
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class ObservationEndpoint:
+    """Only immutable source facts, independent of the study and selected variables."""
+
+    object_id: str
+    source_id: str
+    collection_id: str | None
+    name: str | None
+    glottocode: str | None
+    area: str | None
+    point: tuple[float, float] | None
+
+
 class FoundationConnections:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
+        self._observation_endpoints: dict[str, tuple[ObservationEndpoint, ...]] = {}
+        self._endpoint_locks = {}
 
     def profiles(self, language_source=None, collection_ids=None):
         from research_data.linking import open_language_society
@@ -87,7 +105,7 @@ class FoundationConnections:
             }
         )
 
-    def decisions(self, language_source, collection):
+    def decisions(self, language_source, collection, *, object_ids=None):
         from research_data.linking import open_language_society
 
         with open_language_society(root=self.root) as reader:
@@ -97,7 +115,7 @@ class FoundationConnections:
             profile = profiles[0]
             return _safe({
                 "profile": profile, "selection_rule": selection_rule(reader.metadata),
-                "matches": reader.matches(profile["profile_id"]),
+                "matches": reader.incident_matches(profile["profile_id"], object_ids),
             })
 
     def candidates(self, language_source, collection, society_object_ids=None):
@@ -124,7 +142,7 @@ class FoundationConnections:
                                "object_ids": [society_object_id]},
         })
 
-    @cached_property
+    @PinnedProperty
     def _iso_sources(self):
         from research_data.access import open_database
 
@@ -214,6 +232,29 @@ class FoundationConnections:
     def attributes(self, object_ids=None, *, source=None, collection_ids=None):
         return self.objects(object_ids, source=source, collection_ids=collection_ids)
 
+    def observation_endpoints(self, source: str) -> tuple[ObservationEndpoint, ...]:
+        """Share the source population only within this pinned installation.
+
+        Keep the union and order of the geography and language-reference records.
+        Original values, research scopes and decisions are read anew on each query.
+        """
+        from grammosaic.data.samples.coordinates import valid_area_point
+
+        with self._endpoint_locks.setdefault(source, Lock()):
+            if source not in self._observation_endpoints:
+                endpoints = []
+                for row in self.objects(source=source):
+                    geo = row.get("geography") or {}
+                    point, _ = valid_area_point(geo.get("latitude"), geo.get("longitude"))
+                    endpoints.append(ObservationEndpoint(
+                        object_id=row["object_id"], source_id=row["source_id"],
+                        collection_id=row["collection_id"], name=row.get("name"),
+                        glottocode=row.get("glottocode") or None,
+                        area=geo.get("area"), point=point,
+                    ))
+                self._observation_endpoints[source] = tuple(endpoints)
+            return self._observation_endpoints[source]
+
     def areas(self):
         from research_data.linking import open_geographic_areas
 
@@ -227,7 +268,7 @@ class FoundationConnections:
         with open_database("glottolog", root=self.root) as reader:
             return _safe(list(reader.roots()))
 
-    @cached_property
+    @PinnedProperty
     def _classification_nodes(self):
         from research_data.access import open_database
 
@@ -237,7 +278,14 @@ class FoundationConnections:
     def classification_nodes(self):
         return self._classification_nodes
 
-    @cached_property
+    @PinnedProperty
+    def classification_content_id(self):
+        """Fingerprint the same full node table once per source reader."""
+        from grammosaic.data.samples.identity import key
+
+        return key("nodes", self.classification_nodes())
+
+    @PinnedProperty
     def _classification_index(self):
         from research_data.access import open_database
 
@@ -275,16 +323,15 @@ class FoundationConnections:
         with open_database("glottolog", root=self.root) as reader:
             schema = reader.schema("nodes")
             columns = [*schema["columns"], *schema.get("derived_columns", {}), "_source_row"]
-            rows = list(reader.nodes(glottocodes=[glottocode], columns=columns))
-            if not rows:
-                raise ValueError(f"Unknown Glottocode: {glottocode}")
-            return _safe(rows[0])
+            return _safe(reader.node(glottocode, columns=columns))
 
-    def classification_subtree(self, glottocode, *, include_ancestors=True):
+    def classification_subtree(self, glottocode, *, include_ancestors=True, columns=None):
         from research_data.access import open_database
 
         with open_database("glottolog", root=self.root) as reader:
-            return _safe(reader.subtree(glottocode, include_ancestors=include_ancestors))
+            return _safe(
+                reader.subtree(glottocode, include_ancestors=include_ancestors, columns=columns)
+            )
 
     def lineage(self, glottocode):
         from research_data.linking import open_language_references

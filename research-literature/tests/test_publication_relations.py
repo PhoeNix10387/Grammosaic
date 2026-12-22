@@ -27,6 +27,7 @@ def source(tmp_path):
     raw.write_text(
         raw.read_text()
         .replace("Inventory sizes", "Values of Map 1A.")
+        .replace("</div>", "<p>(55) Test form: gel-miş.</p></div>")
         .replace("<figure>", "<h2>Map 1B: Inventory grouping</h2><figure>")
     )
     refs = {
@@ -218,3 +219,27 @@ def test_audit_reconstructs_field_values_and_locations(published):
         and report["chapter_prose_rows"] == report["indexed_prose_rows"]
     )
     assert report["publication_chapters"] == 2 and report["publication_measurements"] == 2
+
+
+def test_literal_prose_does_not_expand_map_addresses_or_rank_book_titles(published):
+    hits = published.lexical("IPA /tʃ/", literal=True, chapter_id="1")
+    assert hits
+    assert all("IPA /tʃ/" in hit["hit"]["text"] for hit in hits)
+    assert hits[0]["ranking"] == {"match": "literal", "field": "passage", "exact": True}
+    assert not published.lexical("IPA /tʃ/", literal=True, chapter_id="s4")
+    assert not published.lexical("WALS 1B", literal=True)
+    assert not published.lexical("IPA /Tʃ/", literal=True)
+    packed = published.lexical("/tʃ/", literal=True, group_by="work")
+    assert len(packed) == 1
+    assert packed[0]["hit"]["chunk_id"] == hits[0]["hit"]["chunk_id"]
+
+
+def test_literal_form_finds_numbered_examples_outside_prose(published):
+    (result,) = published.lexical("-miş", literal=True)
+    assert result["ranking"]["field"] == "example"
+    assert result["hit"]["text"] == "(55) Test form: gel-miş."
+    assert result["hit"]["unit_id"] == result["context"]["hit"]["id"]
+    assert result["source"]["chapter"]["id"] == "1"
+    assert not published.lexical("-mis", literal=True)
+    assert not published.lexical("-miş", literal=True, work_ids=[])
+    assert not published.lexical("-miş", literal=True, chapter_id="s4")

@@ -240,6 +240,9 @@ def _supplemental_rows(data, query):
             _columns(data, query["table"], query["columns"], raw=query["raw"]),
             {},
         )
+    if database in {"glottolog", "edge"}:
+        names = query["columns"] if query["columns"] is not None else node_columns(data)
+        definitions = _columns(data, "nodes", names)
     if database == "glottolog" and form in {"ancestry", "subtree"}:
         if (
             query["node_id"] is None
@@ -250,11 +253,12 @@ def _supplemental_rows(data, query):
                 "Glottolog ancestry/subtree requires node_id (Glottocode) and no tree_id/language_ids"
             )
         if form == "ancestry":
-            data.node(query["node_id"])
-            rows = data.ancestors(query["node_id"])
+            rows = data.ancestors(query["node_id"], columns=names)
         else:
             subtree = data.subtree(
-                query["node_id"], include_ancestors=query["include_ancestors"]
+                query["node_id"],
+                include_ancestors=query["include_ancestors"],
+                columns=names,
             )
             rows = subtree["nodes"]
         details = {
@@ -277,16 +281,15 @@ def _supplemental_rows(data, query):
             raise ValueError(
                 "EDGE tree requires tree_id; original global root paths are always retained"
             )
-        result = data.tree(query["tree_id"], language_ids=query["language_ids"])
-        rows = result["nodes"]
+        catalog, rows = data.tree_nodes(
+            query["tree_id"], language_ids=query["language_ids"], columns=names
+        )
         details = {
-            "tree": result["tree"],
+            "tree": catalog,
             "population": "Original source tree nodes, including all selected tip-to-global-root paths; branch lengths and unary nodes retained",
         }
     else:
         raise ValueError(
             f"{database} does not support form={form}; use table, Glottolog ancestry/subtree or EDGE tree"
         )
-    names = query["columns"] if query["columns"] is not None else node_columns(data)
-    definitions = _columns(data, "nodes", names)
-    return ({name: row[name] for name in names} for row in rows), definitions, details
+    return rows, definitions, details

@@ -108,7 +108,12 @@ def publication(tmp_path, monkeypatch):
             states[command[-1]] = "online" if entry.get("autostart", True) else "stopped"
         if command == ["npm", "run", "build"]:
             assert (kwargs["cwd"].parent / style).is_file()
-            (kwargs["cwd"] / "node_modules").mkdir()
+            from grammosaic.app.report_fonts import FONT_FILE, FRONTEND_FONT
+
+            font = kwargs["cwd"] / FRONTEND_FONT
+            (font / "files").mkdir(parents=True)
+            (font / "LICENSE").write_text("font license")
+            (font / FONT_FILE).write_bytes(b"font bytes")
             output = kwargs["cwd"] / "dist"
             output.mkdir()
             (output / "world-reference.topo.json").write_text("synthetic map bytes")
@@ -181,6 +186,12 @@ def test_publication_uses_installed_assets_without_rebuilding_or_rebinding(publi
     assert not (release / "scripts/dev/env.local.sh").exists()
     assert (release / "frontend/dist/index.html").read_text() == "<main>Current UI</main>"
     assert {p.name for p in (release / "frontend").iterdir()} == {"dist", "public"}
+    from grammosaic.app.report_fonts import FONT_FILE, RELEASE_FONT
+
+    font = release / "frontend" / RELEASE_FONT
+    assert (font / "LICENSE").read_text() == "font license"
+    assert (font / FONT_FILE).read_bytes() == b"font bytes"
+    assert f"frontend/{RELEASE_FONT}/{FONT_FILE}" in manifest["files"]
     map_name = "world-reference.topo.json"
     assert (release / "frontend/public" / map_name).samefile(release / "frontend/dist" / map_name)
     assert not (release / "tests").exists()

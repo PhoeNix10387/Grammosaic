@@ -58,6 +58,23 @@ def setup(tx):
     return records, split.partitions[0]
 
 
+def test_numpy_codes_do_not_create_false_unseen_levels_or_abstentions():
+    import numpy as np
+
+    tx = plan()
+    original, p = setup(tx)
+    mixed = tx.prepare([
+        dict(r, region=np.int32(r["region"]), outcome=np.str_(r["outcome"]))
+        for r in original
+    ])
+    assert mixed == original
+    cases = score_cases(
+        tx, mixed, p, p.test,
+        {str(j): [np.float32(0.25), np.float64(0.75)] for j in range(len(p.test))},
+    )
+    assert all(row["predicted"] == [0.25, 0.75] and not row["reason"] for row in cases)
+
+
 def test_training_and_forecast_views_do_not_change_for_different_heldout_answers():
     study = plan()
     records, p = setup(study)

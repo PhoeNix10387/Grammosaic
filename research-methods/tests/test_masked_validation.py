@@ -34,6 +34,19 @@ def _training(protocol, fold):
     return {unit_id for other in eligible for unit_id in other["test_unit_ids"]}
 
 
+def test_numpy_observations_score_as_their_native_scalars():
+    import numpy as np
+
+    rows = [
+        _row(str(i), np.int64(i % 2), np.float32(i), f"f{i % 2}", f"a{i % 3}")
+        for i in range(24)
+    ]
+    plain = [_row(str(i), i % 2, float(i), f"f{i % 2}", f"a{i % 3}") for i in range(24)]
+    output = _compare(rows, seed=17, target_kind="categorical")
+    assert output == _compare(plain, seed=17, target_kind="categorical")
+    json.dumps(output, allow_nan=False)
+
+
 def test_seeded_membership_is_order_independent_at_target_grain():
     rows = [_row(str(i), i, 2 * i, f"f{i % 2}", f"a{i % 3}") for i in range(24)]
     rows += [rows[0], _row("unobserved", None, 1), _row("no-family", 2, 2, None)]

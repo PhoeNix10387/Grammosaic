@@ -170,13 +170,15 @@ def test_wide_preserves_population_and_representations(boundary_reader):
 
 def test_selection_validation_and_duplicate_cells(boundary_reader):
     reader = boundary_reader
-    for method in [reader.wide, reader.coverage]:
+    for method in [reader.wide, reader.coverage, reader.observations]:
         with pytest.raises(KeyError):
             method(["unknown"])
         with pytest.raises(KeyError):
             method(["V1"], collection_ids=["unknown"])
-    with pytest.raises(KeyError):
-        reader.wide(["V1"], society_ids=["unknown"])
+    for method in [reader.wide, reader.observations]:
+        with pytest.raises(KeyError, match="unknown"):
+            method(["V1"], society_ids=["s1", "unknown"])
+    assert not list(reader.observations(["V1"], collection_ids=["other"], society_ids=["s1"]))
     with pytest.raises(ValueError):
         reader.wide([])
     with pytest.raises(ValueError) as failure:

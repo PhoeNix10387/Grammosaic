@@ -102,7 +102,15 @@ def web_documents(service, owner, research_id, task_id=None):
         return [doc for doc in pages.values() if doc.positions]
 
 
-def web_excerpt(saved, pointer):
+def _page_text(blocks):
+    """Join extracted PDF blocks without doubling line breaks from the reader."""
+    return "".join(
+        block if block.endswith(("\n", "\r")) else block + "\n"
+        for block in blocks if block
+    ).strip("\r\n")
+
+
+def web_excerpt(saved, pointer, *, include_page=False):
     """Project the exact selection with its immediate reading context, never a fresh download."""
     from grammosaic.app.evidence.references import public_document_reading
     from grammosaic.research.passages import split_span
@@ -132,10 +140,28 @@ def web_excerpt(saved, pointer):
         lines = units[i].splitlines(keepends=True)
         return "".join(lines[-2:] if previous else lines[:2])
 
-    return {
+    excerpt = {
         "url": reading["source"]["url"],
         "title": reading["source"]["title"],
         "location": location,
         "before": "".join(before[-2:]) if before else adjacent(index - 1, True),
         "after": "".join(after[:2]) if after else adjacent(index + 1, False),
     }
+    # Only a saved PDF has physical pages. Stay within the selected page and
+    # keep unquoted context separate from the addressable, immutable span.
+    number = location.get("page")
+    if page.get("format") != "pdf" or not number or len(places) != len(units):
+        return excerpt
+    left = right = index
+    while left and places[left - 1].get("page") == number:
+        left -= 1
+    while right + 1 < len(places) and places[right + 1].get("page") == number:
+        right += 1
+    prefix = start + sum(len(units[i]) for i in range(left, index))
+    suffix = len(units[index]) - end + sum(len(units[i]) for i in range(index + 1, right + 1))
+    if prefix > len(excerpt["before"]) or suffix > len(excerpt["after"]):
+        excerpt["more_on_page"] = True
+        if include_page:
+            excerpt["before"] = _page_text([*units[left:index], units[index][:start]])
+            excerpt["after"] = _page_text([units[index][end:], *units[index + 1:right + 1]])
+    return excerpt

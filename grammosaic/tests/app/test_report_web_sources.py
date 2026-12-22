@@ -214,11 +214,12 @@ def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
         assert (entry or {}).get("reading_kind") == ("web_source" if i else None)
 
 
-def test_one_confirmed_work_has_separate_links_for_each_original_passage():
+@pytest.mark.parametrize("pages", [(4, 25), (4, 4)])
+def test_one_confirmed_work_has_separate_links_for_each_original_passage(pages):
     url = "https://example.org/grammar"
     artifact = {"tool": "web.fetch", "status": "ok", "data": {"value": {
         "title": "Grammar", "url": url, "passages": ["one", "two"],
-        "locations": [{"page": 4}, {"page": 25}], "reading_scope": "returned_page_text",
+        "locations": [{"page": page} for page in pages], "reading_scope": "returned_page_text",
     }}}
     artifact["result_ref"] = "result:grammar"
     entries = []
@@ -236,12 +237,28 @@ def test_one_confirmed_work_has_separate_links_for_each_original_passage():
     assert html.count('id="report-source-1"') == 1
     assert html.count('href="https://example.org/grammar"') == 1
     assert 'target="_blank" rel="noopener noreferrer"' in html
-    for n, page in enumerate((4, 25), 1):
-        assert f"Smith（2025）　第 {page} 页" in html
+    for n, page in enumerate(pages, 1):
+        where = f"第 {page} 页" + (f"（引文 {n}）" if pages[0] == pages[1] else "")
+        label = f"Smith（2025）　{where}"
+        assert f'aria-label="{label}">{label}</a>' in html
+        assert f"<strong>{where}</strong>" in html
         assert f'data-report-target="report-source-1-reading-{n}"' in html
         assert f'id="report-source-1-reading-{n}"' in html
         assert f'href="#report-citation-{n}"' in html
     assert html.count('data-workbench-object=') == 2
+
+
+def test_same_author_and_year_with_identical_section_labels_certify_distinct_works():
+    from grammosaic.app.report_narrative import claim_html
+
+    claim = Claim(text="Compare.", basis="source", qualification="", evidence_refs=["one", "two"])
+    html = claim_html(claim, {
+        "one": ("report-source-2", "Smith（2025）　第 1 节"),
+        "two": ("report-source-6", "Smith（2025）　第 1 节"),
+    })
+    for n in (2, 6):
+        label = f"Smith（2025）　第 1 节（文献 {n}）"
+        assert f'href="#report-source-{n}" aria-label="{label}">{label}</a>' in html
 
 
 def test_inline_chapter_byline_does_not_credit_volume_editors():

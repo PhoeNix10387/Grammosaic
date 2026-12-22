@@ -7,7 +7,7 @@ import numpy as np
 from .completion import Draw, Scenario
 from .completion_design import design
 from .completion_draws import Nominal, Normal, Ordinal, categorical_draws
-from .imputation import _category, _finite
+from .measurement_values import _category, _finite
 
 
 def _sample(probabilities, uniform, event, tilt):

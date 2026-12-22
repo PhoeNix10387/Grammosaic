@@ -9,7 +9,7 @@ from grammosaic.platform.model_requests import ModelResponseError
 from grammosaic.research.choices import RemoveRequirement, SaveRequirement
 from tests.fixtures.assistant.actions import action_lab as action_lab
 from tests.fixtures.assistant.actions import start, task
-from tests.fixtures.assistant.native import response, tool_receipts
+from tests.fixtures.assistant.native import response
 from tests.fixtures.inquiry import answers, decide, ok, save
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
@@ -17,7 +17,7 @@ from tests.fixtures.workspace import op
 
 
 def context(request):
-    return json.loads(request["input"][1]["content"])["research_context"]
+    return request["input"][1]["content"]["research_context"]
 
 
 class Discussion:
@@ -77,7 +77,10 @@ class Discussion:
     def assert_original(self, run):
         first, second = self.requests[-2:]
         assert "code__artifact" in {item["name"] for item in first["tools"]}
-        [reading] = tool_receipts(second["input"])
+        [reading] = [
+            message["output"] for message in second["input"]
+            if message.get("type") == "function_call_output"
+        ]
         assert reading["status"] == "ok", reading
         assert run.id in str(reading)
         assert "g1" in str(reading) and "g2" not in str(reading), reading
@@ -136,7 +139,7 @@ def test_scoped_rules_track_the_active_question_and_survive_compaction(action_la
     )
     log.ask("目前呢", inquiry_id=questions[0], parent_id=parent)
     assert "更正后的条件" not in log.body(5)
-    changes = json.loads(log.requests[5]["input"][0]["content"])["research_state_changes"]
+    changes = log.requests[5]["input"][0]["content"]["research_state_changes"]
     assert any(c.get("remove_keys") == [[first["id"]]] for c in changes)
     assert log.threads == [None] + ["isolated-1"] * 5
 
@@ -261,7 +264,7 @@ def test_compaction_resupplies_an_unchanged_row_reader_for_the_next_question(act
     def restored_row(request):
         instructions, delta = request["input"][:2]
         assert instructions["role"] == "system" and delta["role"] == "developer"
-        changes = json.loads(delta["content"])["research_state_changes"]
+        changes = delta["content"]["research_state_changes"]
         [subject] = [c["value"] for c in changes if c["path"] == ["previous_subject"]]
         return subject["readers"][0]
 

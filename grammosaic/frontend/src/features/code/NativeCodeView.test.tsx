@@ -753,6 +753,36 @@ it.each(["point_interval", "scatter", "line"] as const)(
     expect(point.getAttribute("r")).toBe(radius);
   },
 );
+it("keeps one interactive legend visible on long categorical plots without moving its export", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  const view = render(
+    <div className="code-artifact-viewport">
+      <NativeCodeView run={run} artifact={artifact} />
+    </div>,
+  );
+  const legend = await screen.findByRole("group", { name: "图例" });
+  const plot = legend.closest("svg")!;
+  const canvas = plot.parentElement!;
+  const frame = plot.closest(".code-artifact-viewport")!;
+  const controls = view.container.querySelector(".native-code-source")!;
+  const height = Number(plot.getAttribute("height"));
+  const rect = (top: number, h: number) => new DOMRect(0, top, 800, h);
+  vi.spyOn(controls, "getBoundingClientRect").mockReturnValue(rect(50, 50));
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(rect(50, 600));
+  const position = vi.spyOn(plot, "getBoundingClientRect").mockReturnValue(rect(-20, height));
+  fireEvent.scroll(frame);
+  expect(canvas.style.getPropertyValue("--key-offset")).toBe("120px");
+  expect(plot.outerHTML).not.toContain("--key-offset");
+  expect(within(legend).getByRole("group", { name: "two" })).toBeTruthy();
+  position.mockReturnValue(rect(125, height));
+  fireEvent.scroll(frame);
+  expect(canvas.hasAttribute("data-pinned-key")).toBe(false);
+  position.mockReturnValue(rect(-20, height));
+  vi.mocked(frame.getBoundingClientRect).mockReturnValue(rect(50, 95));
+  fireEvent.scroll(frame);
+  expect(canvas.hasAttribute("data-pinned-key")).toBe(false);
+});
+
 it("previews legend groups without clearing selected marks or changing their colors", async () => {
   vi.mocked(codeApi.view).mockResolvedValue(value);
   const reference = vi.fn();
@@ -1031,7 +1061,7 @@ it.each(["bar", "point_interval"] as const)(
     expect(
       screen
         .getByRole("group", { name: "图例" })
-        .firstElementChild?.getAttribute("transform"),
+        .querySelector("g")?.getAttribute("transform"),
     ).toBe("translate(24,22)");
     const marks = [...chart.querySelectorAll("[data-source-row]")];
     expect(marks).toHaveLength(15);

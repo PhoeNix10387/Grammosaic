@@ -194,7 +194,7 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
         <p className="evidence-note">这是修订前的判断，以下保留当时的依据。</p>
       )}
       {text && original.web_excerpt ? (
-        <WebExcerpt original={original} />
+        <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />
       ) : (
         text &&
         value.target.kind !== "task" && <p className="evidence-text">{text}</p>

@@ -162,3 +162,15 @@ def test_report_readback_supplies_rendered_source_links(monkeypatch):
             ("report-source-2", []),
         ]
         assert value["value"]["source_links"][0]["text"] == "Genitive chapter"
+
+
+def test_inline_calculations_remain_readable_without_optional_source_tables():
+    html = """<details class="reading-check"><summary>核对 2 项计算</summary>
+    <p>估计 0.1234567</p><details><summary>完整输入</summary>
+    <p>Private raw row.</p></details></details>
+    <details><summary>其他材料</summary><p>Full table.</p></details>
+    <p>继续正文</p>"""
+    body = report_body(html)
+    assert "估计 0.1234567" in body and "继续正文" in body
+    assert "Private raw row." not in body and "Full table." not in body
+    assert "Private raw row." in report_body(html, include_details=True)

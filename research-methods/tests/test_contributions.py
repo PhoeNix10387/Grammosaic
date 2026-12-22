@@ -97,3 +97,9 @@ def test_relative_weights_same_axes_for_decomposition_and_components(tmp_path):
     assert d["family_effects"]["slope"]["sigma"] == 0.7
     assert "intercept" not in d["family_effects"]
     assert d["aggregation"] == "joint_exposure"
+
+
+@pytest.mark.parametrize("unknown", ["   ", np.nan, np.inf, ("north", None)])
+def test_unresolved_group_does_not_create_an_apparent_singleton(unknown):
+    with pytest.raises(ValueError, match="group membership"):
+        within_between([1, 2, 3], ["a", unknown, "a"])

@@ -6,6 +6,128 @@ from grammosaic.data.exploration.reader import read_observations
 from grammosaic.data.measurements.foundation import FoundationMeasurementSource
 from grammosaic.data.sources.foundation import FoundationData
 from grammosaic.errors import InvalidInputError
+from tests.fixtures.data.code_foundation import code_foundation as code_foundation
+
+
+def test_overlapping_first_reads_share_only_the_installed_metadata(code_foundation, monkeypatch):
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from research_data import snapshot
+
+    from grammosaic.data.samples import identity
+
+    data, _ = code_foundation
+    calls = Counter()
+    original_digest = snapshot.prepared_digest
+    original_objects = data.connections.objects
+    original_key = identity.key
+    first_read = Barrier(4)
+
+    def digest(path):
+        calls[path] += 1
+        return original_digest(path)
+
+    def objects(**kw):
+        calls["source"] += 1
+        return original_objects(**kw)
+
+    def fingerprint(*parts):
+        calls["nodes"] += 1
+        return original_key(*parts)
+
+    monkeypatch.setattr(snapshot, "prepared_digest", digest)
+    monkeypatch.setattr(identity, "key", fingerprint)
+    monkeypatch.setattr(data.connections, "objects", objects)
+
+    def load(_):
+        first_read.wait(timeout=10)
+        connections = data.connections
+        return (
+            data.id, connections.classification_content_id,
+            connections.classification_nodes(), connections.observation_endpoints("grambank"),
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        values = list(pool.map(load, range(4)))
+    assert all(item[:2] == values[0][:2] for item in values)
+    assert all(item[2] is values[0][2] and item[3] is values[0][3] for item in values)
+    files = {path: 1 for path, _ in data._installation.values()}
+    assert calls == {**files, "source": 1, "nodes": 1}
+
+
+def test_classification_warmup_is_nonblocking_and_retryable(code_foundation, monkeypatch):
+    from threading import Event
+
+    from grammosaic.app.assets import DataAssets
+
+    data, _ = code_foundation
+    assets = DataAssets(data)
+    nodes = data.connections.classification_nodes
+    entered, release = Event(), Event()
+
+    def unavailable():
+        entered.set()
+        assert release.wait(timeout=10)
+        raise OSError("test classification unavailable")
+
+    try:
+        monkeypatch.setattr(data.connections, "classification_nodes", unavailable)
+        pending = assets.prewarm_classification()
+        assert entered.wait(timeout=10)
+        assert assets.status()["state"] == "ready"
+        release.set()
+        assert pending.result(timeout=10) is None
+        monkeypatch.setattr(data.connections, "classification_nodes", nodes)
+        retry = assets.prewarm_classification().result(timeout=10)
+        assert retry == data.connections.classification_content_id
+        assert data.connections.classification_content_id
+    finally:
+        release.set()
+        assets.close()
+
+
+def test_only_fixed_population_metadata_is_reused(code_foundation, monkeypatch):
+    from grammosaic.data.samples import identity
+    from grammosaic.data.sources.frozen import FrozenAssetChangedError
+
+    data, catalog = code_foundation
+    connections = data.connections
+    expected = identity.key("nodes", connections.classification_nodes())
+    calls = []
+    original_key = identity.key
+    original_objects = connections.objects
+
+    def fingerprint(*parts):
+        if parts[0] == "nodes":
+            calls.append("nodes")
+        return original_key(*parts)
+
+    def read_objects(*args, **kwargs):
+        calls.append(kwargs.get("source"))
+        return original_objects(*args, **kwargs)
+
+    monkeypatch.setattr(identity, "key", fingerprint)
+    monkeypatch.setattr(connections, "objects", read_objects)
+    query = {"variables": ["grambank:Y1"]}
+    initial = read_observations(data, catalog, query)
+    assert initial.topology.glottolog_table_content_id == expected
+    assert initial.observations
+    first = initial.observations[0]
+    original = first.name
+    first.name = "edited in this view only"
+    empty = read_observations(data, catalog, {**query, "family_roots": []})
+    again = read_observations(data, catalog, query)
+    assert not empty.observations
+    assert again.observations[0].name == original
+    assert again.topology.glottolog_table_content_id == expected
+    assert calls.count("nodes") == calls.count("grambank") == 1
+
+    # The tiny fixture has its own installation. A replacement must invalidate it.
+    (data.root / "databases/glottolog/prepared/data.sqlite").touch()
+    with pytest.raises(FrozenAssetChangedError):
+        read_observations(data, catalog, query)
 
 
 @pytest.fixture(scope="module")
@@ -105,6 +227,8 @@ def test_scope_uses_source_classification_and_endpoint_area(data):
 
 
 def test_unknown_scope_keeps_unknown_membership(data, monkeypatch):
+    # Simulate a different installation without changing the shared reader's population.
+    data = FoundationData(data.root)
     original = data.connections.objects
 
     def unknown(*args, **kwargs):

@@ -302,6 +302,12 @@ export function MissingPatternView({
           ))}
         </ul>
       )}
+      {Object.values(active.reasons).includes("ambiguous_language_identity") && (
+        <p>
+          同一来源有多个语言条目共用一个 Glottocode。跨库配对先核对条目，再看取值。
+          即使只有一条记录了这个变量，也无法仅凭编号确定应当配哪一条。
+        </p>
+      )}
       {active.additional_exclusions && (
         <div aria-label="重叠的排除原因">
           <strong>其中还受到以下限制</strong>

@@ -155,6 +155,8 @@ class EvidenceTools:
     def find_passages(self, ctx, a):
         from grammosaic.research.passages import locate
 
+        if a.ignore_spacing and not a.text:
+            raise ToolFailure("invalid_input", "Supply the phrase in text to ignore spacing.")
         scoped = any((a.text, a.section, a.page, a.table, a.start_line, a.end_line))
         if (
             scoped == a.outline

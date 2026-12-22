@@ -2,27 +2,17 @@
 
 from collections.abc import Mapping
 from math import isfinite
-from numbers import Real
 
 import numpy as np
 from scipy.sparse import csr_matrix
 
+from ..measurement_values import valid_cluster_label
 from ..method_references import method_references
-
-
-def _valid(label):
-    if isinstance(label, tuple):
-        return bool(label) and all(map(_valid, label))
-    return (
-        label is not None
-        and str(label).strip()
-        and (not isinstance(label, Real) or isfinite(label))
-    )
 
 
 def _membership(labels):
     codes = {}
-    if not labels or not all(map(_valid, labels)):
+    if not labels or not all(map(valid_cluster_label, labels)):
         raise ValueError("Give a nonmissing cluster identity for every contribution")
     group = [codes.setdefault(k, len(codes)) for k in labels]
     return csr_matrix(

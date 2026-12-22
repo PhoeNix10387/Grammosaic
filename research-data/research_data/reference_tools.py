@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .access import association_root
 from .linking.language_references import open_language_references
+from .linking.selection import require_objects
 from .source_catalog import OBJECT_SOURCES
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
@@ -265,11 +266,7 @@ def rows(data, query):
         )
     if query["source"] is not None and query["source"] not in OBJECT_SOURCES:
         raise ValueError("source must be one of " + ", ".join(OBJECT_SOURCES))
-    if query["object_ids"] is not None:
-        known = {r["object_id"] for r in data.objects(include_excluded=True)}
-        unknown = set(query["object_ids"]) - known
-        if unknown:
-            raise KeyError(f"Unknown namespaced object IDs: {sorted(unknown)}")
+    require_objects(data.connection, query["object_ids"])
     object_selection = (
         any(query[k] is not None for k in ("source", "object_ids", "collection_ids"))
         or query["include_excluded"]

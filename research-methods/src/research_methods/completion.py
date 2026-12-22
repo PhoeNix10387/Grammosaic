@@ -9,8 +9,10 @@ from math import isfinite
 from typing import Any
 
 from .holdouts import Holdout
-from .imputation import Scalar, _category, _finite, _value, donor_sets
+from .imputation import donor_sets
+from .measurement_values import Scalar, _category, _finite, _value
 from .method_references import method_references
+from .sampling import frame_records
 
 _INELIGIBLE = {"inapplicable", "unresolved", "excluded", "conflict", "unpaired"}
 
@@ -83,6 +85,8 @@ class Population:
             or None in levels
         ):
             raise ValueError("Declare distinct original levels for a discrete target")
+        if hasattr(rows, "itertuples"):
+            rows = frame_records(rows)
         data = tuple(dict(row) for row in rows)
         has_status = status is not None and any(status in r for r in data)
         positions, values, exclusions = {}, {}, {}

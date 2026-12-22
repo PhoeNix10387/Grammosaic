@@ -1139,6 +1139,8 @@ def test_chart_values_cover_only_encoding_and_never_sample_a_large_chart():
     assert plotted_values(view) is None
 
 def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved_csv):
+    import json
+
     from grammosaic.app.report_judgments import ReportCitation, judgment_updates
     from grammosaic.app.report_narrative import report_evidence
     from grammosaic.app.research.discussions import freeze_reference
@@ -1178,9 +1180,15 @@ def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved
     cmd = SaveResearchRecord(operation_id="save-mark", record_type="finding", title="Marked group",
                              summary="An observation", content="Original interpretation", basis="program_fact",
                              evidence_refs=[ref], targets=[target.model_dump(mode="json")])
-    other = target.model_copy(update={"selection_ids": ["row:1"]})
-    with pytest.raises(InvalidInputError, match="exact run"):
-        save(service, owner, study, cmd.model_copy(update={"targets": [other]}))
+    for requested in (["row:1"], ["row-0", "row:1"]):
+        other = target.model_copy(update={"selection_ids": requested})
+        with pytest.raises(InvalidInputError, match="exact run") as rejected:
+            save(service, owner, study, cmd.model_copy(update={"targets": [other]}))
+        reader = json.loads(str(rejected.value).split("Read target: ")[1])
+        assert reader == {
+            "tool": "code.artifact",
+            "arguments": {"run_id": run.id, "name": chart.name, "selection_ids": requested},
+        }
     prior = save(service, owner, study, cmd)
     revised = save(service, owner, study, cmd.model_copy(update={
         "action": "correct", "supersedes": prior.id, "operation_id": "correct-mark",

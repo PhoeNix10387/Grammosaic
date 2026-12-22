@@ -121,6 +121,7 @@ def _fold(root, run, records, partition, seed, invoke):
         seed=seed,
         train=training,
         purged=partition.purged,
+        no_training_peer=partition.no_training_peer,
         shared=partition.shared,
         train_similarity=fold_audit(study, records, partition),
     )

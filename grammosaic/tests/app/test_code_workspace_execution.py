@@ -8,6 +8,31 @@ from grammosaic.research.code_workspace import save_file
 from tests.fixtures.workspace import ManualExecutor, clients, create  # noqa: F401
 
 
+def test_inherited_mount_capacity_counts_names_after_replacement(monkeypatch):
+    from grammosaic.research import code
+
+    limit = code.MAX_MOUNTED_FILES
+    originals = [{"name": f"part_{i}"} for i in range(limit)]
+    prior = dict(
+        files=originals, resolved_files=originals, inputs={}, source_refs=[], assessment=None
+    )
+    monkeypatch.setattr(code, "read_run_fields", lambda *_: prior)
+
+    def merge(name):
+        command = code.CodeCommand(
+            title="Compare", operation_id="split", language="python", code="pass",
+            inherit_inputs_from_run_id="baseline",
+            files=[{"kind": "run_input", "name": name, "run_id": "second"}],
+        )
+        return code._execution_source(None, "user", "study", command)[0]
+
+    merged = merge("part_0")
+    assert len(merged["files"]) == limit
+    assert merged["files"][0]["run_id"] == "second"
+    with pytest.raises(code.InvalidInputError, match=f"{limit + 1} files"):
+        merge("additional")
+
+
 @pytest.mark.parametrize(
     "language,entry,helper,program,function",
     [

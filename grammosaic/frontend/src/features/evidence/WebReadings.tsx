@@ -35,7 +35,12 @@ function ReadingPane({
       <ReadFeedback label="保存原文" {...read} />
       {read.value &&
         (read.value.original?.web_excerpt ? (
-          <WebExcerpt original={read.value.original} />
+          <WebExcerpt
+            key={position.reference}
+            research={research}
+            target={{ kind: "passage", id, pointer }}
+            original={read.value.original}
+          />
         ) : (
           <p>这处原文未能定位。可以从左侧选择同一来源的其他段落。</p>
         ))}

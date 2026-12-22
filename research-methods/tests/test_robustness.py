@@ -129,3 +129,15 @@ def test_strata_positive_support_distinct_from_pooled_and_marginal_contrasts():
     fitted = group_deletions(result, recalculate=lambda ids: len(ids) if 1 in ids else "no anchor")
     assert fitted["baseline"] == 5 and fitted["attempts"][0]["reason"] == "no anchor"
     assert fitted["attempts"][1]["delta"] == -2
+
+
+def test_unresolved_stratum_components_do_not_form_a_comparison_group():
+    frame = grouped()
+    frame[0]["root"] = float("nan")
+    frame[1]["area"] = ("known region", None)
+    result = group_contrasts(
+        frame, strata=("root", "area"), contrast=("x", "y"),
+        statistic="proportion", category="yes",
+    )
+    assert result["unknown_rows"] == [0, 1, 8]
+    assert result["rows"] == [3, 4]

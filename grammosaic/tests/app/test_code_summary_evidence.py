@@ -67,11 +67,15 @@ def test_summary_supports_exact_source_and_keeps_actual_read_reference(summary, 
 
 
 def test_finding_uses_exact_reported_reader_and_cites_its_saved_receipt(summary):
+    import json
+
     lab = summary
-    with pytest.raises(
-        InvalidInputError, match=r"code.artifact\(run_id='audit', name='other.json'\)"
-    ):
+    with pytest.raises(InvalidInputError) as rejected:
         finding(lab, "other.json")
+    assert json.loads(str(rejected.value).split("Read target: ")[1]) == {
+        "tool": "code.artifact",
+        "arguments": {"run_id": "audit", "name": "other.json"},
+    }
     with lab.service.database.session() as session:
         session.add(ArtifactRow(task_id="reader", ref="original-read", payload={
             "status": "ok", "tool": "code.artifact",

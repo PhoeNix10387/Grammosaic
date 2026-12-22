@@ -274,7 +274,7 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
     if chart.kind != "bar" or len(chart.denominator_columns) > 1:
         return None
     if spec := chart.contributions:
-        if spec.weight or len(spec.groups) != 1:
+        if spec.weight or any(len(item.groups) != 1 for item in contributions):
             return None
         counts = {
             item.plot_row: GroupCount(count=group.positive, total=len(group.row_indices))

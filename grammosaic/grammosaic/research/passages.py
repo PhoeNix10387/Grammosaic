@@ -174,7 +174,10 @@ def document_outline(artifact, units):
                         heading = ref
                         if len(unit.text) > len(line[0]) + 8 or unit.text.strip() != title:
                             heading += f"/@{line.start()}:{line.end()}"
-                        headings.append({"title": title, "read": heading})
+                        headings.append({
+                            "title": title, "read": heading,
+                            **({"page": where["page"]} if where.get("page") else {}),
+                        })
     return headings, tables
 
 
@@ -196,15 +199,26 @@ def reading_lines(text):
             yield start, end
 
 
-def _find(text, term):
+def _find(text, term, *, ignore_spacing=False):
     """Match across line wrapping. Map folded positions back to literal characters."""
     folded = text.casefold()
-    pattern = r"\s+".join(map(re.escape, term.casefold().split()))
-    if len(folded) == len(text):
+    if ignore_spacing:
+        phrase = "".join(term.casefold().split())
+        folded = "".join(folded.split())
+        if not phrase or phrase not in folded:
+            return
+        pattern = re.escape(phrase)
+    else:
+        pattern = r"\s+".join(map(re.escape, term.casefold().split()))
+    if len(folded) == len(text) and not ignore_spacing:
         for hit in re.finditer(pattern, folded):
             yield hit.start(), hit.end() - 1
         return
-    positions = [i for i, ch in enumerate(text) for _ in ch.casefold()]
+    positions = [
+        i for i, ch in enumerate(text)
+        if not (ignore_spacing and ch.isspace())
+        for _ in ch.casefold()
+    ]
     for hit in re.finditer(pattern, folded):
         yield positions[hit.start()], positions[hit.end() - 1]
 
@@ -265,7 +279,7 @@ def locate(artifact, args, within=""):
         if not starts:
             continue
         if term:
-            for left, right in _find(text, term):
+            for left, right in _find(text, term, ignore_spacing=args.ignore_spacing):
                 matches.append(
                     (
                         first + bisect_right(starts, left) - 1,
@@ -331,13 +345,19 @@ def locate(artifact, args, within=""):
         "searched_units": len(units),
         "line_count": len(rows),
         "matching_ranges": len(hits),
+        **(
+            {
+                "matching": "Ignored all spacing within a block. Check word boundaries "
+                "in the original."
+            }
+            if args.ignore_spacing else {}
+        ),
         "offset": args.offset,
         "next_offset": stop if stop < len(hits) else None,
         "scope": (
             "Only these search hits. Context stops at each separate hit."
             if isolated
-            else "This saved reading only. Matching ignores case and whitespace runs "
-            "within each text block."
+            else "This saved reading only. Matching is case-insensitive within each text block."
         ),
         "reading_note": "Use source references for citations or script inputs. "
         "Line numbers are local to this reading. Use start_line and end_line to expand; "

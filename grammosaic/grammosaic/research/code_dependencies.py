@@ -66,7 +66,7 @@ def bind(service, owner, root, run):
             service, owner, run.research_id, waiting, root / "files", append=True
         )
     except NotFoundError as exc:
-        raise InvalidInputError("The required upstream file is unavailable") from exc
+        raise InvalidInputError(f"The required upstream file is unavailable. {exc}") from exc
     lookup = {item.name: item for item in (*run.resolved_files, *resolved)}
     run.resolved_files = [lookup[item.name] for item in run.files]
     scripts = {}

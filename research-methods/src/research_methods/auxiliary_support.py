@@ -10,6 +10,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from .measurement_values import _identifier, _native, _present
 from .missing import auxiliary_coverage
 
 type Kind = Literal["numeric", "categorical"]
@@ -78,13 +79,8 @@ def eligible_auxiliaries(nominations: Mapping[str, Auxiliary], target: str):
     return eligible, excluded
 
 
-def _category(x):
-    if not isinstance(x, (str, int, float, bool)) or isinstance(x, float) and not isfinite(x):
-        raise ValueError("Use finite scalar categories")
-    return type(x).__name__, x
-
-
 def _numeric(x):
+    x = _native(x)
     if isinstance(x, bool) or not isfinite(float(x)):
         raise ValueError("Use finite numeric values")
     return float(x)
@@ -118,11 +114,11 @@ def profile_support(records, *, unit: str, target: str, kinds: Mapping[str, Kind
     in training uses equality or mismatch. No incomplete row is silently dropped.
     """
     rows = list(records)
-    ids = [r[unit] for r in rows]
-    if len(set(ids)) != len(rows) or any(k in (None, "") for k in ids):
+    ids = [_native(r[unit]) for r in rows]
+    if not all(map(_present, ids)) or len(set(map(_identifier, ids))) != len(rows):
         raise ValueError("Compute support once per original target unit")
-    known = [i for i, r in enumerate(rows) if r[target] is not None]
-    missing = [i for i, r in enumerate(rows) if r[target] is None]
+    known = [i for i, r in enumerate(rows) if _present(r[target])]
+    missing = [i for i, r in enumerate(rows) if not _present(r[target])]
     complete = set(range(len(rows))) if kinds else set()
     coordinates = []
     available = {}
@@ -131,8 +127,8 @@ def profile_support(records, *, unit: str, target: str, kinds: Mapping[str, Kind
     for name, kind in kinds.items():
         if kind not in ("numeric", "categorical") or name == target:
             raise ValueError("Provide numeric or categorical auxiliary measurements")
-        cast = _numeric if kind == "numeric" else _category
-        values = {i: cast(r[name]) for i, r in enumerate(rows) if r[name] is not None}
+        cast = _numeric if kind == "numeric" else _identifier
+        values = {i: cast(r[name]) for i, r in enumerate(rows) if _present(r[name])}
         complete.intersection_update(values)
         available[name] = set(values)
         training = {values[i] for i in known if i in values}
@@ -202,7 +198,7 @@ def training_similarity(training, *, target, kind: Kind, kinds: Mapping[str, Kin
     summary = {}
     for key, predictor_kind in kinds.items():
         joint = [
-            (r[key], r[target]) for r in training if r[key] is not None and r[target] is not None
+            (r[key], r[target]) for r in training if _present(r[key]) and _present(r[target])
         ]
         info = summary[key] = {"paired": len(joint)}
         if not joint:
@@ -210,14 +206,14 @@ def training_similarity(training, *, target, kind: Kind, kinds: Mapping[str, Kin
         if predictor_kind == "categorical" and kind == "categorical":
             table = defaultdict(Counter)
             for x, y in joint:
-                table[_category(x)][_category(y)] += 1
+                table[_identifier(x)][_identifier(y)] += 1
             repeated = [c for c in table.values() if c.total() > 1]
             support = sum(c.total() for c in repeated)
             info.update(
                 repeated_rows=support,
                 minimum_recode_errors=sum(c.total() - max(c.values()) for c in repeated),
                 levels=len(table),
-                target_levels=len({_category(y) for _, y in joint}),
+                target_levels=len({_identifier(y) for _, y in joint}),
             )
         elif kind == "numeric" and predictor_kind == "numeric" and len(joint) > 1:
             x, y = np.asarray(joint, dtype=float).T

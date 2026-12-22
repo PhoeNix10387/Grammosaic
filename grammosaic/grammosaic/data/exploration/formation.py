@@ -1,6 +1,7 @@
 """Build the immutable membership audit from the same candidates as the common sample."""
 
 import json
+import re
 from collections import Counter, defaultdict
 from hashlib import sha256
 from math import fsum
@@ -9,6 +10,7 @@ from grammosaic.data.exploration.observation_evidence import (
     direct_input_evidence,
     exclusion_details,
     observation_evidence,
+    published_work_keys,
 )
 from grammosaic.data.exploration.sampling import has_source_record, reason
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
@@ -76,10 +78,8 @@ def _observation_metadata(row):
     if row.source != "dplace":
         return {}
     result = {}
-    if "source" in raw:
-        # CLDF source references can cite distinct pages of the same work.
-        works = {s.partition("[")[0].strip() for s in (raw["source"] or "").split(";")}
-        result["source_works"] = sorted(works - {""})
+    if (works := published_work_keys(row.source, raw)) is not None:
+        result["source_works"] = works
     if "year" not in raw:
         return result
     year = raw["year"]
@@ -90,9 +90,9 @@ def _observation_metadata(row):
             "field": "year",
             "meaning": "year_attached_to_value",
             "raw": year,
-            "year": int(literal)
-            if literal.isascii() and literal.isdigit() and len(literal) <= 4
-            else None,
+            # D-PLACE allows signed focal years and ranges. Keep a range as
+            # supplied rather than inventing a single date for the observation.
+            "year": int(literal) if re.fullmatch(r"-?[0-9]{1,4}", literal) else None,
         }
     }
 

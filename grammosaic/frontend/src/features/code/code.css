@@ -394,6 +394,13 @@ button.figure-calculation {
 }
 .research-results-figures .native-code-chart > svg:not([data-categorical]) { min-width: 440px; }
 .native-code-chart > svg[data-categorical] { min-width: 280px; }
+.native-code-chart[data-pinned-key] .native-code-legend {
+  transform: translateY(var(--key-offset));
+}
+.native-code-chart[data-pinned-key] [data-key-backdrop] {
+  display: block;
+  fill: var(--color-surface);
+}
 .native-code-legend > [tabindex] { pointer-events: bounding-box; cursor: default; }
 .native-code-legend > [tabindex]:is(:hover, :focus-visible) text { font-weight: 600; }
 .composition-head:is(:hover,:focus-visible) text { fill:var(--color-primary); text-decoration:underline; }
@@ -691,7 +698,7 @@ button.figure-calculation {
   z-index: 2;
   background: var(--color-surface);
 }
-.native-code-chart [tabindex] { scroll-margin-top: 60px; }
+.native-code-chart [tabindex] { scroll-margin-top: calc(60px + var(--key-height, 0px)); }
 .native-source-actions {
   min-height: 36px;
   padding-block: 2px;

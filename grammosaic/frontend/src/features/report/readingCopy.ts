@@ -163,6 +163,46 @@ function removeConcealedText(doc: Document) {
   }
 }
 
+/** Publish cited methods once. Read only the typed reference lists, never the
+ * rest of the folded diagnostics, workspace links, or embedded tables. */
+function citeCalculations(doc: Document) {
+  const methods = doc.createElement("ol");
+  const numbers = new Map<string, { id: string; number: number }>();
+  for (const check of doc.querySelectorAll(".result-reading > details.reading-check")) {
+    const used = new Set<number>();
+    const note = doc.createElement("p");
+    note.append("方法依据");
+    for (const citation of check.querySelectorAll(
+      ":scope > .method-heading + ol > li, :scope > .reading-entry > .method-heading + ol > li",
+    )) {
+      const url = citation.querySelector(":scope > a")?.getAttribute("href");
+      const key = JSON.stringify([url, citation.textContent]);
+      let ref = numbers.get(key);
+      if (!ref) {
+        const number = numbers.size + 1;
+        let id = "method-note-" + number;
+        while (doc.getElementById(id)) id += "-";
+        ref = { id, number };
+        numbers.set(key, ref);
+        citation.id = ref.id;
+        methods.append(citation);
+      }
+      if (used.has(ref.number)) continue;
+      used.add(ref.number);
+      const anchor = doc.createElement("a");
+      anchor.setAttribute("href", "#" + ref.id);
+      anchor.textContent = "[" + ref.number + "]";
+      note.append(" ", anchor);
+    }
+    if (used.size) check.before(note);
+  }
+  if (numbers.size) {
+    const heading = doc.createElement("h2");
+    heading.textContent = "计算方法文献";
+    doc.body.append(heading, methods);
+  }
+}
+
 function prune(doc: Document) {
   // A return route is visible only when its fragment is targeted. Keep the
   // local endpoints, not hidden source markup or the original link text.
@@ -198,6 +238,7 @@ function prune(doc: Document) {
     const name = checks.querySelector(":scope > .plot-origin");
     if (name) checks.before(name);
   }
+  citeCalculations(doc);
   for (const fold of doc.querySelectorAll("details")) {
     if (fold.matches(".report-fold, #research-sources details, #report-notes details")) {
       fold.querySelector(":scope > summary")?.remove();

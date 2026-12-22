@@ -29,7 +29,7 @@ PCA and MCA use established factor-analysis constructions. FAMD combines numeric
 
 Observed coverage describes selection. An assumption about the missing-data mechanism is needed for inference about unobserved values. Scalar pooling and finite-sample reference degrees of freedom have separate derivations. [Rubin (1976)](https://doi.org/10.1093/biomet/63.3.581), [Rubin (1987)](https://doi.org/10.1002/9780470316696), [Barnard & Rubin (1999)](https://doi.org/10.1093/biomet/86.4.948).
 
-The inverse empirical distribution gives the type 1 sample quantile for equal weights. The package uses normalized cumulative weight when observations have unequal weights. [Hyndman & Fan (1996)](https://doi.org/10.1080/00031305.1996.10473566).
+The inverse empirical distribution gives the type 1 sample quantile for equal weights. The package uses normalized cumulative weight when observations have unequal weights. Compensated accumulation keeps a quantile on the correct side of a boundary when one group’s weight is distributed among many observations. The probability must lie in [0, 1]. [Hyndman & Fan (1996)](https://doi.org/10.1080/00031305.1996.10473566).
 
 
 ## Original object identity and paired contributions

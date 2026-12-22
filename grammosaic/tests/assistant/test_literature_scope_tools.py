@@ -7,7 +7,12 @@ import pytest
 
 from grammosaic.assistant.schema import strict_schema
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
-from grammosaic.assistant.tools.contracts import CatalogueQuery, LiteratureQuery, Query
+from grammosaic.assistant.tools.contracts import (
+    CatalogueQuery,
+    LiteratureKeywordQuery,
+    LiteratureQuery,
+    Query,
+)
 from grammosaic.assistant.workflows.tool_feedback import compact
 from tests.fixtures.assistant.tools import begin, call, tools  # noqa: F401
 
@@ -151,10 +156,10 @@ def test_search_scope_priority_feedback_and_distinct_reuse(library_tools, name):
     assert len(calls) == 1
     assert calls[0][1]["prefer_p1"] is True
     assert "priority" not in calls[0][1]
-    assert (
-        result.input
-        == LiteratureQuery(query="possession", categories=["linguistic-concepts"]).model_dump()
-    )
+    schema = LiteratureKeywordQuery if name == "literature.keyword" else LiteratureQuery
+    assert result.input == schema(
+        query="possession", categories=["linguistic-concepts"]
+    ).model_dump()
     assert (
         compact(result.model_dump())["data"]["sources"][0]["priority"]
         == "P1"
@@ -280,3 +285,14 @@ def test_default_search_preference_never_filters_less_curated_works():
 
     assert search_literature(search, {"query": "kinship", "limit": 1})
     assert calls == [{"query": "kinship", "limit": 1, "prefer_p1": True}]
+
+
+def test_keyword_literal_does_not_reuse_a_fuzzy_keyword_receipt(library_tools):
+    worker, calls = library_tools
+    ctx = begin(worker)
+    normal = call(worker, ctx, "literature.keyword", query="-miş")
+    exact = call(worker, ctx, "literature.keyword", query="-miş", literal=True)
+    assert [args["literal"] for name, args in calls if name == "lexical"] == [False, True]
+    assert normal.input["literal"] is False
+    assert exact.input["literal"] is True
+    assert exact.input["query"] == "-miş"

@@ -18,8 +18,7 @@ from grammosaic.data.measurements.foundation import FoundationMeasurementSource
 from grammosaic.data.measurements.semantics import compile_interpretation, default_interpretation
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.data.samples.classification_topology import classification_closure
-from grammosaic.data.samples.coordinates import valid_area_point
-from grammosaic.data.samples.identity import SourceIdentity, key
+from grammosaic.data.samples.identity import SourceIdentity
 from grammosaic.data.sources.foundation import source_version, split_identity
 from grammosaic.errors import InvalidInputError, NotFoundError
 
@@ -33,6 +32,11 @@ def observation_column_sources(units):
     }
     endpoints = " or ".join(label for unit, label in points.items() if unit in units)
     return {
+        "observations.source_works": (
+            "Published CLDF work IDs within each source, deduplicated across page locators. "
+            "Use these IDs for shared-work checks and raw_record.source for exact citations. "
+            "Empty or absent means dependence is unknown."
+        ),
         "observations.society_area": (
             "AUTOTYP Area of "
             + (endpoints or "the original record's coordinates")
@@ -67,8 +71,7 @@ def read_population(
 
     data.check()
     connections = data.connections
-    native_nodes = connections.classification_nodes()
-    nodes = {n["glottocode"]: n for n in native_nodes}
+    nodes = {n["glottocode"]: n for n in connections.classification_nodes()}
     known = set(nodes) | {"__unknown__"}
     if (set(query.family_roots or []) | set(query.excluded_family_roots or [])) - known:
         raise InvalidInputError(
@@ -84,7 +87,6 @@ def read_population(
             version=source_version(reader),
             archive_sha256=metadata.get("archive_sha256"),
         )
-    attributes = {}
     published_groups = {}
     rows, variables, allowed, language_objects = [], [], {}, {}
     for identity in dict.fromkeys([*query.variables, *(query.sample_variables or [])]):
@@ -165,8 +167,7 @@ def read_population(
             raise InvalidInputError(
                 f"unsupported variable source for exploration: {identity}"
             ) from error
-        if database not in attributes:
-            attributes[database] = connections.objects(source=database)
+        endpoints = connections.observation_endpoints(database)
         with data.open(database) as reader:
             if database == "wals" and database not in published_groups:
                 published_groups[database] = {
@@ -210,25 +211,24 @@ def read_population(
                 collection = query.society_collection_id
             objects = [
                 o
-                for o in attributes[database]
+                for o in endpoints
                 if not society
                 or (
-                    o["collection_id"] == collection
+                    o.collection_id == collection
                     if collection
-                    else o["collection_id"] in collections
+                    else o.collection_id in collections
                 )
             ]
-            available_keys = {o["object_id"] for o in attributes[database]}
+            available_keys = {o.object_id for o in endpoints}
             if set(by_object) - available_keys:
                 raise ValueError("Observation refers to an absent original object")
             selected, variable_rows = set(), []
             for obj in objects:
-                object_id, code = obj["object_id"], obj.get("glottocode") or None
+                object_id, code = obj.object_id, obj.glottocode
                 node = nodes.get(code)
                 path = [*node["ancestors"], code] if node else []
                 root = path[0] if path else None
-                geography = obj.get("geography") or {}
-                area = geography.get("area")
+                area = obj.area
                 # Family selects language endpoints; Area selects society endpoints.
                 if not society:
                     memberships = set(path) if path else {"__unknown__"}
@@ -248,9 +248,9 @@ def read_population(
                 selected.add(object_id)
                 if not society:
                     language_objects[object_id] = dict(
-                        object_key=object_id, name=obj.get("name"), glottocode=code
+                        object_key=object_id, name=obj.name, glottocode=code
                     )
-                point, _ = valid_area_point(geography.get("latitude"), geography.get("longitude"))
+                point = obj.point
                 actual = by_object.get(object_id, [])
                 interpreted = [(o, interpret(o)) for o in actual]
                 values = [
@@ -272,12 +272,12 @@ def read_population(
                             unit="original_society_record"
                             if society
                             else "original_language_record",
-                            object_id=obj["source_id"],
+                            object_id=obj.source_id,
                             object_key=object_id,
-                            name=obj.get("name"),
+                            name=obj.name,
                             glottocode=code,
                             source_groups=published_groups.get(database, {}).get(
-                                obj["source_id"], {}
+                                obj.source_id, {}
                             ),
                             family_root=root,
                             family_name=nodes[root].get("name") if root else None,
@@ -360,7 +360,7 @@ def read_population(
         topology=ExplorationClassificationTopology(
             read_assets_id=data.id,
             glottolog_source=glottolog_source,
-            glottolog_table_content_id=key("nodes", native_nodes),
+            glottolog_table_content_id=connections.classification_content_id,
             **classification_closure(nodes, language_objects),
         ),
         conditions=[

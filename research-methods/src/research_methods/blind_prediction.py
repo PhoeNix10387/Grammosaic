@@ -17,18 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auxiliary_support import Auxiliary, eligible_auxiliaries, training_similarity
 from .holdouts import Holdout, Partition
+from .measurement_values import _identifier, _native, _present
 from .method_references import method_references
-
-
-def _scalar_key(v):
-    if (
-        not isinstance(v, (bool, int, str, float))
-        or v == ""
-        or isinstance(v, float)
-        and not isfinite(v)
-    ):
-        raise ValueError("A category must be a finite, nonempty scalar.")
-    return type(v).__name__, v
 
 
 class PredictionCandidate(Auxiliary):
@@ -58,7 +48,7 @@ class PredictionStudy(BaseModel):
             or self.kind != "numeric"
             and (
                 len(self.levels) < 2
-                or len({_scalar_key(v) for v in self.levels}) != len(self.levels)
+                or len({_identifier(v) for v in self.levels}) != len(self.levels)
             )
         ):
             raise ValueError(
@@ -100,11 +90,12 @@ class PredictionStudy(BaseModel):
         return eligible_auxiliaries({c.name: c for c in self.auxiliaries}, self.target)
 
     def value(self, v):
+        v = _native(v)
         if self.kind == "numeric":
             if isinstance(v, bool) or not isfinite(float(v)):
                 raise ValueError("Use finite numeric outcomes.")
             return float(v)
-        if _scalar_key(v) not in {_scalar_key(k) for k in self.levels}:
+        if _identifier(v) not in {_identifier(k) for k in self.levels}:
             raise ValueError("An outcome is outside the declared codebook.")
         return v
 
@@ -113,7 +104,7 @@ class PredictionStudy(BaseModel):
         allowed, _ = self.available
         frame = []
         for r in records:
-            data = {k: v if v != "" else None for k, v in r.items()}
+            data = {k: _native(v) if _present(v) else None for k, v in r.items()}
             if data[self.target] is not None:
                 data[self.target] = self.value(data[self.target])
             for k, kind in allowed.items():
@@ -124,7 +115,7 @@ class PredictionStudy(BaseModel):
                         raise ValueError(f"Use finite measurements in {k}.")
                     data[k] = float(data[k])
                 else:
-                    _scalar_key(data[k])
+                    _identifier(data[k])
             frame.append(data)
         return frame
 
@@ -159,7 +150,7 @@ def release(study: PredictionStudy, records, partition: Partition, *, seed: int,
         if fitting:
             row["y"] = original[study.target]
             row["groups"] = {
-                k: table.setdefault(_scalar_key(original[k]), str(len(table)))
+                k: table.setdefault(_identifier(original[k]), str(len(table)))
                 if original[k] is not None
                 else None
                 for k, table in aliases.items()
@@ -194,11 +185,12 @@ def _prediction(task, raw):
         return task.value(raw)
     if not isinstance(raw, (list, tuple)) or len(raw) != len(task.levels):
         raise ValueError("Give probabilities in the original declared level order.")
+    raw = [_native(p) for p in raw]
     if not all(type(p) in (float, int) and 0 <= p <= 1 for p in raw) or not isclose(
         sum(raw), 1.0, abs_tol=1e-7
     ):
         raise ValueError("Category probabilities must be nonnegative and sum to one.")
-    return list(raw)
+    return raw
 
 
 def loss(study, y, forecast):
@@ -209,7 +201,7 @@ def loss(study, y, forecast):
             raise ValueError("The error cannot be represented at this scale.")
         return result
     errors = [
-        p - int(_scalar_key(y) == _scalar_key(level))
+        p - int(_identifier(y) == _identifier(level))
         for level, p in zip(study.levels, forecast, strict=True)
     ]
     if study.kind == "ordinal":
@@ -224,8 +216,8 @@ def naive(study: PredictionStudy, training):
         return None
     if study.kind == "numeric":
         return median(training)
-    counts = Counter(map(_scalar_key, training))
-    return [counts[_scalar_key(v)] / len(training) for v in study.levels]
+    counts = Counter(map(_identifier, training))
+    return [counts[_identifier(v)] / len(training) for v in study.levels]
 
 
 def score_cases(

@@ -284,10 +284,14 @@ class _TableReader:
         if values is None:
             return None
         selected = list(dict.fromkeys(_ids(values)))
+        if not selected:
+            return []
+        where, parameters = self._predicate(table, {field: selected})
         known = {
             row[0]
             for row in self.connection.execute(
-                f"SELECT DISTINCT {_quote(field)} FROM {_quote(table)}"
+                f"SELECT DISTINCT {_quote(field)} FROM {_quote(table)} WHERE {where}",
+                parameters,
             )
         }
         missing = set(selected) - known
@@ -405,6 +409,15 @@ class DplaceReader(_TableReader):
         society_ids: Iterable[str] | None = None,
         columns: Sequence[str] | None = None,
     ) -> Iterator[dict[str, Any]]:
+        return self._observation_rows(
+            self._selection(variable_ids, "variables", "variable_id"),
+            self._selection(collection_ids, "societies", "society_collection_id"),
+            self._selection(society_ids, "societies", "society_id"),
+            columns,
+        )
+
+    def _observation_rows(self, variable_ids, collection_ids, society_ids, columns):
+        """Long and wide reads share the same validated source identities."""
         joined = {
             "code_label": "c.name",
             "code_description": "c.description",
@@ -547,7 +560,7 @@ class DplaceReader(_TableReader):
         conflicts = {}
         uncoded_variables = set()
         used_codes = {variable: set() for variable in variables}
-        for observation in self.observations(
+        for observation in self._observation_rows(
             **query,
             columns=[
                 "observation_id",
@@ -691,9 +704,9 @@ class _LanguageReader(_TableReader):
     ) -> Iterator[dict[str, Any]]:
         filters: dict[str, Any] = {}
         if variable_ids is not None:
-            filters["variable_id"] = _ids(variable_ids)
+            filters["variable_id"] = self._selection(variable_ids, "variables", "variable_id")
         if language_ids is not None:
-            filters["language_id"] = _ids(language_ids)
+            filters["language_id"] = self._language_selection(language_ids)
         selected = (
             list(columns)
             if columns is not None

@@ -1008,6 +1008,7 @@ function View({
   studyOverrides = {},
   delegations = [],
   updatedAt,
+  viewVersion = 1,
   trial,
   initialContext,
   emptyBag = false,
@@ -1026,6 +1027,7 @@ function View({
   studyOverrides?: Partial<Study>;
   delegations?: Research["delegations"];
   updatedAt?: string;
+  viewVersion?: number;
   analyses?: ResearchAnalysis[];
   trial?: Research["trial"];
   initialContext?: Partial<ViewState>;
@@ -1042,6 +1044,7 @@ function View({
   const server = {
     id: "r",
     version: 1,
+    view_version: viewVersion,
     updated_at: updatedAt,
     question: "研究问题",
     delegations,
@@ -2327,6 +2330,36 @@ it.each([
   await screen.findByRole("tabpanel", { name: "开放代码分析" });
   expect(JSON.parse(screen.getByLabelText("保存的结果选区").textContent!)).toEqual(saved);
   expect(state.resultRequests.get(codeAnalysis.id)).toBeUndefined();
+
+  state.runs.push(savedFigure("new-result", new Date().toISOString()));
+  view.rerender(scene());
+  await waitFor(() =>
+    expect(state.resultRequests.get(codeAnalysis.id)).toMatchObject({
+      run_id: "new-result",
+      artifact_name: "main.view.json",
+    }),
+  );
+});
+
+it("keeps a saved graph on return, then follows a new figure in the same study", async () => {
+  const scene = () => (
+    <View
+      viewVersion={12}
+      analyses={[{ ...codeAnalysis, code_run_ids: ["code-b", "new-result"] }]}
+      initialContext={{
+        center: "overview",
+        active_analysis_id: codeAnalysis.id,
+        open_analysis_ids: [codeAnalysis.id],
+        code_reading: { run_id: "code-b", artifact_name: "main.view.json" },
+      }}
+    />
+  );
+  const view = render(scene());
+  state.runs = [savedFigure("code-b", "2026-10-24T06:00:00Z")];
+  view.rerender(scene());
+  expect(screen.queryByRole("tabpanel", { name: "开放代码分析" })).toBeNull();
+  expect(state.resultRequests.get(codeAnalysis.id)).toBeUndefined();
+  expect(screen.getByRole("button", { name: "跟随助手" }).getAttribute("aria-pressed")).toBe("true");
 
   state.runs.push(savedFigure("new-result", new Date().toISOString()));
   view.rerender(scene());

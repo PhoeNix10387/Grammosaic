@@ -239,6 +239,22 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
     }
 
 
+def test_dplace_preserves_signed_years_and_does_not_reduce_ranges_to_points():
+    from types import SimpleNamespace
+
+    from grammosaic.data.exploration.formation import _observation_metadata
+
+    for raw, year in [
+        ("-621", -621), ("-6500", -6500), ("0", 0), ("1900", 1900),
+        ("1898-1909", None), ("-2500-1000", None), ("", None), (None, None),
+    ]:
+        row = SimpleNamespace(source="dplace", raw_record={"year": raw, "main_focal_year": "1950"})
+        time = _observation_metadata(row)["observation_time"]
+        assert time["raw"] == raw
+        assert time["year"] == year
+        assert time["field"] == "year"
+
+
 def test_reference_overlap_is_by_original_work_not_locator_or_list_order():
     from types import SimpleNamespace
 
