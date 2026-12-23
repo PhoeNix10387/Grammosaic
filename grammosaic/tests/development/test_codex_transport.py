@@ -56,16 +56,42 @@ def test_cli_cannot_switch_threads_execute_other_tools_or_return_malformed_data(
     assert caught.value.code == "provider_error"
 
 
-@pytest.mark.parametrize(("error", "code"), [
-    ("thread not found", "conversation_not_found"),
-    ("401 Unauthorized", "provider_authentication"),
-    ("request timed out", "provider_timeout"),
-    ("upstream failed", "provider_error"),
-])
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        ("thread not found", "conversation_not_found"),
+        ("401 Unauthorized", "provider_authentication"),
+        ("request timed out", "provider_timeout"),
+        (
+            "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+            "provider_content_refusal",
+        ),
+        ("upstream failed", "provider_error"),
+    ],
+)
 def test_failed_cli_step_has_no_fabricated_response(error, code):
     with pytest.raises(ModelResponseError) as caught:
         _read_turn(b"", error.encode(), 1, str(uuid4()))
     assert caught.value.code == code
+
+
+def test_provider_policy_rejection_is_distinct_from_invalid_input_or_authorization():
+    from grammosaic.platform.codex_session import codex_failure_code
+
+    for detail in ({"codexErrorInfo":"invalidPrompt"}, {"codex_error_info":"invalid_prompt"}):
+        assert codex_failure_code(detail) == "provider_invalid_prompt"
+        assert (
+            codex_failure_code(
+                dict(
+                    detail,
+                    message=(
+                        "Invalid prompt: your prompt was flagged "
+                        "as potentially violating our usage policy."
+                    ),
+                )
+            )
+            == "provider_content_refusal"
+        )
 
 
 def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_mode(tmp_path, monkeypatch):
@@ -138,6 +164,7 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
         assert kwargs["env"]["CODEX_HOME"] == str(tmp_path / "cli-state/test")
         assert kwargs["env"].get("PARATERA_API_KEY") is None
         assert "shell_tool" in args and "plugins" in args
+        assert args[args.index("sleep_tool") - 1] == "--disable"
         return Process()
 
     class Binding:
@@ -188,6 +215,7 @@ def test_logged_transport_routes_tool_result_to_same_session_only_in_continuous_
     assert call_id in payloads[1] and "source text" in payloads[1]
     assert metrics["codex_resumed"] and metrics["codex_thread_id"] == thread
     assert metrics["codex_thread_usage"]["input_tokens"] == 53
+    assert metrics["codex_turn_id"] == "turn"
     assert [data for kind, data in events if kind == "model_progress"] == [{"state": "accepted"}] * 2
     # A permission change reopens the connection and resumes the same thread.
     client.native_web = False

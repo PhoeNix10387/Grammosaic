@@ -34,6 +34,7 @@ class IssuedObservation(dict):
 
 
 CODE_WORKSPACE_READ_ACTIONS = ("list", "read", "search", "diff")
+INLINE_CODE_CHARACTERS = 8000
 
 
 def tool_effect(tool, arguments):
@@ -96,6 +97,10 @@ class Invocation:
     unavailable_tools: dict[str, str] = field(default_factory=dict)
     # Exact source revisions delivered by this invocation, excluding loaded evidence.
     observed_script_revisions: dict[str, str] = field(default_factory=dict)
+    notify_question: Callable[[], bool] | None = None
+    # Audit links only. Neither the CLI nor a tool argument chooses a run ID.
+    native_origin: tuple[str, str] | None = None
+    code_operation_id: str | None = None
 
     def cancel(self):
         with self.lock:

@@ -8,8 +8,10 @@ from grammosaic.assistant.workflows.literature_feedback import (
     literature_reading,
     literature_search_view,
     literature_units_view,
+    measurement_sources,
     passage_matches_view,
     search_passage,
+    selected_wording,
     source_block,
     source_context,
 )
@@ -170,13 +172,14 @@ def _saved_passage_index(original):
     return {
         "source": source, "sections": sections, "count": len(page[field]),
         "locate_text": {"tool": "evidence.find_passages", "result_ref": original["result_ref"]},
-        **{k: page[k] for k in ("offset", "total", "reading_scope") if k in page},
+        **{k: page[k] for k in ("offset", "total", "next_offset", "reading_scope") if k in page},
         "full_read_ref": base,
         "reading_note": (
             "Index of saved text. Read first_text_ref for a passage, or append "
             f"{selector} to full_read_ref using an index between first and last. "
             "The full_read_ref itself returns the entire saved selection."
         ),
+        **(selected_wording(page, original["result_ref"]) if field == "units" else {}),
     }
 
 
@@ -373,12 +376,16 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             metadata = {k: page[k] for k in ("source", "reading", "total", "offset", "next_offset", "view",
                                               "file", "missing_page_count") if k in page}
             suffix = "/units" if name == "literature.contents" else ""
+            if name == "literature.contents":
+                directory.update(selected_wording(page, result["result_ref"]))
             if name in {"literature.read", "literature.web"}:
                 content = page["content"]
                 field = next(k for k in ("hit", "passages", "text", "content") if content.get(k))
                 suffix = "/content/" + field
             if name == "research.files":
                 suffix = "/items" if page.get("view") == "search" else "/text"
+                if (page.get("file") or {}).get("sha256"):
+                    metadata["attach_ref"] = result["result_ref"] + "#/data/value/file"
             return {**result, "data": {"value": {**metadata, **directory,
                     "full_read_ref": result["result_ref"] + "#/data/value" + suffix}}}
     if name in {"research.files", "code.artifact"}:
@@ -393,24 +400,18 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             **info, "publication": publication_view(info["publication"]),
         }}}
     if name == "variables.source" and isinstance(data.get("items"), list):
-        from .literature_feedback import publication_view
-
-        items = []
-        for index, item in enumerate(data["items"]):
-            view = {**item, "source_ref": f"{result['result_ref']}#/data/items/{index}"}
-            details = item.get("source_details") or {}
-            if link := details.get("publication"):
-                projected = publication_view(link)
-                # This is the section already delivered. Do not propose reading it again.
-                projected.pop("sections")
-                view["source_details"] = {**details, "publication": projected}
-            items.append(view)
-        return {**result, "data": {**data, "items": items}}
+        return measurement_sources(result)
     if name == "web.fetch":
+        from grammosaic.app.evidence.references import public_document_reading
+        from grammosaic.research.passages import verification_only
+
         page = data["value"]
+        if verification_only(page):
+            return {**result, "data": {"value": {
+                "url": page["url"], "reading_scope": "browser_challenge", "passage_count": 0,
+            }}}
         base = result["result_ref"] + "#/data/value"
         passages = page["passages"]
-        from grammosaic.app.evidence.references import public_document_reading
 
         scope = page.get("reading_scope")
         if not scope:
@@ -419,6 +420,16 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         overview = {"title": page["title"], "url": page["url"], "returned_text_ref": base + "/passages",
                     "reading_scope": scope, "passage_count": len(passages)}
         overview.update({k: page[k] for k in ("format", "page_count", "missing_text_pages", "sha256", "final_url") if k in page})
+        if links := page.get("data_links"):
+            overview.update(data_links=links[:12], data_links_total=len(links),
+                            data_links_ref=base + "/data_links")
+            if page.get("next_page"):
+                overview["next_page"] = page["next_page"]
+        if page.get("format") == "json":
+            # File names and links are leads. No listed dataset has been read yet.
+            overview.pop("returned_text_ref")
+            overview["metadata_ref"] = base + "/metadata"
+            return {**result, "data": {"value": overview}}
         if sum(map(len, passages)) <= 3000:
             overview["passages"] = [
                 {"text": block, "passage_ref": f"{base}/passages/{index}",
@@ -607,6 +618,23 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 },
             },
         }
+    if name == "workspace.reference" and value.get("kind") == "upload":
+        from .object_facts import compact_table, upload_access
+
+        item = value["value"]
+        request = value["request"]
+        view = {**value, **upload_access(item, request)}
+        if header := value.get("header"):
+            columns = header["columns"]
+            if not compact_table([columns]):
+                view["header"] = {
+                    **fields(header, "format", "encoding"),
+                    "column_count": len(columns),
+                    "columns_read": evidence_read(
+                        result["result_ref"] + "#/data/value/header/columns"
+                    ),
+                }
+        return {**{k: v for k, v in result.items() if k != "input"}, "data": {"value": view}}
     if name == "workspace.reference" and value.get("kind") == "common_sample":
         from .object_facts import cell_actions, common_sample_locator
 
@@ -642,12 +670,19 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "workspace.reference" and value.get("kind") == "code":
         run = value["value"]
         execution = fields(run, "id", "title", "status", "artifacts")
+        access = {}
         if name_selected := value["request"].get("artifact_name"):
             execution["artifacts"] = [
                 fields(a, "name", "media_type", "size", "sha256")
                 for a in run["artifacts"]
                 if a["name"] == name_selected
             ]
+            if execution["artifacts"] and not value.get("visual_selection"):
+                from .object_facts import artifact_access
+
+                access = artifact_access(
+                    value["request"]["run_id"], name_selected, value["request"].get("row_indices")
+                )
         return {
             **result,
             "data": {
@@ -663,6 +698,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                         member_focus=value["request"].get("member_focus"),
                     ),
                     "execution": execution,
+                    **access,
                 }
             },
             "expand": {

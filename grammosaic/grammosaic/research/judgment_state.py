@@ -98,7 +98,7 @@ class PairingChoice(Model):
     expected_question_version: int = Field(ge=1)
     sample_ref: Text
     scenario_ref: Text
-    disposition: Literal["adopt", "reject", "defer", "compare"]
+    disposition: Literal["adopt", "reject", "defer", "compare", "withdraw"]
     previous_id: str | None
 
 
@@ -107,9 +107,49 @@ class DecidePairing(Operation):
     reason: Text
 
 
+class KnowledgeChoice(Model):
+    """One edition for a named use. Other purposes, even within the question, are independent."""
+    kind: Literal["knowledge"]
+    question_id: Text
+    expected_question_version: int = Field(ge=1)
+    purpose: Text = Field(
+        description=(
+            "What is being classified or interpreted. Reuse "
+            "the current purpose verbatim to replace its choice."
+        )
+    )
+    edition_id: Text | None = Field(
+        description=(
+            "Exact study edition, or null to release "
+            "this use. Never a floating latest edition."
+        )
+    )
+    previous_id: Text | None = Field(
+        description=(
+            "Last decision for this question and purpose, "
+            "including a release. Null for the first adoption."
+        )
+    )
+    change: Literal["criterion", "source", "exception", "correction", "coverage", "combined"] = (
+        "criterion"
+    )
+
+
+class DecideKnowledge(Operation):
+    decision: KnowledgeChoice
+    reason: Text
+    instruction: Text | None = Field(
+        default=None,
+        description=(
+            "Quote the user's explicit direction to "
+            "adopt or release this version for this use."
+        ),
+    )
+
+
 class QuestionChange(Model):
     id: str
-    decision: Decision | PairingChoice
+    decision: Decision | PairingChoice | KnowledgeChoice
     reason: str
     origin: ChoiceOrigin
     created_at: str
@@ -119,6 +159,7 @@ class QuestionChange(Model):
     adoption_id: str | None = None
     reviewed: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda value: not value)
     affected: list[ChangedBasis] = Field(default_factory=list, exclude_if=lambda value: not value)
+    expanded_from: list[str] = Field(default_factory=list, exclude_if=lambda value:not value)
 
 
 class QuestionUse(Model):
@@ -169,6 +210,7 @@ class JudgmentReading(Model):
     question: str
     version: int
     adoption: QuestionChange | None = None
+    knowledge: list[QuestionChange] = Field(default_factory=list,exclude_if=lambda value:not value)
     answers: list[QuestionAnswer]
     has_comparison: bool = False
     transitions: list[JudgmentTransition] = Field(

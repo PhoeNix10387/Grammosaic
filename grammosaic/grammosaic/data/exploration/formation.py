@@ -1,21 +1,21 @@
 """Build the immutable membership audit from the same candidates as the common sample."""
 
 import json
-import re
 from collections import Counter, defaultdict
 from hashlib import sha256
 from math import fsum
+
+from research_data.observation_context import observation_context
 
 from grammosaic.data.exploration.observation_evidence import (
     direct_input_evidence,
     exclusion_details,
     observation_evidence,
-    published_work_keys,
 )
 from grammosaic.data.exploration.sampling import has_source_record, reason
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 
-FORMATION_VERSION = "sample-formation-v2"
+FORMATION_VERSION = "sample-formation-v3"
 
 
 def pair_coverage(sample):
@@ -73,28 +73,17 @@ def _endpoint(row):
 
 
 def _observation_metadata(row):
-    """Retain D-PLACE work identifiers and value dates independently of measurement values."""
-    raw = row.raw_record or {}
-    if row.source != "dplace":
-        return {}
-    result = {}
-    if (works := published_work_keys(row.source, raw)) is not None:
-        result["source_works"] = works
-    if "year" not in raw:
-        return result
-    year = raw["year"]
-    literal = str(year).strip() if year is not None else ""
-    return result | {
-        "observation_time": {
-            "source": "dplace",
-            "field": "year",
-            "meaning": "year_attached_to_value",
-            "raw": year,
-            # D-PLACE allows signed focal years and ranges. Keep a range as
-            # supplied rather than inventing a single date for the observation.
-            "year": int(literal) if re.fullmatch(r"-?[0-9]{1,4}", literal) else None,
+    """Use only the fields explicitly associated with the observation."""
+    raw = row.raw_record
+    if row.source == "uploaded" and raw and raw.get("scope_columns"):
+        record = raw["record"]
+        return {
+            "reported_scope": {
+                role: {"column": column, "value": record[column]}
+                for role, column in raw["scope_columns"].items()
+            }
         }
-    }
+    return getattr(row, "source_context", {}) or observation_context(row.source, raw)
 
 
 def _record(card, row):

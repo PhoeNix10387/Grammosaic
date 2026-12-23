@@ -1,6 +1,5 @@
 """Append one attributed decision. No mutation of earlier conclusions or calculation inputs."""
 
-from collections import deque
 from uuid import uuid4
 
 from sqlalchemy import func, select, text
@@ -8,9 +7,11 @@ from sqlalchemy import func, select, text
 from grammosaic.app import storage as db
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.research import inquiry, judgment_evolution
-from grammosaic.research.evidence_trace import read_trace
+from grammosaic.research.evidence_trace import read_original
 from grammosaic.research.judgment_state import (
     ChangedBasis,
+    DecideKnowledge,
+    KnowledgeChoice,
     DecideJudgment,
     DecidePairing,
     FactCorrection,
@@ -25,22 +26,17 @@ from grammosaic.research.operation_receipts import read_receipt, request_digest,
 
 def _consequences(ctx, source):
     """Follow only materialized computation edges. A possible use stays possible downstream."""
-    queue = deque([(source, True)])
+    service, owner, rid = ctx
+    with service.database.session() as session:
+        service.require_owner(session, owner, rid)
+        scope = judgment_evolution.calculation_scope(session, rid, source, ctx=ctx)
     seen = {}
-    while queue:
-        address, precise = queue.popleft()
+    for address, precise in scope[1:]:
         identity = address.model_dump_json()
         if identity in seen and (seen[identity].extent == "exact" or not precise):
             continue
         seen[identity] = ChangedBasis(target=address, extent="exact" if precise else "uncertain")
-        if address.kind == "record" and address != source:
-            continue
-        trace = read_trace(*ctx, address)
-        for edge in trace.uses:
-            if not edge.target or edge.role not in {"bound", "declared", "unknown"}:
-                continue
-            queue.append((edge.target, precise and edge.role != "unknown"))
-    return list(seen.values())[1:]
+    return list(seen.values())
 
 
 def _check_question(session, research, event, *, clarified_here=None):
@@ -54,6 +50,11 @@ def _check_question(session, research, event, *, clarified_here=None):
         raise NotFoundError("当前研究中没有这个问题。")
     event.question_version = current.version
     events = judgment_evolution.changes(session, research.id)
+    if isinstance(decision, KnowledgeChoice):
+        from grammosaic.research.knowledge.adoption import check_choice
+
+        check_choice(session,research.id,event,events)
+        return
     if isinstance(decision, PairingChoice):
         from grammosaic.research.pairing_authority import check_choice
 
@@ -169,6 +170,12 @@ def pairing_preview(service, owner, study, choice):
         )
         _check_question(session, research, candidate)
         events = judgment_evolution.changes(session, study)
+        before = read_records(session, research, decisions=events)
+        awaiting = {
+            entry.id for entry in before
+            if any(use.question_id == choice.question_id and use.status == "pending"
+                   for use in entry.question_uses)
+        }
         entries = read_records(session, research, decisions=[*events, candidate])
         affected = [
             {"id": entry.id, "text": entry.content or entry.text}
@@ -179,7 +186,16 @@ def pairing_preview(service, owner, study, choice):
                 for use in entry.question_uses
             )
         ]
-        return {"question_id": choice.question_id, "affected": affected}
+        # Only list judgments which become current after checking *all* remaining causes.
+        restored = [
+            {"id": entry.id, "text": entry.content or entry.text}
+            for entry in entries
+            if entry.id in awaiting and any(
+                use.question_id == choice.question_id and use.status == "current"
+                for use in entry.question_uses
+            )
+        ]
+        return {"question_id": choice.question_id, "affected": affected, "restored": restored}
 
 
 def append_decision(session, research, change, reason, origin, *, affected=(), clarified_here=None):
@@ -206,7 +222,12 @@ def append_decision(session, research, change, reason, origin, *, affected=(), c
 
 
 def save(
-    service, owner, research_id, command: DecideJudgment | DecidePairing, *, task_context=None
+    service,
+    owner,
+    research_id,
+    command: DecideJudgment | DecidePairing | DecideKnowledge,
+    *,
+    task_context=None,
 ):
     from grammosaic.research.records import touch
 
@@ -222,17 +243,24 @@ def save(
     # Read immutable originals before the write transaction. Avoid touching unrelated studies.
     affected = []
     if isinstance(change, FactCorrection):
+        original = read_original(*ctx, change.source).target
+        replacement = None
         if change.replacement is not None:
-            if change.source == change.replacement:
+            replacement = read_original(*ctx, change.replacement).target
+            if original == replacement:
                 raise InvalidInputError("更正依据和原位置相同。")
-            read_trace(*ctx, change.replacement)
+        change = change.model_copy(update={"source": original, "replacement": replacement})
         affected = _consequences(ctx, change.source)
     elif isinstance(change, QuestionAdoption):
-        read_trace(*ctx, change.basis)
+        read_original(*ctx, change.basis)
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         research = service.owned(session, owner, research_id)
         task = service.check_task(session, research_id, task_context)
+        if isinstance(command,DecideKnowledge):
+            from grammosaic.research.knowledge.personal import user_authority
+
+            user_authority(session,task,command.instruction)
         previous = read_receipt(session, owner, command.operation_id, digest)
         if previous is not None:
             return QuestionChange.model_validate(previous)

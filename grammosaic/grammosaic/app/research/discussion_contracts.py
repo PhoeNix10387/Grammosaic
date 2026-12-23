@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import Field, JsonValue, StrictInt, field_validator, model_validator
 
 from grammosaic.app.report_contracts import ReportDiscussion
 from grammosaic.app.research.contracts import Measurement
@@ -142,6 +142,26 @@ class UploadReference(Model):
     file_id: str = Field(min_length=1)
     sha256: str = Field(pattern="^[a-f0-9]{64}$")
     sheet: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def selected_records(self):
+        if self.column and not self.row_indices:
+            raise ValueError("A column needs selected records")
+        if self.row_indices and (
+            self.sheet is not None or len(set(self.row_indices)) != len(self.row_indices)
+        ):
+            raise ValueError("Use distinct records in a CSV or TSV original")
+        return self
+
+
+class UploadedTableHeader(Model):
+    format: Literal["csv", "tsv", "xlsx"]
+    columns: list[str]
+    encoding: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class UploadSnapshot(Model):
@@ -150,6 +170,7 @@ class UploadSnapshot(Model):
     kind: Literal["upload"] = "upload"
     request: UploadReference
     value: ResearchFile
+    header: UploadedTableHeader | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ReportReference(Model):

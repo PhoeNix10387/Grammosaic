@@ -1,5 +1,6 @@
-"""One HTTP CONNECT tunnel per validated web.fetch destination."""
+"""One CONNECT tunnel per validated public destination."""
 
+import ssl
 from base64 import b64encode
 from contextlib import AsyncExitStack
 from ipaddress import ip_address
@@ -10,8 +11,31 @@ import httpx
 from grammosaic.assistant.retrieval_metrics import stage
 
 
+def handshake_failure(error):
+    """Classify the cause without inspecting vendor-specific messages."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, PublicSiteTLSFailure):
+            break  # A previous attempt is not the cause of the new connection error.
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return "certificate"
+        if isinstance(error, (ssl.SSLEOFError, ConnectionResetError, ConnectionAbortedError)):
+            return "interrupted"
+        if isinstance(error, ssl.SSLError):
+            return "tls"
+        # AnyIO raises EndOfStream from None for SSLEOFError. The typed
+        # SSL error is still available as its context.
+        error = error.__cause__ or error.__context__
+    return None
+
+
 class PublicSiteTLSFailure(httpx.ConnectError):
     """The public site's TLS session could not be established inside the tunnel."""
+
+    @property
+    def interrupted(self):
+        return handshake_failure(self.__cause__) == "interrupted"
 
 
 class PublicProxyTransport(httpx.AsyncBaseTransport):

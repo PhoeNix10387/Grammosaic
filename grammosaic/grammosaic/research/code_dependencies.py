@@ -2,7 +2,7 @@
 
 import json
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import InvalidInputError, NotFoundError
@@ -29,19 +29,38 @@ def pending(session, run):
     return sorted(key for key, status in states.items() if status in {"queued", "running"})
 
 
+def has_products(status, case_results, artifacts):
+    """A failed program can only publish complete products of successful cases."""
+    return status == "succeeded" or (status == "failed" and bool(case_results and artifacts))
+
+
 def catch_up(service, run):
     """A producer may have committed during preparation, before this job was enqueued."""
     with service.database.session() as session:
         current = statuses(session, run.research_id, [run.id])
-        producers = statuses(session, run.research_id, run.dependency_ids)
+        # A completion in this gap must release the same dependents as normal
+        # publication, including when another producer is still running.
+        payload = CodeRunRow.payload
+        producers = {
+            key: (state, cases, files)
+            for key, state, cases, files in session.execute(
+                select(
+                    CodeRunRow.id, payload["status"].as_string(),
+                    func.json_array_length(payload["case_results"]),
+                    func.json_array_length(payload["artifacts"]),
+                ).where(
+                    CodeRunRow.research_id == run.research_id, CodeRunRow.id.in_(run.dependency_ids)
+                )
+            )
+        }
     if current.get(run.id) in {None, "stopped"}:
         service.numerical_executor.cancel_pending(run.id)
         return
     for identity in run.dependency_ids:
-        state = producers.get(identity)
+        state, cases, files = producers.get(identity, (None, 0, 0))
         if state not in {"queued", "running"}:
             service.numerical_executor.registered(
-                identity, unavailable=state in {None, "stopped", "timed_out"}
+                identity, unavailable=not has_products(state, cases, files)
             )
 
 

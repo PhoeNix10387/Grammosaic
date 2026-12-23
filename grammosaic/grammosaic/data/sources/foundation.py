@@ -16,7 +16,10 @@ from grammosaic.errors import NotFoundError
 
 
 def source_version(reader):
-    source = reader.metadata["source"]
+    return snapshot_version(reader.metadata["source"])
+
+
+def snapshot_version(source):
     return source.get("snapshot_commit") or source.get("provenance", {}).get("version")
 
 

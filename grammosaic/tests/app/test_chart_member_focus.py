@@ -77,12 +77,18 @@ def test_same_records_can_reference_two_denominators(selection):
             member_focus=chosen.model_dump(mode="json"),
         )
         assert reading["focus"]["denominator"]["read"]["arguments"]["row_indices"] == comparison
+        denom = reading["focus"]["denominator"]["member_input"]
+        assert denom["row_indices"] == comparison
+        assert denom["name"] != reading["member_input"]["name"]
+        assert (denom["run_id"], denom["artifact_name"]) == ("run", "languages.csv")
         assert reading["member_input"]["row_indices"] == [9]
 
 
 def test_focus_cannot_borrow_members_from_another_mark_or_table(selection):
     for invalid in (
         focus([2, 6], "numerator"),
+        focus([9, 2], "numerator", reference_rows=[2, 9, 14]),
+        focus([6, 8, 14], "remainder", reference_rows=[6, 8, 14]),
         focus([3], "records"),
         focus([6, 6], "records"),
         focus([2], "records", reference_rows=[6, 8]),

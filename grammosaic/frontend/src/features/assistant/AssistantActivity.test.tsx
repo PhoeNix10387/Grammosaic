@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   AssistantActivity,
   AssistantMessages,
+  StageReplies,
   AssistantWebSources,
   assistantPhase,
   AssistantOperationHistory,
@@ -21,6 +22,7 @@ import {
 } from "./AssistantActivity";
 import { Assistant } from "./Assistant";
 import { AssistantPageLinks } from "./AssistantPageLinks";
+import { ResearchMarkdown } from "./ResearchMarkdown";
 import type { Event, Task } from "./taskState";
 import type { Study } from "../../shared/study";
 import { useAssistant, type Assistance } from "./useAssistant";
@@ -166,6 +168,19 @@ it("keeps confirmed sample and script outcomes in historical discussion", () => 
   expect(screen.getByText("未确认完成：编辑研究脚本（analysis.py）")).toBeTruthy();
 });
 
+it("makes web receipts visible once during a continuous turn without changing the phase on replies", () => {
+  const source = { url: "https://wals.info/chapter/89", title: "WALS 89", scope: "citation_only" };
+  const events = [
+    event(1, "native_request", { web_sources: [source] }),
+    event(2, "native_feedback", {}),
+    event(3, "native_request", {}),
+  ];
+  expect(assistantPhase(task, events).label).toBe("已记录网页线索");
+  render(<AssistantWebSources events={[...events, event(4, "model_completed", { web_sources: [source] })]} />);
+  expect(screen.getAllByText("WALS 89")).toHaveLength(1);
+  expect(screen.getByText("仅有链接")).toBeTruthy();
+});
+
 it("shows saved source links for stopped history and distinguishes limited reading scopes", () => {
   render(
     <AssistantWebSources events={[
@@ -190,6 +205,17 @@ it("shows saved source links for stopped history and distinguishes limited readi
   expect(screen.getByText("仅返回标题")).toBeTruthy();
   expect(screen.getAllByText("WALS Online")).toHaveLength(2);
   expect(screen.queryByText("Skip")).toBeNull();
+});
+
+it("reports failed web attempts without treating a verified local chapter as missing", () => {
+  const events = [
+    event(1, "tool_completed", { tool: "web.fetch", status: "error" }),
+    event(2, "tool_completed", { tool: "web.fetch", status: "error" }),
+    event(3, "tool_completed", { tool: "variables.source", status: "ok" }),
+  ];
+  render(<AssistantWebSources events={events} completed />);
+  expect(screen.getByRole("status").textContent).toBe("未取回网页 2 次");
+  expect(screen.queryByText(/上传原文|未取得网页正文/)).toBeNull();
 });
 
 it("keeps an abstract separate from a full-page reading", () => {
@@ -310,7 +336,7 @@ it("reuses main workspace activity for the same task and reads separately when o
   const progress = screen.getByLabelText("助手工作进展");
   expect(progress.previousElementSibling?.querySelector(".user-question")).toBeTruthy();
   expect(progress.closest(".assistant-output")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toContain("读取研究者上传的资料");
+  expect(screen.getByRole("status").textContent).toContain("读取研究中的文件");
   expect(
     mock.mock.calls.filter(([url]) => String(url).includes("/events?")),
   ).toHaveLength(0);
@@ -601,6 +627,54 @@ it("shows the real surrogate and code phases and clears a completed stage", () =
   expect(interimActivityEvents(task, events)).toEqual([]);
 });
 
+it("keeps a delivered table readable through later work, scoped to its own links", () => {
+  const table = { kind: "code" as const, id: "before", artifact_name: "result.csv" };
+  const events = [
+    event(1, "progress", { disposition: "continue", text: "上一个版本" }, 2),
+    event(2, "progress", { text: "内部步骤" }),
+    event(3, "progress", {
+      disposition: "continue", text: "[只看代码一致的记录](E3.table1)",
+      reply_links: { "E3.table1": { kind: "evidence", id: table.id, location: table } },
+    }),
+    event(4, "model_started"),
+  ];
+  const open = vi.fn();
+  const stage = { ...task, reply_links: { "E3.table1": { ...table, kind: "code" as const, id: "later" } } };
+  const { rerender } = render(<StageReplies task={stage} events={events} onOpenDelivery={open} />);
+  expect(screen.queryByText("上一个版本")).toBeNull();
+  expect(screen.queryByText("内部步骤")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /只看代码一致的记录/ }));
+  expect(open).toHaveBeenCalledWith(table);
+  rerender(<StageReplies task={{ ...stage, status: "succeeded" }} events={events}
+    finalText="报告已完成。" onOpenDelivery={open} />);
+  const summary = screen.getByText("阶段答复");
+  expect(summary.closest("details")?.open).toBe(false);
+  fireEvent.click(summary);
+  fireEvent.click(screen.getByRole("button", { name: /只看代码一致的记录/ }));
+  expect(open).toHaveBeenCalledTimes(2);
+  rerender(<StageReplies task={{ ...stage, status: "succeeded" }} events={events}
+    finalText="[只看代码一致的记录](E3.table1)" onOpenDelivery={open} />);
+  expect(screen.getByText("阶段答复").closest("details")?.open).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /只看代码一致的记录/ }));
+  expect(open).toHaveBeenLastCalledWith(table);
+  rerender(<StageReplies task={{ ...stage, status: "succeeded", reply_links: { "E3.table1": table } }}
+    events={events} finalText="[只看代码一致的记录](E3.table1)" onOpenDelivery={open} />);
+  expect(screen.queryByText("阶段答复")).toBeNull();
+});
+
+it("opens a specific row with its evidence, retaining the row selection", () => {
+  const link = {
+    kind: "evidence", id: "run",
+    location: { kind: "code", id: "run", artifact_name: "result.csv", row_indices: [2] },
+  };
+  const open = vi.fn();
+  render(<StageReplies task={task} onOpenDelivery={open} events={[event(1, "progress", {
+    disposition: "continue", text: "[第三行](E1.row3)", reply_links: { "E1.row3": link },
+  })]} />);
+  fireEvent.click(screen.getByRole("button", { name: "第三行" }));
+  expect(open).toHaveBeenCalledWith(link);
+});
+
 it("drains all pages even for a finished task, deduplicates IDs, then stops polling", async () => {
   const first = Array.from({ length: 100 }, (_, index) =>
     event(index + 1, "progress"),
@@ -739,6 +813,25 @@ it("keeps received messages on a polling failure and reports stale progress", as
   expect(view.container.querySelector("[data-active]")).toBeNull();
 });
 
+it("distinguishes simultaneous reads of the same type when the first request finishes first", () => {
+  const events = [
+    event(1, "tool_started", {tool:"variables.read", invocation_id:"a", arguments:{ids:["wals:85A"]}}),
+    event(2, "tool_started", {tool:"variables.read", invocation_id:"b", arguments:{ids:["wals:87A"]}}),
+    event(3, "tool_completed", {tool:"variables.read", invocation_id:"a", status:"ok"}),
+  ];
+  expect(assistantPhase(task, events).label).toContain("WALS 85A");
+  events.push(event(4, "tool_completed", {tool:"variables.read", invocation_id:"b", status:"error"}));
+  const { container } = render(<AssistantOperationHistory task={task} events={events} full />);
+  expect(container.querySelector('[data-state="completed"]')?.textContent).toContain("WALS 85A");
+  expect(container.querySelector('[data-state="failed"]')?.textContent).toContain("WALS 87A");
+});
+
+it("does not describe a deliberate stop as an execution problem or retry", () => {
+  const events = [event(1, "code_work", {status:"stopped"})];
+  expect(assistantPhase(task, events).label).toContain("已停止");
+  expect(assistantPhase(task, [...events, event(2, "model_completed")]).label).not.toMatch(/问题|重试/);
+});
+
 it.each(["failed", "stopped", "cancelled"])(
   "shows code execution %s separately from a successful tool response",
   (status) => {
@@ -760,7 +853,7 @@ it.each(["failed", "stopped", "cancelled"])(
       ]),
     );
     expect(screen.getByRole("status").textContent).toContain(
-      "助手正在检查代码执行问题",
+      status === "stopped" ? "这项计算已停止" : "助手正在检查代码执行问题",
     );
     expect(screen.queryByLabelText("需留意的操作")).toBeNull();
     expect(view.container.textContent).not.toMatch(
@@ -1138,4 +1231,65 @@ it("restores saved work after service interruption without a late result or a pa
   await act(async () => {});
   expect(result.current.events.map((item) => item.id)).toEqual([1, 2, 3]);
   expect(savedWorkOnFailure(interrupted, result.current.events)).toEqual("继续时可使用本轮已保存的研究记录。");
+});
+
+it("shows one count for an inventory of tables beside the linked stage", () => {
+  const target = { kind: "code", id: "run", artifact_name: "main.csv" } as const;
+  const open = vi.fn();
+  const live = { ...task, products: [
+    { label: "主要比较", target, artifact_category: "table" as const },
+    { label: "逐项复核", target: { ...target, artifact_name: "rows.csv" }, artifact_category: "table" as const },
+  ] };
+  render(<AssistantPageLinks task={live} stageLinks={{ E1: target }} onOpenDelivery={open} />);
+  expect(screen.queryByText("2 张数表可查看")).toBeNull();
+  fireEvent.click(screen.getByText("查看 2 张数表"));
+  fireEvent.click(screen.getByRole("button", { name: "主要比较" }));
+  expect(open).toHaveBeenCalledWith(target);
+});
+
+it("opens the cited edition once while leaving a different published report reachable", () => {
+  const first = { kind: "report", id: "first" } as const;
+  const second = { kind: "report", id: "second" } as const;
+  const saved = {
+    ...task, status: "succeeded", reply_links: { E4: first },
+    products: [
+      { target: first, label: "第一版全文" },
+      { target: second, label: "后续对照" },
+    ],
+  } as Task;
+  const open = vi.fn();
+  render(<>
+    <ResearchMarkdown text="[阅读正式报告](E4)" task={saved} onOpenDelivery={open} />
+    <AssistantPageLinks task={saved} onOpenDelivery={open} />
+  </>);
+  fireEvent.click(screen.getByTitle("打开这版研究报告"));
+  expect(open).toHaveBeenLastCalledWith(first);
+  expect(screen.queryByText("第一版全文")).toBeNull();
+  fireEvent.click(screen.getByText("后续对照"));
+  expect(open).toHaveBeenLastCalledWith(second);
+});
+
+it("pairs a chart with its item reader, without combining unrelated runs or hiding destinations", () => {
+  const label = "同一政治层级内的预测";
+  const figure = {
+    label, artifact_category: "figure",
+    target: {kind: "code", id: "local", artifact_name: "check.view.json"},
+  };
+  const result = {
+    label, artifact_category: "work",
+    target: {kind: "code", id: "local", artifact_name: "check.science.json"},
+  };
+  const paired = { ...task, status: "succeeded", products: [result, figure] } as Task;
+  const open = vi.fn();
+  const view = render(<AssistantPageLinks task={paired} onOpenDelivery={open} />);
+  expect(screen.getAllByText(label)).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /查看图表.*政治层级/ }));
+  fireEvent.click(screen.getByRole("button", { name: /逐项结果.*政治层级/ }));
+  expect(open.mock.calls).toEqual([[figure.target], [result.target]]);
+  for (const change of [{id: "other"}, {artifact_name: "other.view.json"}]) {
+    const other = { ...figure, target: {...figure.target, ...change} };
+    const historical = {...paired, products: [result, other]} as Task;
+    view.rerender(<AssistantPageLinks historical task={historical} onOpenDelivery={open} />);
+    expect(screen.getAllByText(label)).toHaveLength(2);
+  }
 });

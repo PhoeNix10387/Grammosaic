@@ -44,6 +44,11 @@ def _current_decisions(authority, database=None):
             "SELECT id, journal_started FROM privacy_domain"
         ).fetchone()
         saved = dict(current.execute("SELECT research_id, deleted_at FROM privacy_deletions"))
+        saved.update(
+            current.execute(
+                "SELECT 'knowledge:' || id, deleted_at FROM privacy_knowledge_withdrawals"
+            )
+        )
     path = journal_path(authority)
     if started or path.exists():
         identity, decisions = read_decisions(path)

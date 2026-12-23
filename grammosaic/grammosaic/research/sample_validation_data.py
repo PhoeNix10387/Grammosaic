@@ -25,7 +25,7 @@ class ValidationData:
     membership: dict
 
 
-def _scenario_members(service, owner, study, overview):
+def scenario_members(service, owner, study, overview):
     members = []
     offset = 0
     while offset is not None:
@@ -65,16 +65,9 @@ def _frozen_records(service, study, sample):
 
 
 def source_work_keys(records):
-    """Union of frozen D-PLACE works for a target and the nominated observations."""
-    works = set()
-    for r in records:
-        if r:
-            for reading in [r, *r.get("inputs", [])]:
-                if "source_works" in reading:
-                    if not reading["source_works"]:
-                        return []
-                    works.update(reading["source_works"])
-    return sorted(works)
+    """Return publication-purge keys only for fully documented inputs."""
+    from .source_review import work_trace
+    return work_trace(records).validation_links()
 
 
 def _attribute(rows, name, read_assets_id):
@@ -140,6 +133,15 @@ def _project_members(sample, members, weighting, observation_index):
             column: _attribute((record,), "society_area", sample["read_assets_id"])
             for column, record in observations.items()
         }
+        language_area, _ = _attribute(
+            [
+                record
+                for record in observations.values()
+                if record and record["object_key"] in language_keys
+            ],
+            "society_area",
+            sample["read_assets_id"],
+        )
         endpoint_keys = (society,) if society else language_keys
         endpoint_area, endpoint_area_source = _attribute(
             [
@@ -155,6 +157,8 @@ def _project_members(sample, members, weighting, observation_index):
             family=family,
             family_source=family_source,
             area=endpoint_area,
+            language_area=language_area,
+            society_area=endpoint_area if society else None,
             area_source=endpoint_area_source,
             areas=areas,
             lineage=observations,
@@ -188,7 +192,7 @@ def read_sample_validation_data(
     sample = materialize(service, owner, study, sample_ref, weighting=weighting)
     if overview and any(sample[k] != overview[k] for k in ("read_assets_id", "matching")):
         raise InvalidInputError("Pairing scenario and frozen sample bindings differ.")
-    members = _scenario_members(service, owner, study, overview) if overview else sample["members"]
+    members = scenario_members(service, owner, study, overview) if overview else sample["members"]
     # An exact-only view shares the unfiltered sample's original observation ledger.
     ledger = (
         materialize(service, owner, study, sample_ref.partition("/")[0], include_members=False)
@@ -215,6 +219,7 @@ def read_sample_validation_data(
         matching=sample["matching"],
         membership={
             "complete_members": len(rows),
+            "weighting": weighting,
             "baseline_formation": ledger.get("formation"),
             "scenario_membership": overview["scenario"] if overview else None,
             "scenario_membership_changes": overview["membership_changes"] if overview else None,

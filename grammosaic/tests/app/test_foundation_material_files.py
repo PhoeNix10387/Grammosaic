@@ -112,7 +112,7 @@ def test_area_names_the_geographic_endpoint_in_mixed_observation_file(foundation
 
 
 def test_work_keys_preserve_raw_pages_and_skip_unrelated_uploads():
-    from grammosaic.data.exploration.observation_evidence import published_work_keys
+    from research_data.observation_context import work_keys as published_work_keys
 
     text = "a[pp. 12–15]; b; a[93]; c[47[?]]"
     raw = {"source": text}

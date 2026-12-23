@@ -78,6 +78,23 @@ def durable(tools):
     runtime.close()
 
 
+@pytest.mark.parametrize("name", ["variables.source", "variables.read"])
+def test_public_database_label_preserves_the_exact_source_code(tools, name):
+    ctx = begin(tools, "blank")
+    parsed = tools.tools[name].input.model_validate
+    canonical = parsed({"ids": ["WALS:85A", "Grambank:GB059", "DPLACE:EA015"]})
+    assert canonical.ids == ["wals:85A", "grambank:GB059", "dplace:EA015"]
+    assert parsed({"ids": ["Custom:Ab", "WALS:85a", "85A"]}).ids == ["Custom:Ab", "wals:85a", "85A"]
+    arguments = parsed({"ids": ["WALS:85A", "WALS:87A"]}).model_dump(mode="json")
+    result = tools.call(ctx, name, arguments)
+    assert result.status == "ok", result.error
+    assert result.input["ids"] == ["wals:85A", "wals:87A"]
+    assert tools.call(ctx, name, {"ids": ["WALS:85a"]}).error.code == "invalid_reference"
+    if name == "variables.read":
+        repeated = tools.call(ctx, name, {"ids": ["wals:85A", "wals:87A"]})
+        assert repeated.result_ref == result.result_ref
+
+
 def saved(tools, ctx, name, arguments, data, *, status="ok"):
     result = ToolResult(
         tool=name,
@@ -444,7 +461,7 @@ def test_unchanged_pointer_does_not_hide_changed_lexical_asset(tools, tmp_path):
 
 
 @pytest.mark.parametrize("change", ["catalogue", "shard", "late_stop"])
-def test_saved_literature_preserves_source_checks(tools, change):
+def test_saved_literature_preserves_source_checks(tools, change, monkeypatch):
     ctx = begin(tools, "blank")
     arguments = {"document_id": "d", "identity": "chunk:c"}
     saved(
@@ -472,7 +489,10 @@ def test_saved_literature_preserves_source_checks(tools, change):
         def close(self):
             pass
 
-    tools._library = CheckedLibrary()
+    monkeypatch.setattr(
+        "grammosaic.assistant.tools.dispatcher.LiteratureKnowledgeBase",
+        lambda root: CheckedLibrary(),
+    )
     result = tools.call(ctx, "literature.read", arguments)
     expected = {
         "catalogue": "stale_version",

@@ -143,30 +143,47 @@ def test_native_provider_is_cancelled_without_dispatching_late_work():
     asyncio.run(scenario())
 
 
-def test_model_started_records_provider_declared_native_web_tools():
+def test_model_started_and_cli_use_one_tool_projection_per_request(tmp_path):
+    import json
+
+    from grammosaic.platform.codex_cli import CodexClient
+    from grammosaic.platform.model_requests import model_input_metrics
+
     events = []
+    requests = []
+    projected = []
     local = [{"type": "function", "name": "read_state"}]
-    web = {"type": "web_search", "name": "search"}
+    inputs = [{"role": "user", "content": "核对原表\n保留 {引号} 和 \"换行\""}]
 
-    class Client:
-        def declared_tools(self, tools, *, schema=None):
+    class Client(CodexClient):
+        def project_tools(self, tools, *, schema=None):
             assert tools == local and schema is None
-            return [*tools, web]
+            projection = [*tools] if not projected else {"remove": ["read_state"], "upsert": []}
+            projected.append(projection)
+            return projection
 
-        async def respond(self, **kwargs):
-            assert kwargs["tools"] == local
-            return {"output": []}, {}
+        async def _run(self, prompt, schema, timeout):
+            requests.append(json.loads(prompt.partition("Grammosaic request:\n")[2]))
+            return {"text": "done", "calls": []}, {}
 
     def emit(kind, data):
         events.append((kind, data))
         return True
 
-    asyncio.run(
-        LoggedClient(Client(), emit, threading.Event()).respond(
-            name="research_step", input=[], tools=local, schema=None
-        )
-    )
-    assert events[0][1]["tools"] == [*local, web]
+    client = Client(codex_home=tmp_path)
+    client.executable = "probe"
+    logged = LoggedClient(client, emit, threading.Event())
+    for _ in range(2):
+        _, metrics = asyncio.run(logged.respond(
+            name="research_step", owner_id="researcher", input=inputs, tools=local,
+        ))
+        start = events[-2][1]
+        assert requests[-1] == {"input": start["input"], "tools": start["tools"]}
+        assert start["input_metrics"] == model_input_metrics(inputs, projected[-1])
+        assert all(metrics[k] == v for k, v in start["input_metrics"].items())
+    assert len(projected) == len(requests) == 2
+    assert requests[0]["tools"] == local
+    assert requests[1]["tools"] == {"remove": ["read_state"], "upsert": []}
 
 
 @pytest.mark.parametrize("stopping", ["shutdown", "user", "expired"])

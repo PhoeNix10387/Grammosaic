@@ -21,6 +21,7 @@ type Question = {
   text: string;
   version: number;
   previous_id: string | null;
+  adopted_scenario?: string | null;
 };
 type Decision = {
   id: string;
@@ -28,6 +29,7 @@ type Decision = {
   version: number;
   disposition: Choice;
   active: boolean;
+  ended?: "replaced" | "withdrawn" | null;
   reason: string;
 };
 type Option = {
@@ -87,6 +89,7 @@ const decisions: Record<Choice, string> = {
   adopt: "采用此方案",
   defer: "暂不决定",
   reject: "不采用此方案",
+  withdraw: "撤回采用",
 };
 const limit = 8;
 
@@ -386,8 +389,16 @@ function Scenario({
   );
   const data = read.value;
   const selected = questions.find((q) => q.id === question);
+  const applied = option.decisions.find((event) =>
+    event.active && event.question_id === selected?.id,
+  );
+  const actions: Choice[] = applied
+    ? applied.version === selected?.version
+      ? ["withdraw"]
+      : ["adopt", "withdraw"]
+    : ["compare", "adopt", "defer", "reject"];
   const decision =
-    selected && choice
+    selected && choice && actions.includes(choice)
       ? {
           kind: "pairing",
           question_id: selected.id,
@@ -398,12 +409,16 @@ function Scenario({
           disposition: choice,
         }
       : null;
+  const reviewing = decision?.disposition === "adopt" || decision?.disposition === "withdraw";
   const preview = useObjectRead(
-    decision?.disposition === "adopt"
+    reviewing
       ? JSON.stringify([research, decision])
       : null,
     (signal) =>
-      request<{ affected: { id: string; text: string }[] }>(
+      request<{
+        affected: { id: string; text: string }[];
+        restored?: { id: string; text: string }[];
+      }>(
         `/researches/${research}/samples/pairing/preview`,
         {
           method: "POST",
@@ -413,7 +428,7 @@ function Scenario({
       ),
   );
   const save = async () => {
-    if (!selected || !choice || pending || !reason.trim()) return;
+    if (!decision || pending || !reason.trim() || (reviewing && !preview.value)) return;
     setPending(true);
     setError("");
     try {
@@ -527,9 +542,11 @@ function Scenario({
           <strong>
             {d.active
               ? "当前采用"
-              : d.disposition === "adopt"
-                ? "曾采用"
-                : decisions[d.disposition]}
+              : d.ended === "replaced"
+                ? "已被另一项决定替代"
+                : d.ended === "withdrawn"
+                  ? "已撤回"
+                  : decisions[d.disposition]}
           </strong>
           　{questions.find((q) => q.id === d.question_id)?.text ?? "原问题"}
           （第 {d.version} 版）　{d.reason}
@@ -546,6 +563,7 @@ function Scenario({
               value={question}
               onChange={(e) => {
                 setQuestion(e.target.value);
+                setError("");
                 setReason("");
                 setChoice("");
               }}
@@ -559,27 +577,32 @@ function Scenario({
             </select>
           </label>
           <div role="group" aria-label="如何使用这份方案">
-            {(Object.keys(decisions) as Choice[]).map((action) => (
+            {actions.map((action) => (
               <button
                 key={action}
                 aria-pressed={choice === action}
                 onClick={() => setChoice(action)}
               >
-                {decisions[action]}
+                {action === "adopt" && applied ? "在新问题版本中继续采用" : decisions[action]}
               </button>
             ))}
           </div>
-          {choice === "adopt" && selected && (
+          {reviewing && selected && (
             <div className="pairing-decision-preview">
               <p>
-                只在“{selected.text}”中采用。以往的计算和报告仍按原样本保留。
+                {choice === "withdraw"
+                  ? "撤回后，恢复这个问题原来的基础配对。"
+                  : selected.adopted_scenario && !applied
+                    ? "此方案将取代这个问题当前采用的配对。"
+                    : "只在所选问题中采用这份配对。"}
+                以往的计算和报告仍按原样本保留。
               </p>
               <ReadFeedback label="采用范围" {...preview} />
               {preview.value &&
                 (preview.value.affected.length ? (
                   <details>
                     <summary>
-                      采用后有 {preview.value.affected.length} 项判断需要复核
+                      {choice === "withdraw" ? "撤回" : "采用"}后有 {preview.value.affected.length} 项判断需要复核
                     </summary>
                     <ul>
                       {preview.value.affected.map((f) => (
@@ -588,8 +611,18 @@ function Scenario({
                     </ul>
                   </details>
                 ) : (
-                  <p>按已记录的依据，没有找到需要复核的判断。</p>
+                  <p>这次更改没有引起新的复核。</p>
                 ))}
+              {preview.value?.restored?.length ? (
+                <details>
+                  <summary>{preview.value.restored.length} 项判断可以恢复使用</summary>
+                  <ul>
+                    {preview.value.restored.map((f) => (
+                      <li key={f.id}>{f.text}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
             </div>
           )}
           <label>
@@ -602,11 +635,10 @@ function Scenario({
           {error && <p role="alert">{error}</p>}
           <button
             disabled={
-              !selected ||
-              !choice ||
+              !decision ||
               pending ||
               !reason.trim() ||
-              (choice === "adopt" && !preview.value)
+              (reviewing && !preview.value)
             }
             onClick={save}
           >

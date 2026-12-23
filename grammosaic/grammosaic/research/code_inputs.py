@@ -4,22 +4,28 @@ import csv
 import hashlib
 import json
 import math
+import re
 from itertools import islice
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, model_validator
+from research_data.observation_context import work_keys as published_work_keys
 
-from grammosaic.data.exploration.observation_evidence import published_work_keys
 from grammosaic.data.exploration.sampling import coverage_stages
 from grammosaic.data.exploration.types import ExplorationQuery, MatchingLanguageSource
 from grammosaic.data.sources.domain_files import PublicSource
-from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
+from grammosaic.data.sources.record_files import (
+    delimited_format,
+    delimited_rows,
+    read_record_json,
+    text_encoding,
+)
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import CombinedMaterialScope
 from grammosaic.research.sample_filters import AuditPosition, AuditQuery
 from grammosaic.research.sample_table import SampleSelection, tabulate
-
 
 MountName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")]
 
@@ -87,7 +93,9 @@ class CommonSampleInput(NamedInput, SampleSelection):
 
     @model_validator(mode="after")
     def single_population(self):
-        if self.audit is not None and (self.weighting != "members" or self.column_ids or self.cell):
+        if self.audit is not None and (
+            self.weighting not in (None, "members") or self.column_ids or self.cell or self.design
+        ):
             raise ValueError(
                 "Audit rows are unweighted candidates. Use a separate mount for the joint table."
             )
@@ -103,15 +111,28 @@ class PredictionFrameInput(NamedInput):
     target_column: str
     predictor_columns: list[str]
     population: Literal["eligible", "joint"] = Field(
-        description="Eligible originals (sample_ref only), or joint members (sample_ref or scenario_ref)."
+        description=(
+            "Eligible originals including gaps, or joint members. Choose either a sample or a "
+            "saved pairing trial."
+        )
+    )
+    isolate_with: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Eligible only. List the same scenario_refs on each comparison. For assessment, "
+            "purge_links uses all their links plus the original sample, including the chosen "
+            "trial."
+        ),
     )
 
     @model_validator(mode="after")
     def population_source(self):
         if bool(self.sample_ref) == bool(self.scenario_ref):
             raise ValueError("Choose one frozen sample_ref or pairing scenario_ref.")
-        if self.population == "eligible" and self.scenario_ref:
-            raise ValueError("Use joint members of a scenario, or a sample_ref for all eligible units.")
+        if self.isolate_with and (self.population != "eligible" or not all(self.isolate_with)):
+            raise ValueError(
+                "Use eligible originals with nonempty pairing references for shared holdouts."
+            )
         return self
 
 
@@ -133,7 +154,24 @@ class MatchingInput(NamedInput):
 
 class PhylogenyInput(NamedInput):
     kind: Literal["phylogeny"]
-    reference_ids: list[str] = Field(min_length=1)
+    reference_ids: list[str] | None = Field(default=None, min_length=1)
+    sample_ref: str | None = Field(default=None, min_length=1,description=(
+        "Join frozen members to tip provenance, tree and endpoint locations."
+    ))
+    scenario_ref: str | None = Field(
+        default=None, min_length=1, description="Use the alternative pairing members instead."
+    )
+    column_id: str | None = Field(default=None,min_length=1,description=(
+        "Choose an original language column for multi-source sites."
+    ))
+
+    @model_validator(mode="after")
+    def binding(self):
+        if sum(map(bool,(self.reference_ids,self.sample_ref,self.scenario_ref)))!=1:
+            raise ValueError("Choose one of reference_ids, sample_ref or scenario_ref.")
+        if self.reference_ids and self.column_id:
+            raise ValueError("A column selects a language source only for a sample or scenario.")
+        return self
 
 
 class ArtifactInput(NamedInput):
@@ -201,6 +239,13 @@ def frozen_file(files, run_id, name):
     return files[name]
 
 
+class KnowledgeInput(NamedInput):
+    """A study coding, an available replay input or a temporary personal coding table."""
+    kind: Literal["knowledge"]
+    edition_id: str = Field(min_length=1)
+    input_name: MountName | None = None
+
+
 class UploadInput(NamedInput):
     kind: Literal["upload"]
     file_id: str = Field(min_length=1)
@@ -220,9 +265,55 @@ CodeFileInput = Annotated[
     | RecoveryFileInput
     | ChartMembersInput
     | FrozenRunInput
+    | KnowledgeInput
     | UploadInput,
     Field(discriminator="kind"),
 ]
+
+
+def _mount_name(filename, identity):
+    """A stable NamedInput name even when several sources share the same basename."""
+    path = PurePosixPath(filename)
+    stem = re.sub(r"[^a-zA-Z0-9_.-]+", "_", path.stem).strip("_.-") or "source"
+    suffix = path.suffix if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", path.suffix) else ""
+    tag = hashlib.sha256(f"{identity}/{filename}".encode()).hexdigest()[:10]
+    return f"{stem[:56]}_{tag}{suffix}"
+
+
+def upload_mount(item):
+    return {
+        "kind": "upload",
+        "name": _mount_name(item.get("filename") or "source", ("upload", item["id"])),
+        "file_id": item["id"],
+    }
+
+
+def upload_location(item):
+    """Use one stable original for a preview, a mount alias and a later remount."""
+    return {"kind": "upload", "id": item["id"], "version": item["sha256"]}
+
+
+def artifact_mount(run_id, name, row_indices=None):
+    return {
+        "kind": "artifact",
+        "name": _mount_name(name, ("artifact", run_id, row_indices)),
+        "run_id": run_id,
+        "artifact_name": name,
+        **({"row_indices": row_indices} if row_indices is not None else {}),
+    }
+
+
+def artifact_bindings(run_id, name, row_indices=None):
+    """A selected record set and its complete source always have distinct mount names."""
+    bindings = {"complete_file": artifact_mount(run_id, name)}
+    if row_indices:
+        bindings["selected_file"] = artifact_mount(run_id, name, row_indices)
+    return bindings
+
+
+def frozen_mount(run_id, name):
+    """Changing the local name must not change the selected frozen original."""
+    return {"kind": "run_input", "name": name, "input_name": name, "run_id": run_id}
 
 
 def matching_input_read(run_id, name, provenance):
@@ -251,6 +342,7 @@ class ResolvedCodeFile(Model):
         "artifact",
         "recovery_file",
         "chart_members",
+        "knowledge",
         "upload",
     ]
     path: str
@@ -311,11 +403,11 @@ def read_examples(path, fmt, object_name=None, *, upload=None):
     return {"python": python, "r": r}
 
 
-def path_format(filename):
-    from pathlib import Path
-
-    suffix = Path(filename).suffix.lower().removeprefix(".")
-    return "text" if suffix in {"txt", "md"} else suffix
+def path_format(filename, media_type=None):
+    suffix = PurePosixPath(filename).suffix.lower().removeprefix(".")
+    if media_type == "text/plain" or suffix in {"txt", "md"}:
+        return "text"
+    return delimited_format(filename) or suffix
 
 
 def json_type(value):
@@ -525,6 +617,15 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             original = frozen_file(
                 previous_files[item.run_id], item.run_id, item.input_name or item.name
             )
+            if original.provenance.get("borrowed"):
+                # The identity and checksum are frozen. No private bytes survive in files/.
+                (directory / item.name).touch(mode=0o444)
+                resolved.append(original.model_copy(update={
+                    "name": item.name,
+                    "path": "/work/files/" + item.name,
+                    "read_examples": read_examples("/work/files/" + item.name, original.format),
+                }))
+                continue
             path = code._safe_file(
                 code._root(service, research_id, item.run_id) / "files", original.name
             )
@@ -663,7 +764,13 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             from grammosaic.research.pairing_review import scenario_data
 
             overview, members = scenario_data(service, owner, research_id, item.scenario_ref, "members")
-            payload = {"overview": overview, "members": members}
+            from grammosaic.research.pairing_scenarios import changed_links
+
+            payload = {
+                "overview": overview,
+                "members": members,
+                "changed_links": changed_links(members),
+            }
             provenance = {key: overview[key] for key in ("sample_ref", "scenario_ref", "matching", "read_assets_id")}
             rows = len(members)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
@@ -683,15 +790,35 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             }
             provenance.update(
                 weighting="members",
-                row_meaning="unweighted selected candidates before joint filtering",
+                row_meaning={
+                    "candidates": "unweighted selected candidates before joint filtering",
+                    "corresponding": (
+                        "unweighted selected corresponding units before joint filtering"
+                    ),
+                    "joint": "unweighted selected complete units within this sample",
+                }[item.audit.base],
             )
             rows = len(payload["rows"])
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
         elif item.kind == "common_sample":
             from grammosaic.research.common_samples import materialize
+            from grammosaic.research.comparison_target import resolve_selection
+            item, comparison = resolve_selection(service, owner, research_id, item)
             payload = materialize(service, owner, research_id, item.sample_ref, weighting=item.weighting)
             provenance = {key: payload[key] for key in ("sample_ref", "unit", "weighting", "match_filter", "read_assets_id", "matching")}
+            if comparison:
+                payload["comparison"] = comparison
+                if comparison.get("outcome_id") and payload["unit"] == "language_society_pair":
+                    from grammosaic.research.contribution_readings import contribution_summary
+
+                    support = contribution_summary(payload["members"], comparison["outcome_id"])
+                    payload["outcome_support"] = provenance["outcome_support"] = support
+                provenance["comparison"] = comparison
+                provenance["sample_reading"] = {
+                    "design": item.design.model_dump(),
+                    "weighting": item.weighting,
+                }
             if item.cell or item.column_ids:
                 projection, indices, denominator = tabulate(
                     payload["columns"], payload["members"], item, expand=not item.cell
@@ -702,6 +829,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     if item.metric:
                         payload["denominator_indices"] = list(denominator)
                 provenance["sample_reading"] = projection.get("sample_reading") or {
+                    **provenance.get("sample_reading", {}),
                     "axes": item.column_ids,
                     "weighting": item.weighting,
                 }
@@ -792,6 +920,20 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     "published source objects and current saved foundation associations"
                 ),
             }
+        elif item.kind == "phylogeny" and not item.reference_ids:
+            from .relationship_inputs import mount_relationships
+
+            payload=mount_relationships(service,owner,research_id,foundation,item)
+            provenance={k:payload[k] for k in (
+                "foundation","read_assets_id","sample_ref","scenario_ref","column_id","summary"
+            )}
+            provenance["row_meaning"]=(
+                "Joint members, in sample order, with distinct original locations and tree "
+                "references. No new outcomes or exclusions."
+            )
+            rows=len(payload["members"])
+            data=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
+            fmt="json"
         elif item.kind == "phylogeny":
             payload = {
                 "foundation": connections.provenance(),
@@ -866,12 +1008,20 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 "failed_output": saved.model_dump(),
                 "requires_validation": True,
             }
+        elif item.kind == "knowledge":
+            from grammosaic.research.knowledge.assets import mount
+            data, fmt, rows, provenance = mount(service,owner,research_id,item)
         elif item.kind == "upload":
             from grammosaic.research.files import verified_original
 
             original, data = verified_original(service, owner, research_id, item.file_id)
-            fmt = path_format(original["filename"])
-            provenance = {"upload": original, "reading": "user_uploaded_original"}
+            fmt = path_format(original["filename"], original["media_type"])
+            provenance = {
+                "upload": original,
+                "reading": (
+                    "public_download" if original.get("public_source") else "user_uploaded_original"
+                ),
+            }
         else:
             manifest = None
             if item.source_pointer is not None:
@@ -921,7 +1071,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 )
         # Explicit logical names never become arbitrary host paths or overlap reserved files.
         target = directory / item.name
-        target.write_bytes(data)
+        borrowed = item.kind == "knowledge" and provenance.get("borrowed")
+        target.write_bytes(b"" if borrowed else data)
         target.chmod(0o444)
         layout = json_layout(payload) if fmt == "json" and payload is not None else file_layout(data, fmt)
         if item.kind == "matching":
@@ -950,7 +1101,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 rows=rows,
                 provenance=provenance,
                 layout=layout,
-                preview=file_preview(data, fmt, payload),
+                preview=None if borrowed else file_preview(data, fmt, payload),
                 read_examples=read_examples(
                     "/work/files/" + item.name, fmt, upload=data if item.kind == "upload" else None
                 ),

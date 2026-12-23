@@ -18,6 +18,9 @@ import { originalRowLabel, type SampleSource, type SampleTable } from "../sample
 import {focusRows, type BoundTable, type TableExploration, type FigureReference} from "./chartMemberTables";
 export { csvRows } from "./csvRows";
 
+// Limit DOM work only. Evidence references, filters and downloads use the full source.
+const MAX_PAGE_ROWS = 250;
+
 export function CodeArtifactPreview({
   name,
   mediaType,
@@ -85,15 +88,6 @@ export function CodeArtifactPreview({
     () => setSelected(rowIndices ?? []),
     [name, url, text, researchId, runId, selectionKey],
   );
-  useEffect(() => {
-    if (!locateSelection) return;
-    // A member table is already filtered. Bring its first actual row above the findings pane.
-    const index = rowIndices?.length ? rowIndices.reduce((first, row) => Math.min(first, row)) : null;
-    table.current?.querySelector(index === null ? "tbody tr" : `[data-row-index="${index}"]`)?.scrollIntoView?.({
-      block: index === null ? "center" : "nearest",
-      inline: "nearest",
-    });
-  }, [locateSelection, selectionKey]);
   const csv = useMemo(() => {
     if (review) return review.table;
     if (mediaType !== "text/csv" || text == null) return;
@@ -118,10 +112,51 @@ export function CodeArtifactPreview({
     return (visibleRowIndices ?? csv.rows.map((_, index) => index))
       .filter(index => csv.rows[index]?.[field] === filter);
   }, [csv, filter, !!pairingCounts, selectionKey]);
+  const total = csv && !(csv instanceof Error) ? csv.rows.length : 0;
+  const visibleKey = JSON.stringify(visibleIndices);
+  const positions = useMemo(() => visibleIndices && [...new Set(visibleIndices)]
+    .filter(index => Number.isInteger(index) && index >= 0 && index < total)
+    .sort((a,b) => a - b), [total, visibleKey]);
+  const count = positions?.length ?? total;
+  const pageSize = csv && !(csv instanceof Error) && csv.columns.length > 16 ? 50 : MAX_PAGE_ROWS;
+  const pages = Math.ceil(count / pageSize);
+  const [page, setPage] = useState(0);
+  const start = Math.max(0, Math.min(page, pages - 1)) * pageSize;
+  const focusAt = useRef<number | null>(null);
+  const outgoing = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const fromCheckbox = outgoing.current === selectionKey;
+    outgoing.current = null;
+    if (fromCheckbox) return;
+    const first = rowIndices?.length ? rowIndices.reduce((a,b) => Math.min(a,b)) : 0;
+    const at = positions ? positions.indexOf(first) : first;
+    setPage(at > 0 && at < count ? Math.floor(at / pageSize) : 0);
+  }, [researchId, runId, name, url, total, selectionKey, visibleKey, pageSize]);
+  useLayoutEffect(() => {
+    const frame = table.current;
+    if (!frame) return;
+    frame.scrollTop = 0;
+    const at = focusAt.current;
+    focusAt.current = null;
+    if (at === null) return;
+    const row = frame.querySelector<HTMLInputElement>(`[data-row-index="${at}"] input:enabled`);
+    row?.focus({preventScroll: true});
+    row?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+  }, [start, visibleKey]);
+  useEffect(() => {
+    if (!locateSelection && !rowIndices?.length) return;
+    const first = rowIndices?.length ? rowIndices.reduce((a,b) => Math.min(a,b)) : null;
+    const at = first === null ? 0 : positions ? positions.indexOf(first) : first;
+    if (at < start || at >= start + pageSize) return;
+    table.current?.querySelector(first === null ? "tbody tr" : `[data-row-index="${first}"]`)?.scrollIntoView?.({
+      block: first === null ? "center" : "nearest", inline: "nearest",
+    });
+  }, [locateSelection, selectionKey, start, total, pageSize]);
   useLayoutEffect(() => {
     if (!userSelected.current) return;
     userSelected.current = false;
     if (!runId || !researchId || invalidSelection) return;
+    if (onSelectReading) outgoing.current = JSON.stringify([selected.length ? selected : null, visibleRowIndices]);
     onSelectReading?.({kind: "code", run_id: runId, artifact_name: name,
       row_indices: selected.length ? selected : null});
   });
@@ -152,7 +187,7 @@ export function CodeArtifactPreview({
       if (cell === chart?.group && cell === "group") return "图例分组";
       if (chart?.denominator_columns?.includes(cell))
         return cell === "denominator" ? "分母" : "分母（" + cell + "）";
-      return shown ? summaryHeading(cell) : cell;
+      return shown ? summaryHeading(cell, columns) : cell;
     };
     const selectable = !!researchId && !!runId;
     const path = researchId && runId && ((glottocodeColumn && columns.includes(glottocodeColumn))
@@ -239,6 +274,24 @@ export function CodeArtifactPreview({
             </div>
           </div>
         )}
+        {pages > 1 && <nav className="code-record-pages" aria-label="数表分页">
+          <span aria-live="polite">第 {start + 1}–{Math.min(count, start + pageSize)} 条，共 {count} 条</span>
+          <button type="button" className="text-button" disabled={!start} onClick={() => setPage(page - 1)}>上一页</button>
+          <label>第 <input type="number" min={1} max={pages} key={page}
+            aria-label="数表页码" defaultValue={page + 1}
+            onKeyDown={event => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
+            }}
+            onBlur={event => {
+              const to = event.currentTarget.valueAsNumber;
+              if (Number.isInteger(to) && to > 0 && to <= pages) setPage(to - 1);
+              else event.currentTarget.value = String(page + 1);
+            }} /> / {pages} 页</label>
+          <button type="button" className="text-button" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>下一页</button>
+        </nav>}
         <div className="code-artifact-table" ref={table} data-reading={shown ? "focus" : undefined}>
           <table aria-label={`数表：${name}`}>
             <thead>
@@ -258,9 +311,13 @@ export function CodeArtifactPreview({
                 {original && <th className="record-more" scope="col" aria-label="查看原行" />}
               </tr>
             </thead>
-            <tbody onKeyDown={navigateRecordRows}>
-              {rows.map((row, index) => visibleRows && !visibleRows.has(index) ? null : (
-                <SourceRow key={index} index={index} row={row} columns={columns}
+            <tbody onKeyDown={event => navigateRecordRows(event, {start, count, move: at => {
+              focusAt.current = positions?.[at] ?? at;
+              setPage(Math.floor(at / pageSize));
+            }})}>
+              {Array.from({length: Math.min(count - start, pageSize)}, (_, i) => positions?.[start + i] ?? start + i)
+                .map(index => (
+                <SourceRow key={index} index={index} row={rows[index]} columns={columns}
                   original={original} shown={shown} percentColumn={unit && chart?.y}
                   selected={chosenRows.has(index)} disabled={invalidSelection}
                   pairing={!!pairingCounts} onToggle={selectable ? toggleRow : undefined} />

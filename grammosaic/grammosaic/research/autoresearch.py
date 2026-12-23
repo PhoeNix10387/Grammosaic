@@ -24,15 +24,16 @@ def check_background_finished(record, value):
     work = pending(session, record, value["id"])
     if work:
         message = (
-            "后台代码尚未结束，请等待原计算结束后再完成研究报告。"
+            "后台代码尚未结束，请等待原计算结束后再完成交付。"
             if any(item["kind"] == "code" for item in work)
             else "后台分析尚未结束，请先读取完成后的结果。"
         )
         raise ConflictError(message)
 
 
-def finalize(record, task):
+def finalize(record, task, *, narrative=None):
     from grammosaic.research.delegations import put
+    from grammosaic.research.delivery import requested_products
     from grammosaic.research.shelf_delivery import require_shelf_delivery
 
     value = active_for_task(record, task)
@@ -40,11 +41,15 @@ def finalize(record, task):
         raise ConflictError("没有进行中的研究委托。")
     check_background_finished(record, value)
     require_shelf_delivery(record, value)
+    artifacts = requested_products(
+        object_session(record), record, value, task, {}, narrative=narrative,
+    )
     put(
         record,
         {
             **value,
             "status": "completed",
+            "delivered_artifacts": artifacts,
             "feedback": "研究报告已保存。",
         },
     )

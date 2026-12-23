@@ -103,10 +103,8 @@ class CodeMeasurement(Model):
         if not self.name.strip() or not self.description.strip():
             raise ValueError("Name and description must be nonempty")
         for members in (self.estimation_members, self.application_members):
-            if members is not None and (
-                len(set(members)) != len(members) or any(not key.strip() for key in members)
-            ):
-                raise ValueError("Declared members must have nonempty unique object keys")
+            if members and any(not key.strip() for key in members):
+                raise ValueError("Declared members must have nonempty object keys")
         if self.estimation_status != "estimated" and self.estimation_members is not None:
             raise ValueError("Estimation members require estimated status")
         if any(not c.code.strip() or not c.label.strip() for c in self.categories):
@@ -129,19 +127,38 @@ class CodeMeasurement(Model):
                 )
         elif not codes or any(v.value is not None and v.value not in codes for v in self.values):
             raise ValueError("Categorical measurements require exact declared category strings")
-        keys = [v.object_key for v in self.values]
-        if len(set(keys)) != len(keys):
-            raise ValueError("Measurement object keys must be unique")
         return self
 
 
 @dataclass(frozen=True)
 class FrozenCodePopulation:
     population: ObservationPopulation
-    kind: Literal["materials", "observations", "upload", "artifact"]
+    kind: Literal["materials", "observations", "upload", "artifact", "knowledge"]
     sha256: str
     material_ids: tuple[str, ...] = ()
     file_provenance: dict | None = None
+
+
+def _resolve_subjects(declaration, mapping, bound):
+    """Resolve raw file keys before testing uniqueness on the actual output axis."""
+
+    def subject(value):
+        if value in mapping:
+            return mapping[value]
+        if value in bound:
+            return value
+        raise InvalidInputError("输出值和成员必须引用原表已对应的对象。")
+
+    updates = {
+        "values": [
+            value.model_copy(update={"object_key": subject(value.object_key)})
+            for value in declaration.values
+        ]
+    }
+    for field in ("estimation_members", "application_members"):
+        if (members := getattr(declaration, field)) is not None:
+            updates[field] = [subject(key) for key in members]
+    return declaration.model_copy(update=updates)
 
 
 def build_code_measurement(
@@ -218,23 +235,44 @@ def build_code_measurement(
             )
         )
     anchor_rows = groups[anchor.file][anchor.variable_id]
+    anchor_input = next(item for item in declaration.inputs if item.file == anchor.file)
     keys = set(anchor_rows)
+    if anchor_input.fields:
+        if original.object_kind not in {"language", "society"}:
+            raise InvalidInputError(
+                "加入材料架须明确语言或社会对象。可将原表作为辅助输入，并另指明输出对象。"
+            )
+        bound = set(anchor_input.object_mapping.values())
+        if declaration.coverage == "full" and keys - bound:
+            raise InvalidInputError(
+                "原表有未对应的记录。如只为已对应的对象保存测量，请使用 coverage=subset。"
+            )
+        keys &= bound
+        declaration = _resolve_subjects(declaration, anchor_input.object_mapping, bound)
     declared_keys = {v.object_key for v in declaration.values}
+    if len(declared_keys) != len(declaration.values):
+        raise InvalidInputError(
+            "同一个对象有多个输出值。请在代码中明确如何归并，或保留逐行结果表。"
+            "本次运行和其他产物仍可使用。"
+        )
     if declared_keys - keys:
         raise InvalidInputError("Code values must use original object keys from the output anchor")
     if declaration.coverage == "full" and declared_keys != keys:
         raise InvalidInputError(
             "Full code coverage requires a value or explicit null for every anchor object"
         )
-    input_keys = {
-        key
-        for file_groups in groups.values()
-        for variable_groups in file_groups.values()
-        for key in variable_groups
-    }
-    for members in (declaration.estimation_members, declaration.application_members):
-        if members is not None and not set(members) <= input_keys:
-            raise InvalidInputError("Declared members must identify objects in the frozen inputs")
+    if declaration.estimation_members or declaration.application_members:
+        input_keys = {
+            key
+            for file_groups in groups.values()
+            for variable_groups in file_groups.values()
+            for key in variable_groups
+        }
+        for members in (declaration.estimation_members, declaration.application_members):
+            if members and (len(set(members)) != len(members) or not set(members) <= input_keys):
+                raise InvalidInputError(
+                    "Declared members must identify distinct objects in the frozen inputs"
+                )
     science_facts = {
         "basis": "code_author_declaration",
         "membership_check": "object_keys_in_declared_frozen_inputs",
@@ -281,7 +319,9 @@ def build_code_measurement(
     outputs = []
     origins = ValueOrigins(declaration, groups)
     for value in declaration.values:
-        row = anchor_rows[value.object_key][0].model_copy(deep=True)
+        # Reuse the verified subject coordinates. All original observations remain
+        # separately linked by ValueOrigins. Only the author supplies the output value.
+        row = anchor_rows[value.object_key][0].model_copy()
         row.variable_id = variable_id
         row.observation_id = "derived:" + value.object_key
         row.ordinal = None
@@ -344,6 +384,40 @@ def build_code_measurement(
     )
 
 
+def _external_subjects(source, records, anchor_population, table_id):
+    """Interpret a subject column independently of the identity of each record."""
+    from grammosaic.data.samples.identity import key
+
+    kind = source.object_kind or "external"
+    subjects = (
+        {record.get(source.object_key) for record in records.values()}
+        if source.object_key
+        else set()
+    )
+    if any(value is not None and not isinstance(value, str) for value in subjects):
+        raise ValueError("Object keys must be nonempty strings. Use record_key for native row IDs")
+    named = {name for name in subjects if name and name.strip()}
+    if kind == "external":
+        if source.object_mapping:
+            raise ValueError("Declare language or society for a domain object mapping")
+        if source.object_kind and anchor_population is not None and named and named == subjects:
+            # An existing material can supply the axis of an exact canonical output table.
+            # An unrelated companion table keeps its own keys, even in the same run.
+            kinds = {v.measurement.object_kind for v in anchor_population.variables}
+            anchor_keys = {
+                row.object_key
+                for row in anchor_population.observations
+                if not row.outside_measurement_scope
+            }
+            if len(kinds) == 1 and kinds <= {"language", "society"} and named <= anchor_keys:
+                return next(iter(kinds)), {name: name for name in named}
+        return kind, {name: "external:" + key(table_id, source.object_key, name) for name in named}
+    mapping = source.object_mapping or {name: name for name in named}
+    if not mapping.keys() <= named:
+        raise ValueError("The domain mapping names a key absent from the frozen records")
+    return kind, mapping
+
+
 def external_population(
     source,
     data,
@@ -352,19 +426,17 @@ def external_population(
     kind,
     file_format,
     read_assets_id,
-    objects,
+    objects=None,
     classification_nodes=(),
     file_provenance=None,
     anchor_population=None,
+    connections=None,
+    table_reader=None,
 ):
-    """Read actual frozen records, never scientific facts supplied by output rows."""
+    """Read frozen records at their original locations, preserving repeated subjects."""
     import csv
-    import hashlib
-    import io
-    import json
     from zipfile import BadZipFile
 
-    from openpyxl import load_workbook
     from openpyxl.utils.exceptions import InvalidFileException
 
     from grammosaic.data.exploration.measurement_reading import observation_status
@@ -381,142 +453,103 @@ def external_population(
         SourceIdentity,
     )
     from grammosaic.data.measurements.semantics import code_key, default_interpretation
-    from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
+    from grammosaic.data.samples.identity import key
+    from grammosaic.data.sources.record_files import record_table, text_encoding
 
     try:
-        selected_sheet = None
-        if source.sheet is not None and file_format != "xlsx":
-            raise ValueError("A sheet may only be selected for an XLSX input")
-        if file_format in {"csv", "tsv"}:
-            reader = delimited_rows(data, file_format)
-            headers = next(reader, [])
-            if (
-                not headers
-                or not all(value.strip() for value in headers)
-                or len(headers) != len(set(headers))
-            ):
-                raise ValueError("Delimited input requires unique field names")
-            records = []
-            for row in reader:
-                if not row:
-                    continue
-                if len(row) != len(headers):
-                    raise ValueError(
-                        f"Line {reader.line_num} has {len(row)} cells for {len(headers)} columns"
-                    )
-                records.append(dict(zip(headers, row, strict=True)))
-        elif file_format == "xlsx":
-            workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
-            try:
-                selected_sheet = source.sheet or workbook.sheetnames[0]
-                if selected_sheet not in workbook.sheetnames:
-                    raise ValueError("Selected XLSX sheet does not exist")
-                rows = workbook[selected_sheet].iter_rows(values_only=True)
-                headers = next(rows, ())
-                if (
-                    not headers
-                    or any(not isinstance(h, str) or not h.strip() for h in headers)
-                    or len(headers) != len(set(headers))
-                ):
-                    raise ValueError("XLSX requires unique nonempty string field names")
-                records = [dict(zip(headers, row, strict=True)) for row in rows]
-            finally:
-                workbook.close()
-        elif file_format == "json":
-            records = read_record_json(data)
-        else:
-            raise ValueError("External measurement inputs require CSV, TSV, XLSX or JSON records")
+        table = (table_reader or record_table)(data, file_format, source.sheet)
+        selected_sheet = table.sheet
+        records = table.rows
         file_provenance = {**(file_provenance or {}), "format": file_format}
         if file_format in {"csv", "tsv"}:
             file_provenance["encoding"] = text_encoding(data)
         if selected_sheet is not None:
             file_provenance["sheet"] = selected_sheet
         original_file = {}
+        version = sha256
+        selection = file_provenance.get("selection") or {}
+        positions = selection.get("row_indices")
+        pointer = selection.get("pointer")
         if upload_id := file_provenance.get("upload", {}).get("id"):
             original_file["file_id"] = upload_id
+        elif file_provenance.get("edition_id"):
+            original_file["edition_id"]=file_provenance["edition_id"]
+            if file_provenance.get("input_name"):
+                original_file["input_name"]=file_provenance["input_name"]
         elif file_provenance.get("run_id") and file_provenance.get("artifact", {}).get("name"):
-            original_file = {
-                "run_id": file_provenance["run_id"],
-                "artifact_name": file_provenance["artifact"]["name"],
-            }
-        if (
-            not isinstance(records, list)
-            or not records
-            or any(not isinstance(r, dict) for r in records)
-        ):
-            raise ValueError("External measurement input requires nonempty record objects")
-        required = {source.object_key, *(f.field for f in source.fields)}
-        if any(not required <= row.keys() for row in records):
-            raise ValueError("Declared input fields must exist in every frozen record")
-        raw_keys = [r[source.object_key] for r in records]
-        if any(not isinstance(key, str) or not key.strip() for key in raw_keys):
-            raise ValueError("Object keys must be nonempty strings in the original file")
-        if len(set(raw_keys)) != len(raw_keys):
-            raise ValueError("External object keys must be unique; aggregate explicitly in code")
-        object_kind = source.object_kind
-        if object_kind == "external" and anchor_population is not None:
-            kinds = {v.measurement.object_kind for v in anchor_population.variables}
-            anchor_keys = {
-                r.object_key
-                for r in anchor_population.observations
-                if not r.outside_measurement_scope
-            }
-            if len(kinds) != 1 or not kinds <= {"language", "society"}:
-                raise ValueError("Output object axis requires one language or society population")
-            if not set(raw_keys) <= anchor_keys:
-                raise ValueError("Output table keys do not belong to the frozen anchor population")
-            if source.object_mapping:
-                raise ValueError("Declare mapped domain objects instead of external objects")
-            object_kind = next(iter(kinds))
-            mapping = {key: key for key in raw_keys}
-        elif object_kind == "external":
-            if source.object_mapping:
-                raise ValueError("External objects do not accept domain object mappings")
-            mapping = {
-                key: "external:" + hashlib.sha256((sha256 + ":" + key).encode()).hexdigest()
-                for key in raw_keys
-            }
-        else:
-            mapping = source.object_mapping or {key: key for key in raw_keys}
-            if set(mapping) != set(raw_keys):
-                raise ValueError(
-                    "Domain object mapping must cover every original object key exactly"
-                )
+            artifact = file_provenance["artifact"]
+            original_file = {"run_id": file_provenance["run_id"], "artifact_name": artifact["name"]}
+            version = artifact.get("sha256") or sha256
+            if pointer is not None:
+                original_file["pointer"] = pointer
+        table_name = selected_sheet or pointer or "records"
+        table_id = key(original_file, version, file_format, table_name)
+        required = {f.field for f in source.fields}
+        required.update(name for name in (source.object_key, source.record_key) if name)
+        required.update(name for f in source.fields for name in f.scope_columns.values())
+        if missing := required - table.columns:
+            raise ValueError(f"Unknown fields in the frozen table: {sorted(missing)}")
+        object_kind, mapping = _external_subjects(source, records, anchor_population, table_id)
+        objects = objects or {}
         if object_kind != "external":
-            if len(set(mapping.values())) != len(mapping):
-                raise ValueError("Domain object mapping must be one-to-one; aggregate explicitly")
-            for target in mapping.values():
+            targets = set(mapping.values())
+            if connections is not None and targets:
+                try:
+                    objects = {o["object_id"]: o for o in connections.objects(sorted(targets))}
+                except KeyError as error:
+                    raise ValueError("Unknown language or society in object mapping") from error
+                if any(obj.get("glottocode") for obj in objects.values()):
+                    classification_nodes = connections.classification_nodes()
+            for target in targets:
                 obj = objects.get(target)
                 if obj is None or (obj["source"] == "dplace") != (object_kind == "society"):
                     raise ValueError(
                         "Object mapping must name existing objects of the declared kind"
                     )
         nodes = {node["glottocode"]: node for node in classification_nodes}
-        key_mapping = {key: mapped for key, mapped in mapping.items() if key != mapped}
+        # A record without a verified subject remains addressable. It cannot add a
+        # language or society to the axis of a derived measurement.
+        locations = {}
+        for index, record in records.items():
+            ordinal = (positions[index] if positions is not None else index) + 1
+            raw_key = record.get(source.object_key)
+            subject = mapping.get(raw_key)
+            if not subject:
+                identity = (
+                    (source.object_key, raw_key) if raw_key and raw_key.strip() else (ordinal,)
+                )
+                subject = "external:" + key(table_id, *identity)
+            locations[index] = (ordinal, raw_key, subject)
+        counts = Counter(subject for _, _, subject in locations.values())
+        object_fields = [source.object_key] if source.object_key else []
+        selector = {} if object_fields else {"object_identity": "ordinal"}
+        if source.record_key:
+            selector["record_key"] = source.record_key
         observations, variables, identifiers = [], [], []
         for field in source.fields:
             identifier = (
                 "uploaded:"
                 + sha256
                 + ":"
-                + hashlib.sha256(
-                    json.dumps(
-                        {
-                            "original": original_file,
-                            "format": file_format,
-                            "sheet": selected_sheet,
-                            "key": source.object_key,
-                            "kind": object_kind,
-                            "mapping": key_mapping,
-                            "field": field.model_dump(mode="json"),
-                        },
-                        sort_keys=True,
-                    ).encode()
-                ).hexdigest()
+                + key(
+                    table_id,
+                    selection,
+                    source.object_key,
+                    source.record_key,
+                    object_kind,
+                    mapping,
+                    field.model_dump(mode="json"),
+                )
             )
             identifiers.append(identifier)
             domain = ValueDomain(
-                datatype="decimal" if field.declared_type == "continuous" else "string",
+                datatype=(
+                    "decimal"
+                    if field.declared_type == "continuous"
+                    else "string"
+                    if field.declared_type
+                    else None
+                ),
                 declared_scale=field.declared_type,
                 unit=field.unit,
                 categories=field.categories,
@@ -525,8 +558,10 @@ def external_population(
             )
             if field.declared_type == "continuous" and field.categories:
                 raise ValueError("Continuous input fields cannot declare categories")
-            if field.declared_type != "continuous" and not field.categories:
+            if field.declared_type in {"nominal", "ordinal"} and not field.categories:
                 raise ValueError("Categorical input fields require explicit categories")
+            if not field.declared_type and (field.categories or field.category_order is not None):
+                raise ValueError("Declare a categorical type when interpreting source categories")
             definition = MeasurementDefinition(
                 id=identifier,
                 name=field.field,
@@ -540,11 +575,12 @@ def external_population(
                 value_domain=domain,
                 bindings=[
                     SourceBinding(
-                        source=SourceIdentity(source="uploaded", version=sha256),
-                        table=selected_sheet or "records",
-                        object_fields=[source.object_key],
-                        object_table=selected_sheet or "records",
-                        object_key_fields=[source.object_key],
+                        source=SourceIdentity(source="uploaded", version=version),
+                        table=table_name,
+                        selector=selector,
+                        object_fields=object_fields,
+                        object_table=table_name,
+                        object_key_fields=object_fields,
                         value_path=[field.field],
                     )
                 ],
@@ -557,12 +593,29 @@ def external_population(
                     "Declare a special code either in categories or in missing_markers, not both"
                 )
             field_rows = []
-            for ordinal, (record, raw_key) in enumerate(zip(records, raw_keys, strict=True), 1):
-                raw = record[field.field]
+            for index, record in records.items():
+                ordinal, raw_key, subject = locations[index]
+                present = field.field in record
+                raw = record.get(field.field)
+                scope = (
+                    {
+                        role: column
+                        for role, column in field.scope_columns.items()
+                        if column in record
+                    }
+                    if field.scope_columns
+                    else None
+                )
                 value = raw
                 semantic, support = "substantive", "project_interpreted"
                 reason = "Explicit external field declaration"
-                if raw is None or raw == "":
+                physical_state = "present"
+                if not present:
+                    physical_state = "absent_field"
+                    semantic, support = "uninterpreted", "insufficient"
+                    reason = "Field absent from this source record"
+                elif raw is None or raw == "":
+                    physical_state = "null" if raw is None else "empty"
                     value = None
                     semantic = "source_missing"
                     reason = "Empty external field"
@@ -570,6 +623,10 @@ def external_population(
                     value = None
                     semantic = "source_missing"
                     reason = "Declared missing marker in this version of the uploaded field"
+                elif field.declared_type is None:
+                    value = None
+                    semantic, support = "uninterpreted", "insufficient"
+                    reason = "Original cell retained without a measurement scale"
                 elif field.declared_type == "continuous":
                     if isinstance(raw, bool):
                         raise ValueError("Boolean values are not continuous measurements")
@@ -583,7 +640,7 @@ def external_population(
                     semantic, support, reason = rule.semantic, rule.support, rule.basis
                     if semantic != "substantive":
                         value = None
-                obj = objects.get(mapping[raw_key], {})
+                obj = objects.get(subject, {})
                 code = obj.get("glottocode") or None
                 node = nodes.get(code)
                 path = [*node["ancestors"], code] if node else []
@@ -592,8 +649,8 @@ def external_population(
                     ExplorationObservation(
                         variable_id=identifier,
                         unit=definition.observation_unit,
-                        object_id=obj.get("source_id", raw_key),
-                        object_key=mapping[raw_key],
+                        object_id=obj.get("source_id") or raw_key or str(ordinal),
+                        object_key=subject,
                         name=obj.get("name"),
                         glottocode=code,
                         family_root=path[0] if path else None,
@@ -603,30 +660,37 @@ def external_population(
                         society_area=geo.get("area"),
                         value=value,
                         status=observation_status(value, semantic),
-                        unit_observation_count=1,
-                        unit_usable=value is not None,
+                        unit_observation_count=counts[subject],
+                        unit_usable=value is not None if counts[subject] == 1 else None,
                         source="uploaded",
-                        source_version=sha256,
+                        source_version=version,
                         classification_status="available" if node else "not_matched",
                         observation_id=identifier + ":" + str(ordinal),
                         ordinal=ordinal,
-                        value_present=True,
+                        value_present=present,
                         raw_value=raw,
-                        raw_code=raw if field.declared_type != "continuous" else None,
+                        raw_code=raw if field.declared_type in {"nominal", "ordinal"} else None,
                         raw_record={
                             "file": source.file,
                             **original_file,
-                            "sha256": sha256,
+                            "sha256": version,
                             "ordinal": ordinal,
                             "record": record,
+                            **({"mount_index": index} if positions is not None else {}),
+                            **(
+                                {"record_id": record[source.record_key]}
+                                if source.record_key and source.record_key in record
+                                else {}
+                            ),
+                            **({"scope_columns": scope} if scope else {}),
                             **(
                                 {"sheet": selected_sheet, "worksheet_row": ordinal + 1}
                                 if selected_sheet is not None
                                 else {}
                             ),
-                            "object_mapping": {raw_key: mapping[raw_key]},
+                            "object_mapping": {raw_key: subject} if raw_key in mapping else {},
                         },
-                        physical_state="null" if raw is None or raw == "" else "present",
+                        physical_state=physical_state,
                         semantic=semantic,
                         support=support,
                         semantic_reason=reason,
@@ -641,7 +705,7 @@ def external_population(
                     interpretation=reading,
                     collection_id=None,
                     population_basis="frozen_external_file",
-                    distribution_kind=field.declared_type,
+                    distribution_kind=field.declared_type or "nominal",
                     coverage=coverage(field_rows),
                 )
             )

@@ -53,6 +53,26 @@ it("groups passages under the work edition and retains exact copies only once", 
   ]);
 });
 
+it("offers a chapter location once across reading tools without folding spans or unlocated items", () => {
+  const chapter = {
+    ...original, page: null, chapter: { id: "30", title: "Chapter 30" },
+  };
+  const region = (sources: Source[]) => (
+    <AssistantSources study={study} task="follow" sources={sources} />
+  );
+  const view = render(region([chapter, { ...chapter, result_ref: "result:other-tool" }]));
+  expect(screen.getByRole("button", { name: "第 30 章" })).toBeTruthy();
+  view.rerender(region([
+    chapter,
+    { ...chapter, result_ref: "result:other-tool" },
+    { ...chapter, result_ref: "result:first#/data/value/text/@2:16" },
+    { ...chapter, result_ref: "result:first#/data/value/text/@18:30" },
+    { ...chapter, identity: null, result_ref: "result:missing-one" },
+    { ...chapter, identity: null, result_ref: "result:missing-two" },
+  ]));
+  expect(screen.getAllByRole("button", { name: /第 30 章（引文/ })).toHaveLength(5);
+});
+
 it("opens each chapter at its passage with the contribution byline and no fake page", () => {
   const openSource = vi.fn();
   const source = (id: string) => ({

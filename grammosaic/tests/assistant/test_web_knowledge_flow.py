@@ -227,7 +227,10 @@ def test_retry_uses_current_web_permission_even_with_the_original_research_input
         assert store.get(ctx.owner, ctx.research_id, task["id"])["status"] == "succeeded"
         ((mode, request),) = observed
         assert mode == "disabled"
-        assert current_frame(request["input"])["source_access"]["provider_web_tools"] is False
+        access = current_frame(request["input"])["source_access"]
+        assert access["provider_web_tools"] is False
+        assert "variables.source" in access["local_sources"].values()
+        assert "web.fetch" not in access["local_sources"].values()
         assert "web__search" not in str(request["tools"])
     finally:
         runtime.close()

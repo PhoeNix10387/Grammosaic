@@ -290,3 +290,69 @@ def test_sealed_fold_keeps_unscored_holdout_separate_from_worker_and_test(experi
     assert all(not f["failure"] for f in evidence["folds"])
     item = code_results.read_results(*ctx, run.id, "assessment.science.json").items[0]
     assert item.values["supported"] == 7 and item.values["not_tested"] == 1
+
+
+def test_contrast_recovery_runs_on_host_using_only_held_out_predictions(experiment):
+    ctx, execute = experiment
+    config = study(
+        recovery=[
+            dict(name="事件占比", event=["1"], weight_by=["language"]),
+            dict(
+                name="未提供给预测程序的分组",
+                group="language",
+                comparison=["private-0"],
+                reference=["private-1"],
+                event=["1"],
+            ),
+        ]
+    )
+    run = execute(assessment=config, code=SCRIPT)
+    assert run.status == "succeeded", (run.error, run.stderr)
+    data = code_results.read_results(*ctx, run.id, "assessment.science.json")
+    assert not data.unreadable
+    assert len(data.items) == 3 and data.items[1].values["truth"] == 50
+    assert data.items[1].values["attempts"] == data.items[1].values["paired"] == 2
+    doc, _ = code.read_artifact(*ctx, run.id, "assessment-1-recovery-2.json")
+    details = json.loads(doc.read_bytes())
+    assert details["original"]["estimate"] == 0
+    for check in details["trials"]:
+        assert check["masked"] == 4 and check["originals"] == 8
+        assert check["methods"]["predicted"]["estimate"] == 0
+        assert [r["denominator"] for r in check["methods"]["observed"]["cells"]] == [2, 2]
+        assert [r["denominator"] for r in check["methods"]["predicted"]["cells"]] == [4, 4]
+
+
+def test_common_isolation_covers_alternative_links_without_moving_actual_evidence():
+    from types import SimpleNamespace
+
+    from research_methods.holdouts import Holdout, split_records
+
+    from grammosaic.research.assessment import _partition_frame
+
+    source = SimpleNamespace(kind="prediction_frame", provenance={"isolate_with": ["trial"]})
+    design = Holdout(name="all assignments", purge_links=["linked_languages"])
+    records = [
+        dict(
+            unit_id=j,
+            target=j % 2,
+            linked_languages=actual,
+            source_works=["source"],
+            holdout_links={"linked_languages": common, "source_works": ["additional"]},
+        )
+        for j, (actual, common) in enumerate(
+            [
+                (["a"], ["a", "b"]),
+                (["b"], ["b"]),
+                (["c"], ["c"]),
+                (["d"], []),
+            ]
+        )
+    ]
+    rows = _partition_frame(records, source, design)
+    split = split_records(rows, unit="unit_id", target="target", design=design)
+    assert split.ineligible == {3: "unresolved_group:linked_languages"}
+    tests = {s.test[0]: s for s in split.partitions}
+    assert tests[0].purged == (1,) and tests[1].purged == (0,) and not tests[2].purged
+    assert rows[0]["source_works"] == ["source"]
+    assert records[0]["linked_languages"] == ["a"]
+    assert _partition_frame(records, SimpleNamespace(kind="upload"), design) is records

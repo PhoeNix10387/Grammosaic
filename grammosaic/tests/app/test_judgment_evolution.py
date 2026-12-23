@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from grammosaic.research import code as programs
 from grammosaic.research.code_views import save_chart
 from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.records import read
@@ -320,7 +321,7 @@ Path('outputs/control.csv').write_text('value\\n3\\n')
 def test_actual_adoption_changes_only_claims_about_the_live_sample(foundation_app):
     client, service = foundation_app
     columns = ["grambank:GB079", "dplace:SCCS787"]
-    study, root, _, materials = setup_study(client, service, columns)
+    study, root, owner, materials = setup_study(client, service, columns)
     ids = [materials[key]["id"] for key in columns]
 
     def explore():
@@ -339,6 +340,29 @@ def test_actual_adoption_changes_only_claims_about_the_live_sample(foundation_ap
 
     ref = explore()
     address = dict(kind="common_sample", id=ref)
+    run = programs.execute(
+        service, owner, study,
+        programs.CodeCommand(
+            operation_id=uuid4().hex,
+            title="按研究采用的材料范围计数",
+            language="python",
+            files=[dict(kind="common_sample", name="original", sample_ref=ref)],
+            science_choices=dict(
+                estimand="Complete pairs", sample_selection="Both measurements available",
+                method="Count", weighting="One per pair",
+                calculation_inputs=[dict(name="original", output="count.csv")],
+            ),
+            code=r"""
+from pathlib import Path
+import json
+n = len(json.load(open("files/original"))["members"])
+assert n == 74
+Path("outputs/count.csv").write_text(f"count\n{n}\n")
+Path("outputs/independent.csv").write_text("constant\n7\n")
+""",
+        ),
+    )
+    assert run.status == "succeeded", (run.error, run.stderr)
     live, old = [
         save(client, root, dict(kind="question", text=label))["id"]
         for label in ["当前样本", "原始样本"]
@@ -358,6 +382,11 @@ def test_actual_adoption_changes_only_claims_about_the_live_sample(foundation_ap
             **({"scope_basis": "current"} if key == "original" else {}),
         )
         decide(client, root, "apply", record_id=key, question_id=old, scope_basis="frozen")
+    for name in ("count", "independent"):
+        source = dict(kind="code", id=run.id, artifact_name=name + ".csv")
+        seed(service, study, name, [source], scope_basis="current")
+        decide(client, root, "apply", record_id=name, question_id=live)
+        decide(client, root, "apply", record_id=name, question_id=old, scope_basis="frozen")
     assert {a["status"] for a in answers(client, root, live).values()} == {"current"}
     ok(
         client.post(
@@ -365,7 +394,10 @@ def test_actual_adoption_changes_only_claims_about_the_live_sample(foundation_ap
         )
     )
     assert (count(ref), count(explore())) == (74, 17)
-    assert {a["status"] for a in answers(client, root, live).values()} == {"pending"}
+    latest = answers(client, root, live)
+    assert latest.pop("independent")["status"] == "current"
+    assert latest["count"]["causes"][0]["kind"] == "material"
+    assert {a["status"] for a in latest.values()} == {"pending"}
     assert {a["status"] for a in answers(client, root, old).values()} == {"current"}
     assert "确认" in answers(client, root, live)["unspecified"]["causes"][0]["reason"]
 

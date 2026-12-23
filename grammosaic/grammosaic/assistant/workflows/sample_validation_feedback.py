@@ -9,6 +9,20 @@ def overview(value, base):
         "tool": "evidence.result",
         "arguments": {"result_ref": base + "/details"},
     }
+    if "within" in value:
+        summary["within"] = {
+            **value["within"],
+            "estimates": {
+                name: {
+                    **est,
+                    "strata_ref": base
+                    + "/details/"
+                    + name.replace("~", "~0").replace("/", "~1")
+                    + "/within/strata",
+                }
+                for name, est in value["within"]["estimates"].items()
+            },
+        }
     if "profile_support" in value:
         summary["profile_support"] = {
             **value["profile_support"],
@@ -27,6 +41,17 @@ def overview(value, base):
             **{binding: source[binding]},
         )
     if value.get("method") == "sample_multiple_imputation":
+        summary["coding_notes_read"] = {
+            "tool": "exploration.sample",
+            "arguments": {
+                "view": "observations",
+                "sample_ref": value["sample_ref"].partition("/")[0],
+                "note_terms": [],
+                "limit": 8,
+            },
+        }
+        if ids := summary.pop("definition_ids", None):
+            summary["definitions_read"] = {"tool": "variables.read", "arguments": {"ids": ids}}
         if value.get("mode") == "analyze":
             summary["support"] = dict(value["support"])
             for status in ("supported", "unsupported"):
@@ -69,6 +94,27 @@ def detail_view(value, pointer, base):
     if value.get("method") == "sample_multiple_imputation":
         return _imputation_detail(value, parts[2:], base, path)
     detail = value["details"].get(parts[2].replace("~1", "/").replace("~0", "~"))
+    if "within" in value and len(parts) > 3 and parts[3] == "within":
+        item = detail["within"]
+        if len(parts) == 4:
+            return {
+                k: {"count": len(v), "result_ref": base + path + "/" + k} for k, v in item.items()
+            }
+        if len(parts) == 5 and parts[4] == "strata":
+            return {
+                "groups": len(item["strata"]),
+                "supported": [
+                    {
+                        "stratum": group["stratum"],
+                        "estimate": group["estimate"],
+                        "result_ref": base + path + "/" + str(i),
+                    }
+                    for i, group in enumerate(item["strata"])
+                    if group["mass"] > 0
+                ],
+                "group_ref_template": base + path + "/INDEX",
+                "observations_ref": base + path.rsplit("/", 1)[0] + "/observations",
+            }
     if "protocols" in value and parts[2] == "target_observations" and len(parts) == 3:
         return {"count": len(detail), "observation_ref_template": base + path + "/UNIT_ID"}
     if isinstance(detail, dict) and len(parts) == 3:

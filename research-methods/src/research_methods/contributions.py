@@ -138,3 +138,71 @@ class Contributions:
         order = np.argsort(self.unit_indices, kind="stable")
         groups = np.split(order, np.cumsum(np.bincount(self.unit_indices))[:-1])
         return np.column_stack([logsumexp(combined[:, loc], axis=1) for loc in groups])
+
+
+@dataclass(frozen=True)
+class ScopedObservation:
+    """A source observation, not a row created by expanding possible links.
+
+    origin identifies one actual attestation (including source version). scope
+    identifies the measured variety, community, occasion or their combination.
+    works are shared-source keys, which need not be unique to an observation.
+    """
+
+    origin: object
+    language: object
+    scope: object
+    works: tuple = ()
+
+    def __post_init__(self):
+        if not all(map(valid_cluster_label, (self.origin, self.language, self.scope))):
+            raise ValueError("Identify the original observation, language and measured scope")
+        if not isinstance(self.works, tuple) or not all(map(valid_cluster_label, self.works)):
+            raise ValueError("Give a tuple of work identities or leave source coverage unknown")
+
+
+def scoped_components(records, values, *, comparability=None, weights=None):
+    """Audit independent attestations before decomposing measured variables by language.
+
+    Supply one (possibly multivariate) numeric row per attested scope. Distinct
+    outcomes may be correlated. Shared works are returned, not treated as
+    independent replications. Without a comparability argument only audit scope.
+    """
+    records = tuple(records)
+    if not records or not all(isinstance(r, ScopedObservation) for r in records):
+        raise ValueError("Supply the scoped source observations")
+    if len({r.origin for r in records}) != len(records):
+        raise ValueError("Do not expand the same original observation across social matches")
+    if len({(r.language, r.scope) for r in records}) != len(records):
+        raise ValueError("Resolve repeated accounts of a scope or identify distinct occasions")
+    data = np.asarray(values, dtype=float)
+    if data.ndim not in (1, 2) or len(data) != len(records) or not np.isfinite(data).all():
+        raise ValueError("Supply a complete numeric row per actual observation")
+    sources, groups = {}, {}
+    for i, record in enumerate(records):
+        groups.setdefault(record.language, []).append(i)
+        for work in dict.fromkeys(record.works):
+            sources.setdefault(work, []).append(i)
+    audit = {
+        "origins": tuple(r.origin for r in records),
+        "languages": tuple(groups),
+        "within_languages": tuple(k for k, rows in groups.items() if len(rows) > 1),
+        "shared_work_rows": {k: v for k, v in sources.items() if len(v) > 1},
+        "unknown_work_rows": tuple(i for i, r in enumerate(records) if not r.works),
+        "components": None,
+    }
+    if not audit["within_languages"]:
+        return dict(audit, status="no_repeated_language")
+    if not isinstance(comparability, str) or not comparability.strip():
+        return dict(audit, status="comparability_unresolved")
+    parts = within_between(data, [r.language for r in records], weights=weights)
+    audit.update(
+        status="decomposed",
+        comparability=comparability,
+        components=parts,
+        within_variation=np.any(
+            [np.ptp(data[rows], axis=0) > 0 for rows in groups.values()], axis=0
+        ),
+        between_variation=np.ptp(np.stack(list(parts["group_means"].values())), axis=0) > 0,
+    )
+    return audit

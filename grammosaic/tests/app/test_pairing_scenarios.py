@@ -139,7 +139,40 @@ def test_explicit_alternative_preserves_frozen_endpoints(paired_sample):
         )
 
 
-def test_recorded_alternative_changes_complete_pair_and_values(foundation_app):
+def _eligible_frames(service, owner, study, sample_ref, trial, columns):
+    from grammosaic.research.code_inputs import PredictionFrameInput
+    from grammosaic.research.prediction_frames import prediction_frame
+
+    def mount(origin, predictors, *, compare=True):
+        request = PredictionFrameInput(
+            name="societies",
+            kind="prediction_frame",
+            population="eligible",
+            target_column=columns[1],
+            predictor_columns=predictors,
+            isolate_with=[trial] if compare else [],
+            **origin,
+        )
+        data, source = prediction_frame(service, owner, study, request)
+        assert source["sample_ref"] == sample_ref
+        if compare:
+            assert source["isolate_with"] == [trial]
+        return {r["object_key"]: r for r in data["rows"]}
+
+    original = mount({"sample_ref": sample_ref}, columns[:1])
+    revised = mount({"scenario_ref": trial}, columns[:1])
+    without_auxiliaries = mount({"scenario_ref": trial}, [], compare=False)
+    assert original.keys() == revised.keys() == without_auxiliaries.keys()
+    assert any(x["target"] is None for x in original.values())
+    for society, first in original.items():
+        second = revised[society]
+        for field in ("target", "unit_id", "holdout_links"):
+            assert first[field] == second[field]
+        assert second["linked_languages"] == without_auxiliaries[society]["linked_languages"]
+    return original, revised
+
+
+def test_recorded_alternative_changes_complete_pair_and_values(foundation_app, tmp_path):
     client, service = foundation_app
     columns = ["grambank:GB020", "dplace:SCCS1"]
     study, root, owner, _ = setup_study(client, service, columns)
@@ -177,6 +210,46 @@ def test_recorded_alternative_changes_complete_pair_and_values(foundation_app):
         if row["scenario"] and (member := row["scenario"]["member"]):
             weights[member["language_key"]] += member["weight"]
     assert all(weight == pytest.approx(1) for weight in weights.values())
+
+    import json
+
+    from grammosaic.research.code_inputs import PairingScenarioInput, resolve_files
+    from grammosaic.research.pairing_trials import PairingTrials
+
+    file = PairingScenarioInput(**result["mount"])
+    resolve_files(service, owner, study, [file], tmp_path / "mounted")
+    alt = json.loads((tmp_path / "mounted" / file.name).read_bytes())
+    soc = edit["society_key"]
+    assert alt["changed_links"] == {soc: "grambank:cire1240"}
+    original, revised = _eligible_frames(
+        service, owner, study, sample_ref, result["scenario_ref"], columns
+    )
+    assert original[soc][columns[0]] == "GB020-1"
+    assert revised[soc][columns[0]] == "GB020-0"
+    assert set(revised[soc]["holdout_links"]["linked_languages"]) == {
+        edit["before_language_key"],
+        edit["after_language_key"],
+    }
+    assert revised[soc]["linked_languages"] == ["grambank:cire1240"]
+    baseline = materialize(service, owner, study, sample_ref, weighting="equal_language")
+    choices = {"scope": {"fixed": {}, "dialect": alt["changed_links"], "wait": {soc: None}}}
+    with pytest.raises(InvalidInputError, match="Mount"):
+        PairingTrials(baseline, choices)
+    trials = PairingTrials(baseline, choices, scenarios=[alt])
+
+    def contrast(view):
+        item = next((m for m in view["members"] if m["society_key"] == soc), None)
+        if not item:
+            assert view["excluded"] == {soc: "withheld"}
+            return "no social match"
+        return int(item["values"][columns[0]] == "GB020-1")
+
+    changes = trials.compare(contrast, target="recorded event", assumptions="unresolved variety")
+    assert [k.value for k in changes.cases] == [1, 0, None]
+    assert changes.bounds is None and changes.status == "conditional"
+    assert trials.view(trials.plan.assignment({"scope": "dialect"}))["scenario_refs"] == [
+        result["scenario_ref"]
+    ]
 
     from tests.fixtures.inquiry import ok, save
 
@@ -326,6 +399,34 @@ def test_withholding_one_society_reweights_only_its_language(foundation_app):
             scope_basis="current",
         )
         decide(client, root, "apply", question_id=q, record_id=key)
+    # Changing a different cell can change the denominator of this proportion.
+    x, y = columns
+    values = next(m["values"] for m in original if m["society_key"] == edited)
+    other_code = next(m["values"][y] for m in original if m["values"][y] != values[y])
+    cell = dict(axes=columns, cell=[values[x],other_code])
+    (change,) = _page(service, owner, study, result, "changes")
+    position = change["original_site_index"]
+    from grammosaic.research.sample_diagnosis import diagnose_sample
+    from grammosaic.research.sample_filters import AuditPosition
+
+    selected = dict(site_indices=[position])
+    from grammosaic.research.sample_filters import AuditQuery
+
+    diagnosis = diagnose_sample(service, owner, study,
+        AuditQuery(sample_ref=sample, audit=AuditPosition(**selected)), mount=True)
+    assert [r["society_key"] for r in diagnosis["rows"]] == [edited]
+    for name, where in [
+        ("numerator",cell),
+        ("row",dict(**cell,metric="row_proportion")),
+        ("column",dict(**cell,metric="column_proportion")),
+        ("whole",dict(**cell,metric="joint_proportion")),
+        ("selection",dict(audit=selected)),
+        ("outside",dict(audit=dict(**selected,complement=True))),
+    ]:
+        seed(service,study,name,[dict(kind="common_sample", id=sample, sample_reading=where)],
+             scope_basis="current")
+        decide(client,root,"apply",question_id=q,record_id=name)
+
     post = dict(
         kind="pairing",
         question_id=q,
@@ -348,17 +449,17 @@ def test_withholding_one_society_reweights_only_its_language(foundation_app):
 
     before = disposition("compare")
     assert {a["status"] for a in answers(client, root, q).values()} == {"current"}
-    preview = ok(client.post(
-        root + "/samples/pairing/preview",
-        json=dict(**post, disposition="adopt", previous_id=before),
-    ))
-    assert {entry["id"] for entry in preview["affected"]} == {"changed", "weight"}
+    preview = ok(
+        client.post(
+            root + "/samples/pairing/preview",
+            json=dict(**post, disposition="adopt", previous_id=before),
+        )
+    )
+    affected = {"changed","weight","row","whole","selection"}
+    assert {entry["id"] for entry in preview["affected"]} == affected
     assert {a["status"] for a in answers(client, root, q).values()} == {"current"}
     active = disposition("adopt", before)
-    assert {k for k, a in answers(client, root, q).items() if a["status"] == "pending"} == {
-        "changed",
-        "weight",
-    }
+    assert {k for k, a in answers(client, root, q).items() if a["status"] == "pending"} == affected
     disposition("defer", active)
     assert {a["status"] for a in answers(client, root, q).values()} == {"current"}
     updated = evaluate_scenario(

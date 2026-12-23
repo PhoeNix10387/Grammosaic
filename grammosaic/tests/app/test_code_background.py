@@ -232,6 +232,34 @@ def test_queued_cancellation_never_starts_or_calls_back(background, action):
     assert not (code._root(service, research, receipt.id) / "stdout.txt").exists()
 
 
+def test_stop_after_exit_keeps_only_timing_without_publishing_a_product(background, monkeypatch):
+    service, owner, research, context, executor = background
+    service.code_completed = lambda *_: pytest.fail("Stopped work cannot notify")
+    receipt = code.execute(service, owner, research, command(), context)
+    publish = code._publish
+    stops = []
+
+    def interrupt(*args, **kwargs):
+        stops.append(code.stop(service, owner, research, receipt.id))
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(code, "_publish", interrupt)
+    final = executor.run()
+    stopped, = stops
+    assert final.status == "stopped" and final.finished_at == stopped.finished_at
+    assert final.timing.processes == 1 and final.timing.process_ms > 0
+    assert not final.timing.registered_at and not final.artifacts
+    assert not final.stdout and not final.stderr
+    code.recover(service)
+    saved = code.read_run(service, owner, research, receipt.id)
+    assert saved.timing == final.timing and saved.status == "stopped" and not saved.artifacts
+    with service.database.session() as session:
+        statuses = [row.payload["data"]["status"] for row in session.scalars(
+            select(EventRow).where(EventRow.task_id == context["task_id"]).order_by(EventRow.id)
+        )]
+        assert statuses == ["queued", "running", "stopped"]
+
+
 def test_wall_and_cpu_limits_are_consistent(background):
     service, *_ = background
     request = command().model_copy(update={"timeout_seconds": 3600})

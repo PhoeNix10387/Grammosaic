@@ -19,6 +19,7 @@ from .auxiliary_support import Auxiliary, eligible_auxiliaries, training_similar
 from .holdouts import Holdout, Partition
 from .measurement_values import _identifier, _native, _present
 from .method_references import method_references
+from .recovery import RecoveryTarget
 
 
 class PredictionCandidate(Auxiliary):
@@ -37,6 +38,13 @@ class PredictionStudy(BaseModel):
     strategy: Literal["fixed", "training_selection"]
     origin: Literal["declared_in_advance", "exploratory", "unknown"] = "unknown"
     seed: int = 0
+    recovery: list[RecoveryTarget] = Field(
+        default_factory=list,
+        description=(
+            "Host-only comparisons to restore on the known records, replacing only the masked "
+            "part. One result per mask and target."
+        ),
+    )
 
     @model_validator(mode="after")
     def valid(self) -> Self:
@@ -61,6 +69,10 @@ class PredictionStudy(BaseModel):
             raise ValueError("Name each nominated measurement once.")
         if self.unit in candidates:
             raise ValueError("The original identifier is reserved for matching.")
+        if len({r.name for r in self.recovery}) != len(self.recovery):
+            raise ValueError("Name each recovery target once.")
+        for target in self.recovery:
+            target.check(self)
         axes = set(self.audit)
         for design in self.designs:
             axes.update(design.blocks + design.within)
@@ -79,6 +91,8 @@ class PredictionStudy(BaseModel):
     def references(self):
         return method_references(
             "blocked-validation",
+            *(["simulation-performance"] if self.recovery else []),
+            *(["observation-weighting"] if any(r.weight_by for r in self.recovery) else []),
             "prediction-leakage",
             *(["probability-score"] if self.kind != "numeric" else []),
             *(["ranked-probability"] if self.kind == "ordinal" else []),
@@ -102,8 +116,13 @@ class PredictionStudy(BaseModel):
     def prepare(self, records):
         """Retain identifiers in the host. Convert only declared numerical variables."""
         allowed, _ = self.available
+        scoring = {field for target in self.recovery for field in target.fields}
         frame = []
         for r in records:
+            if missing := scoring.difference(r):
+                raise ValueError(
+                    f"Missing recovery fields on the original input: {sorted(missing)}"
+                )
             data = {k: _native(v) if _present(v) else None for k, v in r.items()}
             if data[self.target] is not None:
                 data[self.target] = self.value(data[self.target])

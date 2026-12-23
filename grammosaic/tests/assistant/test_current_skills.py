@@ -22,6 +22,7 @@ PARTS = {
         "validation",
         "imputation",
         "uploads",
+        "reuse",
     },
     "analysis": {
         "entry",

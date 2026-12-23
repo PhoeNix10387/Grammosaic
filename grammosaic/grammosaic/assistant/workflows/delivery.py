@@ -4,12 +4,14 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
+from grammosaic.app.evidence.references import original_evidence_location
 from grammosaic.app.research.contracts import Model
 from grammosaic.app.research.discussion_contracts import ResearchObjectReference
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.contracts import NextStepRecommendation, NextStepText
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.claims import ReplyClaim
 
 
@@ -64,14 +66,32 @@ class NextStepDraft(NextStepText):
     references: list[str] = Field(
         default_factory=list,
         description=(
-            "Use attachment:1, attachment:2, etc. for exact current attachments in order, "
-            "or an issued evidence result_ref with a JSON pointer to an exact research "
-            "object reference, for example E1#/data/value/reference. A variables.read definition "
-            "handle selects its measurement. Whole code.artifact and code.read handles "
-            "select the saved file and run respectively. Use [] when no such "
-            "reference applies. Do not construct new IDs, selectors or evidence paths."
+            "Carry the evidence this option needs. Copy attach_ref, CSV/TSV page_rows_ref, "
+            "attachment:1 etc. in "
+            "current order, or an issued handle for a research reference, variables.read "
+            "definition, code.artifact selection or code.read run. Use [] if none applies. "
+            "Do not construct IDs or paths."
         ),
     )
+
+
+def _upload_selection_groups(references):
+    """Consecutive individual rows can be compared in one original reading."""
+    from itertools import groupby
+
+    def single_record(ref):
+        if ref.kind == "upload" and ref.row_indices and len(ref.row_indices) == 1:
+            return ref.file_id, ref.sha256, ref.column
+        return None
+
+    for identity, entries in groupby(references, key=single_record):
+        if identity is None:
+            yield from entries
+        else:
+            records = list(entries)
+            yield records[0].model_copy(
+                update={"row_indices": [ref.row_indices[0] for ref in records]}
+            )
 
 
 class TaskRequirements(Model):
@@ -336,19 +356,34 @@ class ResearchDelivery:
         )
 
     def next_step_recommendation(self, draft):
+        from grammosaic.research.delivery import reply_citations
+
+        # Cards and editable questions are plain text. An issued inline link
+        # contributes its caption here and its original to the removable attachments.
+        text = draft.model_dump(exclude={"references"})
+        locators = list(draft.references)
+        for field in ("title", "reason", "consequence", "message"):
+            value = text.get(field)
+            if not value or "](" not in value:
+                continue
+            for href, caption in reply_citations(value):
+                if caption and href.partition("#")[0] in self.handles.locations:
+                    locators.append(self.handles.decode(href))
+                    text[field] = text[field].replace(f"[{caption}]({href})", caption)
         references = []
-        for locator in draft.references:
+        for locator in dict.fromkeys(locators):
             try:
-                reference = self.next_step_reference(locator)
-                references.append(_next_step_reference.validate_python(reference))
+                reference = _next_step_reference.validate_python(self.next_step_reference(locator))
+                if reference not in references:
+                    references.append(reference)
             except (NotFoundError, ValidationError):
                 continue
             except ToolFailure as error:
-                if error.code not in {"invalid_reference", "not_found"}:
+                if error.code not in {"invalid_reference", "not_found", "insufficient_evidence"}:
                     raise
                 continue
         return NextStepRecommendation(
-            **draft.model_dump(exclude={"references"}), references=references
+            **text, references=list(_upload_selection_groups(references))
         ).model_dump(mode="json")
 
     def next_step_reference(self, locator):
@@ -361,19 +396,41 @@ class ResearchDelivery:
                 ),
                 None,
             )
-        root, separator, pointer = locator.partition("#")
-        observed = self.ctx.results.get(root, {})
-        if not separator and observed.get("status") == "ok":
-            value = (observed.get("data") or {}).get("value") or {}
-            if (
-                observed.get("tool") == "code.artifact"
-                and value.get("run_id")
-                and value.get("name")
-            ):
-                return {"kind": "code", "run_id": value["run_id"], "artifact_name": value["name"]}
-            if observed.get("tool") == "code.read" and value.get("id"):
-                return {"kind": "code", "run_id": value["id"]}
+        # Resolve ownership and the exact locator first. An earlier turn's handle
+        # may not be in this invocation's in-memory evidence directory yet.
         reference = self.tools.result(self.ctx, c.ResultInput(result_ref=locator))["value"]
+        root = locator.partition("#")[0]
+        observed, address = original_evidence_location(
+            self.ctx.results[root], lambda ref: self.tools.saved_result(self.ctx, ref), locator
+        )
+        pointer = address.partition("#")[2]
+        if observed.get("tool") in {
+            "code.artifact", "code.execute", "code.read", "research.files", "workspace.read",
+        }:
+            targets = cited_objects(observed, pointer)
+            if len(targets) == 1:
+                target = targets[0]
+                if target.kind == "code" and not (
+                    target.column or target.pointer or target.version
+                ):
+                    return {
+                        "kind": "code", "run_id": target.id, "artifact_name": target.artifact_name,
+                        "row_indices": target.row_indices, "selection_ids": target.selection_ids,
+                    }
+                if target.kind == "upload":
+                    return {
+                        "kind": "upload",
+                        "file_id": target.id,
+                        "sha256": target.version,
+                        "row_indices": target.row_indices,
+                        "column": target.column,
+                        "sheet": (
+                            observed["data"]["value"].get("sheet")
+                            if observed["tool"] == "research.files"
+                            and pointer == "/data/value/file"
+                            else None
+                        ),
+                    }
         # A host-issued definition handle selects its exact immutable measurement.
         if (
             observed.get("tool") == "variables.read"
@@ -385,7 +442,9 @@ class ResearchDelivery:
             return {"kind": "variable", "measurement": reference["measurement"]}
         return reference
 
-    def finish_turn(self, report, disposition, next_steps=(), wait_groups=None):
+    def finish_turn(
+        self, report, disposition, next_steps=(), wait_groups=None, *, delivery_change=None,
+    ):
         from grammosaic.assistant.workflows.contracts import DeliveryItem
 
         def pending_item(item):
@@ -396,6 +455,8 @@ class ResearchDelivery:
                 expected_ids=[item["id"]],
             )
 
+        if delivery_change and not (self.current_delegation() or self.interrupted_delegation()):
+            raise ValueError("There is no linked mandate to revise in this discussion.")
         if self.ctx.worker_scope is not None:
             if disposition == "wait_background":
                 pending = self.pending_background()
@@ -420,7 +481,12 @@ class ResearchDelivery:
                 result["delivery"]["status"] = "blocked"
             return {**result, "disposition": disposition, "status": "answered"}
 
-        if getattr(self, "draft_delivery", None) and disposition in {"answer", "deliver"}:
+        dropping_report = delivery_change and "report" not in delivery_change.requested_outputs
+        if (
+            getattr(self, "draft_delivery", None)
+            and disposition in {"answer", "deliver"}
+            and not dropping_report
+        ):
             from grammosaic.app.storage import ReportRow
 
             with self.tools.service.database.session() as session:
@@ -431,12 +497,6 @@ class ResearchDelivery:
                         "Use a blocked disposition if a consequential obstacle remains."
                     )
 
-        if disposition == "deliver" and self.current_delegation() is not None:
-            raise ValueError(
-                "The original research mandate still requires its saved final report. "
-                "Save that actual delivery before finish(deliver), or choose answer for a "
-                "completed local discussion, continue, an actual wait, or a concrete block."
-            )
         if disposition in {"continue", "blocked"} and not (report.text or report.gaps):
             raise ValueError("State the actual stage progress or concrete blocking information")
         if disposition == "wait_researcher" and not any(
@@ -481,13 +541,18 @@ class ResearchDelivery:
             # An editable next request marks an already delivered bounded turn.
             disposition = "answer"
         if disposition == "continue":
-            self.emit(
-                "progress", {"text": report.text or "阶段研究记录已保存", "disposition": "continue"}
-            )
             return {**result, "disposition": "continue", "status": "in_progress"}
         if disposition == "blocked":
             self.delivery.status = "blocked"
+        if (
+            pending and delivery_change and disposition == "deliver"
+            and (agreement := self.current_delegation())
+            and set(delivery_change.requested_outputs) < set(agreement["requested_outputs"])
+        ):
+            pending = []
         if pending:
+            if disposition == "deliver" and self.current_delegation() is not None:
+                disposition = "wait_background"
             self.delivery.status = "partial"
             self.delivery.items.extend(pending_item(item) for item in pending)
             if disposition == "wait_background" and wait_groups:
@@ -495,6 +560,10 @@ class ResearchDelivery:
 
                 self.delivery.wait_groups = group_calculations(wait_groups, pending)
         result = {**result, "disposition": disposition, "delivery": self.delivery.model_dump()}
+        if delivery_change:
+            result["delivery_change"] = delivery_change.model_dump(mode="json")
+        if (disposition == "deliver" or delivery_change) and self.current_delegation() is not None:
+            self.check_mandate(self.bind_reply_links(result), final=disposition == "deliver")
         if (
             next_steps
             and disposition in {"answer", "deliver", "blocked"}
@@ -502,6 +571,33 @@ class ResearchDelivery:
         ):
             result["next_steps"] = [self.next_step_recommendation(draft) for draft in next_steps]
         return self.with_questions(result)
+
+    def check_mandate(self, result, *, linked=False, final=True):
+        """Give the assistant a repairable response before a premature handoff."""
+        from grammosaic.assistant.tasks.interjections import remaining_work
+        from grammosaic.errors import ConflictError, InvalidAuthorizationError, InvalidInputError
+        from grammosaic.research.delegations import check_reply, find, revised_request
+
+        with self.tools.service.database.session() as session:
+            study = self.tools.service.owned(session, self.ctx.owner, self.ctx.research_id)
+            task = self.tools.service.check_task(session, self.ctx.research_id, {
+                "task_id": self.ctx.task_id, "generation": self.ctx.task_generation,
+            })
+            owner = remaining_work(session, study.id, self.interrupted_work) if linked else task
+            if not owner or not owner.payload.get("delegation_id"):
+                raise ValueError(
+                    "The original work has already changed. Answer the current question only."
+                )
+            mandate = find(study, owner.payload["delegation_id"])
+            if mandate["status"] == "completed":
+                # Publishing the reviewed report already completed this precise mandate.
+                return
+            try:
+                effective, narrowed = revised_request(session, mandate, task, result)
+                if final:
+                    check_reply(session, study, effective, task, result, narrowed=narrowed)
+            except (ConflictError, InvalidAuthorizationError, InvalidInputError) as error:
+                raise ValueError(str(error)) from error
 
     def with_questions(self, result):
         if result.get("disposition") != "wait_researcher":

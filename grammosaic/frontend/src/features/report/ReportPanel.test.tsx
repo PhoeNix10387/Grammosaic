@@ -1211,3 +1211,45 @@ it("cycles through updated passages and skips a stale record key even at the end
     expect(doc.querySelectorAll(".reading-change .change-body:not([hidden])")).toHaveLength(1);
   }
 });
+
+it("opens an exact corrected cell from a direct citation and keeps the archived reading unchanged", async () => {
+  const study = { server: { id: "r" } } as unknown as Study;
+  const source = {kind: "upload" as const, id: "raw", version: "sha256", row_indices: [4], column: "class"};
+  const html = '<html><body><p>两组都有记录。</p><span hidden data-evidence-passage="answer"></span>' +
+    '<p>语言分布。</p><span hidden data-evidence-passage="process[0]"></span>' +
+    '<span hidden data-workbench-object=\'' + JSON.stringify(source) + '\'>查看上传原表第 6 行</span></body></html>';
+  const original = {...saved("edition"), html};
+  const reason = "此处标的是词类，不代表具体形式。";
+  const open = vi.fn();
+  vi.mocked(reportApi.read).mockResolvedValue(original);
+  vi.mocked(reportApi.updates).mockResolvedValueOnce({
+    answer: {
+      status: "review", citations: {},
+      evidence_changes: [{ id: "fact-v2", kind: "fact", source, reason }],
+    },
+  }).mockResolvedValueOnce({});
+  const panel = (version: string) => (
+    <ReportPanel study={study} active reportId="edition" findingVersion={version} onOriginal={open} />
+  );
+  const view = render(panel("1"));
+  const frame = (await screen.findByTitle("研究报告预览")) as HTMLIFrameElement;
+  const contents = frame.contentDocument!;
+  contents.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  fireEvent.load(frame);
+  const first = contents.querySelector("p");
+  view.rerender(panel("2"));
+  await waitFor(() => expect(contents.body.textContent).toContain(reason));
+  const note = contents.querySelector<HTMLElement>(".reading-change")!;
+  expect(note.hidden).toBe(false);
+  expect(note.dataset.passage).toBe("answer");
+  expect(note.querySelector("button")?.textContent).toBe("核对本段依据");
+  expect(contents.querySelectorAll(".reading-change")).toHaveLength(1);
+  fireEvent.click(note.querySelector("button[data-change-key]")!);
+  expect(open.mock.calls[0][0]).toEqual({kind: "evidence", target:source});
+  expect(reportOriginal(original, 0)).toEqual({kind: "evidence", target:source});
+  expect(standaloneReportHtml(original)).not.toMatch(/data-evidence-passage|sha256/);
+  view.rerender(panel("3"));
+  await waitFor(() => expect(contents.querySelector(".reading-change")).toBeNull());
+  expect(contents.querySelector("p")).toBe(first);
+  expect(first?.textContent).toBe("两组都有记录。");
+});

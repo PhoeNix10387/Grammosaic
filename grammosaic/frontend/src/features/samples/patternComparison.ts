@@ -146,18 +146,19 @@ export function patternDimensions(
   ].filter((d) => d.groups.some((g) => g.key != null));
 }
 
+function scopeGroup(scope: MissingScope, dimensions: Dimension[]) {
+  const group = scope.group;
+  return group ? dimensions.find(d => d.key === group.dimension)
+    ?.groups.find(entry => entry.key === group.key) : undefined;
+}
+
 export function scopeMembers(
   summary: Summary,
   pattern: Reasons,
   scope: MissingScope,
   dimensions: Dimension[],
 ) {
-  const group = scope.group;
-  const sites = group
-    ? (dimensions
-        .find((d) => d.key === group.dimension)
-        ?.groups.find((g) => g.key === group.key)?.sites ?? [])
-    : (summary.sample_sites ?? []);
+  const sites = scope.group ? scopeGroup(scope, dimensions)?.sites ?? [] : summary.sample_sites ?? [];
   return sites.filter((s) => matchesPattern(s, pattern));
 }
 
@@ -171,18 +172,14 @@ export function patternFocus(
   const ids = summary.sample_column_ids?.length
     ? summary.sample_column_ids
     : summary.sample_variables;
-  const sites = scopeMembers(summary, pattern, scope, dimensions);
-  const group = scope.group;
-  const base = group
-    ? (dimensions
-        .find((d) => d.key === group.dimension)
-        ?.groups.find((g) => g.key === group.key)?.sites ?? [])
-    : (summary.sample_sites ?? []);
+  const group = scopeGroup(scope, dimensions);
+  const base = scope.group ? group?.sites ?? [] : summary.sample_sites ?? [];
+  const sites = base.filter((s) => matchesPattern(s, pattern));
   const denominator = base.filter((s) =>
     inside(s.reasons ?? {}, ids, scope),
   ).length;
   const title = combinationName(pattern, ids, names);
-  const prefix = group ? (group.key ?? "未分组") + "，" : "";
+  const prefix = scope.group ? (group?.label || "未分组") + "，" : "";
   return {
     keys: Array.from(new Set(sites.flatMap((s) => s.object_keys))),
     label:

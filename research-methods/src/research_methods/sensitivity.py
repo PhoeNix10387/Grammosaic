@@ -301,7 +301,7 @@ def compare_sensitivity(
         raise ValueError("Bootstrap seed must be a nonnegative integer")
     if not isfinite(confidence_level) or not 0 < confidence_level < 1:
         raise ValueError("Bootstrap confidence level must be between zero and one")
-    if not alternatives or any(not isinstance(key, str) or not key for key in alternatives):
+    if any(not isinstance(key, str) or not key for key in alternatives):
         raise ValueError("Sensitivity requires named alternatives")
 
     before = _index_rows(baseline, statistic, category)

@@ -12,7 +12,12 @@ from uuid import UUID
 
 from sqlalchemy import select, text, update
 
-from grammosaic.app.storage import PrivacyDomain, ResearchDeletion, ResearchRecord
+from grammosaic.app.storage import (
+    KnowledgeWithdrawal,
+    PrivacyDomain,
+    ResearchDeletion,
+    ResearchRecord,
+)
 from grammosaic.errors import diagnostic
 from grammosaic.research.deletion import deletion_records, erase_rows
 from grammosaic.research.private_files import erase_private_files
@@ -35,7 +40,8 @@ def read_decisions(path):
     if str(UUID(domain)) != domain:
         raise ValueError("Invalid deletion journal installation")
     for rid, at in decisions.items():
-        if str(UUID(rid)) != rid or datetime.fromisoformat(at).tzinfo is None:
+        identity = rid.removeprefix("knowledge:")
+        if str(UUID(identity)) != identity or datetime.fromisoformat(at).tzinfo is None:
             raise ValueError("Invalid deletion decision")
     return domain, decisions
 
@@ -67,7 +73,17 @@ def apply_decisions(session, domain, decisions):
     known = dict(
         session.execute(select(ResearchDeletion.research_id, ResearchDeletion.deleted_at)).all()
     )
+    withdrawn = {"knowledge:" + key: at for key, at in session.execute(
+        select(KnowledgeWithdrawal.id, KnowledgeWithdrawal.deleted_at)
+    )}
     for rid, at in decisions.items():
+        if rid.startswith("knowledge:"):
+            if rid not in withdrawn:
+                from grammosaic.research.knowledge.personal import remove
+
+                remove(session, rid.removeprefix("knowledge:"), at)
+                withdrawn[rid] = at
+            continue
         if rid not in known:
             session.add(ResearchDeletion(research_id=rid, deleted_at=at))
             known[rid] = at
@@ -79,7 +95,7 @@ def apply_decisions(session, domain, decisions):
             )
         ):
             erase_rows(session, record)
-    return known
+    return known | withdrawn
 
 
 def synchronize(database, root):
@@ -100,11 +116,14 @@ def synchronize(database, root):
         if merged != external or not origin.journal_started:
             write_decisions(path, domain, merged)
             origin.journal_started = True
+        session.execute(update(KnowledgeWithdrawal).where(KnowledgeWithdrawal.pending).values(pending=False))
         session.commit()
 
 
 def cleanup(database, root, research_id=None, *, recheck=False):
     """No database writer is held during potentially slow directory removal."""
+    from grammosaic.research.knowledge.access import cleanup as clean_borrowed
+    clean_borrowed(database,root,research_id)
     query = select(ResearchDeletion.research_id, ResearchDeletion.pending)
     if research_id is not None:
         query = query.where(ResearchDeletion.research_id == research_id)
@@ -167,10 +186,14 @@ def finish_deletion(service, rid, *, defer_cleanup=None):
 def finish_pending(service, rid):
     """The last private writer can complete cleanup without waiting for the next sweep."""
     try:
+        from grammosaic.research.knowledge import access
         with service.database.session() as session:
             pending = session.scalar(select(ResearchDeletion.pending).filter_by(research_id=rid))
+            borrowed=access.pending(session,rid)
         if pending:
             finish_deletion(service, rid)
+        elif borrowed:
+            access.cleanup(service.database,service.config.runtime_root,rid,service=service)
     except Exception as error:
         # A maintenance failure must not replace the operation result or leak its content.
         log.warning("Cannot recheck research cleanup %s (%s)", rid, diagnostic(error))
@@ -182,9 +205,12 @@ def before_recovery(database, root):
 
 
 def retry_pending(database, root):
+    from grammosaic.research.knowledge.access import pending
     with database.session() as session:
         query = select(ResearchDeletion.research_id).where(ResearchDeletion.pending).limit(1)
-        if session.scalar(query) is None:
+        if session.scalar(query) is None and session.scalar(
+            select(KnowledgeWithdrawal.id).where(KnowledgeWithdrawal.pending).limit(1)
+        ) is None and not pending(session):
             return
     synchronize(database, root)
     cleanup(database, root)

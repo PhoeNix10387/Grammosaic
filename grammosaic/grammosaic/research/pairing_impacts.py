@@ -6,9 +6,7 @@ from typing import Literal
 
 from sqlalchemy import select
 
-from grammosaic.app.storage import (
-    CodeRunRow,
-)
+from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import AssetChangedError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.analyses import owner_of
@@ -32,6 +30,8 @@ def _changes(rows):
 
 
 ARCHIVE_ERRORS = (OSError, ValueError, TypeError, KeyError, AssetChangedError)
+
+
 class WeightChange(Model):
     language_key: str
     society_key: str
@@ -45,7 +45,8 @@ class CodeMountImpact(Model):
     source: Literal["baseline_sample", "scenario"]
     reference: str
     status: Literal[
-        "changed_pairs_mounted", "changed_weights_mounted", "scenario_mounted", "unreadable_archive"
+        "changed_pairs_mounted", "changed_weights_mounted", "changed_links_mounted",
+        "scenario_mounted", "unreadable_archive"
     ]
     pair_changes: list[PairChange]
     reweighted: list[WeightChange]
@@ -65,6 +66,32 @@ class PairingCodeImpacts(Model):
     runs: list[CodeImpact]
 
 
+def _present_changes(value, kind, changes):
+    """Return only link identities actually exposed by a projection."""
+    if kind == "prediction_frame":
+        from grammosaic.data.observation_units import SOCIETY
+
+        if value.get("unit") == SOCIETY:
+            # A missing auxiliary does not imply that the link was missing.
+            links = {
+                (language, row["object_key"])
+                for row in value["rows"]
+                for language in row["linked_languages"] or (None,)
+            }
+        else:
+            links = {
+                (row["language"], row["society"]) for row in value["rows"]
+                if row.get("society") is not None
+            }
+    elif "rows" in value:
+        links = {(row["language_key"],row["society_key"]) for row in value["rows"]}
+    else:
+        links = {(row["language_key"], row["society_key"]) for row in value["members"]}
+    return [
+        change for change in changes if (change.before_language_key, change.society_key) in links
+    ]
+
+
 def _code_mount(
     service, research_id, run_id, item, changes, matching_id, sample_ref, scenario_ref, weights, declared
 ):
@@ -72,22 +99,27 @@ def _code_mount(
 
     provenance = item.get("provenance") or {}
     matching = provenance.get("matching") or {}
-    if matching.get("matching_id") != matching_id:
+    kind = item.get("kind")
+    if kind not in {"common_sample","phylogeny","prediction_frame","pairing_scenario"}:
         return None
-    if item.get("kind") == "common_sample":
-        reference = provenance.get("sample_ref")
-        if not reference or reference.removesuffix("/exact_glottocode") != sample_ref:
+    frozen = provenance.get("sample_ref")
+    if not frozen or frozen.removesuffix("/exact_glottocode") != sample_ref:
+        return None
+    audit = "audit" in (provenance.get("sample_reading") or {})
+    # The other projections seal the same immutable sample reference without
+    # copying the matching inventory into each file.
+    paired = kind == "pairing_scenario" or (kind == "common_sample" and not audit)
+    if (paired or matching) and matching.get("matching_id") != matching_id:
+        return None
+    trial = provenance.get("scenario_ref")
+    if trial:
+        if trial != scenario_ref:
             return None
-        source = "baseline_sample"
-    elif (
-        item.get("kind") == "pairing_scenario"
-        and scenario_ref
-        and provenance.get("scenario_ref") == scenario_ref
-        and provenance.get("sample_ref") == sample_ref
-    ):
-        reference, source = scenario_ref, "scenario"
-    else:
+        reference, source = trial, "scenario"
+    elif kind == "pairing_scenario":
         return None
+    else:
+        reference, source = frozen, "baseline_sample"
     name, checksum = item["name"], item["sha256"]
     mounted_pairs = []
     reweighted = []
@@ -96,30 +128,25 @@ def _code_mount(
         if hashlib.sha256(data).hexdigest() != checksum:
             raise ValueError("Saved mounted file checksum differs")
         value = json.loads(data)
+        overview = value.get("overview", value)
+        if (overview["sample_ref"] != frozen or overview.get("scenario_ref") != trial
+                or (paired and overview["matching"]["matching_id"] != matching_id)):
+            raise ValueError("Saved file and frozen sample or scenario binding differ")
         if source == "scenario":
-            overview = value.get("overview", value)
-            if (
-                overview["scenario_ref"] != reference
-                or overview["sample_ref"] != sample_ref
-                or overview["matching"]["matching_id"] != matching_id
-            ):
-                raise ValueError("Saved scenario file reference differs")
             status = "scenario_mounted"
         else:
-            if value["sample_ref"] != reference or value["matching"]["matching_id"] != matching_id:
-                raise ValueError("Saved common sample file reference differs")
-            keys = {(member["language_key"], member["society_key"]) for member in value["members"]}
-            mounted_pairs = [
-                change
-                for change in changes
-                if change.before_language_key is not None
-                and (change.before_language_key, change.society_key) in keys
-            ]
+            mounted_pairs = _present_changes(value, kind, changes)
             if value.get("weighting") == "equal_language":
+                keys = {(m["language_key"], m["society_key"]) for m in value["members"]}
                 reweighted = [w for w in weights if (w.language_key, w.society_key) in keys]
             if not mounted_pairs and not reweighted:
                 return None
-            status = "changed_pairs_mounted" if mounted_pairs else "changed_weights_mounted"
+            if not mounted_pairs:
+                status = "changed_weights_mounted"
+            elif audit or kind == "prediction_frame":
+                status = "changed_links_mounted"
+            else:
+                status = "changed_pairs_mounted"
     except (*ARCHIVE_ERRORS, NotFoundError):
         status = "unreadable_archive"
     return CodeMountImpact(
@@ -175,6 +202,7 @@ def trace_impacts(
                     CodeRunRow.payload["resolved_files"].label("resolved_files"),
                     CodeRunRow.payload["artifacts"].label("artifacts"),
                     CodeRunRow.payload["science_choices"].label("science_choices"),
+                    CodeRunRow.payload["assessment"]["unit"].as_string().label("assessment"),
                 )
                 .where(
                     CodeRunRow.research_id == research_id,

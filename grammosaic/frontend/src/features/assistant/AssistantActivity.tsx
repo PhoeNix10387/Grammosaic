@@ -1,10 +1,11 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { SessionPaused } from "../../shared/session";
 import { request } from "../../shared/api/client";
+import type { PathTarget } from "../../shared/api/workspace";
 import type { components } from "../../shared/api/generated";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { AssistantMessageActions } from "./AssistantMessageActions";
-import { labels, readableWorkLabel, type Event, type Task } from "./taskState";
+import { labels, readableWorkLabel, replyDestination, type Event, type Task } from "./taskState";
 
 const pollingStatuses = new Set<Task["status"]>([
   "queued",
@@ -140,6 +141,7 @@ export function useAssistantEvents(
 
 const toolLabels: Record<string, string> = {
   "web.fetch": "正在核对网页来源",
+  "web.import_data": "正在下载公开数据并核对文件",
   "variables.keyword": "正在查找变量",
   "variables.semantic": "正在查找变量",
   "variables.read": "核查测量定义",
@@ -163,7 +165,7 @@ const toolLabels: Record<string, string> = {
   "materials.categories": "选择材料纳入类别",
   "materials.reduction.select": "保存选定成分",
   "research.record.save": "记录研究发现",
-  "research.files": "读取研究者上传的资料",
+  "research.files": "读取研究中的文件",
   "research.review.request": "发起独立审阅",
   "research.review.resolve": "记录审阅处理",
   "research.worker.read": "查看分项研究进展",
@@ -392,7 +394,7 @@ type Operation = {
   quiet: boolean;
   count: number;
   questionKey?: string;
-  webAttempt?: string;
+  invocation?: string;
 };
 function operations(events: Event[], names: ActivityNames, live: boolean) {
   const result: Operation[] = [];
@@ -407,7 +409,7 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
         generation: event.generation,
         ...toolLabel(event, names),
         questionKey,
-        webAttempt: typeof event.data.web_attempt === "string" ? event.data.web_attempt : undefined,
+        invocation: typeof event.data.invocation_id === "string" ? event.data.invocation_id : undefined,
         at: event.at,
         state: "running",
         count: 1,
@@ -420,7 +422,7 @@ function operations(events: Event[], names: ActivityNames, live: boolean) {
           (item) =>
             item.tool === tool &&
             item.generation === event.generation &&
-            item.webAttempt === event.data.web_attempt &&
+            item.invocation === event.data.invocation_id &&
             item.state === "running",
         );
       const item = operation ?? {
@@ -549,6 +551,66 @@ export function interimActivityEvents(task: Task | undefined, events: Event[]) {
     : currentStageEvents(current);
 }
 
+/** Keep a delivered stage separate from the short-lived working notes that preceded it. */
+export function stageReplies(task: Task | undefined, events: Event[]) {
+  if (!task) return [];
+  const generation = hasRetiredAttempt(task) ? task.generation - 1 : task.generation;
+  return events.flatMap((event) => {
+    const { disposition, text, reply_links } = event.data;
+    if (event.generation !== generation || event.kind !== "progress" ||
+        disposition !== "continue" || typeof text !== "string" || !text.trim()) return [];
+    return [{ id: event.id, text, links: reply_links as Task["reply_links"] }];
+  });
+}
+
+export function StageReplies({
+  task, events, finalText, onOpenDelivery, onDiscuss,
+}: {
+  task: Task;
+  events: Event[];
+  finalText?: string | null;
+  onOpenDelivery?: (target: PathTarget) => void;
+  onDiscuss?: (text: string) => void;
+}) {
+  const final = normalize(finalText ?? "");
+  const stages = stageReplies(task, events).filter(({ text, links }) => {
+    if (!final.includes(normalize(text))) return true;
+    // Short aliases are scoped to a reply. Repeated words may cite a different version or row.
+    return Object.entries(links ?? {}).some(([alias, target]) => {
+      const later = task.reply_links?.[alias];
+      return !later || JSON.stringify(replyDestination(target)) !== JSON.stringify(replyDestination(later));
+    });
+  });
+  if (!stages.length) return null;
+  const completed = !!final && task.status === "succeeded" &&
+    !["wait_background", "wait_researcher", "blocked"].includes(task.result?.disposition ?? "");
+  return (
+    <div className="assistant-stages">
+      {stages.map(({ id, text, links }, index) => {
+        const label = stages.length === 1 ? "阶段答复" : `阶段答复 ${index + 1}`;
+        const content = (
+          <div className="assistant-interim-message">
+            <ResearchMarkdown text={text} task={{ research_id: task.research_id, reply_links: links }}
+              onOpenDelivery={onOpenDelivery} />
+            {onDiscuss && <AssistantMessageActions text={text} onDiscuss={onDiscuss} />}
+          </div>
+        );
+        return completed || index < stages.length - 1 ? (
+          <details key={id}>
+            <summary>{label}</summary>
+            {content}
+          </details>
+        ) : (
+          <section key={id} aria-label={label}>
+            <span>{label}</span>
+            {content}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 const savedWorkLabels: Record<string, string> = {
   "code.save_measurement": "已登记的测量",
   "chart.save": "已保存的图表",
@@ -581,9 +643,8 @@ const webScopes: Record<string, string> = {
 
 function savedWebSources(events: Event[]) {
   const sources = new Map<string, { title: string; url: string; scope: string }>();
-  for (const { kind, data } of events) {
-    if (!["model_completed", "tool_completed"].includes(kind) || !Array.isArray(data.web_sources))
-      continue;
+  for (const { data } of events) {
+    if (!Array.isArray(data.web_sources)) continue;
     for (const entry of data.web_sources) {
       const { url, title, scope } = record(entry);
       if (typeof url !== "string" || typeof scope !== "string" || !Object.hasOwn(webScopes, scope))
@@ -605,8 +666,8 @@ function savedWebSources(events: Event[]) {
   return [...sources.values()];
 }
 
-export function AssistantWebSources({ events, completed, failuresOnly }: {
-  events: Event[]; completed?: boolean; failuresOnly?: boolean;
+export function AssistantWebSources({ events, completed }: {
+  events: Event[]; completed?: boolean;
 }) {
   const sources = savedWebSources(events);
   const fetches = events.filter((event) =>
@@ -629,18 +690,15 @@ export function AssistantWebSources({ events, completed, failuresOnly }: {
     titleCount && `仅返回标题 ${titleCount} 次`,
     unavailableCount && `未取回网页 ${unavailableCount} 次`,
   ].filter(Boolean).join("，");
-  if ((!sources.length && !summary) || (failuresOnly && !unavailableCount)) return null;
+  if (!sources.length && !summary) return null;
   return (
     <section className="assistant-web-progress" aria-label="网页查证进展">
-      {summary && !failuresOnly && (!completed || !sources.length) && <p role="status">{summary}</p>}
-      {failuresOnly && !!sources.length && unavailableCount > 0 && <p>部分来源暂未取得正文，可在工作详情中核对。</p>}
-      {!sources.length && unavailableCount > 0 && <p>本次未取得网页正文。可以稍后重试，或上传原文继续核对。</p>}
-      {!failuresOnly && sources.length > 0 && (
+      {summary && (!completed || !sources.length) && <p role="status">{summary}</p>}
+      {sources.length > 0 && (
         <details className="assistant-web-sources">
           <summary>{completed ? "查看网页查阅记录" : "网页查阅记录"}（{sources.length}）</summary>
           {completed && summary && <p>{summary}</p>}
           {leads.size > 0 && <p>搜索摘录和链接只提供线索，不能据此确认网页原文。</p>}
-          {unavailableCount > 0 && <p>部分地址未能取得正文。可打开来源网站，或上传原文继续核对。</p>}
           <ul>
             {[...sources].sort((a, b) => Number(b.scope === "returned_page_text") - Number(a.scope === "returned_page_text")).map(({ url, title, scope }) => (
               <li key={JSON.stringify([url, scope])}>
@@ -703,7 +761,10 @@ export function useAssistantPhase(
 
 export function assistantPhase(task: Task, events: Event[], names: ActivityNames = {}) {
   const event = [...events].reverse().find(
-    (item) => item.generation === task.generation && phaseEvents.has(item.kind),
+    (item) => item.generation === task.generation && (
+      phaseEvents.has(item.kind) ||
+      (item.kind === "native_request" && Array.isArray(item.data.web_sources))
+    ),
   );
   const waiting = task.result?.report_review_wait
     ? "报告草稿已保存，等待独立审阅"
@@ -722,6 +783,9 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
   if (task.status !== "running" || !event) return current;
   const status = event.data.status;
   const label = (text: string, active = true) => ({ label: text, event, active });
+  if ((event.kind === "code_work" && status === "stopped") ||
+      (event.kind === "tool_completed" && record(event.data.execution).status === "stopped"))
+    return label("这项计算已停止", false);
   if (event.kind === "tool_completed" && record(event.data.error).code === "page_unavailable")
     return label("暂时无法取得网页，助手正在处理");
   // A tool receipt confirms delivery. Only the code run itself confirms execution.
@@ -733,8 +797,10 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     const codeWork = step.kind === "code_work";
     const tool = codeWork ? "code.execute" : String(step.data.tool ?? "");
     const outcome = codeWork ? step.data.status : record(step.data.execution).status;
-    if (step.data.error || step.data.status === "error" ||
-        ["failed", "stopped", "cancelled"].includes(String(outcome))) {
+    if (outcome === "stopped") {
+      pending.delete(tool);
+    } else if (step.data.error || step.data.status === "error" ||
+        ["failed", "cancelled"].includes(String(outcome))) {
       pending.add(tool);
     } else if (tool === "code.execute" ? outcome === "succeeded" : step.data.status === "ok") {
       pending.delete(tool);
@@ -756,7 +822,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
     e.kind === "code_work" || e.kind === "result");
   const started = lastOperation?.kind === "tool_completed"
     ? stage.find(e => e.id < lastOperation.id && e.kind === "tool_started" &&
-        e.data.tool === lastOperation.data.tool)
+        e.data.tool === lastOperation.data.tool && e.data.invocation_id === lastOperation.data.invocation_id)
     : lastOperation?.kind === "tool_started" ? lastOperation : undefined;
   const topic = started && operationTopic(started, names, task);
   const receipt = lastOperation?.kind === "tool_completed" && lastOperation.data.status === "ok"
@@ -801,6 +867,7 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
       return label(event.data.source === "surrogate"
         ? confirmed ? `${confirmed}，正在连接助手` : "正在连接助手"
         : preparing ?? "助手正在工作");
+    case "native_request":
     case "model_completed":
       if (Array.isArray(event.data.web_sources) && event.data.web_sources.length > 0)
         return label("已记录网页线索");

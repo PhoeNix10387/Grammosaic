@@ -38,7 +38,6 @@ def test_code_basis_frozen_before_execution_and_only_success_linked(
             session.commit()
         context = {"task_id": "execution-task", "generation": 1}
     captured = []
-    monkeypatch.setattr("grammosaic.research.code_views.attach_views", lambda *args: None)
 
     def work(service, owner, research_id, run, args, context, executable):
         assert executable and run.environment["invocation_sha256"]

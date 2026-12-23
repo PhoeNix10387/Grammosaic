@@ -5,7 +5,7 @@ import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { askAboutSelection } from "../../shared/ResearchElement";
 import { formatPoints } from "../../shared/formatNumber";
-import { categoryColor } from "../../shared/scientificVisuals";
+import { categoryScale } from "../../shared/scientificVisuals";
 import { readCodeTable } from "./readCodeTable";
 import {
   compareContributions,
@@ -20,16 +20,17 @@ import {
 import "./contributions.css";
 
 const sum = (ms: Member[]) => ms.reduce((n, m) => n + m.share, 0);
-const color = (spec: Spec, key: string) => categoryColor(key, spec.category);
 const label = (spec: Spec, key: string) => spec.category_labels?.[key] || key;
 
 function Strip({
+  color,
   spec,
   members,
   scale,
   chosen,
   pick,
 }: {
+  color: (key: string) => string;
   spec: Spec;
   members: Member[];
   scale: number;
@@ -69,7 +70,7 @@ function Strip({
                 }
                 style={{
                   width: (share / scale) * 100 + "%",
-                  backgroundColor: color(spec, first.category),
+                  backgroundColor: color(first.category),
                 }}
                 onClick={() => pick(block)}
               />
@@ -127,6 +128,8 @@ export function LanguageContributions({
     [table, spec, reading],
   );
   const members = groups.flatMap((g) => g.members);
+  const categories = [...new Set([spec.target, ...members.map((m) => m.category)])];
+  const color = categoryScale(categories, spec.category);
   const both = new Set(groups[1]?.members.map((m) => m.key));
   const repeated = new Set(
     groups[0]?.members.filter((m) => both.has(m.key)).map((m) => m.key),
@@ -327,6 +330,7 @@ export function LanguageContributions({
                 </button>
                 {parts.map((ms, i) => (
                   <Strip
+                    color={color}
                     key={groups[i].group}
                     spec={spec}
                     members={ms}
@@ -339,10 +343,10 @@ export function LanguageContributions({
             ))}
           </div>
           <div className="contribution-legend">
-            {[...new Set([spec.target, ...members.map((m) => m.category)])].map(
+            {categories.map(
               (c) => (
                 <span key={c}>
-                  <i style={{ background: color(spec, c) }} />
+                  <i style={{ background: color(c) }} />
                   {label(spec, c)}
                 </span>
               ),

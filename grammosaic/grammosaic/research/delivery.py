@@ -1,4 +1,4 @@
-"""Read the report atomically bound to the latest completed research mandate."""
+"""Bind deliveries to their actual replies, reports and saved editions."""
 
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -11,16 +11,24 @@ from sqlalchemy import JSON, case, func, select
 
 from grammosaic.app.storage import (
     CodeRunRow,
+    EventRow,
     MemoryRow,
     ReportRow,
     TaskRow,
     VisualizationRow,
 )
+from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.memory_contracts import ClosureReview
 from grammosaic.research.objects import VisualizationReference
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_records
+
+TABLE_MEDIA_TYPES = (
+    "text/csv",
+    "text/tab-separated-values",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+)
 
 
 class DeliveryArtifact(Model):
@@ -29,6 +37,18 @@ class DeliveryArtifact(Model):
     artifact_category: Literal["figure", "table", "work"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+
+
+class ReplyReference(Model):
+    task_id: str
+    generation: int = Field(ge=1)
+
+
+class ReplyDelivery(ReplyReference):
+    research_id: str
+    delegation_id: str
+    created_at: str
+    artifacts: list[DeliveryArtifact]
 
 
 def visualization_delivery(artifact):
@@ -108,9 +128,10 @@ def _code_directory(
     pairing = func.json_type(output.c.value, "$.pairing_counts") == "object"
     media_type = func.json_extract(output.c.value, "$.media_type")
     typed = view | pairing | (func.json_type(output.c.value, "$.science") == "object")
+    table = media_type.in_(TABLE_MEDIA_TYPES)
     readable = typed
     if include_readable_files:
-        readable |= (media_type == "text/csv") | media_type.like("image/%")
+        readable |= table | media_type.like("image/%")
     title = func.coalesce(
         func.json_extract(output.c.value, "$.view.title"),
         func.json_extract(output.c.value, "$.science.title"),
@@ -131,7 +152,7 @@ def _code_directory(
                     "category",
                     case(
                         (view | media_type.like("image/%"), "figure"),
-                        (media_type == "text/csv", "table"),
+                        (table, "table"),
                         else_="work",
                     ),
                     "size",
@@ -164,15 +185,19 @@ def _code_directory(
 _PRIVATE_OUTPUT_DIRECTORIES = frozenset({"internal", "scratch", "tmp"})
 
 
-def _code_product_label(artifact):
-    if artifact["invalid"] or artifact["size"] == 0:
-        return None
-    path = PurePosixPath(artifact["name"])
-    if any(part.startswith(".") for part in path.parts) or any(
+def visible_output_name(name):
+    path = PurePosixPath(name)
+    return not any(part.startswith(".") for part in path.parts) and not any(
         part.casefold() in _PRIVATE_OUTPUT_DIRECTORIES for part in path.parts[:-1]
-    ):
+    )
+
+
+def _code_product_label(artifact):
+    if artifact["invalid"] or artifact["size"] == 0 or not visible_output_name(artifact["name"]):
         return None
-    return artifact["title"] if artifact["typed"] else path.stem.replace("_", " ")
+    if artifact["typed"]:
+        return artifact["title"]
+    return PurePosixPath(artifact["name"]).stem.replace("_", " ")
 
 
 def saved_visualization_readings(session, research_id):
@@ -217,9 +242,74 @@ class ResearchDeliveries:
         for href, _ in reply_citations(text):
             # Invisible characters sometimes precede a pasted path. Keep the
             # rendered spelling as the key; resolve only an exact known original.
-            if target := self.files_by_url.get(href.lstrip("\u200b\ufeff")):
+            original = href.lstrip("\u200b\ufeff").removesuffix("#download")
+            if target := self.files_by_url.get(original):
                 links[href] = target
         return links
+
+    def _product_references(self, result):
+        text = result.get("text") or ""
+        links = {
+            **self.reply_links(text),
+            **(result.get("inline_links") or result.get("reply_links") or {}),
+        }
+        cited = set()
+        for href, _ in reply_citations(text):
+            if href not in links:
+                continue
+            link = PathTarget.model_validate(links[href])
+            target = link.location if link.kind == "evidence" else link
+            if target and target.kind in {"code", "visualization"}:
+                cited.add((target.kind, target.id, target.artifact_name))
+        return cited
+
+    def requested_products(self, kinds, tasks, result, *, stages=(), narrative=None):
+        """Resolve actual handoffs before falling back to unambiguous new work."""
+        # A report can use additional diagnostic tables. Keep the table already
+        # handed to the researcher even if the report also cites those diagnostics.
+        citations = [self._product_references(result)]
+        citations.extend(self._product_references(stage) for stage in stages)
+        if narrative:
+            report_items = set()
+            for finding in narrative.get("findings", []):
+                for item in finding.get("artifacts", []):
+                    report_items.add(("code", item["run_id"], item["name"]))
+                for figure in finding.get("visualizations", []):
+                    report_items.add(("visualization", figure["visualization_id"], None))
+            citations.append(report_items)
+        available, produced = {}, {}
+        for owner, items in self.by_task.items():
+            for item in items:
+                target = item.target
+                kind = "figure" if target.kind == "visualization" else item.artifact_category
+                if kind not in {"figure", "table"}:
+                    continue
+                key = (target.kind, target.id, target.artifact_name)
+                available[key] = (kind, item)
+                if owner in tasks:
+                    produced.setdefault(kind, {})[key] = item
+        chosen = []
+        for kind in kinds:
+            matches = {}
+            for cited in citations:
+                matches = {
+                    key: item for key, (category, item) in available.items()
+                    if key in cited and category == kind
+                }
+                if matches or cited - available.keys():
+                    break
+            else:
+                candidates = produced.get(kind, {})
+                if len(candidates) == 1:
+                    matches = candidates
+            if not matches:
+                raise InvalidInputError(
+                    f"The requested {kind} is missing or ambiguous. Link the exact saved "
+                    f"{kind} in this answer. A withdrawn or replaced edition cannot stand "
+                    "in for a current product."
+                )
+            chosen.extend(matches.values())
+        return chosen
 
 
 def delivery_origins(session, research_id):
@@ -241,7 +331,9 @@ def delivery_origins(session, research_id):
     return {row.id: row for row in rows}
 
 
-def research_deliveries(session, research, visualization_deliveries=None, *, origins=None):
+def research_deliveries(
+    session, research, visualization_deliveries=None, *, origins=None, products_only=False,
+):
     """Batch committed work for each turn, with exact targets and no tool-response bodies."""
     from grammosaic.app.reports import visible_report
     from grammosaic.research.activities import operation_outputs
@@ -273,15 +365,16 @@ def research_deliveries(session, research, visualization_deliveries=None, *, ori
             )
             products.setdefault(task, {})[(kind, identity, artifact_name)] = value
 
-    for identity, task, title, generation in session.execute(
-        select(
-            ReportRow.id,
-            ReportRow.payload["source_task_id"].as_string(),
-            ReportRow.payload["title"].as_string(),
-            ReportRow.payload["source_task_generation"].as_integer(),
-        ).where(ReportRow.research_id == research_id, visible_report())
-    ):
-        add(task, title, "report", identity, generation=generation)
+    if not products_only:
+        for identity, task, title, generation in session.execute(
+            select(
+                ReportRow.id,
+                ReportRow.payload["source_task_id"].as_string(),
+                ReportRow.payload["title"].as_string(),
+                ReportRow.payload["source_task_generation"].as_integer(),
+            ).where(ReportRow.research_id == research_id, visible_report())
+        ):
+            add(task, title, "report", identity, generation=generation)
 
     def origin(model):
         return func.coalesce(
@@ -361,10 +454,11 @@ def research_deliveries(session, research, visualization_deliveries=None, *, ori
             products.setdefault(task, {}).pop(("visualization", target.id, None), None)
             key = ("visualization", target.id, target.visualization_reading.model_dump_json())
             products[task][key] = product
-    materials = {item["id"]: item["name"] for item in research.payload.get("materials", [])}
-    for task, kind, identity in operation_outputs(session, research, code_owners):
-        label = materials[identity]
-        add(task, label, kind, identity)
+    if not products_only:
+        materials = {item["id"]: item["name"] for item in research.payload.get("materials", [])}
+        for task, kind, identity in operation_outputs(session, research, code_owners):
+            label = materials[identity]
+            add(task, label, kind, identity)
     # A host continuation inherits work from the actual turn it continues.
     # Ordinary user follow-ups and independent reviewers have separate deliveries.
     continuations = {
@@ -382,6 +476,41 @@ def research_deliveries(session, research, visualization_deliveries=None, *, ori
                 products.setdefault(task, {}).setdefault(key, value)
             parent = continuations.get(parent)
     return ResearchDeliveries({task: list(values.values()) for task, values in products.items()}, files_by_url)
+
+
+def requested_products(session, research, delegation, task, result, *, narrative=None):
+    """Resolve the deliverables against the same inventory the researcher can open."""
+    kinds = [item for item in delegation.get("requested_outputs", []) if item != "report"]
+    if not kinds:
+        return []
+    tasks = set(session.scalars(select(TaskRow.id).where(
+        TaskRow.research_id == research.id,
+        TaskRow.payload["delegation_id"].as_string() == delegation["id"],
+        func.json_extract(TaskRow.payload, "$.worker").is_(None),
+    )))
+    tasks.update((task.id, delegation["task_id"]))
+    directory = research_deliveries(session, research, products_only=True)
+    # Keep only actual stage deliveries from the live attempts. Short handles
+    # are scoped to their own stage and must not be resolved in the final turn.
+    stages = session.scalars(
+        select(EventRow.payload["data"])
+        .join(TaskRow, EventRow.task_id == TaskRow.id)
+        .where(
+            TaskRow.research_id == research.id,
+            EventRow.task_id.in_(tasks),
+            EventRow.generation == TaskRow.generation,
+            TaskRow.payload["withdrawn"].as_boolean().is_not(True),
+            EventRow.payload["kind"].as_string() == "progress",
+            EventRow.payload["data"]["disposition"].as_string() == "continue",
+        )
+        .order_by(EventRow.id.desc())
+    )
+    return [
+        item.model_dump(mode="json", exclude_none=True)
+        for item in directory.requested_products(
+            kinds, tasks, result, stages=stages, narrative=narrative,
+        )
+    ]
 
 
 class LaterSavedReport(Model):
@@ -421,6 +550,19 @@ def read(service, owner, research_id):
         latest = max(mandates, key=lambda d: d["created_at"], default=None)
         if latest is None or latest["status"] != "completed":
             return None
+        if reply := latest.get("delivered_reply"):
+            task = session.get(TaskRow, reply["task_id"])
+            if (
+                task is None or task.research_id != research_id
+                or task.generation != reply["generation"] or task.status != "succeeded"
+                or task.payload.get("withdrawn")
+                or not (task.payload.get("result") or {}).get("text")
+            ):
+                return None
+            return ReplyDelivery(
+                **reply, research_id=research_id, delegation_id=latest["id"],
+                created_at=latest["updated_at"], artifacts=latest.get("delivered_artifacts", []),
+            )
         projected = session.execute(
             select(
                 ReportRow.id,
@@ -485,6 +627,10 @@ def read(service, owner, research_id):
             if key not in seen:
                 seen.add(key)
                 artifacts.append(DeliveryArtifact(label=label, target=target))
+
+        for item in latest.get("delivered_artifacts", []):
+            product = DeliveryArtifact.model_validate(item)
+            add(product.label, product.target)
 
         findings = func.json_each(ReportRow.payload, "$.materials.narrative.findings").table_valued(
             "value", joins_implicitly=True

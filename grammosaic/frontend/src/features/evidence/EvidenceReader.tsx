@@ -6,6 +6,10 @@ import {
 } from "../samples/CommonSampleFormation";
 import { denominators, sampleTitle } from "../samples/sampleReadings";
 import { WebExcerpt } from "./WebExcerpt";
+import { EditionText, LocateReadings, PersonalDetail, type Edition } from "../knowledge/Readings";
+import {useEditionChanges} from "../knowledge/editions";
+import {ContrastFigure,type Comparison} from "../knowledge/ContrastFigure";
+import {PairView,type Paired} from "../knowledge/CompareEditions";
 import { CitedMessage, CitedRows } from "./SourceReadings";
 import {
   MaskedPrediction,
@@ -14,6 +18,7 @@ import {
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { components } from "../../shared/api/generated";
 import { request } from "../../shared/api/client";
+import { codeApi } from "../../shared/api/code";
 import { formatNumber } from "../../shared/formatNumber";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
@@ -51,6 +56,8 @@ const names: Partial<Record<Location["kind"], string>> = {
   record: "研究判断",
   report: "研究报告",
   input: "运行时输入",
+  upload: "上传原件",
+  knowledge: "研究笔记",
 };
 const roles = {
   bound: "计算依据",
@@ -62,11 +69,12 @@ const roles = {
 };
 const direct: Partial<Record<Location["kind"], string>> = {
   code: "打开原件",
+  upload: "打开上传原件",
   common_sample: "查看样本",
   report: "打开报告",
 };
 
-export function describe(item: Location) {
+export function describe(item: Location, omitLabel?: string) {
   const part = item.row_indices?.length
     ? `${item.row_indices.length} 行${item.column ? "，" + item.column + " 列" : ""}`
     : "";
@@ -80,7 +88,8 @@ export function describe(item: Location) {
     return "图中选区（" + item.selection_ids.length + " 项）";
   if (item.kind === "common_sample" && item.sample_reading?.cell)
     return sampleTitle(item.sample_reading);
-  return [item.artifact_name || names[item.kind], part, sample]
+  const label = item.artifact_name || names[item.kind];
+  return [label !== omitLabel && label, part, sample]
     .filter(Boolean)
     .join("　");
 }
@@ -118,21 +127,107 @@ export function TraceButton({
   );
 }
 
+function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; target: Location }) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const uploaded = target.kind === "upload";
+  const compare = table.rows.length > 0 && table.rows.length <= 3 && table.columns.length > 4;
+  const rowNumber = (i: number) => table.row_indices[i] + (uploaded ? 2 : 1);
+  useEffect(() => {
+    const viewport = scroll.current;
+    const focus = viewport?.querySelector<HTMLElement>("td[data-focus=true]");
+    if (!viewport || !focus) return;
+    const cell = focus.getBoundingClientRect();
+    if (compare) {
+      // Side-by-side records wrap and share the dialog's scrollbar.
+      const body = viewport.closest<HTMLElement>(".modal-body");
+      if (!body) return;
+      const bounds = body.getBoundingClientRect();
+      if (cell.top < bounds.top || cell.bottom > bounds.bottom) {
+        body.scrollTop += cell.top - bounds.top - Math.max(0, (bounds.height - cell.height) / 2);
+      }
+    } else {
+      const bounds = viewport.getBoundingClientRect();
+      const gutter = viewport.querySelector("tbody th")?.getBoundingClientRect().width ?? 0;
+      if (cell.left < bounds.left + gutter || cell.right > bounds.right) {
+        viewport.scrollLeft += (cell.left + cell.right - bounds.left - bounds.right - gutter) / 2;
+      }
+    }
+  }, [table, target.column, compare]);
+  if (compare) {
+    const label = (i: number) => `${uploaded ? "原表" : "数据"}第 ${rowNumber(i)} 行`;
+    const count = Math.max(table.columns.length, ...table.rows.map(row => row.length));
+    return (
+      <div className="evidence-record">
+        {table.rows.length === 1 && <p>{label(0)}</p>}
+        <div ref={scroll} className="evidence-table">
+          <table>
+            {table.rows.length > 1 && (
+              <thead>
+                <tr>
+                  <th scope="col">字段</th>
+                  {table.row_indices.map((number, i) => <th scope="col" key={number}>{label(i)}</th>)}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {Array.from({ length: count }, (_, j) => {
+                const focus = !!target.column && table.columns[j] === target.column;
+                return (
+                  <tr key={j}>
+                    <th scope="row" data-focus={focus}>{table.columns[j] || `第 ${j + 1} 列`}</th>
+                    {table.rows.map((row, i) => (
+                      <td key={table.row_indices[i]} data-focus={focus}>{row[j]}</td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div ref={scroll} className="evidence-table">
+      <table>
+        <thead>
+          <tr>
+            <th title={uploaded ? "表头为第 1 行" : undefined}>{uploaded ? "原表行号" : "原行"}</th>
+            {table.columns.map((col, i) => (
+              <th key={i} scope="col" data-focus={col === target.column}>{col}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {table.rows.map((row, i) => (
+            <tr key={table.row_indices[i]}>
+              <th scope="row">{rowNumber(i)}</th>
+              {row.map((cell, j) => (
+                <td key={j} data-focus={!!target.column && table.columns[j] === target.column}>
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function EvidenceBody({ value, research }: { value: Trace; research: string }) {
   const original = value.original ?? {};
-  const table = original.table as
-    | { columns: string[]; rows: string[][]; row_indices: number[] }
-    | undefined;
+  const table = original.table as S["CodeTableSelection"] | undefined;
   const text = typeof original.text === "string" ? original.text : undefined;
   const result = original.scientific_result as ScientificReading | undefined;
   const detail = original.value ?? original.preview ?? original.content;
+  if (original.web_excerpt && Array.isArray(detail)) {
+    return <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />;
+  }
   const design = samplingDesignText(value.target.artifact_name, detail);
-  const scroll = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const focus =
-      scroll.current?.querySelector<HTMLElement>("[data-focus=true]");
-    focus?.scrollIntoView?.({ block: "nearest", inline: "center" });
-  }, [table, value.target.column]);
+  const uploadLocation = value.target.kind === "upload"
+    ? String(original.path ?? original.filename ?? value.title)
+    : undefined;
   const cell = original.selected_cell as S["SelectedCell"] | undefined;
   const labels = original.cell_labels as string[] | undefined;
   const reading = value.target.sample_reading;
@@ -146,7 +241,7 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
       ? (original.members as S["CommonSampleView"]["members"])?.[0]
       : undefined;
   const choices = original.choices as
-    | { weighting?: string; estimand?: string }
+    | { weighting?: string; estimand?: string; rationale?: string }
     | undefined;
   const comparisons = original.comparisons as string[] | undefined;
   const quantities = original.quantities as string[] | undefined;
@@ -195,6 +290,8 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
       )}
       {text && original.web_excerpt ? (
         <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />
+      ) : text && original.text_field ? (
+        <pre>{text}</pre>
       ) : (
         text &&
         value.target.kind !== "task" && <p className="evidence-text">{text}</p>
@@ -280,35 +377,13 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
           ))}
         </section>
       )}
-      {table && (
-        <div ref={scroll} className="evidence-table">
-          <table>
-            <thead>
-              <tr>
-                <th>原行</th>
-                {table.columns.map((col, i) => (
-                  <th key={i}>{col}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {table.rows.map((row, i) => (
-                <tr key={table.row_indices[i]}>
-                  <th>{table.row_indices[i] + 1}</th>
-                  {row.map((cell, j) => (
-                    <td
-                      key={j}
-                      data-focus={table.columns[j] === value.target.column}
-                    >
-                      {cell}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {uploadLocation && uploadLocation !== value.title && (
+        <p className="evidence-note">
+          {uploadLocation}
+        </p>
       )}
+      {choices?.rationale && <p className="evidence-text">{choices.rationale}</p>}
+      {table && <OriginalRows table={table} target={value.target} />}
       {result && (
         <>
           {result.items.map((item) => (
@@ -421,12 +496,10 @@ function Relations({
         const labelText =
           caption || (reverse || role !== "cited" ? label : name || label);
         const supporting = [
-          !caption && detail,
-          !caption && name !== labelText && name,
-          target?.selection_ids?.length && !reverse && target.artifact_name,
-        ]
-          .filter(Boolean)
-          .join("　");
+          !caption && detail && detail !== target?.artifact_name && detail,
+          !caption && target && describe(target, labelText),
+          target?.selection_ids?.length && (!reverse || detail === target.artifact_name) && target.artifact_name,
+        ].filter((text) => text && text !== labelText).join("　");
         const purpose =
           reverse &&
           role === "bound" &&
@@ -491,6 +564,100 @@ function passageHeading(trace?: Trace) {
   };
 }
 
+function useTrace(research: string, target: Location,refreshKey?:string) {
+  const body = JSON.stringify(target);
+  return useObjectRead(research + body, (signal) =>
+    request<Trace>(`/researches/${research}/evidence/trace`, {
+      method: "POST", body, signal,
+    }),refreshKey,
+  );
+}
+
+export function OriginalSelection({ research, target }: { research: string; target: Location }) {
+  const read = useTrace(research, target);
+  const table = read.value?.original?.table as S["CodeTableSelection"] | undefined;
+  return (
+    <section className="reference-reading">
+      <ReadFeedback label="原始记录" {...read} />
+      {table && <OriginalRows table={table} target={target} />}
+      {read.value && !table && <p>这份原件没有可显示的选区。</p>}
+    </section>
+  );
+}
+
+function ScriptChanges({ diff }: { diff: string }) {
+  if (!diff) return <p>两个版本的脚本内容相同。</p>;
+  return (
+    <pre className="script-revision"><code>{diff.split(/(?<=\n)/).map((line, index) => {
+      const style = index < 2 || line.startsWith("@@") ? "context"
+        : line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : undefined;
+      return <span key={index} data-change={style}>{line}</span>;
+    })}</code></pre>
+  );
+}
+
+export function ScriptRevisionReader({ research, id, fromRevision, close }: {
+  research: string; id: string; fromRevision?: string; close: () => void;
+}) {
+  const read = useObjectRead(`script:${research}:${id}:${fromRevision ?? ""}`,
+    (signal) => codeApi.revision(research, id, fromRevision, signal));
+  const script = read.value;
+  function download() {
+    if (!script) return;
+    const contents = "diff" in script ? script.diff : script.text;
+    const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = script.name.split("/").pop()! + ("diff" in script ? ".patch" : "");
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return (
+    <ModalAssistantContext.Provider value={null}>
+      <Modal title={fromRevision ? "脚本修改对照" : "答复引用的脚本"} close={close}
+        className="evidence-reader" layout="reading">
+        <article className="evidence-sheet">
+          <ReadFeedback label="脚本" {...read} />
+          {script && <>
+            <header>
+              <div>
+                <strong>{script.name}</strong>　<small>
+                  {"diff" in script && <>
+                    {script.from_name !== script.name && script.from_name + " "}
+                    第 {script.from_generation} 版 → {script.from_name !== script.name && script.name + " "}
+                  </>}
+                  第 {script.generation} 版
+                </small>
+              </div>
+              {("text" in script || script.diff) && <button type="button" onClick={download}>
+                {"diff" in script ? "下载差异文件" : "下载这版脚本"}
+              </button>}
+            </header>
+            {"diff" in script ? <ScriptChanges diff={script.diff} /> :
+              <pre className="script-revision"><code>{script.text}</code></pre>}
+          </>}
+        </article>
+      </Modal>
+    </ModalAssistantContext.Provider>
+  );
+}
+
+export function PersonalNoteReader({research,id,close,select}:{
+  research:string;id:string;close:()=>void;select:(target:Location)=>void
+}) {
+  const [version, setVersion] = useState(id);
+  return <ModalAssistantContext.Provider value={null}>
+    <Modal title="个人笔记" close={close} className="evidence-reader" layout="reading">
+      <article className="evidence-sheet">
+        <PersonalDetail key={version} research={research} summary={{id:version}}
+          select={select} backLabel={version === id ? "返回答复" : "返回引用的版本"}
+          viewPersonal={item => item ? setVersion(item.id) : version === id ? close() : setVersion(id)}
+        />
+      </article>
+    </Modal>
+  </ModalAssistantContext.Provider>
+}
+
 export function EvidenceReader({
   research,
   target,
@@ -504,14 +671,8 @@ export function EvidenceReader({
 }) {
   const [trail, setTrail] = useState<Location[]>([target]);
   const item = trail[trail.length - 1];
-  const body = JSON.stringify(item);
-  const read = useObjectRead(research + body, (signal) =>
-    request<Trace>(`/researches/${research}/evidence/trace`, {
-      method: "POST",
-      body,
-      signal,
-    }),
-  );
+  const revision=useEditionChanges();
+  const read = useTrace(research, item, item.kind==="knowledge"?String(revision):undefined);
   const visit = useContext(VisitOriginal);
   const select = (next: Location) => setTrail((old) => [...old, next]);
   const trace = read.value;
@@ -522,6 +683,7 @@ export function EvidenceReader({
   const uncertain = inputs.filter((link) => link.role === "unknown");
   const marks = trace?.original?.marks as string[] | undefined;
   const passage = passageHeading(trace);
+  const publicFile = item.kind === "upload" && !!trace?.original?.public_source;
   const title =
     passage?.title ?? (marks?.length === 1 ? marks[0] : trace?.title);
   const subtitle = item.row_indices?.length
@@ -530,8 +692,11 @@ export function EvidenceReader({
       ? trace?.title
       : item.artifact_name === title
         ? "运行产物"
+        : publicFile ? "从公开网站导入的文件"
         : passage?.subtitle || (trace?.excerpt && item.kind==="measurement" ? "来源原文" : describe(item));
   const available = inputs.filter((link) => link.role === "available");
+  const uses = (trace?.uses ?? []).filter((link) => link.role !== "available");
+  const possible = (trace?.uses ?? []).filter((link) => link.role === "available");
   return (
     <ModalAssistantContext.Provider value={null}>
       <Modal
@@ -551,7 +716,7 @@ export function EvidenceReader({
         className="evidence-reader"
         layout="reading"
       >
-        <article key={body} className="evidence-sheet">
+        <article key={JSON.stringify(item)} className="evidence-sheet">
           {trail.length > 1 && (
             <button
               type="button"
@@ -585,11 +750,31 @@ export function EvidenceReader({
                       visit(item);
                     }}
                   >
-                    {direct[item.kind]} →
+                    {publicFile ? "打开原文件" : direct[item.kind]} →
                   </button>
                 )}
               </header>
-              <EvidenceBody value={trace} research={research} />
+              {trace.corrections?.map((cause) => (
+                <p className="evidence-note" key={cause.id}>
+                  <strong>{cause.kind === "fact" ? "依据有更正" : "关联待查"}</strong>{" "}
+                  {cause.reason}
+                  {cause.source && JSON.stringify(cause.source) !== JSON.stringify(trace.target) && (
+                    <button type="button" className="text-button" onClick={() => select(cause.source!)}>
+                      查看更正位置
+                    </button>
+                  )}
+                </p>
+              ))}
+              {trace.original?.coding_contrast
+                ? <ContrastFigure key={JSON.stringify(item)} data={trace.original.coding_contrast as Comparison} pointer={item.pointer} research={research} select={select}/>
+                : trace.original?.edition_comparison
+                ? <PairView data={trace.original.edition_comparison as Paired} select={select}/>
+                : item.kind === "knowledge" && trace.original?.reading
+                ? <EditionText key={JSON.stringify(item)} research={research} select={select} selection={item} entry={trace.original.reading as Edition} />
+                : <>
+                  <LocateReadings key={JSON.stringify(trace.target)} research={research} source={trace.target} select={select}/>
+                  <EvidenceBody value={trace} research={research} />
+                </>}
               <Relations
                 heading={
                   item.kind === "inquiry" ? "关联的原件" : "这项内容依据什么"
@@ -604,10 +789,21 @@ export function EvidenceReader({
               ))}
               <Relations
                 heading="在哪里用到"
-                links={trace.uses ?? []}
+                links={uses}
                 select={select}
                 reverse
               />
+              {possible.length > 0 && (
+                <details>
+                  <summary>可以读取这份资料的运行（{possible.length}）</summary>
+                  <Relations
+                    heading="尚未确认这些运行用过所选内容"
+                    links={possible}
+                    select={select}
+                    reverse
+                  />
+                </details>
+              )}
               {available.length > 0 && (
                 <details>
                   <summary>运行时可读取的文件（{available.length}）</summary>

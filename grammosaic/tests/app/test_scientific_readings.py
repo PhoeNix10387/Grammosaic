@@ -421,25 +421,42 @@ def test_frame_writers_agree_on_original_row_positions_and_missing_values(tmp_pa
     )
     write_ranges(frame, {"全体": domain}, title="可能范围", unit="占比", directory=tmp_path)
     write_checks(
-        frame, Verification(domain), {"核查": (Check("second", ("b",)),)},
-        title="核查方案", unit="占比", cost_unit="小时", directory=tmp_path, prefix="verify",
+        frame,
+        Verification(domain),
+        {"核查": (Check("second", ("b",)),)},
+        title="核查方案",
+        unit="占比",
+        cost_unit="小时",
+        directory=tmp_path,
+        prefix="verify",
     )
     study = stratified_draws(
         frame, unit="language", quota=1, repeats=5, seed=17, estimate=lambda ids: ids[0]
     )
     write_draws(
-        frame, {"一次一种": study}, quantity="原位置", targets={"一次一种": "全部语言"},
+        frame,
+        {"一次一种": study},
+        quantity="原位置",
+        targets={"一次一种": "全部语言"},
         directory=tmp_path,
     )
     write_trials(
-        frame, [{"group": "移除", "label": "乙", "rows": [1], "estimate": .5}],
-        title="移除核对", quantity="占比", member_unit="语言", member_role="移除的语言",
-        scope="原样本", directory=tmp_path,
+        frame,
+        [{"group": "移除", "label": "乙", "rows": [1], "estimate": 0.5}],
+        title="移除核对",
+        quantity="占比",
+        member_unit="语言",
+        member_role="移除的语言",
+        scope="原样本",
+        directory=tmp_path,
     )
     for prefix in ("range", "verify", "sampling", "checks"):
         with (tmp_path / f"{prefix}.members.csv").open(encoding="utf-8", newline="") as f:
             assert list(csv.reader(f)) == [
-                ["language", "code"], ["甲", "1"], ["乙", ""], ["丙", "0"]
+                ["language", "code"],
+                ["甲", "1"],
+                ["乙", ""],
+                ["丙", "0"],
             ]
 
 
@@ -644,3 +661,84 @@ write_checks([dict(id='a'),dict(id='b')],v,{'check':(Check('first',('a',)),Check
         ]["cost"]
         == 2
     )
+
+
+def test_group_bounds_expose_actual_sides_and_uncertain_members(analysis):
+    scope, run, _, _, _ = analysis
+    out = run(r"""
+from research_methods.completion import Population
+from research_methods.identification import ratio_difference
+from grammosaic.research.identification_views import write_ranges
+from grammosaic.research.verification_views import write_checks
+from research_methods.verification import Verification,Check
+rows=[dict(unit_id=k,target=v) for k,v in zip("abcde",[1,None,2,0,None])]
+p=Population.from_rows(rows,kind="categorical",levels=(0,1,2))
+opts=dict(event=[1],inapplicable=[2],missing_applicability='unknown',assumptions="Fixed groups.")
+A=p.event_bounds(**opts,target="Reference",members=["a","b","c"])
+B=p.event_bounds(**opts,target="Comparison",members=["d","e"])
+d=ratio_difference(reference=A,comparison=B,target="Difference",assumptions="Independent options.")
+write_ranges(rows,{"delta":d},title="范围",unit="比例差")
+write_checks(rows,Verification(d),{"first":(Check("check",("b",)),)},title="补证",unit="比例差",cost_unit="份")
+""")
+    reading = code_results.read_results(*scope, out.id, "range.science.json")
+    assert not reading.unreadable
+    (item,) = reading.items
+    assert item.values["range_lower"] == -1 and item.values["range_upper"] == 0
+    sources = {r.role: r for r in item.relations}
+    assert sources["reference_inapplicable"].row_indices == [2]
+    assert sources["comparison_eligibility"].row_indices == [4]
+    assert sources["reference_event"].row_indices == [0]
+    ref = sources["components"]
+    data, _ = code.read_artifact(*scope, out.id, ref.artifact_name)
+    import csv
+
+    with data.open() as handle:
+        arms = {
+            (r["extreme"], r["arm"]): (int(r["numerator"]), int(r["denominator"]))
+            for r in csv.DictReader(handle)
+        }
+    # Either 1/1 or 2/2 realizes the same upper bound on the reference proportion.
+    assert arms["minimum", "reference"] in {(1, 1), (2, 2)}
+    assert arms["minimum", "comparison"] in {(0, 1), (0, 2)}
+    assert arms["maximum", "reference"] == arms["maximum", "comparison"] == (1, 2)
+    checks = code_results.read_results(*scope, out.id, "checks.science.json")
+    assert not checks.unreadable
+    assert checks.items[0].values["answers"] == 3
+
+
+def test_original_coding_and_variable_denominators_in_readable_completions(tmp_path):
+    import json
+
+    from research_methods.completion import Population
+    from research_methods.completion_analysis import analyze
+
+    from grammosaic.research.completion_views import write_completions
+
+    f = Population.from_rows(
+        [dict(unit_id=k, target=v) for k, v in zip("abcde", [0, 1, 2, 3, None], strict=True)],
+        kind="categorical",
+        levels=(0, 1, 2, 3),
+    )
+    args = dict(estimand="grouped event", event=[2, 3], inapplicable=[0])
+    obs = analyze(f.complete_case(), **args)
+    simulation = f.completions([dict(e=0), dict(e=2)], details={})
+    trial = analyze(simulation, **dict(args, event=[3, 2]))
+    write_completions(
+        {"observed": obs, "test": trial}, title="传承", unit="比例", directory=tmp_path
+    )
+    raw, s = json.loads((tmp_path / "completion.summary.json").read_text())
+    assert (raw["numerator"], raw["denominator"]) == (2, 3)
+    assert s["observed_events"] == 2 and s["imputed_events"] == 0.5
+    assert s["known_inapplicable"] == 1
+    assert (s["minimum_applicable"], s["maximum_applicable"]) == (3, 4)
+    counts = json.loads((tmp_path / "completion-2.estimates.json").read_text())
+    assert [r["counts"][0]["denominator"] for r in counts] == [3, 4]
+    assert [r["inapplicable_keys"] for r in counts] == [["a", "e"], ["a"]]
+    assert s["point"] == pytest.approx((2 / 3 + 3 / 4) / 2)
+    with pytest.raises(ValueError, match="coding"):
+        write_completions(
+            {"observed": obs, "other": analyze(simulation, **dict(args, inapplicable=[]))},
+            title="错误比较",
+            unit="比例",
+            directory=tmp_path,
+        )

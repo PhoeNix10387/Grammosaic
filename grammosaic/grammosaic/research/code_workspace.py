@@ -26,6 +26,57 @@ class WorkspaceReplacement(Model):
     new_text: str = Field(max_length=_MAX_SCRIPT_LENGTH)
 
 
+class ScriptRevision(Model):
+    name: str
+    generation: int
+    text: str
+
+
+class ScriptComparison(Model):
+    name: str
+    generation: int
+    from_name: str
+    from_generation: int
+    diff: str
+
+
+def _difference(parent, row):
+    changed = difflib.unified_diff(
+        parent.text.splitlines(keepends=True),
+        row.text.splitlines(keepends=True),
+        fromfile=parent.name,
+        tofile=row.name,
+    )
+    return "".join(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        for line in changed
+    )
+
+
+def read_revision(service, owner, research_id, revision, *, from_revision=None):
+    """Resolve the cited edition only. Never substitute the current working file."""
+    with service.database.session() as session:
+        service.require_owner(session, owner, research_id)
+        requested = {revision} if from_revision is None else {revision, from_revision}
+        records = session.scalars(select(CodeFileRevisionRow).where(
+            CodeFileRevisionRow.research_id == research_id,
+            CodeFileRevisionRow.id.in_(requested),
+            CodeFileRevisionRow.withdrawn.is_(False),
+        ))
+        rows = {record.id: record for record in records}
+        if rows.keys() != requested:
+            raise NotFoundError("The script revision is unavailable in this study.")
+        row = rows[revision]
+        if from_revision is not None:
+            earlier = rows[from_revision]
+            return ScriptComparison(
+                name=row.name, generation=row.generation,
+                from_name=earlier.name, from_generation=earlier.generation,
+                diff=_difference(earlier, row),
+            )
+        return ScriptRevision(name=row.name, generation=row.generation, text=row.text)
+
+
 def _language(name):
     if not _SCRIPT_NAME.fullmatch(name):
         raise InvalidInputError(
@@ -322,6 +373,10 @@ def save_file(
                 )
         session.commit()
         receipt = _metadata(row, bindings)
+        if from_run_id is not None or from_name is not None:
+            # Use the exact committed source. A second read of the working head
+            # could return a newer revision and would take another DB session.
+            receipt["text"] = text
         if imported_snapshot is not None:
             receipt["workspace_snapshot"] = imported_snapshot
         return receipt
@@ -338,22 +393,13 @@ def diff_file(
             if from_revision is None:
                 raise InvalidInputError("Provide a revision to compare with the first saved file.")
         parent = _require_revision(session, research_id, from_name or name, from_revision)
-        changed = difflib.unified_diff(
-            parent.text.splitlines(keepends=True),
-            row.text.splitlines(keepends=True),
-            fromfile=parent.name,
-            tofile=row.name,
-        )
         return {
             "name": name,
             "revision": row.id,
             "from_name": parent.name,
             "from_revision": parent.id,
             "changed": parent.text != row.text,
-            "diff": "".join(
-                line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
-                for line in changed
-            ),
+            "diff": _difference(parent, row),
         }
 
 

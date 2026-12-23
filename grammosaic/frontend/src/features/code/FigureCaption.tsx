@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { NativeView } from "../../shared/api/code";
 import { formatPoints } from "../../shared/formatNumber";
+import { ComparisonMembers, memberSelection, type Operand } from "./ComparisonMembers";
 import { chartReading } from "./chartMeasure";
 import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
@@ -101,7 +102,23 @@ function location(source: Group["numerator"], distinguishRuns: boolean) {
 }
 
 /** Use the exact saved operands. Do not reconstruct rates by parsing a caption or a plotted label. */
-function ComparisonBasis({ item, distinguishRuns }: { item: Comparison; distinguishRuns: boolean }) {
+function ComparisonBasis({ item, distinguishRuns, research }: {
+  item: Comparison; distinguishRuns: boolean; research?: string;
+}) {
+  const [shown, setShown] = useState<Operand>();
+  const selected = shown && memberSelection(item,shown);
+  const operand = (group: Group, side: Operand["side"], role: Operand["role"]) => {
+    const value = "numerator_count" in group
+      ? (role === "numerator" ? group.numerator_count : group.denominator_count)
+      : (role === "numerator" ? group.numerator_weight : group.denominator_weight);
+    const selector = research && memberSelection(item,{side,role});
+    if (!selector) return value;
+    const current = shown?.side === side && shown.role === role;
+    return <button className="comparison-operand-link" type="button"
+      aria-expanded={current} title={selector.label + "的原始记录"}
+      aria-label={selector.label + " " + value + "，查看原始记录"}
+      onClick={() => setShown(current ? undefined : {side,role})}>{value}</button>;
+  };
   const groups = item.reference ? [item.focal, item.reference] : [item.focal];
   const difference = item.difference;
   return <section className="comparison-basis">
@@ -115,10 +132,10 @@ function ComparisonBasis({ item, distinguishRuns }: { item: Comparison; distingu
         <th scope="col">分母{item.weighting && "权重和"}</th>
         <th scope="col">{item.weighting && "加权"}比例</th>
       </tr></thead>
-      <tbody>{groups.map(group => <tr key={group.label}>
+      <tbody>{groups.map((group,i) => <tr key={i}>
         <th scope="row">{group.label}</th>
-        <td>{"numerator_count" in group ? group.numerator_count : group.numerator_weight}</td>
-        <td>{"denominator_count" in group ? group.denominator_count : group.denominator_weight}</td>
+        <td>{operand(group, i ? "reference" : "focal", "numerator")}</td>
+        <td>{operand(group, i ? "reference" : "focal", "denominator")}</td>
         <td>{formatPoints(group.rate * 100)}%</td>
       </tr>)}</tbody>
     </table>
@@ -126,9 +143,10 @@ function ComparisonBasis({ item, distinguishRuns }: { item: Comparison; distingu
       {item.focal.label} 减 {item.reference.label}
       <strong>{formatPoints(difference * 100).replace(/^-/, "−")} 个百分点</strong>
     </p>}
+    {selected && research && <ComparisonMembers research={research} selection={selected} />}
     <details>
       <summary>原表位置与计算原值</summary>
-      {groups.map(group => <div key={group.label} className="comparison-operand">
+      {groups.map((group, i) => <div key={i} className="comparison-operand">
         <b>{group.label}</b>　比例 {group.rate}
         <div>分子　{location(group.numerator, distinguishRuns)}</div>
         <div>分母　{location(group.denominator, distinguishRuns)}</div>
@@ -138,30 +156,35 @@ function ComparisonBasis({ item, distinguishRuns }: { item: Comparison; distingu
   </section>;
 }
 
-export function CheckCalculation({ items, children }: { items: readonly Comparison[]; children?: ReactNode }) {
+type CalculationProps = { items: readonly Comparison[]; children?: ReactNode; research?: string };
+
+export function CheckCalculation({ items, children, research, headline }: CalculationProps & {headline?: ReactNode}) {
   const [open, setOpen] = useState(false);
   return <>
-    <button className="figure-calculation" type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-      <Icon name="table" size={15}/> 核对计算
+    <button className={headline ? "figure-operand" : "figure-calculation"} type="button"
+      title={headline ? "核对两组的计算依据和原始记录" : undefined}
+      aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      {headline ?? <><Icon name="table" size={15}/> 核对计算</>}
     </button>
     {open && <ModalAssistantContext.Provider value={null}>
       <Modal className="comparison-dialog" title="比较依据与计算" close={() => setOpen(false)}>
-        <CalculationContent items={items}>{children}</CalculationContent>
+        <CalculationContent items={items} research={research}>{children}</CalculationContent>
       </Modal>
     </ModalAssistantContext.Provider>}
   </>;
 }
 
-function CalculationContent({ items, children }: { items: readonly Comparison[]; children?: ReactNode }) {
+function CalculationContent({ items, children, research }: CalculationProps) {
   const runs = new Set(items.flatMap(item => [item.focal, item.reference].flatMap(group => group
     ? [group.numerator, group.denominator].flat().map(cell => cell.run_id) : [])));
   return <div className="comparison-content">
-    {items.map((item, index) => <ComparisonBasis key={index} item={item} distinguishRuns={runs.size > 1} />)}
+    {items.map((item, index) => <ComparisonBasis key={index} research={research} item={item} distinguishRuns={runs.size > 1} />)}
     {children && <details className="comparison-record"><summary>研究问题与判断摘要</summary>{children}</details>}
   </div>;
 }
 
-export function FigureCaption({ view, annotated, draft, besideTable, showCalculation, composition }: {
+export function FigureCaption({ view, annotated, draft, besideTable, showCalculation, composition, research }: {
+  research?: string;
   view: NativeView; annotated: boolean; draft: boolean; besideTable?: boolean; showCalculation?: boolean;
   composition?: "aligned" | "full";
 }) {
@@ -170,18 +193,20 @@ export function FigureCaption({ view, annotated, draft, besideTable, showCalcula
   if (!comparisons.length && !view.description && !composition) return null;
   const shared = !showCalculation && !draft && comparisons.every(item => notes.some(n => binding(n) === binding(item)));
   return <figcaption>
-    {!annotated && comparisons.map((item, index) => (
+    {!annotated && comparisons.map((item, index) => {
+      const value = besideTable && item.reference && item.difference
+        ? <>{item.focal.label} 比 {item.reference.label} {item.difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(item.difference) * 100)}</strong> 个百分点</>
+        : comparisonReading(item);
+      return (
       <div className="figure-comparison" key={index}>
         <div className="figure-contrast">
           {item.reference && !besideTable && <span>{item.outcome}　</span>}
-          {besideTable && item.reference && item.difference
-            ? <>{item.focal.label} 比 {item.reference.label} {item.difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(item.difference) * 100)}</strong> 个百分点</>
-            : comparisonReading(item)}
+          {research && !draft ? <CheckCalculation research={research} items={[item]} headline={value}/> : value}
         </div>
         {!(besideTable && view.description) && item.scope !== view.description && <p className="figure-weighting">{item.scope}</p>}
         {item.weighting && <p className="figure-weighting">{item.weighting}</p>}
       </div>
-    ))}
+    );})}
     <div className="figure-caption-reading">
       {composition ? <p className="figure-description">
         {composition === "full" ? "每行合计为 100%，段长表示组内比例，数字表示成员数。点图例可逐组比较同一类。"
@@ -190,7 +215,7 @@ export function FigureCaption({ view, annotated, draft, besideTable, showCalcula
       </p> : (view.description || annotated) && <p className="figure-description">
         {view.description || comparisons[0].scope}
       </p>}
-      {!shared && comparisons.length > 0 && <CheckCalculation items={comparisons} />}
+      {!shared && comparisons.length > 0 && <CheckCalculation items={comparisons} research={research} />}
     </div>
   </figcaption>;
 }

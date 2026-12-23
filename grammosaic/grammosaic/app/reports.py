@@ -32,16 +32,18 @@ from grammosaic.app.report_rendering import render_report
 from grammosaic.app.storage import (
     ReceiptRecord,
     ReportRow,
+    ResearchRecord,
     TaskRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research.report_evidence import evidence_updates
 
 
 def _report_projection(model):
     fields = [
         field
         for field in model.model_fields
-        if field not in {"judgment_updates", "affected_passages"}
+        if field not in {"judgment_updates", "affected_passages", "evidence_updates"}
     ]
     if model is ReportPreview:
         fields.append("judgment_citations")
@@ -112,7 +114,10 @@ def read_report_updates(researches, owner, research_id, report_id):
         if row is None:
             raise NotFoundError("研究中找不到这份报告。")
         citations = DeliveredCitations(session, research_id).read(*row)
-        return affected_passages(_report_changes(session, study, citations))
+        return affected_passages(
+            _report_changes(session, study, citations),
+            evidence_updates(session, research_id, report_id).get(report_id),
+        )
 
 
 def read_report_preview(
@@ -146,11 +151,13 @@ def read_report_preview(
             value.pop("judgment_citations"), origin
         )
         changes = _report_changes(session, study, citations)
+        direct = evidence_updates(session, research_id, report_id).get(report_id, {})
         if discussion:
             value["judgment_citations"] = citations
             value["judgment_updates"] = changes
+            value["evidence_updates"] = direct
         else:
-            value["affected_passages"] = affected_passages(changes)
+            value["affected_passages"] = affected_passages(changes, direct)
         return model.model_validate(value)
 
 
@@ -311,7 +318,8 @@ def _mandate_closure_limitations(
     review = closure_record(records, closure_record_id, complete=True)
     if report.materials.closure_record_id != closure_record_id:
         raise InvalidInputError(
-            "Save a report citing the current closure_record_id before final delivery."
+            "Bind the current closure_record_id to the draft with report_id and complete=false, "
+            "then check and publish that exact edition."
         )
     source = session.get(TaskRow, review.source_task)
     if (
@@ -387,6 +395,44 @@ def _require_bounded_report_request(session, current, task, row, report):
         raise ConflictError("Publish an authored draft saved for this report request.")
 
 
+def confirmed_handover(session, task):
+    """Can the exact committed edition itself discharge this interrupted request?"""
+    from grammosaic.research.delegations import find
+
+    scope = task.payload
+    mandate = scope.get("delegation_id")
+    if (
+        task.status != "running" or scope.get("withdrawn") or scope.get("worker")
+        or scope.get("interrupted_work")
+    ):
+        return None
+    if mandate:
+        study = session.get(ResearchRecord, task.research_id)
+        agreement = find(study, mandate)
+        if agreement["status"] != "completed" or agreement["task_id"] != task.id:
+            return None
+        match = ReportRow.payload["final_for_delegation_id"].as_string() == mandate
+    elif (scope.get("request") or {}).get("requested_output") == "report":
+        # An ordinary chat can also publish a report as one part of a larger request.
+        # Only a dedicated handover may get a receipt in place of the lost reply.
+        request_id = _report_request(session, task)
+        if request_id is None:
+            return None
+        match = (
+            (ReportRow.payload["request_id"].as_integer() == request_id)
+            & ReportRow.payload["authored_for_delegation_id"].as_string().is_(None)
+        )
+    else:
+        return None
+    editions = session.scalars(select(ReportRow.id).where(
+        ReportRow.research_id == task.research_id,
+        ReportRow.payload["source_task_id"].as_string() == task.id,
+        ReportRow.payload["source_task_generation"].as_integer() == task.generation,
+        visible_report(), match,
+    ).limit(2)).all()
+    return editions[0] if len(editions) == 1 else None
+
+
 def publish_saved_report(
     researches, owner, research_id, report_id, *, task_context, delegation_id=None,
     closure_record_id=None,
@@ -446,11 +492,20 @@ def publish_saved_report(
         )
         publication = {
             **row.payload,
+            # A resumed task can publish an earlier checked draft. It is this
+            # attempt that delivered the edition, not the one that drafted it.
+            "source_task_id": task.id,
+            "source_task_generation": task.generation,
             "publication": "published",
             "final_review_limitations": list(dict.fromkeys(limitations)),
         }
         if delegation_id is not None:
-            finalize(current, task)
+            if "report" not in delegation.get("requested_outputs", []):
+                raise InvalidInputError(
+                    "This mandate does not request a formal report. Deliver its agreed answer "
+                    "and products through finish."
+                )
+            finalize(current, task, narrative=report.materials.narrative)
             publication["final_for_delegation_id"] = delegation_id
         row.payload = publication
         report = ProgressReport.model_validate(row.payload)

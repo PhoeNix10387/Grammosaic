@@ -248,7 +248,9 @@ def test_manifest_uses_actual_format_for_extensionless_artifact(clients, languag
     preview = tools.call(ctx, "code.read", {"run_id": result.id, "input_file": "table"})
     value = preview.data["value"]
     assert value["preview"]["first_rows"] == [{"0": "3"}, {"0": "5"}]
-    assert value["mount_again"] == {"kind": "run_input", "name": "table", "run_id": result.id}
+    assert value["mount_again"] == {
+        "kind": "run_input", "name": "table", "input_name": "table", "run_id": result.id,
+    }
 
 
 def test_same_input_name_from_two_runs_preserves_each_origin(clients):
@@ -271,7 +273,7 @@ def test_same_input_name_from_two_runs_preserves_each_origin(clients):
         for i in (1, 2)
     ]
     mounts = [
-        {"kind": "run_input", "run_id": r.id, "input_name": "folds", "name": alias}
+        {**code.read_bound_input(service, r, "folds")["mount_again"], "name": alias}
         for r, alias in zip(old, ("prior", "updated"), strict=True)
     ]
     result = do(

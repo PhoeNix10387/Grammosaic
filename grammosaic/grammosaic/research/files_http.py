@@ -138,7 +138,9 @@ def install_routes(app, research, user):
         )
 
     def verified_download(research_id: str, file_id: str, current: CurrentUser):
-        item, data = files.verified_original(research, current.id, research_id, file_id)
+        item, data = files.verified_original(
+            research, current.id, research_id, file_id, include_archive=True
+        )
         # FileResponse reopens its path when serving byte ranges. Give it a
         # request-scoped snapshot of the verified bytes rather than the upload path.
         with ExitStack() as stack:

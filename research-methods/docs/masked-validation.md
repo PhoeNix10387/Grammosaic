@@ -148,3 +148,23 @@ The caller provides `train` and `forecast`. The package does not sandbox callbac
 Compare the mean paired reduction in loss. Positive values favor the candidate procedure. The reference is the training median for absolute error, or training frequencies for the sum of squared category errors (all categories) and the unscaled sum of squared cumulative errors (all ordered thresholds except the last). For ordered outcomes see [Epstein on ranked probability scores](https://journals.ametsoc.org/view/journals/apme/8/6/1520-0450_1969_008_0985_assfpf_2_0_co_2.xml). A missing or invalid forecast has no paired score. Retain the reference loss on all predictable cases as well as the paired subset, counts of failures and the ineligible population. Transfer to the truly missing cases, interval calibration and identification require additional arguments.
 
 Method references are available through `PredictionStudy.references` and the [method registry](../src/research_methods/method_references.json). See [Roberts et al. on structured validation](https://doi.org/10.1111/ecog.02881), [Kapoor and Narayanan on leakage](https://doi.org/10.1016/j.patter.2023.100804) and [Varma and Simon on selection bias](https://doi.org/10.1186/1471-2105-7-91).
+
+### Restoring a comparison on recorded observations
+
+An individual prediction score and the recovery of a group contrast measure different properties. In a `PredictionStudy` specify `recovery` as a list of scoring targets. The fields for these targets stay on the scoring host unless separately supplied as candidate inputs or audit fields.
+
+```python
+from research_methods.recovery import RecoveryFrame, RecoveryTarget, recovery_summary
+
+comparison = RecoveryTarget(name="Difference in observed shares",
+    event=["yes"], group="group", comparison=["A"], reference=["B"], weight_by=["group"])
+check = RecoveryFrame(study, study.prepare(records), comparison)
+one_mask = check.evaluate(cases)  # score_cases for a single partition
+summary = recovery_summary([one_mask])
+```
+
+Each original has a unique position and key. The reference population consists of recorded outcomes in the specified groups, including observations purged only from the training set. For each partition, keep all unmasked values unchanged. Restore the held-out part using candidate forecasts, or training-set frequencies or median. A refusal on a needed unit prevents a complete estimate. The observed comparator drops the masked outcomes. Optional weighting uses the original stratum size divided by the remaining known count. A stratum with no responses prevents this adjustment. See [Seaman and White (2013)](https://doi.org/10.1177/0962280210395740).
+
+For numeric means omit event levels. With categorical forecasts the numerator sums probabilities for the declared event. Excluding specific inapplicable codes uses the ratio of expected counts. This is distinct from the average of estimates from separately drawn data sets. Keep each mask's numerator and denominator. Score only one change at a time on a common mask. An accurate summary can conceal large and opposite subgroup errors.
+
+`absolute_error_change` is candidate minus comparator on paired successes. The workbench displays the reduction, with the opposite sign. Independent repeated masks can use `independent=True` to report Monte Carlo errors conditional on that fixed population. Folds from one partition do not provide independent replications. For coefficients, run the intended estimator on each recovered set. Evaluate intervals against known parameters from independent generated samples with [calibration](completion.md), following [Morris, White and Crowther (2019)](https://doi.org/10.1002/sim.8086).

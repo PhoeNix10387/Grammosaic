@@ -153,6 +153,7 @@
 .file-row-locator [role="status"] { color: var(--color-attention); }
 .file-table-scroll .file-compare-cell {
   display: block; width: 100%; padding: 0; min-height: 0;
+  min-inline-size: 0; max-inline-size: 100%; white-space: inherit;
   text-align: inherit; border: none; background: transparent; color: inherit;
   font: inherit; overflow-wrap: anywhere;
 }
@@ -255,6 +256,11 @@
 }
 .file-batch-title span { display: grid; gap: 5px; }
 .file-batch-title strong { font-weight: 600; }
+.file-batch-download {
+  align-self: flex-start;
+  margin: -.2rem 0 .6rem 1.9rem;
+  font-size: .875rem;
+}
 .file-batch > ul {
   margin: 0 0 .5rem .8rem;
   padding-left: .55rem;

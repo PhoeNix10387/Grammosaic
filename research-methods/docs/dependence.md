@@ -48,6 +48,14 @@ reading = variance_projection(members, independent=0.5, grouped=terms,
 
 Read `terms`, `variance`, `diagonal_only` and `ratio` together. The denominator of the ratio removes covariance while preserving marginal variances. Shared variation may cancel in a difference. Vary plausible components and scales, including zero, before attributing sensitivity. Positive total marginal variance is required. The function does not fit components, account for estimating coefficients or return a calibrated interval. A latent Gaussian variance cannot be plugged in as a binary response variance. Use a joint generative model for that transformation.
 
+### 谱系和空间结构重合时
+
+对已同时指定分支和空间项的冻结输入，可在 R 中运行 `relationship_alignment(z, range_km=2500)`。函数从实际分支载荷、球面网格约束和地点到语言的投影计算两种协方差。这里的距离是人为指定的空间尺度，宜检查多个可辩护的尺度。它不是拟合出的传播距离。两个社会作为同一语言的贡献时，先把地点投影到语言，不能把它们当作两门语言。
+
+记 K 为其中一项在线性预测量上的协方差，R 为正交投影，去掉常数项和固定设计张成的空间。计算 RKR − R tr(RKR) / tr(R)，再取两个所得矩阵的 Frobenius 内积除以各自的范数之积。这样去掉了在当前比较中与各单位等方差、相互独立的结构相同的部分。`relative_norm` 为剩余范数与原范数之比。`cosine` 接近 1 表示两种结构在这些剩余对比中提供相似的协变模式。若剩余维度小于 2，或某项去除后在数值精度内为零，返回原因和缺值。
+
+这是在给定设计、地点、树和尺度下的几何描述。它不使用观测结局，不评估实际方差大小，也不提供组间差异的显著性、因果解释或可辨识性的充分判据。实际分析还须核对直接对照、后验与先验、拟合状态及替代设定。地理相邻不能单独证明语言接触。
+
 ## Method references
 
 One-way inference aggregates influence within independent groups. Crossed clustering uses inclusion and exclusion. [Cameron & Miller (2015)](https://doi.org/10.3368/jhr.50.2.317), [Cameron, Gelbach & Miller (2011)](https://doi.org/10.1198/jbes.2010.07136). The finite-sample factors and reference degrees of freedom are working choices.

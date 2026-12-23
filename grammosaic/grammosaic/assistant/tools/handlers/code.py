@@ -9,7 +9,7 @@ from pydantic import AliasChoices, Field, StrictInt, ValidationError
 from research_methods.blind_prediction import PredictionStudy
 
 from grammosaic.app.evidence.references import original_evidence_location, resolve
-from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.assistant.tools.types import INLINE_CODE_CHARACTERS, ToolFailure
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
 from grammosaic.platform.contracts import Model
@@ -22,11 +22,35 @@ from grammosaic.research.code import (
     CodeScienceChoices,
     ReplaceArtifact,
 )
-from grammosaic.research.code_inputs import ArtifactInput, CodeFileInput
+from grammosaic.research.code_inputs import (
+    ArtifactInput,
+    CodeFileInput,
+    artifact_bindings,
+    artifact_mount,
+)
 from grammosaic.research.code_workspace import WorkspaceReplacement
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
 from grammosaic.research.shelf_delivery import ExistingShelfItem
+
+_STDOUT_DESCRIPTION = (
+    f"Return full stdout if at most {INLINE_CODE_CHARACTERS:,} characters. "
+    "Longer output has an exact reader."
+)
+
+
+def table_basis(run_id, name, row_indices=None):
+    target = {"kind": "code", "id": run_id, "artifact_name": name}
+    if row_indices:
+        target["row_indices"] = row_indices
+    return {"tool": "workspace.read", "arguments": {"part": "evidence", "target": target}}
+
+
+def table_access(run_id, name, row_indices=None):
+    return {
+        **artifact_bindings(run_id, name, row_indices),
+        "basis_read": table_basis(run_id, name, row_indices),
+    }
 
 
 class SourceSchemaRead(Model):
@@ -143,8 +167,9 @@ class CodeExecute(Model):
     repeat_run_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Run the exact saved program, helpers and data again in the current runtime. "
-        "No source or input overrides. Leaves the working copy unchanged.",
+        description="Repeat the saved program, helpers, inputs, science_choices, assessment and "
+        "cases in the current runtime. Omit all of those fields, even when unchanged. "
+        "Optional case_keys select existing cases. Leaves the working copy unchanged.",
     )
     fresh_inputs: bool = Field(
         default=False,
@@ -181,9 +206,7 @@ class CodeExecute(Model):
     )
     return_stdout: bool = Field(
         default=False,
-        description="Show concise printed output on return. Longer output stays saved "
-        "behind the exact stdout reader. Use code.read for a queued run "
-        "after completion.",
+        description=_STDOUT_DESCRIPTION + " For a background run use code.read after completion.",
     )
 
 
@@ -262,8 +285,7 @@ class CodeRunRead(CodeRead):
     )
     return_stdout: bool = Field(
         default=False,
-        description="Include concise stored stdout in this read. The overview provides "
-        "an exact reader for the complete output.",
+        description=_STDOUT_DESCRIPTION,
     )
     matching_file: str | None = Field(
         default=None, description="Exact name of a frozen matching input. Returns record and "
@@ -287,7 +309,7 @@ class CodeMeasurementSave(CodeRead):
     artifact_name: str = Field(
         min_length=1,
         validation_alias=AliasChoices("artifact_name", "name"),
-        description="Exact *.measurement.json filename returned by code.measurements for this run.",
+        description="Exact *.measurement.json filename from the saved run or its preview.",
     )
     shelf_item: ExistingShelfItem | None = None
 
@@ -365,7 +387,10 @@ class CodeTools:
         if supplied.keys() - allowed:
             raise InvalidInputError("Unexpected fields for this workspace action")
         if args.action == "list":
-            return {"value": {"files": list_files(*scope)}}
+            files = list_files(*scope)
+            for file in files:
+                file["read"] = self._script_read(file)
+            return {"value": {"files": files}}
         if args.name is None:
             raise InvalidInputError("Supply the workspace file name")
         supplied.pop("name")
@@ -388,6 +413,7 @@ class CodeTools:
         if args.action == "read":
             supplied.setdefault("line_count", 80)
             value = read_file(*scope, args.name, **supplied)
+            self._script_receipt(ctx, value)
             next_line = value["start_line"] + supplied["line_count"]
             if next_line <= value["total_lines"]:
                 value["next_read"] = {
@@ -401,7 +427,16 @@ class CodeTools:
         if args.action == "create" and args.text is None:
             raise InvalidInputError("Supply source text to create a script.")
         task = {"task_id": ctx.task_id, "generation": ctx.task_generation} if ctx.task_id else None
-        value = self._script_receipt(save_file(*scope, args.name, task_context=task, **supplied))
+        value = save_file(*scope, args.name, task_context=task, **supplied)
+        if args.action == "fork":
+            # A short script can be edited immediately. Keep the pinned reader
+            # available even when the caller already has every line.
+            if len(value["text"]) <= INLINE_CODE_CHARACTERS:
+                value["start_line"] = 1
+                value["read"] = self._script_read(value)
+            else:
+                del value["text"]
+        self._script_receipt(ctx, value)
         if args.from_run_id is not None:
             value["source_run_read"] = {
                 "tool": "code.read", "arguments": {"run_id": args.from_run_id},
@@ -425,21 +460,46 @@ class CodeTools:
             self.service, ctx.owner, ctx.research_id, args.name,
             base_revision=base_revision, replacements=args.edits, task_context=task,
         )
-        return {"value": self._script_receipt(value)}
+        return {"value": self._script_receipt(ctx, value)}
 
     @staticmethod
-    def _script_receipt(value):
-        value["read"] = {
+    def _script_read(value):
+        return {
             "tool": "code.workspace",
             "arguments": {"action": "read", "name": value["name"], "revision": value["revision"]},
         }
-        value["execute"] = {
-            "tool": "code.execute",
-            "arguments": {
-                "workspace_entry": value["name"], "title": value["name"],
-                "language": value["language"],
-            },
-        }
+
+    def _script_receipt(self, ctx, value):
+        """Editable working heads may advance between this receipt and a subsequent call."""
+        from grammosaic.research.code import revision_source
+
+        if "text" not in value:
+            value["read"] = self._script_read(value)
+        choices = value["working_runs"]
+        for binding in choices or [{}]:
+            destination = binding if len(choices) > 1 else value
+            try:
+                snapshot, origin, analysis, _ = revision_source(
+                    self.service, ctx.owner, ctx.research_id, value, binding.get("analysis_id")
+                )
+            except GrammosaicError as error:
+                # The actual script is still readable if its source is no longer available.
+                destination["continuation_unavailable"] = str(error)
+                continue
+            destination["execute"] = {
+                "tool": "code.execute",
+                "arguments": {
+                    "title": value["name"], "language": value["language"],
+                    "workspace_snapshot": {
+                        "entry": snapshot.entry,
+                        "files": [
+                            {"name": k, "revision": v} for k, v in snapshot.files.items()
+                        ],
+                    },
+                    **({"inherit_inputs_from_run_id": origin} if origin else {}),
+                    **({"analysis_id": analysis} if analysis else {}),
+                },
+            }
         return value
 
     def code_execute(self, ctx, args):
@@ -472,6 +532,16 @@ class CodeTools:
                 original, lambda root: self.saved_result(ctx, root), ref
             )
             if upstream:
+                from grammosaic.research.knowledge.borrowing import binding
+
+                try:
+                    temporary = binding(upstream, location, inputs[alias])
+                except InvalidInputError as exc:
+                    raise ToolFailure("invalid_input", str(exc)) from exc
+                if temporary:
+                    sources[-1]["borrowed"] = temporary
+                    inputs[alias] = {"borrowed_sha256": temporary["sha256"]}
+                    continue
                 addresses = cited_objects(upstream, location.partition("#")[2])
                 if addresses:
                     sources[-1]["locations"] = [
@@ -527,7 +597,7 @@ class CodeTools:
             raise InvalidInputError("Specify python or r for inline code.")
         try:
             command = CodeCommand(
-                operation_id=str(uuid4()),
+                operation_id=ctx.code_operation_id or str(uuid4()),
                 operation_basis=args.operation_basis,
                 analysis_id=analysis,
                 fresh_inputs=fresh,
@@ -563,14 +633,18 @@ class CodeTools:
         }
 
     def _saved_tables(self, ctx, run):
+        from grammosaic.assistant.workflows.tabular_feedback import embedded_arrays
         from grammosaic.research.code import read_artifact, read_table_selection
 
         if run.status != "succeeded":
             return {}
         tables = []
         remaining_bytes = 8192
+        # Bound the raw receipts as well. A vector of row numbers can otherwise
+        # crowd out the next small table even though it travels by reference.
+        remaining_raw = 2 * remaining_bytes
         for artifact in run.artifacts:
-            if not artifact.name.lower().endswith(".csv") or not 0 < artifact.size <= remaining_bytes:
+            if not artifact.name.lower().endswith(".csv") or not 0 < artifact.size <= remaining_raw:
                 continue
             path, _ = read_artifact(self.service, ctx.owner, ctx.research_id, run.id, artifact.name)
             try:
@@ -579,8 +653,19 @@ class CodeTools:
                 continue
             if len(selection.rows) > 24:
                 continue
-            tables.append({"name": artifact.name, "sha256": artifact.sha256, **selection.model_dump()})
-            remaining_bytes -= artifact.size
+            detail_bytes = sum(
+                len(selection.rows[i][j].encode("utf-8"))
+                for i, j, _ in embedded_arrays(selection.rows)
+            )
+            visible_bytes = artifact.size - detail_bytes
+            if visible_bytes > remaining_bytes:
+                continue
+            tables.append({
+                "name": artifact.name, "sha256": artifact.sha256, **selection.model_dump(),
+                "basis_read": table_basis(run.id, artifact.name),
+            })
+            remaining_bytes -= visible_bytes
+            remaining_raw -= artifact.size
         return {"saved_tables": tables} if tables else {}
 
     def _code_analysis(self, ctx, run_id):
@@ -811,6 +896,7 @@ class CodeTools:
             return {
                 "value": {
                     **value,
+                    **table_access(args.run_id, args.name, reference.row_indices),
                     "selection": read_table_selection(path, reference.row_indices).model_dump(),
                 }
             }
@@ -820,21 +906,24 @@ class CodeTools:
             or path.suffix.lower() == ".r"
         ):
             content = path.read_text()
+            if path.suffix.lower() == ".csv":
+                value.update(table_access(args.run_id, args.name))
+            elif path.suffix.lower() == ".tsv" or (
+                path.suffix.lower() == ".json" and content.lstrip().startswith("[")
+            ):
+                value["complete_file"] = artifact_mount(args.run_id, args.name)
             if args.name.endswith(".arrays.json"):
                 value.update(_array_bundle(self.service, ctx, args.run_id, args.name, content))
             return {"value": {**value, "content": content}}
         return {
             "value": {
                 **value,
-                "complete_file": {
-                    "kind": "artifact", "name": "source", "run_id": args.run_id,
-                    "artifact_name": args.name,
-                },
+                "complete_file": artifact_mount(args.run_id, args.name),
                 "message": (
                     "Binary image; inspect in the workbench. "
                     "Use saved numeric tables for exact values."
                     if media.startswith("image/") else
-                    "Binary file. Mount complete_file in code.execute to read /work/files/source."
+                    "Mount complete_file in code.execute. Find its path in /work/files.json."
                 ),
             }
         }

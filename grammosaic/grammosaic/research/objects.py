@@ -91,7 +91,10 @@ RecordKind = Literal[
 class RecordTarget(EvidencePart):
     """Actual saved work or material discussed by a research record."""
 
-    kind: RecordKind | Literal["record", "message", "measurement", "passage", "observation", "input", "inquiry"]
+    kind: RecordKind | Literal[
+        "record", "message", "measurement", "passage", "observation", "input", "upload", "inquiry",
+        "knowledge"
+    ]
     id: str = Field(min_length=1)
     artifact_name: str | None = None
     selection_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(
@@ -164,6 +167,10 @@ class RecordTarget(EvidencePart):
 
     @model_validator(mode="after")
     def selected_marks(self):
+        if self.kind == "knowledge" and any((
+            self.pointer, self.artifact_name, self.selection_ids, self.version, self.sample_reading,
+        )):
+            raise ValueError("Use the exact edition ID for a saved reading.")
         if self.kind == "code" and self.pointer:
             if self.artifact_name:
                 if not self.artifact_name.lower().endswith(".json") or self.selection_ids:
@@ -172,13 +179,16 @@ class RecordTarget(EvidencePart):
                 raise ValueError("Choose a JSON file or the run's standard output.")
         if self.sample_reading and self.kind != "common_sample":
             raise ValueError("Sample coordinates require a frozen sample")
-        if self.column and not self.row_indices:
+        if self.column and not self.row_indices and self.kind != "knowledge":
             raise ValueError("A column addresses selected CSV records")
-        if self.row_indices is not None and (
-            self.kind != "code" or not (self.artifact_name or "").lower().endswith(".csv")
-            or len(set(self.row_indices)) != len(self.row_indices)
-        ):
-            raise ValueError("Selected rows require distinct indices in the original CSV")
+        if self.kind == "upload" and (self.artifact_name or self.pointer):
+            raise ValueError("An uploaded original is identified by its own file ID.")
+        if self.row_indices is not None:
+            artifact = self.kind == "code" and (self.artifact_name or "").lower().endswith(".csv")
+            if (not artifact and self.kind not in {"upload", "knowledge"}) or len(
+                set(self.row_indices)
+            ) != len(self.row_indices):
+                raise ValueError("Selected rows require distinct indices in the original table")
         if self.selection_ids is not None:
             if self.kind != "code" or not (self.artifact_name or "").endswith(".view.json"):
                 raise ValueError("Selected marks require the original native chart file")

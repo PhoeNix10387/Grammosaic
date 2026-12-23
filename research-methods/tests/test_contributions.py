@@ -97,9 +97,45 @@ def test_relative_weights_same_axes_for_decomposition_and_components(tmp_path):
     assert d["family_effects"]["slope"]["sigma"] == 0.7
     assert "intercept" not in d["family_effects"]
     assert d["aggregation"] == "joint_exposure"
+    assert d["exposure_scale"] == "linear_predictor"
+    assert d["outcome_observation_count"] == 4 and d["source_contribution_count"] == 5
+    assert d["exposure_basis"] is None
+    shared["exposure_basis"] = "Quarterly residence visits with the reported durations"
+    assert freeze("visits.json", rows)["exposure_basis"] == shared["exposure_basis"]
 
 
 @pytest.mark.parametrize("unknown", ["   ", np.nan, np.inf, ("north", None)])
 def test_unresolved_group_does_not_create_an_apparent_singleton(unknown):
     with pytest.raises(ValueError, match="group membership"):
         within_between([1, 2, 3], ["a", unknown, "a"])
+
+
+def test_distinct_observed_scopes_are_needed_for_within_language_effects():
+    from research_methods.contributions import ScopedObservation, scoped_components
+
+    rows = [
+        ScopedObservation("a1", "A", ("v", 1910), ("book",)),
+        ScopedObservation("a2", "A", ("w", 1910), ("book",)),
+        ScopedObservation("b1", "B", ("v", 1990)),
+    ]
+    assert scoped_components(rows[1:], [0, 1])["status"] == "no_repeated_language"
+    audit = scoped_components(rows, [1, 2, 3])
+    assert audit["components"] is None and audit["shared_work_rows"] == {"book": [0, 1]}
+    assert audit["unknown_work_rows"] == (2,)
+    answer = scoped_components(
+        rows,
+        [[1, 0], [3, 0], [6, 1]],
+        comparability="distinct cited interviews with the same instrument",
+        weights=[1, 3, 4],
+    )
+    np.testing.assert_allclose(answer["components"]["within"], [[-1.5, 0], [0.5, 0], [0, 0]])
+    np.testing.assert_allclose(
+        answer["components"]["between"], [[-1.75, -0.5], [-1.75, -0.5], [1.75, 0.5]]
+    )
+    np.testing.assert_array_equal(answer["within_variation"], [True, False])
+    assert answer["within_languages"] == ("A",)
+    assert answer["between_variation"].all()
+    with pytest.raises(ValueError, match="same original"):
+        scoped_components([rows[0]] * 15, [1] * 15, comparability="different societies")
+    with pytest.raises(ValueError, match="repeated accounts"):
+        scoped_components([*rows, ScopedObservation("a3", "A", ("v", 1910))], [1, 0, 0, 1])

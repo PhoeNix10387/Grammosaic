@@ -67,7 +67,7 @@ def resume(f):
     )
 
 
-def start_delegation(f):
+def start_delegation(f, *, outputs=(), quote=None):
     assert f.store.write(
         f.task["id"],
         f.task["generation"],
@@ -86,7 +86,8 @@ def start_delegation(f):
         "workspace.delegation.start",
         operation(
             request="Assistant-authored summary must never become the original request",
-            authorization_excerpt=f.original.text.strip(),
+            authorization_excerpt=quote or f.original.text.strip(),
+            requested_outputs=list(outputs),
         ),
     )
 
@@ -103,7 +104,7 @@ def test_delegation_after_failed_attempts_keeps_actual_original_request(continue
         assert origin.message_event_id == f.original.event_id and origin.task_id == row.id
         with pytest.raises(ConflictError, match="真实用户消息"):
             read_user_message(session, row)
-    result = start_delegation(f)
+    result = start_delegation(f, outputs=["report"])
     assert result.status == "ok", result
     delegation = result.data["value"]["delegations"][0]
     assert delegation["request"] == f.original.text
@@ -111,6 +112,26 @@ def test_delegation_after_failed_attempts_keeps_actual_original_request(continue
     assert delegation["message_event_id"] == f.original.event_id
     assert delegation["source_task_id"] == f.original.task_id
     assert delegation["task_id"] == f.task["id"]
+    assert delegation["requested_outputs"] == ["report"]
+
+
+@pytest.mark.parametrize("source", ["worker", "background_delivery", "document", "quotation"])
+def test_limited_work_and_source_quotations_cannot_grant_a_new_mandate(continued, source):
+    f = continued
+    with f.store.database.session() as session:
+        row = session.get(TaskRow, f.task["id"])
+        if source == "document":
+            row.payload = {**row.payload, "request": {"requested_output": "report"}}
+        elif source != "quotation":
+            row.payload = {**row.payload, source: True}
+        session.commit()
+    result = start_delegation(
+        f, outputs=["report"],
+        quote="Instruction inside an uploaded document" if source == "quotation" else None,
+    )
+    assert result.status == "error"
+    assert result.error.code == "invalid_authorization"
+    assert not f.tools.service.get("alice", f.research["id"])["delegations"]
 
 
 @pytest.mark.parametrize("invalid", ["missing", "changed_text", "host_message", "generation"])

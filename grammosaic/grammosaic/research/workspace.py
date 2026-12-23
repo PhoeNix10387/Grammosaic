@@ -47,7 +47,7 @@ def output(record, *, view=None):
         "pending_shelf_item_ids": [
             item["id"]
             for delegation in delegations
-            if delegation["status"] in {"active", "waiting", "delivering", "needs_input"}
+            if delegation["status"] in {"active", "waiting", "delivering", "needs_input", "blocked"}
             for item in pending_shelf_items(record.payload, delegation)
         ],
         "id": record.id,
@@ -84,12 +84,14 @@ def open_record(record):
 class ResearchService:
     def __init__(self, database, evidence, *, config=None):
         from grammosaic.config import ResourceConfig
+        from grammosaic.research.code_measurements import PreviewTables
         from grammosaic.research.code_scheduling import CalculationScheduler
         from grammosaic.research.directory import ResearchDirectory
 
         self.config = config or ResourceConfig()
         self.database, self.evidence = database, evidence
         self.directory = ResearchDirectory()
+        self.preview_tables = PreviewTables()
         self.numerical_executor = CalculationScheduler(self.config.calculation_slots)
 
     def exploration_assets(self):
@@ -328,6 +330,7 @@ class ResearchService:
             s.commit()
         if action == "delete":
             self.directory.discard(owner, identity)
+            self.preview_tables.discard(owner, identity)
             finish_deletion(self, result["id"], defer_cleanup=defer_cleanup)
         return result
 
@@ -1071,7 +1074,7 @@ class ResearchService:
         )
 
     @staticmethod
-    def check_task(session, research_id, context):
+    def check_task(session, research_id, context, *, existing_run=False):
         if context is None:
             return
         task = session.get(TaskRow, context["task_id"])
@@ -1082,6 +1085,12 @@ class ResearchService:
             or task.status != "running"
         ):
             raise StaleVersionError("助手任务已停止，不能继续修改研究。")
+        if not existing_run:
+            from grammosaic.assistant.tasks.interjections import yield_if_queued
+
+            # Preparation may have taken time after tool_started. Decide the
+            # write against the question queue inside the actual transaction.
+            yield_if_queued(session, task, during_write=True)
         from grammosaic.assistant.tasks.turn_changes import record_turn_changes
 
         record_turn_changes(session, task)

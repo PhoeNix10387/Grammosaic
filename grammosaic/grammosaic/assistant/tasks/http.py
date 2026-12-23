@@ -22,6 +22,7 @@ from grammosaic.assistant.tasks.store import (
     TaskOut,
     TaskSummary,
 )
+from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.assistant.tools.contracts import ToolResult
 
 
@@ -136,8 +137,8 @@ def install_routes(app, runtime, user, config):
                 arguments = event["data"].get("arguments") or {}
                 event["data"]["arguments"] = {key: arguments[key] for key in ("name", "action")
                                               if key in arguments}
-            elif event["kind"] in {
-                "model_completed",
+            elif event["kind"] in WEB_SOURCE_EVENTS or event["kind"] in {
+                "native_feedback",
                 "model_failed",
                 "late_model_completed",
                 "late_model_failed",
@@ -147,7 +148,7 @@ def install_routes(app, runtime, user, config):
                 event["data"] = {
                     k: v for k, v in data.items() if k in {"metrics", "code", "outcome"}
                 }
-                if event["kind"] == "model_completed" and data.get("saved_web_sources"):
+                if event["kind"] in WEB_SOURCE_EVENTS and data.get("saved_web_sources"):
                     event["data"]["web_sources"] = [
                         {
                             "url": item["source"]["url"],

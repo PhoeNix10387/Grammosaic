@@ -89,6 +89,19 @@ regression_profile <- function(input, variable, value, layer=NULL) {
   X
 }
 
+# Preserve numerical signals as reported, including an absent status.
+regression_numerics <- function(fit) {
+  mode <- fit[["mode"]][["mode.status"]]
+  misc <- fit[["misc"]][["mode.status"]]
+  status <- if (length(mode)) mode else misc
+  if (length(mode) && length(misc) && !isTRUE(all.equal(mode,misc))) status <- NA_integer_
+  notes <- unique(c(fit[["misc"]][["warnings"]],fit[["warnings"]]))
+  ok <- fit[["ok"]]
+  list(mode_status=if(length(status)==1L) status else NA_integer_,
+       solver_ok=if(length(ok)==1L) ok else NA,
+       warnings=as.character(notes))
+}
+
 # Fit the frozen fixed design (including singular centered-category priors), BM and SPDE.
 # Caller-controlled family priors: Gaussian residual precision or ordinal cutpoints.
 fit_regression_input <- function(input, num.threads="1:1") {
@@ -160,7 +173,7 @@ fit_regression_input <- function(input, num.threads="1:1") {
   # Keep the transform for interpreting joint posterior draws on the declared scale.
   components <- c(if(!is.null(z$B)) "phylogeny", if(!is.null(z$spatial)) "space",
                   if(!is.null(varying$Z)) "family_intercept", if(!is.null(varying$D)) "family_slope")
-  list(fit=fit, outcome=z$outcome, observed_design=z$X, coefficient_names=colnames(z$X), prior_mean=z$means,
+  list(fit=fit, numerics=regression_numerics(fit), outcome=z$outcome, observed_design=z$X, coefficient_names=colnames(z$X), prior_mean=z$means,
        random_components=components, family_basis=varying, likelihood_hyper=z$likelihood_hyper,
        observation=z$y, aggregation=z$aggregation,
        coefficient_transform=if (ncol(z$X)) transform else NULL, language_keys=names(z$y))
@@ -216,7 +229,7 @@ regression_joint_draws <- function(model, n=1000L, seed=1L) {
                  observed_design=X, observation=model$observation,
                  family_slope=family_slope,family_basis=model$family_basis,
                  random_components=model$random_components,seed=seed,origin="posterior",
-                 outcome=model$outcome,language_keys=model$language_keys,
+                 numerics=model$numerics,outcome=model$outcome,language_keys=model$language_keys,
                  aggregation=model$aggregation),class="regression_joint_draws")
 }
 

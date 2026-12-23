@@ -17,7 +17,7 @@ from grammosaic.assistant.tasks.actions import (
     recover_actions,
     selection_request,
 )
-from grammosaic.assistant.tasks.code_continuation import completed_run_reads
+from grammosaic.assistant.tasks.code_continuation import recovery_reads
 from grammosaic.assistant.tasks.context import (
     backend_research,
     read_assistant_operations,
@@ -59,6 +59,7 @@ class AssistantRuntime:
             capacity=RESEARCH_TASK_WORKERS, pin=lambda rid: pin_cli(config, rid)
         )
         service.retire_cli = self.cli_connections.discard
+        service.cancel_private_attempt = self.cancel
         self.model_slots = ResearchModelSlots(self.store.database)
         self.config = config
         self.client_factory = (
@@ -112,6 +113,12 @@ class AssistantRuntime:
                 return
             if key in self.active:
                 return
+            if link := task.get("interrupted_work"):
+                original = self.contexts.get((link["task_id"], link["generation"]))
+                if original and original.owner == owner and original.research_id == research_id:
+                    wake = original.notify_question
+                    if wake:
+                        wake()
             future = self.turns.submit(research_id, self._execute, owner, research_id, task)
             self.active[key] = future
 
@@ -175,27 +182,13 @@ class AssistantRuntime:
                 after_turn(self, owner, research_id, row["id"], row["generation"])
 
     def _next_question(self, owner, research_id, link):
-        from sqlalchemy import and_, select
-
         from grammosaic.app.storage import TaskRow
+        from grammosaic.assistant.tasks.interjections import queued_question
         from grammosaic.assistant.tasks.store import task_output
 
         with self.store.database.session() as session:
-            relation = TaskRow.payload["interrupted_work"]
-            stmt = select(TaskRow).where(
-                TaskRow.research_id == research_id,
-                TaskRow.status == "queued",
-                TaskRow.payload["owner"].as_string() == owner,
-                TaskRow.payload["origin"].as_string() == "user",
-            )
-            target = and_(
-                relation["task_id"].as_string() == link["task_id"],
-                relation["generation"].as_integer() == link["generation"],
-            )
-            stmt = stmt.where(target).order_by(
-                TaskRow.payload["session_context"]["through_event"].as_integer()
-            )
-            question = session.scalar(stmt.limit(1))
+            stmt = queued_question(research_id, link["task_id"], link["generation"])
+            question = session.scalar(stmt.where(TaskRow.payload["owner"].as_string() == owner))
             return task_output(question) if question is not None else None
 
     def _serve_waiting_questions(self, owner, research_id, tools, ctx, question):
@@ -216,7 +209,7 @@ class AssistantRuntime:
             question = self._next_question(owner, research_id, link)
         return exchanges
 
-    def _save_result(self, tools, ctx, output, *, offer_repair=False):
+    def _save_result(self, tools, ctx, output, *, offer_repair=False, yield_to_question=False):
         tools.check(ctx)
         return self.store.write(
             ctx.task_id,
@@ -231,14 +224,21 @@ class AssistantRuntime:
             reply_direction=ctx.reply_direction,
             issued=ctx.results,
             offer_repair=offer_repair,
+            yield_to_question=yield_to_question,
         )
 
     def _work(self, owner, research_id, row):
         generation = row["generation"]
         key = (row["id"], generation)
 
+        tools = None
+
         def emit(kind, data):
-            accepted = self.store.write(row["id"], generation, kind, data)
+            boundary = kind in {"tool_started", "evidence_reused", "native_feedback"}
+            accepted = self.store.write(
+                row["id"], generation, kind, data,
+                yield_to_question=bool(boundary and getattr(tools, "yield_to_question", False)),
+            )
             if not accepted:
                 self.store.late_audit(row["id"], generation, kind, data)
             return accepted
@@ -396,8 +396,10 @@ class AssistantRuntime:
             from grammosaic.app.storage import TaskRow
 
             with self.store.database.session() as session:
-                payload = session.get(TaskRow, row["id"]).payload
+                task = session.get(TaskRow, row["id"])
+                payload = task.payload
                 row = {**row, "session_context": payload["session_context"],
+                       "user_message_event_id": payload.get("user_message_event_id"),
                        "screen_focus_at_send": (payload.get("request") or {}).get("viewing")}
                 if link := row.get("interrupted_work"):
                     from grammosaic.assistant.tasks.interjections import remaining_work
@@ -412,11 +414,11 @@ class AssistantRuntime:
                         row["interrupted_question"] = (
                             request.text if request else original.payload["question"]
                         )
-                continuation = payload["session_context"].get("continuation_from") or {}
-                if continuation.get("reason") == "background_work":
-                    row["completed_code_runs"] = completed_run_reads(
-                        session, research_id, row["id"]
-                    )
+                context = payload["session_context"]
+                if context["source"] == "host_continuation" and (
+                    context.get("continuation_from") or {}
+                ).get("reason") in {"continue", "background_work"}:
+                    row["completed_code_runs"] = recovery_reads(session, task)
             # Direction and guidance are live shared content, alongside delegations.
             # Keep actual task inputs frozen; never rebind scientific results here.
             for field in ("question", "goal_origin", "requirements", "delegations", "version"):
@@ -458,6 +460,13 @@ class AssistantRuntime:
                     if code == "provider_rate_limit"
                     else "模型服务已达到用量上限。研究记录已保存，请在额度恢复后重试。"
                     if code == "provider_usage_limit"
+                    else (
+                        "模型服务的内容检查拒绝了本次请求，未说明具体是哪一段。"
+                        "已保存的资料仍可查看。"
+                    )
+                    if code == "provider_content_refusal"
+                    else "模型服务无法接受这次输入。已保存的资料仍可查看，请检查问题和所附资料。"
+                    if code == "provider_invalid_prompt"
                     else "模型服务繁忙。研究记录已保存，请稍后重试。"
                     if code == "provider_overloaded"
                     else "模型连接中断。研究记录已保存，请重试。"
@@ -470,13 +479,16 @@ class AssistantRuntime:
                     if code == "conversation_not_found"
                     else "助手未返回可读答复，可重试。"
                     if code == "provider_empty_response"
+                    else "助手持续返回空白，已停止这次回复。已保存的结果仍可查看，可从这里继续。"
+                    if code == "provider_stalled_output"
                     else (
                         "解释步骤未完成；已取得的证据仍可查看，继续时将复用这些证据。"
                         if code == "no_progress"
                         else "模型接口未满足 JSON Schema 约定；已有证据已保留。这是接口兼容问题。"
                         if code in {"schema_incompatible", "provider_schema_violation"}
-                        else ("尚未确认上次操作是否成功。请先查看已保存的记录，"
-                              "系统不会自动重复操作。")
+                        else (
+                            "尚未确认上次操作是否成功。请先查看已保存的记录，系统不会自动重复操作。"
+                        )
                         if code == "action_outcome_unknown"
                         else getattr(
                             exc, "message", "本次任务未完成，已保存读取记录，可检查后继续。"
@@ -756,9 +768,14 @@ class AssistantRuntime:
                 driver.open_conversation = hosted_conversation(
                     prompt_state, client.save_prompt_state, driver.handles,
                     restart_thread=client.restart_missing_thread, read_branch=read_history,
+                    native=(
+                        type(client) is ContinuousCodexClient
+                        and self.config.cli_tool_exchange == "native"
+                    ),
                 )
             driver.reference_kinds = {ref["kind"] for ref in references}
             driver.interrupted_work = row.get("interrupted_work")
+            driver.user_event_id = row.get("user_message_event_id")
             driver.draft_delivery = draft_delivery
             if (
                 requirements.requested_output == "report" or saved_draft or report_resume
@@ -787,8 +804,19 @@ class AssistantRuntime:
                 frame["source_access"] = {
                     "provider_web_tools": bool(getattr(client, "native_web", False)),
                     **({"save_public_text": "web.fetch"} if "web.fetch" in allowed else {}),
+                    **(
+                        {"import_public_data": "web.import_data"}
+                        if "web.import_data" in allowed else {}
+                    ),
                     "code_network": False,
-                    "local_sources": "Library, uploads and saved readings (evidence.sources).",
+                    "local_sources": {
+                        purpose: operation for purpose, operation in (
+                            ("database chapters and codebooks", "variables.source"),
+                            ("library", "literature.read"),
+                            ("uploads", "research.files"),
+                            ("saved readings", "evidence.sources"),
+                        ) if operation in allowed
+                    },
                 }
             if requirements.requested_output == "report":
                 frame["requested_output"] = (
@@ -807,8 +835,14 @@ class AssistantRuntime:
                 frame["report_review_resume"] = report_resume
                 driver.activate("reporting", "entry")
             if link := row.get("interrupted_work"):
+                agreement = driver.interrupted_delegation()
                 frame["interrupted_work"] = {
                     **link, "original_request": row["interrupted_question"],
+                    **({"mandate": {
+                        key: agreement[key]
+                        for key in ("request", "requested_outputs", "change_source")
+                        if key in agreement
+                    }} if agreement else {}),
                     "instruction": "Answer this follow-up first. Use "
                     "finish.interrupted_work_disposition when this reply delivers the outstanding "
                     "original request (fulfilled), or the researcher replaces or withdraws it. "
@@ -823,6 +857,8 @@ class AssistantRuntime:
                         return False
                     release = getattr(client, "release_for_interjection", None)
                     if release:
+                        if getattr(conversation, "native", None):
+                            await conversation.native.interrupt()
                         lent = client.thread_id
                         client.save_prompt_state({
                             **conversation.surface.state,
@@ -873,12 +909,22 @@ class AssistantRuntime:
             if research_delegation:
                 frame["autoresearch"] = automatic_frame
             from grammosaic.assistant.tasks.followup import ordinary_turn
-            from grammosaic.assistant.tasks.object_readings import object_readings
+            from grammosaic.assistant.tasks.object_readings import (
+                bind_screen_selection,
+                object_readings,
+            )
 
             if focused_request and ordinary_turn(frame):
                 frame["_user_followup"] = True
                 frame["_followup_parent"] = row.get("parent_id")
-                readings = object_readings(tools.service, ctx, row.get("screen_focus_at_send"))
+                readings = object_readings(tools.service, ctx, screen_focus)
+                if located := bind_screen_selection(ctx, screen_focus, readings):
+                    self.store.write(
+                        row["id"], row["generation"], "reference_read",
+                        {"result_ref": located["result_ref"], "source": "screen"},
+                        artifact=located,
+                    )
+                    driver.handles.register(located)
                 if readings:
                     frame["object_readings"] = readings
                     driver.discussion_objects.update(
@@ -946,8 +992,10 @@ class AssistantRuntime:
                     ],
                 }
 
-            driver.save_direction = lambda result: self._save_result(
-                tools, ctx, reply(result), offer_repair=True
+            tools.yield_to_question = driver.before_reading_step is not None
+            driver.save_reply = lambda result, repair: self._save_result(
+                tools, ctx, reply(result), offer_repair=repair,
+                yield_to_question=tools.yield_to_question,
             )
             result = await driver.run(
                 logged,

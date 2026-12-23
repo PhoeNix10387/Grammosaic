@@ -15,6 +15,9 @@ import {
 } from "./ReferenceReading";
 import { codeApi, type CodeRun } from "../../shared/api/code";
 import { workspaceApi } from "../../shared/api/workspace";
+import { fileTitle } from "../files/discussionFiles";
+import { isResearchReference } from "../../shared/ResearchElement";
+import * as client from "../../shared/api/client";
 vi.mock("../samples/DomainVisualization", () => ({
   DomainVisualizationReading: ({
     id,
@@ -55,6 +58,35 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("opens just the suggested upload cell with its original row in one read", async () => {
+  const original = {
+    id: "copy2", filename: "classes.csv", sha256: "3".repeat(64),
+    purpose: "data" as const, media_type: "text/csv", size: 2048,
+    created_at: "2026-12-22T01:02:03Z", readable: true,
+  };
+  const request = {
+    kind: "upload" as const, file_id: original.id, sha256: original.sha256,
+    row_indices: [100], column: "Note",
+  };
+  const copies = [{ ...original, id: "copy1" }, original];
+  expect(fileTitle(original, copies, request)).toBe("classes.csv　第 2 份　第 102 行　Note");
+  expect(isResearchReference(request)).toBe(true);
+  expect(isResearchReference({ ...request, row_indices: null })).toBe(false);
+  expect(isResearchReference({ ...request, row_indices: [100, 100] })).toBe(false);
+  expect(isResearchReference({ ...request, sheet: "other" })).toBe(false);
+  const read = vi.spyOn(client, "request").mockResolvedValue({
+    original: { table: {columns: ["Class", "Note"], row_indices: [100], rows: [["A", "uncertain"]]} },
+  });
+  render(<PendingReferenceReading research="study" reference={request} />);
+  expect((await screen.findByText("uncertain")).dataset.focus).toBe("true");
+  expect(screen.getByRole("rowheader", { name: "102" })).toBeTruthy();
+  expect(read).toHaveBeenCalledOnce();
+  expect(JSON.parse(read.mock.calls[0][1]?.body as string)).toEqual({
+    kind: "upload", id: "copy2", version: original.sha256, row_indices: [100], column: "Note",
+  });
+  expect(workspaceApi.readReference).not.toHaveBeenCalled();
 });
 
 it("reads the frozen research relationship in words without refetching current work", () => {

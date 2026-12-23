@@ -221,3 +221,88 @@ def test_measurement_inputs_do_not_conflate_anchors_with_calculation_sources():
     assert _dependencies([row], columns) == [
         {"columns": ["computed", "direct"], "shared_measurement_ids": ["direct"]}
     ]
+
+
+def test_direct_contrasts_distinguish_observations_from_sharing_a_grammar(foundation_app):
+    run, _, _ = reader(foundation_app, ["wals:63A", "wals:64A"])
+    scope = dict(
+        base="joint",
+        by=["family_root", "language_area"],
+        outcome="wals:64A",
+        contrast={"column_id": "wals:63A", "codes": ["63A-1", "63A-2"]},
+    )
+    result = run("groups", **scope)
+    detail = result["within_group"]
+    assert result["base"]["units"] == 91
+    assert detail["observed_contrasts"]["groups"] == 5
+    assert detail["observed_contrasts"]["rows"] == 18
+    groups = [r for r in result["rows"] if r["observations"]["supported"]]
+    assert sorted(g["units"] for g in groups) == [2, 3, 3, 3, 7]
+    names = {k["label"] for g in groups for k in run("members", group=g["group"], **scope)["rows"]}
+    assert len(names) == 18 and {"Amele", "Usan"} <= names
+    concentration = detail["concentration"]
+    assert concentration["row_concentration"]["family"]["largest_share"] == pytest.approx(11 / 91)
+    assert concentration["row_concentration"]["family"]["unknown_rows"] == 1
+    assert concentration["works"]["observations"] == 91
+    works = run("works", **scope)
+    assert works["total"] == concentration["works"]["works"] > 0
+    cited = works["rows"][0]
+    records = run("records", members=cited["members"], **scope)["rows"]
+    assert len(records) == cited["observations"]
+    for r in records:
+        assert any(
+            cited["work"]["key"] in record.get("source_works", [])
+            for reading in r["original"]["materials"].values()
+            for record in reading["records"]
+        )
+
+
+def test_restricted_joint_sample_retains_original_positions_and_mounts(foundation_app, tmp_path):
+    from grammosaic.errors import InvalidInputError
+    from grammosaic.research.common_samples import materialize
+
+    language, society = "grambank:GB028", "dplace:EA015"
+    run, ctx, ref = reader(foundation_app, [language, society])
+    selection = ref + "/exact_glottocode"
+    exact = materialize(*ctx, selection)
+    assert "formation" not in exact
+    criteria = dict(
+        base="joint",
+        codes=[{"column_id": society, "codes": ["EA015-1", "EA015-4", "EA015-5"]}],
+        by=["family_root", "language_area"],
+        outcome=language,
+    )
+    all_rows = run("records", **criteria)
+    assert all_rows["total"] == 129
+    expected = [
+        row
+        for row in all_rows["rows"]
+        if row["original"]["fixed_match"]["qualification"] == "exact_glottocode"
+    ]
+    assert len(expected) == 100
+    part = SampleReading(audit=AuditPosition(**criteria))
+    value = read_sample_location(*ctx, selection, part)
+    located = common_sample_locator("exploration.sample", value)["diagnosis"]
+    assert located["base"]["units"] == len(exact["members"]) == 530
+    query = AuditQuery.model_validate(located["records"]["arguments"])
+    assert query.sample_ref == selection
+    rows = diagnose_sample(*ctx, query.model_copy(update={"limit": 1000}))
+    assert rows["match_filter"] == "exact_glottocode"
+    assert rows["rows"] == expected
+    mount = CommonSampleInput.model_validate(located["code_input"])
+    (file,) = resolve_files(*ctx, [mount], tmp_path / "frozen")
+    assert file.rows == 100
+    assert file.provenance["sample_ref"] == selection
+    assert "complete" in file.provenance["row_meaning"]
+    assert json.loads((tmp_path / "frozen" / mount.name).read_bytes())["rows"] == expected
+    excluded = next(row for row in all_rows["rows"] if row not in expected)
+    with pytest.raises(InvalidInputError, match="outside this frozen frame"):
+        diagnose_sample(
+            *ctx,
+            AuditQuery(
+                sample_ref=selection,
+                audit=AuditPosition(base="joint", site_indices=[excluded["site_index"]]),
+            ),
+        )
+    with pytest.raises(InvalidInputError, match=f"sample_ref={ref} "):
+        diagnose_sample(*ctx, AuditQuery(sample_ref=selection))

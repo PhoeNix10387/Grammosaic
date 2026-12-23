@@ -1,6 +1,6 @@
 import { useBrowserDrafts } from "../../shared/browserDrafts";
 import { readComposer, writeComposer, type QuestionDraft, type LocalComposer } from "./composerDraft";
-import { interruptedOriginal, linkedWork, pairedReadings, questionPosition } from "./pairedReadings";
+import { interruptedAnswer, linkedWork, pairedReadings, questionPosition } from "./pairedReadings";
 import { sampleTitle } from "../samples/sampleReadings";
 import { TraceButton } from "../evidence/EvidenceReader";
 import type { ReadingCaption } from "../../shared/ResearchElement";
@@ -31,6 +31,8 @@ import {
   showAssistantActivity,
   AssistantWebSources,
   AssistantMessages,
+  StageReplies,
+  stageReplies,
   interimActivityEvents,
   savedWorkOnFailure,
   useAssistantEvents,
@@ -886,7 +888,9 @@ export function Assistant({
     if (canDropReference) receiveAttachment(attachmentRequest);
   }, [attachmentRequest, canDropReference]);
   const result = task?.result;
+  const answerText = deliveredAnswerText(task, activity.events);
   const pages = task && <AssistantPageLinks task={task} readingHistory={history.length > 0}
+    stageLinks={!answerText ? stageReplies(task, activity.events).at(-1)?.links : undefined}
     onOpenCandidates={openCandidates} onOpenCoverage={onOpenCoverage} onOpenDelivery={onOpenDelivery} />;
   const canonicalResultQuestion = researchActions.state?.questions.some(
     (question) => question.question === result?.question,
@@ -894,13 +898,12 @@ export function Assistant({
   const checks = [...new Set(activity.events.flatMap(({ kind, data }) =>
     kind === "tool_completed" && data.tool === "exploration.masked_prediction" &&
     data.status === "ok" && typeof data.result_ref === "string" ? [data.result_ref] : []))];
-  const answerText = deliveredAnswerText(task, activity.events);
   const hasWorkDetails = workStatusManaged && !!matchingActivity;
   const showActivity = task && showAssistantActivity(
     task, activity.events, answerText, activity.error, assistance.connectionError,
   );
   const interrupted = task?.interrupted_work;
-  const originalWork = interruptedOriginal(task, tasks);
+  const originalWork = interruptedAnswer(task, tasks);
   // Stopping an operation advances its generation. Its resolution still names
   // the generation interrupted by this question, even though it cannot reopen.
   const resolution = linkedWork(task, tasks)?.work_resolution;
@@ -924,12 +927,13 @@ export function Assistant({
   const returnTask = back && task?.id === back.original && task.generation === back.revision &&
     task.research_id === back.research &&
     tasks.find(item => item.id === back.question && item.generation === back.generation &&
-      item.research_id === back.research && interruptedOriginal(item, tasks) === task);
+      item.research_id === back.research && interruptedAnswer(item, tasks) === task);
   const pairButton = useRef<HTMLElement>(null);
+  const chooseReading = useRef<HTMLElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const pairFocus = useRef<"question" | "answer" | undefined>(undefined);
-  const openPair = (product: typeof choices[number]) => {
-    if (!task || !originalWork || !onOpenDelivery) return;
+  const openPair = (product?: typeof choices[number]) => {
+    if (!task || !originalWork) return;
     const position = questionPosition(task);
     setReturnToQuestion({
       research: task.research_id, question: task.id, generation: task.generation,
@@ -939,7 +943,7 @@ export function Assistant({
     setHistoryCount(0);
     readTask(originalWork.id);
     pairFocus.current = "answer";
-    onOpenDelivery(product.target);
+    if (product) onOpenDelivery?.(product.target);
   };
   const openedPair = useRef<typeof requestedTask>(undefined);
   useEffect(() => {
@@ -948,9 +952,9 @@ export function Assistant({
     openedPair.current = requestedTask;
     if (choices.length === 1) openPair(choices[0]);
     else if (choices.length > 1) {
-      const chooser = pairButton.current?.closest("details");
+      const chooser = chooseReading.current?.closest("details");
       if (chooser) chooser.open = true;
-      pairButton.current?.focus();
+      chooseReading.current?.focus();
     }
   }, [requestedTask, task?.id, originalWork?.generation]);
   useEffect(() => {
@@ -1002,7 +1006,7 @@ export function Assistant({
     if (value.kind === "upload") {
       const files = study.server.files ?? [];
       const file = selectedFile(value, files);
-      return file ? fileTitle(file, files, value.sheet) : "无法核对这份文件";
+      return file ? fileTitle(file, files, value) : "无法核对这份文件";
     }
     if (value.kind === "activity") {
       if (value.source?.kind === "message") return "所选消息";
@@ -1214,7 +1218,14 @@ export function Assistant({
             )}
             {task.status === "running" && pages}
             {savedOnFailure && <p className="assistant-task-error">{savedOnFailure}</p>}
-            {!answerText && <AssistantWebSources events={activity.events} failuresOnly={hasWorkDetails} />}
+            {!answerText && !hasWorkDetails && <AssistantWebSources events={activity.events} />}
+            <StageReplies
+              task={task}
+              events={activity.events}
+              finalText={answerText}
+              onOpenDelivery={onOpenDelivery}
+              onDiscuss={(text) => discussMessage(task, text, taskMessageReferences(task))}
+            />
             {interimEvents.length > 0 && (
               <AssistantMessages
                 events={interimEvents}
@@ -1255,14 +1266,23 @@ export function Assistant({
                   <small>{choices[0].title}</small>
                 </button>
               ) : choices.length > 1 ? (
-                <details className="assistant-paired-results">
-                  <summary ref={pairButton}>选择要和原答复一起看的成果（{choices.length}）</summary>
-                  {choices.map(p => <button type="button" key={JSON.stringify(p.target)}
-                    onClick={() => openPair(p)}>{p.title}</button>)}
-                </details>
+                <div className="assistant-paired-actions">
+                  <button type="button" className="text-button" ref={el => { pairButton.current = el; }}
+                    onClick={() => openPair()}>
+                    {originalWork.result?.disposition === "wait_background" ? "查看原任务进展" : "查看原问题的答复"}
+                  </button>
+                  <details className="assistant-paired-results">
+                    <summary ref={chooseReading}>一起看成果（{choices.length}）</summary>
+                    {choices.map(p => <button type="button" key={JSON.stringify(p.target)}
+                      onClick={() => openPair(p)}>{p.title}</button>)}
+                  </details>
+                </div>
               ) : (
-                <button type="button" className="text-button" onClick={() => readTask(originalWork.id)}>
-                  {originalWork.status === "running" ? "原任务正在继续" :
+                <button type="button" className="text-button" ref={el => { pairButton.current = el; }}
+                  onClick={() => openPair()}>
+                  {originalWork.result?.disposition === "wait_background" ? "查看原任务进展" :
+                    originalWork.status === "running" ? "原任务正在继续" :
+                    originalWork.status === "succeeded" && originalWork.result?.text ? "查看原问题的答复" :
                     originalWork.status === "succeeded" ? "原任务已完成" :
                     originalWork.status === "queued" ? "原任务等待继续" : "查看原任务"}
                 </button>
@@ -1283,7 +1303,7 @@ export function Assistant({
               target={{kind:"observation",id,pointer:"/data/value"}}
               label={"查看预测检验" + (checks.length > 1 ? " " + (i+1) : "")}
             /></div>)}
-            {answerText && <AssistantWebSources completed events={activity.events} failuresOnly={hasWorkDetails} />}
+            {answerText && !hasWorkDetails && <AssistantWebSources completed events={activity.events} />}
             <AssistantSources study={study} task={task.id} sources={readableSources}
               openSource={openSource} onNavigate={onNavigate} />
             {task.status !== "running" && pages}

@@ -217,3 +217,51 @@ def test_same_members_in_one_group_cannot_identify_a_two_group_contribution():
     assert [(r.keys[0], r.changes) for r in change.changes] == [
         ("y", ["left"]), ("z", ["joined"]),
     ]
+
+
+@pytest.mark.parametrize("weighted", [True, False])
+def test_group_members_use_only_the_two_declared_subsets_of_a_wider_table(weighted):
+    from grammosaic.research.comparison_members import checked_units
+
+    rows = [
+        ["n", "q", "no", "2", "c"],
+        ["y", "t", "yes", ".5", "b"],
+        ["n", "u", "no", "1", "a"],
+        ["m", "r", "yes", "1", "c"],
+    ]
+    item = edition("a", rows, kind="group_contrast", weighted=weighted)
+    columns = dict(zip(COLUMNS, range(len(COLUMNS)), strict=True))
+    units = checked_units(item, columns, dict(enumerate(rows)))
+    assert {k: (v.index, v.group) for k, v in units.items()} == {
+        ("n",): (2, "focal"), ("y",): (1, "reference")
+    }
+    # An unrelated group can change without affecting revision attribution.
+    later = [rows[2], ["p", "c", "no", "1", "c"], rows[1]]
+    new = edition("b", later, kind="group_contrast", weighted=weighted)
+    change = detail([item], [new], {"a": rows, "b": later}).matched[0].contributions
+    assert change.shared == 2 and change.changes == [] and change.delta == 0
+    with pytest.raises(InvalidInputError, match="distinct"):
+        checked_units(item, columns, dict(enumerate([*rows, rows[2]])))
+    with pytest.raises(InvalidInputError, match="saved total"):
+        checked_units(item, columns, dict(enumerate([*rows, ["x", "p", "no", "1", "b"]])))
+    item.member_source.reference = item.member_source.focal
+    with pytest.raises(InvalidInputError, match="both comparison groups"):
+        checked_units(item, columns, dict(enumerate(rows)))
+
+
+@pytest.mark.parametrize("kind", ["proportion", "group_contrast", "baseline_shift"])
+def test_shared_table_filters_apply_before_keys_and_leave_the_baseline_intact(kind):
+    from grammosaic.research.comparison_members import checked_units
+    from grammosaic.research.key_comparisons import ComparisonCondition
+
+    selected = [["x", "s", "yes", "1", "a"], ["y", "s", "no", "1", "b"],
+                ["z", "s", "yes", "1", "c"]]
+    item = edition("run", selected, kind=kind)
+    item.member_source.where = [ComparisonCondition(column="society", value="s")]
+    rows = [["x", "previous", "", "", "a"], *selected, ["y", "next", "", "", "b"]]
+    columns = dict(zip(COLUMNS, range(len(COLUMNS)), strict=True))
+    units = checked_units(item, columns, dict(enumerate(rows)))
+    assert [v.index for v in units.values()] == ([1, 2] if kind == "group_contrast" else [1, 2, 3])
+    item.member_source.where = [ComparisonCondition(column="unknown", value="s")]
+    with pytest.raises(InvalidInputError, match="Missing fields"):
+        checked_units(item, columns, dict(enumerate(rows)))

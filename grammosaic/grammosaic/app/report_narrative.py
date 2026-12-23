@@ -19,6 +19,7 @@ from grammosaic.research.judgment_state import JudgmentKind
 from grammosaic.research.key_comparisons import ComparisonRef, ResolvedKeyComparison
 from grammosaic.research.objects import RecordTarget, VisualizationReference, VisualizationView
 from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
+from grammosaic.research.report_evidence import located_claims, located_parts
 
 PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
 BIBLIOGRAPHY_FIELDS = (
@@ -149,22 +150,10 @@ class ReportDraft(Model):
         return [claim for _, claim in self.located_claims()]
 
     def located_claims(self):
-        yield "answer", self.answer
-        for index, claim in enumerate(self.introduction):
-            yield f"introduction[{index}]", claim
-        for index, claim in enumerate(self.process):
-            yield f"process[{index}]", claim
-        for index, finding in enumerate(self.findings):
-            yield f"findings[{index}].claim", finding.claim
-        for index, claim in enumerate(self.limitations):
-            yield f"limitations[{index}]", claim
+        return located_claims(self)
 
     def located_parts(self):
-        yield from self.located_claims()
-        for index, finding in enumerate(self.findings):
-            for field in ("artifacts", "visualizations"):
-                for offset, selection in enumerate(getattr(finding, field)):
-                    yield f"findings[{index}].{field}[{offset}]", selection
+        return located_parts(self)
 
     def judgment_record_ids(self):
         return {
@@ -433,7 +422,7 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
         workbench_objects=objects,
         quantities=[
             q for q in cited_quantities(reference, artifact, base_path)
-            if q.kind in {"sample_rate", "plotted_value", "table_cell"}
+            if q.kind in {"sample_rate", "plotted_value", "table_cell","coding_contrast"}
         ],
         reference=reference,
         tool=tool,
@@ -1214,8 +1203,12 @@ def render_narrative(materials, created):
     for citation in uses:
         judgment_locations.setdefault(citation.claim_path, []).append(citation)
 
-    def judgment_markers(path):
-        return "".join(
+    def passage_markers(path, direct=True):
+        position = (
+            f'<span hidden data-evidence-passage="{escape(path, quote=True)}"></span>'
+            if direct else ""
+        )
+        return position + "".join(
             f'<span data-cited-judgment="{escape(cite.record_id, quote=True)}" '
             f'data-citation-key="{escape(cite.key, quote=True)}"></span>'
             for cite in judgment_locations.get(path, ())
@@ -1270,6 +1263,15 @@ def render_narrative(materials, created):
             chart_titles[run_id, saved["name"]] = title
 
     def link_label(target):
+        if target.kind == "upload":
+            rows = target.row_indices
+            if not rows:
+                return "查看上传原件"
+            return (
+                f"查看上传原表第 {rows[0] + 2} 行"
+                if len(rows) == 1
+                else f"查看上传原表的 {len(rows)} 行"
+            )
         if target.kind == "common_sample":
             focus = target.sample_reading
             return "查看" + (focus.title() if focus else "共同样本")
@@ -1287,6 +1289,8 @@ def render_narrative(materials, created):
                 if scope:
                     return f"查看比较依据（{scope}）"
             return "查看比较依据"
+        if target.kind == "knowledge":
+            return "查看本版编码或笔记"
         if target.kind in {"passage", "measurement", "message", "observation"}:
             if source_title := source_titles.get((target.id, target.pointer)):
                 return source_title
@@ -1330,6 +1334,7 @@ def render_narrative(materials, created):
                         continue
                     if target.kind in {
                         "code",
+                        "upload",
                         "common_sample",
                         "passage",
                         "measurement",
@@ -1355,7 +1360,7 @@ def render_narrative(materials, created):
         return (
             body
             + comparisons_at(claim, is_claim=True)
-            + judgment_markers(path)
+            + passage_markers(path, claim.evidence_refs or claim.source_refs or claim.result_refs)
             + cited_values(claim, evidence_by_ref, frozen_records, workbench_link, objects)
             + at_use(scientific, path, workbench_link)
         )
@@ -1374,7 +1379,7 @@ def render_narrative(materials, created):
         return (
             "".join(links)
             + comparisons_at(selection, chart=chart)
-            + judgment_markers(path)
+            + passage_markers(path)
             + at_use(scientific, path, workbench_link)
         )
 
@@ -1499,6 +1504,8 @@ def render_narrative(materials, created):
         pieces.append(limitations)
         pieces.append("</section>")
     pieces.append(calculation_list(scientific, workbench_link))
+    from grammosaic.research.knowledge.report import notes as edition_notes
+    pieces.append(edition_notes(scientific, workbench_link))
     if bibliography:
         pieces.append('<section id="research-sources"><h2>文献与来源</h2><ol>')
         for index, (_, entries) in enumerate(bibliography, start=1):

@@ -126,6 +126,7 @@ def freeze_regression_input(
     bm_hyper=None,
     likelihood_hyper=None,
     contribution_weights=None,
+    exposure_basis=None,
     family_effects=None,
 ):
     """Write a new JSON snapshot. Outcomes and optional references are keyed by language.
@@ -159,10 +160,18 @@ def freeze_regression_input(
     design = result["design"]
     languages = design["language_keys"]
     keys = result["contribution_keys"]
+    if exposure_basis is not None and (
+        not isinstance(exposure_basis, str) or not exposure_basis.strip()
+    ):
+        raise ValueError("Explain the relation between the observations and the exposures")
     result.update(
         version="bayesian-regression-input-v1",
         **freeze_language_outcome(outcome, outcomes, languages),
         aggregation="joint_exposure",
+        exposure_basis=exposure_basis,
+        exposure_scale="linear_predictor",
+        source_contribution_count=len(keys),
+        outcome_observation_count=len(languages),
         weight_rule="equal_within_language"
         if contribution_weights is None
         else "relative_within_language",
@@ -207,3 +216,70 @@ def freeze_regression_input(
         finally:
             Path(staged.name).unlink(missing_ok=True)
     return path
+
+
+def compare_regression_inputs(before, after):
+    """Report observed differences between two loaded freezes, without inferring a cause.
+
+    A match here describes input data and settings only. The event, profiles,
+    standardization and estimand used in the result still need their own comparison.
+    """
+
+    def indexed(data):
+        keys = list(data["language_keys"])
+        design = data["design"]
+        if keys != design["language_keys"] or len(keys) != len(set(keys)):
+            raise ValueError("Align each outcome and design row by one language key")
+        outcomes = dict(
+            zip(keys, zip(data["source_outcomes"], data["y"], strict=True), strict=True)
+        )
+        links = list(map(tuple, data["contribution_keys"]))
+        if len(set(links)) != len(links) or {k[0] for k in links} != set(keys):
+            raise ValueError("Identify each contribution once on the observed language axis")
+        return (
+            outcomes,
+            dict(zip(links, data["weights"], strict=True)),
+            dict(zip(links, design["matrix"], strict=True)),
+        )
+
+    def compare(a, b):
+        return {
+            "removed": [k for k in a if k not in b],
+            "added": [k for k in b if k not in a],
+            "changed": [k for k in a if k in b and a[k] != b[k]],
+        }
+
+    (y0, w0, x0), (y1, w1, x1) = map(indexed, (before, after))
+    settings = {
+        "outcome": ("outcome",),
+        "aggregation": ("aggregation", "exposure_basis", "exposure_scale", "weight_rule"),
+        "term_metadata": ("model_terms",),
+        "likelihood_prior": ("likelihood_hyper",),
+        "branch_basis": ("bm",),
+        "branch_hyperparameters": ("bm_hyper",),
+        "family_roots": ("family_roots",),
+        "family_effects": ("family_effects",),
+    }
+    differences = [
+        label
+        for label, fields in settings.items()
+        if any(before.get(k) != after.get(k) for k in fields)
+    ]
+    for field in ("settings", "points"):
+        if (before.get("spatial") or {}).get(field) != (after.get("spatial") or {}).get(field):
+            differences.append("spatial_" + field)
+    d0, d1 = before["design"], after["design"]
+    for label, k in (
+        ("columns", "columns"),
+        ("family_decomposition", "family_decomposition"),
+        ("coefficient_mean", "prior_mean"),
+        ("coefficient_covariance", "prior_covariance"),
+    ):
+        if d0[k] != d1[k]:
+            differences.append(label)
+    return dict(
+        outcomes=compare(y0, y1),
+        contributions=compare(w0, w1),
+        changed_design_rows=compare(x0, x1)["changed"] if d0["columns"] == d1["columns"] else None,
+        settings_changed=differences,
+    )

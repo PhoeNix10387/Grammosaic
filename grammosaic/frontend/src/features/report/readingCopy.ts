@@ -216,7 +216,7 @@ function prune(doc: Document) {
   doc
     .querySelectorAll(
       "[hidden],[inert],[aria-hidden=true],template,noscript,script,form,textarea,button,input," +
-        "[data-workbench-object],[data-cited-judgment],[data-citation-key],#calculation-sources," +
+        "[data-workbench-object],[data-cited-judgment],[data-citation-key],[data-evidence-passage],#calculation-sources," +
         ".comparison-reading details,details[id^=report-chart-data-],.chart-data-table",
     )
     .forEach((node) => node.remove());

@@ -49,7 +49,10 @@ class PathTarget(EvidencePart):
         "task",
         "common_sample",
         "evidence",
+        "personal_note",
+        "script_revision",
     ]
+    from_revision: str | None = Field(default=None, exclude_if=lambda v: v is None)
     location: RecordTarget | None = Field(default=None, exclude_if=lambda v: v is None)
     scenario_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)
     design_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)

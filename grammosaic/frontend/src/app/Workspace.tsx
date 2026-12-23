@@ -1,6 +1,6 @@
 import { followingKey, useBrowserDrafts } from "../shared/browserDrafts";
 import { readComposer } from "../features/assistant/composerDraft";
-import { interruptedOriginal, pairedReadings } from "../features/assistant/pairedReadings";
+import { interruptedAnswer, pairedReadings } from "../features/assistant/pairedReadings";
 import type { ReadingCaption, ShowReference } from "../shared/ResearchElement";
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
 import { SelectionQuestion } from "../features/assistant/SelectionQuestion";
@@ -98,7 +98,7 @@ import {
   type ResearchAnalysis,
   type PathNode,
   type PathTarget,
-  type ReportDelivery,
+  type ResearchDelivery,
 } from "../shared/api/workspace";
 import { Card } from "../features/measurements/VariableDefinition";
 import { Modal } from "../shared/Modal";
@@ -154,8 +154,9 @@ const SourceReader = lazyReading("来源", (attempt) =>
 
 import {
   EvidenceReader,
+  PersonalNoteReader,
   VisitOriginal,
-  type Location as EvidenceLocation,
+  ScriptRevisionReader,
 } from "../features/evidence/EvidenceReader";
 import { CommonSampleDialog } from "../features/samples/CommonSampleDialog";
 import { JointCoverageFigure } from "../features/samples/JointCoverageFigure";
@@ -248,7 +249,7 @@ export function Workspace({
   const [commonSample, setCommonSample] =
     useState<Extract<WorkspaceDestination, { kind: "common_sample" }>>();
   const [evidence, setEvidence] = useState<{
-    target: EvidenceLocation;
+    target: Extract<WorkspaceDestination, { kind: "evidence" }>["target"];
     reportId?: string;
   }>();
   // Reading a report is local to this desk. Keep the underlying work page
@@ -278,6 +279,10 @@ export function Workspace({
     title: string;
   }>();
   const openReport = (id?: string, manual = true) => {
+    // The assistant can be opened inside the source reader. Only an explicit
+    // navigation should dismiss it, without reopening its materials shelf.
+    if (manual && card) setCard(undefined);
+    else if (manual && context.center === "source") closeSourceReading(false);
     setReportReturn(undefined);
     setInspection(undefined);
     setRequestedEdition({ id, manual });
@@ -898,17 +903,19 @@ export function Workspace({
   const latestMandate = [...(study.server.delegations ?? [])].sort((a, b) =>
     b.created_at.localeCompare(a.created_at),
   )[0];
-  const [savedDelivery, setSavedDelivery] = useState<ReportDelivery | null>(
+  const [savedDelivery, setSavedDelivery] = useState<ResearchDelivery | null>(
     null,
   );
   const [deliveryError, setDeliveryError] = useState("");
   const [deliveryRetry, setDeliveryRetry] = useState(0);
-  const delivery =
+  const currentDelivery =
     latestMandate?.status === "completed" &&
     savedDelivery?.research_id === study.server.id &&
     savedDelivery.delegation_id === latestMandate.id
       ? savedDelivery
       : null;
+  const delivery = currentDelivery && "report_id" in currentDelivery ? currentDelivery : null;
+  const deliveredReply = currentDelivery && "task_id" in currentDelivery ? currentDelivery : null;
   useEffect(() => {
     setDeliveryError("");
     if (latestMandate?.status !== "completed") {
@@ -1232,7 +1239,7 @@ export function Workspace({
   const deliverySignature = followDelivery
     ? "delivery:" + delivery.report_id
     : "";
-  const previousWork = interruptedOriginal(discussionTask, assistance.tasks);
+  const previousWork = interruptedAnswer(discussionTask, assistance.tasks);
   const followingInterruption = previousWork && (previousWork.id === latestTurn?.id || previousWork.id === working?.id);
   const autoReading =
     !followingInterruption &&
@@ -1480,13 +1487,13 @@ export function Workspace({
       },
     });
   };
-  const closeSourceReading = () => {
+  const closeSourceReading = (returnToShelf = true) => {
     if (!context.reader || context.center !== "source") return;
     study.updateContext({
       center: context.reader_return ?? "overview",
       reader: null,
     });
-    if (sourceFromShelf) setMaterialsOpen(true);
+    if (returnToShelf && sourceFromShelf) setMaterialsOpen(true);
     setSourceFromShelf(false);
   };
   const openResearchGraph = (questionId?: string, analysisId?: string, judgment = false) => {
@@ -1970,7 +1977,16 @@ export function Workspace({
             page: source.page ?? undefined, identity: source.identity });
           return;
         }
-        if (target.kind === "code" || target.kind === "common_sample")
+        if (target.kind === "upload") {
+          const reading = study.server.files?.find(file =>
+            file.id === target.id && (!target.version || file.sha256 === target.version),
+          );
+          if (reading) {
+            pauseFollowing();
+            const first = target.row_indices?.[0];
+            setUpload({ reading, row: first == null ? undefined : first + 2 });
+          }
+        } else if (target.kind === "code" || target.kind === "common_sample")
           openFindingOriginal({ ...target, kind: target.kind });
         else if (target.kind === "report")
           openWorkspaceDestination({ kind: target.kind, id: target.id });
@@ -2009,6 +2025,7 @@ export function Workspace({
             tasks={assistance.tasks}
             workerTasks={assistance.workerTasks}
             codeRuns={codeRuns.runs}
+            onRefreshRuns={codeRuns.refresh}
             activity={activity}
             connectionError={assistance.connectionError || undefined}
             onStopTask={(task) => assistance.command(task, "stop")}
@@ -2034,6 +2051,7 @@ export function Workspace({
             stopDisabled={assistance.busy}
             submitting={assistance.submitting}
             onOpenTask={openDiscussion}
+            onOpenProduct={openReplyTarget}
           />
         }
       >
@@ -2398,7 +2416,7 @@ export function Workspace({
                   </section>
                 )}
                 {activeTab === "overview" &&
-                  (delivery ||
+                  (currentDelivery ||
                   latestTarget ||
                   overviewContent ||
                   (catalog.error && !history.isOpen) ? (
@@ -2489,6 +2507,7 @@ export function Workspace({
                       }
                       catalog={catalog.value}
                       delivery={delivery}
+                      onDelivery={deliveredReply ? () => openDiscussion(deliveredReply.task_id) : undefined}
                       error={history.isOpen ? "" : catalog.error}
                       retry={catalog.retry}
                       onHistory={(place) => {
@@ -2510,7 +2529,7 @@ export function Workspace({
                           : undefined
                       }
                       onDiscussion={
-                        latestTurn
+                        latestTurn && latestTurn.id !== deliveredReply?.task_id
                           ? () =>
                               openPathTarget({
                                 kind: "task",
@@ -2927,8 +2946,25 @@ export function Workspace({
               <AssistantHome reference={comparison.visibleReference === undefined ? currentReference : comparison.visibleReference} />
             </WorkspacePanel>
           </div>
-          {evidence && (
+          {evidence?.target.kind === "script_revision" ? (
+            <ScriptRevisionReader
+              key={JSON.stringify(evidence.target)}
+              research={study.server.id}
+              id={evidence.target.id}
+              fromRevision={evidence.target.from_revision}
+              close={() => setEvidence(undefined)}
+            />
+          ) : evidence?.target.kind === "personal_note" ? (
+            <PersonalNoteReader
+              key={evidence.target.id}
+              research={study.server.id}
+              id={evidence.target.id}
+              close={() => setEvidence(undefined)}
+              select={target => setEvidence({target})}
+            />
+          ) : evidence && (
             <EvidenceReader
+              key={JSON.stringify(evidence.target)}
               research={study.server.id}
               target={evidence.target}
               close={() => setEvidence(undefined)}

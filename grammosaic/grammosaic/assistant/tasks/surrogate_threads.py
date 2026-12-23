@@ -197,6 +197,8 @@ class ResearchThreadBinding:
             cursor.tool_catalog = parent.get("tool_catalog")
             cursor.borrowed_from = link if source else None
             cursor.consumed = cursor.lending = False
+            from grammosaic.research.knowledge.access import inherit_thread
+            inherit_thread(session,self.research_id,cursor)
             session.commit()
             self.prompt_state = cursor.prompt_state
             self.tool_catalog = cursor.tool_catalog

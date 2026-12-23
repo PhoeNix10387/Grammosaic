@@ -3,7 +3,7 @@
 import json
 import re
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from grammosaic.app.evidence.navigation_contracts import NavigationOut
 from grammosaic.app.evidence.references import (
@@ -17,7 +17,7 @@ from grammosaic.app.research.contracts.continuity import (
     SourcePosition,
     VisualizationPosition,
 )
-from grammosaic.app.storage import ArtifactRow, TaskRow
+from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 
 
@@ -38,6 +38,19 @@ class NavigationService:
         self.database = research.database
         self.tasks = tasks
         self.config = config
+
+    @staticmethod
+    def _inherited_from(session, task, root):
+        """Find the producing task named by this attempt, never a matching sibling."""
+        records = select(EventRow.payload["data"]).where(
+            EventRow.task_id == task.id,
+            EventRow.generation == task.generation,
+            EventRow.payload["kind"].as_string() == "evidence_inherited",
+        )
+        for data in session.scalars(records):
+            if root in data["result_refs"]:
+                return data["from_task"]
+        raise NotFoundError
 
     def _artifact(self, session, owner, research_id, task_id, reference):
         task = self.tasks.owned(session, owner, research_id, task_id)
@@ -70,13 +83,22 @@ class NavigationService:
                 value = resolve_source(reference, self.config)
             except (ValueError, KeyError, FileNotFoundError) as error:
                 raise ConflictError("Original source reference is unavailable") from error
-            return task, artifact, value
+            return task, task, artifact, value
         root, pointer = canonical_parts(reference)
         if re.fullmatch(r"E\d+(?:[A-Za-z0-9_.-]*)", root):
             # Historical handles were transient invocation-order registers. SQL row order
             # does not prove their mapping. A canonical reference is required.
-            return task, None, None
+            return task, task, None, None
+        producer = task
         row = session.get(ArtifactRow, (task.id, root))
+        if row is None:
+            # A follow-up can cite an earlier read without copying its receipt.
+            # The return position still belongs to the discussion that cited it.
+            source_id = self._inherited_from(session, task, root)
+            producer = self.tasks.owned(session, owner, research_id, source_id)
+            if producer.payload.get("input", {}).get("id") != research_id:
+                raise ConflictError("Original task snapshot differs from its owned research")
+            row = session.get(ArtifactRow, (producer.id, root))
         if row is None:
             raise NotFoundError
         if (
@@ -89,7 +111,7 @@ class NavigationService:
             value = resolve_owned(self.research, owner, research_id, row.payload, reference)
         except (KeyError, ValueError, IndexError, TypeError) as error:
             raise ConflictError("Original canonical reference cannot be resolved") from error
-        return task, row.payload, value
+        return task, producer, row.payload, value
 
     def validate_position(self, session, owner, research_id, position):
         self.research.owned(session, owner, research_id)
@@ -141,7 +163,7 @@ class NavigationService:
                 member_focus=position.member_focus.model_dump() if position.member_focus else None,
             )
             return
-        task, artifact, _ = self._artifact(
+        task, _, artifact, _ = self._artifact(
             session, owner, research_id, position.task_id, position.reference
         )
         if artifact is None:
@@ -231,7 +253,7 @@ class NavigationService:
     def resolve(self, owner, research_id, command):
         with self.database.session() as session:
             session.execute(text("BEGIN"))
-            task, artifact, value = self._artifact(
+            task, producer, artifact, value = self._artifact(
                 session, owner, research_id, command.task_id, command.reference
             )
             if command.return_to:
@@ -265,7 +287,7 @@ class NavigationService:
                             origin.row_indices,
                             origin.selection_ids,
                         )
-            generation = task.generation
+            generations = {row.id: row.generation for row in (task, producer)}
             result = NavigationOut(
                 research_id=research_id,
                 task_id=task.id,
@@ -281,12 +303,13 @@ class NavigationService:
         # Release the original read transaction before a fresh, narrow check:
         # progress can change a version, but rewrites can remove the target.
         with self.database.session() as latest:
-            current = latest.scalar(
-                select(TaskRow.generation).where(
-                    TaskRow.id == command.task_id,
+            current = dict(latest.execute(
+                select(TaskRow.id, TaskRow.generation).where(
+                    TaskRow.id.in_(generations),
                     TaskRow.research_id == research_id,
+                    func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
                 )
-            )
-        if current != generation:
+            ).all())
+        if current != generations:
             raise ConflictError("这条消息已被修改或撤回，请打开当前研究中的引用。")
         return result

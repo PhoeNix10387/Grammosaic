@@ -5,7 +5,13 @@ import re
 from dataclasses import dataclass
 
 from grammosaic.research.bibliography import web_source
-from grammosaic.research.passages import selected_text, source_units, span_location, split_span
+from grammosaic.research.passages import (
+    selected_text,
+    source_units,
+    span_location,
+    split_span,
+    verification_only,
+)
 
 
 def read_evidence_roots(service, owner, research_id, roots):
@@ -145,6 +151,8 @@ def public_document_reading(artifact, pointer):
     if not match:
         return None
     row = data["value"]
+    if verification_only(row):
+        return None
     if match[1] and match[1] not in row:
         return None
     if span and not match[2]:

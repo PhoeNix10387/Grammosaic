@@ -142,7 +142,8 @@ class _Transport:
         self.receipt = {"codex_not_sent": True}
 
     async def step(
-        self, executable, cwd, env, expected, prompt, schema, timeout, *, on_progress, web
+        self, executable, cwd, env, expected, prompt, schema, timeout, *,
+        on_progress, web, native=None,
     ):
         # Progress and any resulting storage writes stay on the caller's task
         # loop. One busy study must not stall another CLI's stdout reader.
@@ -154,11 +155,13 @@ class _Transport:
         notify = progress if on_progress else None
         web.progress = notify
         return await self.pool.call(
-            self._step(executable, cwd, env, expected, prompt, schema, timeout, notify, web)
+            self._step(executable, cwd, env, expected, prompt, schema, timeout, notify, web, native)
         )
 
-    async def _step(self, executable, cwd, env, expected, prompt, schema, timeout, notify, web):
-        scope = _scope(executable, cwd, env, web.mode)
+    async def _step(
+        self, executable, cwd, env, expected, prompt, schema, timeout, notify, web, native,
+    ):
+        scope = (_scope(executable, cwd, env, web.mode), native is not None)
         reused = False
         self.receipt = {"codex_not_sent": True}
         if self.session and (
@@ -187,7 +190,9 @@ class _Transport:
                 self.session = CodexSession()
         try:
             body, receipt = await self.session.step(
-                executable, cwd, env, expected, prompt, schema, timeout, on_progress=notify, web=web
+                executable, cwd, env, expected, prompt, schema, timeout,
+                on_progress=notify, web=web,
+                **({"native": native} if native is not None else {}),
             )
             receipt["codex_branch_reused"] = reused
             return body, receipt

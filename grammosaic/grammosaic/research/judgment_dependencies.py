@@ -14,6 +14,7 @@ from grammosaic.app.storage import (
     CommonSampleRow,
 )
 from grammosaic.data.measurements.models import ContentReference
+from grammosaic.research import code_basis
 from grammosaic.research.measurement_interpretations import store_for
 from grammosaic.research.memory_contracts import MATERIAL_ASPECTS
 
@@ -51,16 +52,23 @@ class _FrozenReads:
         self.code_files = {}
         self.samples = {}
 
-    def sample(self, identity):
+    def columns(self, identity):
+        """Read the saved column definitions once, without loading sample members."""
         ref = identity.removesuffix("/exact_glottocode")
         if ref not in self.samples:
-            columns = self.session.scalar(
+            members = self.session.scalar(
                 select(CommonSampleRow.basis["columns"]).where(
                     CommonSampleRow.research_id == self.research_id, CommonSampleRow.ref == ref
                 )
             )
-            self.samples[ref] = [c["adoption"] for c in (columns or {}).values() if c.get("adoption")]
+            self.samples[ref] = members or {}
         return self.samples[ref]
+
+    def sample(self, identity, columns=None):
+        return [
+            c["adoption"] for k, c in self.columns(identity).items()
+            if c.get("adoption") and (columns is None or k in columns)
+        ]
 
     @cached_property
     def store(self):
@@ -76,10 +84,13 @@ class _FrozenReads:
     def _run_query():
         return select(
             CodeRunRow.id,
-            CodeRunRow.payload["resolved_files"].label("resolved_files"),
+            code_basis.mount_fields(CodeRunRow, include_materials=True),
             CodeRunRow.payload["science_choices"].label("science_choices"),
             CodeRunRow.payload["status"].as_string().label("status"),
-            CodeRunRow.payload["artifacts"].label("artifacts"),
+            CodeRunRow.payload["assessment"].label("assessment"),
+            code_basis.array_fields(
+                CodeRunRow, "artifacts", {"name": "name", "origin": "view.chart.source"}
+            ),
         )
 
     def preload_completed_code(self, entries):
@@ -106,19 +117,61 @@ class _FrozenReads:
         ).mappings():
             self.code_files[row["id"]] = row
 
-    def code(self, identity, output):
-        from grammosaic.research.code_basis import declarations, used_files
-
+    def code(self, identity):
         row = self.code_files.get(identity)
         if row is None:
             row = self.session.execute(self._run_query().where(
                 CodeRunRow.id == identity, CodeRunRow.research_id == self.research_id
             )).mappings().first()
             if not row:
-                return ()
+                return {}
             if row["status"] == "succeeded":
                 self.code_files[identity] = row
-        return used_files(row["resolved_files"] or (), declarations(row), output)
+        return row
+
+    def sources(self, entry):
+        """Walk only cited output edges, retained input identities and source charts."""
+        entry = _dict(entry)
+        queue = []
+        visited = set()
+        for address in entry.get("evidence_objects") or entry.get("cited_locations") or ():
+            ref = _dict(address)
+            if ref["kind"] == "common_sample":
+                yield dict(
+                    kind="common_sample",
+                    sample_ref=ref["id"],
+                    sample_reading=ref.get("sample_reading"),
+                )
+            elif ref["kind"] in ("code","input"):
+                output = ref.get("artifact_name") or (
+                    "stdout" if ref.get("pointer") == "/stdout" else None
+                )
+                queue.append((ref["kind"],ref["id"],output))
+        for kind,identity,output in queue:
+            if not identity or (kind,identity,output) in visited:
+                continue
+            visited.add((kind,identity,output))
+            run = self.code(identity)
+            if kind == "input":
+                files = (m for m in run.get("resolved_files",[]) if m["name"]==output)
+            else:
+                files = code_basis.inputs_for(run,output)
+                for artifact in run.get("artifacts",[]):
+                    if output and artifact["name"]!=output:
+                        continue
+                    if source := artifact.get("origin"):
+                        queue.append(
+                            ("code", source.get("run_id") or identity, source["artifact_name"])
+                        )
+            for item in files:
+                if item["kind"] in ("artifact","chart_members"):
+                    queue.append(
+                        ("code", item["run_id"], item.get("artifact_name") or item.get("view"))
+                    )
+                elif item["kind"] == "prediction_frame":
+                    yield {**item,"input_run":identity, "assessment": run.get("assessment")}
+                else:
+                    yield {**item,"input_run":identity}
 
 
 def resolve_material_dependencies(session, research, entry):
@@ -134,8 +187,6 @@ def _resolve_material_dependencies(reads, entry):
         return result
     seen = {(d["adoption"]["id"], d["adoption"]["digest"]) for d in result}
     inferred = {}
-    visited = set()
-
     def add(reference, reason, aspects=None):
         reference = ContentReference.model_validate(reference)
         key = (reference.id, reference.digest)
@@ -153,53 +204,37 @@ def _resolve_material_dependencies(reads, entry):
         }
         result.append(inferred[key])
 
-    def target(kind, identity, output=None):
-        key = (kind, identity, output)
-        if not identity or key in visited:
-            return
-        visited.add(key)
-        if kind == "common_sample":
-            for reference in reads.sample(identity):
+    for item in reads.sources(entry):
+        if sample := item.get("sample_ref"):
+            columns = None
+            if item.get("population") == "eligible":
+                # An eligible frame does not require values in all joint columns.
+                columns = {item["target_column"], *(item.get("predictor_columns") or [])}
+            for reference in reads.sample(sample,columns):
                 add(reference, "判断依赖当前采用的共同样本条件。"
                     if entry.get("scope_basis") == "current"
                     else "样本采用条件已变。原读数仍可核对，尚需确认判断是否适用于当前范围。")
-        elif kind == "code":
-            for item in reads.code(identity, output):
-                metadata = item.get("provenance", {})
-                if item.get("kind") == "artifact":
-                    target("code", metadata.get("run_id"), output=metadata.get("artifact", {}).get("name"))
-                elif item.get("kind") == "common_sample":
-                    target("common_sample", item.get("sample_ref"))
-                elif item.get("kind") in {"materials", "context", "sample", "observations"}:
-                    for material in metadata.get("materials", []):
-                        if material.get("adoption"):
-                            add(
-                                material["adoption"],
-                                f"Saved adopted reading exported to code {identity}",
-                                material.get("aspects")
-                                or (
-                                    ["measurement", "interpretations"]
-                                    if item.get("kind") == "observations"
-                                    else None
-                                ),
-                            )
-                # Other code exports do not establish an adopted material input.
-
-    for source in entry.get("evidence_objects") or entry.get("cited_locations") or ():
-        source = _dict(source)
-        if source["kind"] == "common_sample":
-            target("common_sample", source["id"])
-        elif source["kind"] == "code":
-            target("code", source["id"], output=source.get("artifact_name") or
-                   ("stdout" if source.get("pointer") == "/stdout" else None))
+        elif item.get("kind") in {"materials","context","sample","observations"}:
+            for material in item.get("materials") or ():
+                if material.get("adoption"):
+                    add(
+                        material["adoption"],
+                        f"Saved adopted reading exported to code {item['input_run']}",
+                        material.get("aspects")
+                        or (
+                            ["measurement", "interpretations"]
+                            if item["kind"] == "observations"
+                            else None
+                        ),
+                    )
     return result
 
 
-def enrich_dependencies(session, research, entries, *, live_uses=()):
+def enrich_dependencies(session, research, entries, *, live_uses=(), reads=None):
     """Attach frozen provenance to projected finding dictionaries in place."""
     from grammosaic.research.memory_contracts import MaterialDependency
 
-    reads = _FrozenReads(session, research)
+    reads = reads or _FrozenReads(session, research)
     reads.preload_completed_code(entries)
     for entry in entries:
         value = _dict(entry)

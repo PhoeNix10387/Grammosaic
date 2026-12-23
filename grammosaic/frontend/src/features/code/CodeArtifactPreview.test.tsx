@@ -3,6 +3,46 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 afterEach(cleanup);
+it("pages large files without changing original record numbers or the selection across pages", () => {
+  const read = vi.fn();
+  const csv = "x\n" + Array.from({length: 29999}, (_, i) => `item${i}`).join("\n");
+  const {container, rerender} = render(<CodeArtifactPreview researchId="s" runId="r"
+    name="draws.csv" url="/csv" mediaType="text/csv" text={csv} onReference={read} />);
+  const row = (i: number) => screen.getByLabelText(`选择第 ${i} 条记录`) as HTMLInputElement;
+  expect(container.querySelectorAll("tbody tr").length).toBeLessThan(500);
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:null}));
+  fireEvent.click(row(1));
+  const calls = read.mock.calls.length;
+  for (const [from, key, to] of [[1, "End", 29999], [29999, "Home", 1],
+    [250, "ArrowDown", 251], [251, "ArrowUp", 250]] as const) {
+    fireEvent.keyDown(row(from), {key});
+    expect(document.activeElement).toBe(row(to));
+  }
+  fireEvent.click(screen.getByText("下一页"));
+  expect(read).toHaveBeenCalledTimes(calls);
+  fireEvent.click(row(251));
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[0, 250]}));
+  fireEvent.click(screen.getByText("上一页"));
+  expect(row(1).checked).toBe(true);
+  rerender(<CodeArtifactPreview researchId="s" runId="r" name="draws.csv" url="/csv"
+    mediaType="text/csv" text={csv} onReference={read} rowIndices={[29998]} />);
+  expect(row(29999).checked).toBe(true);
+  expect(screen.getByText("item29998")).toBeTruthy();
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[29998]}));
+});
+it("keeps original order and the full filtered group on a paged member table", () => {
+  const read = vi.fn();
+  const indices = Array.from({length:260}, (_, i) => 2*i+1);
+  render(<CodeArtifactPreview researchId="s" runId="r" name="members.csv" url="/csv"
+    mediaType="text/csv" text={"id\n" + Array.from({length:520}, (_,i) => i).join("\n")}
+    onReference={read} visibleRowIndices={indices} locateSelection />);
+  fireEvent.change(screen.getByLabelText("数表页码"), {target:{value:"2"}});
+  fireEvent.blur(screen.getByLabelText("数表页码"));
+  expect(screen.getByLabelText("选择第 502 条记录")).toBeTruthy();
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:indices}));
+  fireEvent.click(screen.getByLabelText("选择第 520 条记录"));
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[519]}));
+});
 it("keeps explicitly bound denominators in the grouped chart's summary and full table", () => {
   const table = {columns: ["x", "group", "n", "y", "other"], rows: [["A","East","51","50","note"]]};
   render(<CodeArtifactPreview researchId="s" runId="run" name="counts.csv" url="/csv"

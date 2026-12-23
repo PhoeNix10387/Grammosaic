@@ -99,7 +99,7 @@ export function ReportPanel({
   const deliveredReports = JSON.stringify(
     (study.server.delegations ?? [])
       .map((item) =>
-        item.status === "completed"
+        item.status === "completed" && !item.delivered_reply
           ? item.id
           : null,
       )
@@ -121,7 +121,7 @@ export function ReportPanel({
       return;
     }
     if (!current || !checkKey || checked.current === checkKey ||
-        !current.html.includes("data-citation-key=")) return;
+        !/data-(citation-key|evidence-passage)=/.test(current.html)) return;
     const controller = new AbortController();
     const { signal } = controller;
     reportApi.updates(research, current.id, signal).then(

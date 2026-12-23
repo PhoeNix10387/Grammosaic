@@ -169,9 +169,12 @@ def test_code_failure_timeout_and_stop(coding):
                 break
             time.sleep(0.02)
         assert running
-        code.stop(service, owner, research_id, running[0].id)
+        receipt = code.stop(service, owner, research_id, running[0].id)
         stopped = future.result(timeout=5)
-    assert stopped.status == "stopped" and stopped.finished_at
+    assert stopped.status == "stopped" and stopped.finished_at == receipt.finished_at
+    assert stopped.timing.processes == 1 and stopped.timing.process_ms > 0
+    persisted = code.read_run(service, owner, research_id, stopped.id)
+    assert persisted.timing == stopped.timing and not persisted.artifacts
 
 
 def test_code_run_keeps_declared_science_with_original_execution(coding):

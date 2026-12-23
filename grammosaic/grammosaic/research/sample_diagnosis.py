@@ -7,6 +7,7 @@ from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.common_samples import formation_rows, materialize
 from grammosaic.research.sample_filters import AuditQuery
+from grammosaic.research.sample_support import direct_support, evidence_concentration
 
 GROUP_SOURCES = {
     "family_root": "Glottolog classification root of the language endpoint",
@@ -159,6 +160,35 @@ def _candidate(raw, columns, endpoints, audit):
     }
 
 
+def review_facts(candidate, columns, endpoints):
+    """Only the selection fields needed to check a later correspondence decision."""
+    from .sample_filters import AuditPosition
+
+    row = _candidate(candidate, columns, endpoints, AuditPosition())
+    return {
+        **{k:row[k] for k in ("id","connection","usable","unavailable","groups")},
+        "classification_path":[{"id":n["id"]} for n in row["classification_path"]],
+        "records": {
+            k:[{"value":v.get("value"), "status":v["status"]} for v in material["records"]]
+            for k,material in candidate["materials"].items()
+        },
+    }
+
+
+def selected_for_review(facts, site, audit):
+    """Apply the same selection and complement as the original diagnostic, not a page offset."""
+    row = dict(facts)
+    row["values"] = {k:_code(records) for k,records in facts["records"].items()}
+    row["arm"] = row["values"][audit.contrast.column_id] if audit.contrast else None
+    row["condition"] = _condition(
+        audit.condition, {k:dict(records=v) for k,v in facts["records"].items()}
+    )
+    ids = set(audit.members) if audit.members is not None else None
+    if audit.site_indices is not None and site not in audit.site_indices:
+        ids = set()
+    return _in_base(row,audit) and _in_selection(row,audit,ids)
+
+
 def _frame(service, study, sample, audit):
     columns = sample["columns"]
     endpoints = {
@@ -173,7 +203,10 @@ def _frame(service, study, sample, audit):
         candidates = (_single(column, e) for e in endpoints[column].values())
     else:
         candidates = formation_rows(service, study, sample, "candidate_pairs")
+    qualification = sample.get("match_filter")
     for index, raw in enumerate(candidates):
+        if qualification and (raw.get("fixed_match") or {}).get("qualification") != qualification:
+            continue
         row = _candidate(raw, columns, endpoints, audit)
         row["site_index"] = index if len(columns) > 1 else raw.get("site_index")
         yield row
@@ -241,7 +274,7 @@ def _variation(values):
 
 def _groups(rows, base, audit):
     result = []
-    if not audit.by:
+    if not audit.by and not audit.contrast:
         return result
     grouped = defaultdict(list)
     for row in rows:
@@ -254,7 +287,11 @@ def _groups(rows, base, audit):
         if audit.contrast:
             counts = Counter(r["arm"] for r in values)
             left, right = (counts[k] for k in audit.contrast.codes)
+            support = direct_support(values, audit)
+            if None in key:
+                support.update(supported=False, comparable_rows=0)
             item.update(
+                observations=support,
                 arms=[left, right],
                 support="unknown_group"
                 if None in key
@@ -314,6 +351,21 @@ def _summary(rows, base, audit, groups):
         result["within_group"] = {
             "codes": list(audit.contrast.codes),
             "groups_by_support": dict(Counter(g["support"] for g in groups)),
+            "observed_contrasts": {
+                "basis": "distinct_outcome_observations"
+                if audit.outcome
+                else "distinct_primary_endpoints",
+                "groups": sum(g["observations"]["supported"] for g in groups),
+                "rows": sum(g["observations"]["comparable_rows"] for g in groups),
+                "one_distinct_pair_only": sum(
+                    g["observations"]["maximum_disjoint_pairs"] == 1
+                    and g["observations"]["supported"]
+                    for g in groups
+                ),
+                "not_supported_among_two_sided": sum(
+                    not g["observations"]["supported"] for g in supported
+                ),
+            },
             "two_sided_groups": len(supported),
             "two_sided_units": sum(g["units"] for g in supported),
             "both_at_least_two_units": sum(g["units"] for g in supported if g["support"] == "both"),
@@ -389,10 +441,21 @@ def _atlas(base, selected):
 
 
 def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, atlas=False):
-    if "/" in query.sample_ref:
-        raise InvalidInputError("Use the original sample before filtering its complete pairs.")
-    sample = materialize(service, owner, study, query.sample_ref, include_members=False)
     audit = query.audit
+    sample = materialize(
+        service,
+        owner,
+        study,
+        query.sample_ref,
+        include_members=False,
+        include_parent_formation=True,
+    )
+    if sample["match_filter"] and audit.base != "joint":
+        parent = sample["sample_ref"].partition("/")[0]
+        raise InvalidInputError(
+            "This selection contains complete pairs only. Use base=joint here, "
+            f"or sample_ref={parent} to examine losses before selection."
+        )
     _check_columns(audit, sample["columns"])
     base = [r for r in _frame(service, study, sample, audit) if _in_base(r, audit)]
     ids = set(audit.members) if audit.members else None
@@ -423,6 +486,15 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
         "view": query.view,
         **_summary(rows, base, audit, groups),
     }
+    if sample["match_filter"]:
+        result["match_filter"] = sample["match_filter"]
+    works = []
+    if audit.contrast:
+        result["within_group"]["concentration"], works = evidence_concentration(
+            rows, audit, details=query.view == "works"
+        )
+    elif query.view == "works":
+        raise InvalidInputError("Specify the contrast to examine overlap in cited works.")
     if atlas:
         result["atlas"] = _atlas(base, rows)
         result["base_patterns"] = _summary(base, base, audit, [])["patterns"]
@@ -434,7 +506,7 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
             "rows": rows,
         }
     if query.view != "overview":
-        items = groups if query.view == "groups" else rows
+        items = {"groups": groups, "works": works}.get(query.view, rows)
         page = items[query.offset : query.offset + query.limit]
         if query.view == "points":
             keys = (

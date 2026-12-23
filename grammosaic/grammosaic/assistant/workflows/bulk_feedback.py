@@ -133,7 +133,7 @@ def _tree(tree, reference):
     return view
 
 
-_IMPACT_COLLECTIONS = {"inputs", "runs", "mounts", "results", "pair_changes"}
+_IMPACT_COLLECTIONS = {"inputs", "runs", "mounts", "results", "pair_changes", "reweighted"}
 
 
 def _impact_view(value, reference, field="", offset=0):

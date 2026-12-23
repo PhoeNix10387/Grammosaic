@@ -29,7 +29,8 @@ import { CodeRunsPanel } from "../code/CodeRunsPanel";
 import { CheckCalculation, FindingComparisons } from "../code/FigureCaption";
 import "./research-results.css";
 
-function FigureNotes({ findings, citations, renderItem, clearLocation }: {
+function FigureNotes({ findings, citations, renderItem, clearLocation, research }: {
+  research: string;
   clearLocation?: () => void;
   findings: ResearchFinding[];
   citations: ResearchFinding[];
@@ -90,7 +91,7 @@ function FigureNotes({ findings, citations, renderItem, clearLocation }: {
           </button>
         )}
         {!!current?.key_comparisons?.length &&
-          <CheckCalculation key={current.id} items={current.key_comparisons}>
+          <CheckCalculation research={research} key={current.id} items={current.key_comparisons}>
             {current.research_question && <p>{current.research_question}</p>}
             <MarkdownReading text={current.summary || current.claim.text} />
           </CheckCalculation>}
@@ -626,7 +627,7 @@ export function ResearchResults({
               reading={runId ? code.reading : undefined}
               emphasizedIds={activeFinding ? markIds(activeFinding) : undefined}
               figureFindings={selected === "code" && (figureFindings.length || fileCitations.length)
-                ? <FigureNotes key={JSON.stringify([key, artifactName])} findings={figureFindings}
+                ? <FigureNotes research={code.research} key={JSON.stringify([key, artifactName])} findings={figureFindings}
                     citations={fileCitations} renderItem={finding}
                     clearLocation={activeFinding ? () => setEmphasizedFinding(undefined) : undefined} />
                 : undefined}

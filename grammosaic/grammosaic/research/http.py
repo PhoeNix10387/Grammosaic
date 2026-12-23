@@ -22,7 +22,7 @@ from grammosaic.research.choices import (
 from grammosaic.research.common_samples import CommonSampleRead, CommonSampleView, read_sample
 from grammosaic.research.data_connections import ConnectionQuery, read_connections
 from grammosaic.research.delegations import StartResearchDelegation, start_research
-from grammosaic.research.delivery import ReportDelivery
+from grammosaic.research.delivery import ReplyDelivery, ReportDelivery
 from grammosaic.research.evidence_trace import EvidenceTrace, read_trace
 from grammosaic.research.history_reading import ActivityWorkCatalog, HistoryReading, activity_work
 from grammosaic.research.history_turns import HistoryTurns, read_turns
@@ -96,6 +96,9 @@ class ReductionMaterialsOut(Model):
 
 
 def install_routes(app, research, user):
+    from grammosaic.research.knowledge.http import install as install_knowledge
+
+    install_knowledge(app, research, user)
     CurrentUser = Annotated[object, Depends(user)]
     base = "/api/researches/{research_id}"
 
@@ -141,7 +144,7 @@ def install_routes(app, research, user):
     from grammosaic.research.memory_contracts import MemoryEntry
     from grammosaic.research.records import SaveResearchRecord
 
-    @app.get(base + "/delivery", response_model=ReportDelivery | None)
+    @app.get(base + "/delivery", response_model=ReportDelivery | ReplyDelivery | None)
     def research_delivery(research_id: str, current: CurrentUser):
         from grammosaic.research.delivery import read
 

@@ -141,3 +141,46 @@ def test_no_unannounced_drop_of_units_or_strata():
         sample(max_attempts=2)
     assert sample(strata=[], quota=1).summary["strata"] == 1
     assert sample([]).summary["infeasible"] == 5
+
+
+def test_paired_estimators_get_same_proposals_and_failures_never_trigger_resampling():
+    from research_methods.sampling import paired_draws
+
+    rows = [dict(id=str(i), s=str(i // 3)) for i in range(9)]
+    calls = []
+
+    def first(indices):
+        calls.append(indices)
+        return sum(indices) if 1 in indices else "no reference"
+
+    def second(indices):
+        return sum(indices) + 2 if 8 not in indices else "no target"
+
+    compare = paired_draws(
+        rows,
+        estimators={"first": first, "second": second},
+        baseline="first",
+        target="same contrast",
+        unit="id",
+        strata=("s",),
+        quota=1,
+        repeats=120,
+        seed=167,
+        reject=lambda ix: "excluded" if ix[0] == 0 else None,
+        constraint="predefined",
+        max_attempts=2,
+    )
+    left, right = compare["series"].values()
+    assert left.units == right.units and left.design == right.design
+    assert [d.rows for d in left.draws] == [d.rows for d in right.draws]
+    assert len(calls) == left.summary["accepted"] == right.summary["accepted"]
+    assert left.summary["rejected"] > 0 and left.summary["not_estimable"] > 0
+    paired = compare["comparisons"]["second"]
+    assert paired["mean_delta"] == pytest.approx(2) and 0 < paired["estimated_together"] < len(
+        calls
+    )
+    assert all(
+        p["baseline_reason"] or p["alternative_reason"]
+        for p in paired["paired"]
+        if p["delta"] is None
+    )

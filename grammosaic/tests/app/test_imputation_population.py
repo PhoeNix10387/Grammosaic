@@ -200,6 +200,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
         denominator=1,
         available=0,
         reasons={"conflicting_auxiliary_values": 1},
+        evidence_on_available={"years": {}, "works": {}},
         with_correspondence=1,
     )
     assert result.summary["auxiliary_coverage"]["x"]["missing"]["reasons"] == {"no_matching_key": 1}
@@ -245,8 +246,14 @@ def test_dplace_preserves_signed_years_and_does_not_reduce_ranges_to_points():
     from grammosaic.data.exploration.formation import _observation_metadata
 
     for raw, year in [
-        ("-621", -621), ("-6500", -6500), ("0", 0), ("1900", 1900),
-        ("1898-1909", None), ("-2500-1000", None), ("", None), (None, None),
+        ("-621", -621),
+        ("-6500", -6500),
+        ("0", 0),
+        ("1900", 1900),
+        ("1898-1909", None),
+        ("-2500-1000", None),
+        ("", None),
+        (None, None),
     ]:
         row = SimpleNamespace(source="dplace", raw_record={"year": raw, "main_focal_year": "1950"})
         time = _observation_metadata(row)["observation_time"]
@@ -277,3 +284,31 @@ def test_reference_overlap_is_by_original_work_not_locator_or_list_order():
     assert (
         _observation_metadata(SimpleNamespace(source="other", raw_record={"source": "alpha"})) == {}
     )
+
+
+def test_evidence_review_shares_work_only_within_original_catalogue():
+    from grammosaic.research.source_review import provenance_review, work_trace
+
+    def rec(database="dplace", year=1800, refs=("a",)):
+        return dict(
+            source={"source": database, "version": "v"},
+            source_works=refs,
+            observation_time=dict(year=year),
+        )
+
+    a = rec()
+
+    def check(*rest):
+        return provenance_review([a], [dict(status="usable", records=[r]) for r in rest])
+
+    assert check(rec("grambank"))["works"] == "separate_catalogues"
+    assert check(rec(refs=("b",)))["works"] == "no_shared_key"
+    assert check(rec(year=None, refs=())) == dict(works="undocumented", years="undocumented")
+    assert check(rec(year=1820)) == dict(works="shared", years="different_years")
+    assert check(rec(year=1860), rec()) == dict(works="shared", years="multiple_years")
+    trace = work_trace([a, rec("grambank"), rec(refs=())])
+    assert trace.status == "partial" and len(trace.names()) == 2 and not trace.validation_links()
+    assert work_trace([dict(inputs=[a])]) == work_trace([a])
+    assert work_trace([dict(reported_scope={"work_id": {"value": 0}})]).keys == {
+        ("reported", "unspecified", "0")
+    }

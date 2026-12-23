@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from itertools import combinations, pairwise
 from math import fsum, isfinite
 
+from .contrast_support import observed_sides
 from .measurement_values import valid_cluster_label
 from .sensitivity import _difference, _estimate, _index_rows
 
@@ -160,13 +161,23 @@ def _weighted_mean(items):
 
 
 def group_contrasts(
-    rows, *, strata, contrast, statistic="mean", category=None, minimum=1, weighting="size"
+    rows,
+    *,
+    strata,
+    contrast,
+    statistic="mean",
+    category=None,
+    minimum=1,
+    weighting="size",
+    observation=None,
 ):
     """Within-stratum estimates and original positions for an explicitly chosen summary.
 
     The comparison units are the unique unit_key records. 'size' counts
     contributing units, never a sum of analysis weights or of raw file rows.
-    A mapping can supply a different target mass for each supported stratum.
+    A mapping declares fixed target masses. Absence of a target group is
+    not permission to redistribute its mass. Optionally identify the original
+    outcome by a separate observation column for the distinct-support check.
     """
     names = tuple(strata)
     if not names or len(set(names)) != len(names) or isinstance(strata, str):
@@ -188,6 +199,19 @@ def group_contrasts(
         raise ValueError("Choose mean or a fixed-code proportion")
     if not isinstance(weighting, Mapping) and weighting not in ("size", "equal"):
         raise ValueError("Use size, equal or a map from stratum tuples to mass")
+    fixed = isinstance(weighting, Mapping)
+    if fixed and (
+        not any(weighting.values())
+        or any(
+            not isinstance(k, tuple)
+            or len(k) != len(names)
+            or not valid_cluster_label(k)
+            or not isfinite(w)
+            or w < 0
+            for k, w in weighting.items()
+        )
+    ):
+        raise ValueError("Supply nonnegative, finite stratum masses with a positive total")
     rows = list(rows)
     known = _index_rows(rows, statistic, category)
 
@@ -202,7 +226,11 @@ def group_contrasts(
             unknown.append(i)
         else:
             indices[key].append(i)
-    groups, masses = [], []
+    groups, masses, unresolved = [], [], []
+    if fixed:
+        for key, mass in weighting.items():
+            if mass > 0:
+                indices.setdefault(key, [])
     for key, positions in indices.items():
         result = _estimate(select(positions), contrast, proportion=statistic == "proportion")
         active = [
@@ -214,21 +242,28 @@ def group_contrasts(
         ]
         for side in result["groups"]:
             side["rows"] = [i for i in active if known[rows[i]["unit_key"]].group == side["group"]]
-        supported = all(g["contributing_units"] >= minimum for g in result["groups"])
+        support = observed_sides(
+            [rows[i]["group"] for i in active],
+            [rows[i][observation or "unit_key"] for i in active],
+            contrast=contrast,
+            minimum=minimum,
+        )
+        support["positions"] = [active[i] for i in support["positions"]]
+        supported = support["supported"]
+        requested = float(weighting.get(key, 0)) if fixed else None
         mass = 0.0
         if supported and result["estimate"] is not None:
-            if isinstance(weighting, Mapping):
-                mass = float(weighting[key])
-            else:
-                mass = float(len(active) if weighting == "size" else 1)
-            if mass < 0 or not isfinite(mass):
-                raise ValueError("Each supported group needs a nonnegative finite mass")
+            mass = requested if fixed else float(len(active) if weighting == "size" else 1)
+        elif requested:
+            unresolved.append(key)
         groups.append(
             dict(
                 stratum=key,
                 all_rows=positions,
                 rows=active,
                 supported=supported,
+                observations=support,
+                requested_mass=requested,
                 mass=mass,
                 **result,
             )
@@ -245,7 +280,10 @@ def group_contrasts(
         weighting="supplied" if isinstance(weighting, Mapping) else weighting,
         all=_estimate(known.values(), contrast, proportion=statistic == "proportion"),
         pooled=_estimate(select(used), contrast, proportion=statistic == "proportion"),
-        estimate=_weighted_mean(masses),
+        estimate=None if unresolved else _weighted_mean(masses),
+        supported_estimate=_weighted_mean(masses),
+        missing_strata=unresolved,
+        scope="fixed_strata" if fixed else "observed_supported_strata",
         unknown_rows=unknown,
         rows=used,
         groups=groups,
@@ -258,6 +296,8 @@ def group_deletions(analysis, *, sizes=(1,), recalculate=None):
     By default renormalize positive group masses. A custom callable receives
     remaining original row positions and returns an estimate or a failure reason.
     """
+    if analysis.get("missing_strata"):
+        raise ValueError("The fixed target is not estimable. Declare a supported target first.")
     groups = [g for g in analysis["groups"] if g["mass"] > 0]
     sizes = list(sizes)
     if not sizes or any(type(k) is not int or k <= 0 or k > len(groups) for k in sizes):

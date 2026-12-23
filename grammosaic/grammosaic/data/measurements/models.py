@@ -64,9 +64,9 @@ class SourceBinding(Model):
     source: SourceIdentity
     table: Name
     selector: dict[str, JsonValue] = Field(default_factory=dict)
-    object_fields: Annotated[list[Name], Field(min_length=1)]
+    object_fields: list[Name]
     object_table: Name
-    object_key_fields: Annotated[list[Name], Field(min_length=1)]
+    object_key_fields: list[Name]
     value_path: Annotated[list[str | int], Field(min_length=1)]
     code_path: list[str | int] | None = None
     condition_paths: dict[str, list[str | int]] = Field(default_factory=dict)
@@ -75,6 +75,10 @@ class SourceBinding(Model):
     def matching_object_keys(self):
         if len(self.object_fields) != len(self.object_key_fields):
             raise ValueError("Observation and object key fields must have the same arity")
+        if not self.object_fields and not (
+            self.source.source == "uploaded" and self.selector.get("object_identity") == "ordinal"
+        ):
+            raise ValueError("An unkeyed file record is identified by its original ordinal")
         return self
 
 

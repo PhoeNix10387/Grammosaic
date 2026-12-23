@@ -6,13 +6,14 @@ from contextlib import suppress
 from typing import Literal
 
 from pydantic import Field, JsonValue
-from sqlalchemy import func, select, true
+from sqlalchemy import func, select
 
 from grammosaic.app import storage as db
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research import code_basis, inquiry
+from grammosaic.research import code_basis, code_record_links, inquiry
 from grammosaic.research.evidence_parts import SampleReading
+from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.source_excerpts import SourceExcerpt, selected_excerpt
 from grammosaic.research.source_locations import SourceReference, located_source
@@ -33,6 +34,7 @@ class EvidenceTrace(Model):
     original: dict[str, JsonValue] = Field(default_factory=dict)
     inputs: list[EvidenceLink] = Field(default_factory=list)
     uses: list[EvidenceLink] = Field(default_factory=list)
+    corrections: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 def _code(run, name=None, **kwargs):
@@ -45,6 +47,15 @@ def _measurement(ref):
 
 def _mount(run_id, item, rows=None):
     info = item
+    if (
+        item["kind"] == "knowledge" and item.get("edition_id")
+        and not item.get("edition_input") and not item.get("borrowed")
+    ):
+        return RecordTarget(kind="knowledge", id=item["edition_id"], row_indices=rows)
+    if item["kind"] == "upload" and item.get("upload_id"):
+        return RecordTarget(
+            kind="upload", id=item["upload_id"], version=item["upload_sha256"], row_indices=rows
+        )
     if item["kind"] == "common_sample":
         return RecordTarget(
             kind="common_sample",
@@ -67,26 +78,27 @@ def _mount(run_id, item, rows=None):
 
 
 def _code_inputs(run):
-    uses = code_basis.declarations(run)
     for ref in run.get("source_refs") or ():
         for loc in ref.get("locations") or ():
             try:
                 source = RecordTarget.model_validate(loc)
             except ValueError:
                 continue
-            yield _code(run["id"]), source, "available", ref.get("name") or "输入值", "输入值"
+            yield _code(run["id"]), source, "available", ref.get("name") or "输入值", "输入值", None
     for item in run.get("resolved_files") or ():
-        yield _code(run["id"]), _mount(run["id"], item), "available", item["name"], None
-        for use in uses:
-            if item["name"] != use["name"]:
-                continue
-            product = (
-                _code(run["id"], pointer="/stdout")
-                if use["output"] == "stdout"
-                else _code(run["id"], use["output"])
-            )
-            origin = _mount(run["id"], item, use.get("row_indices"))
-            yield product, origin, "declared", item["name"], use["output"]
+        label = item.get("upload_name") or item["name"]
+        yield _code(run["id"]), _mount(run["id"], item), "available", label, None, None
+    for item, use in code_basis.bound_inputs(run):
+        product = (
+            _code(run["id"], pointer="/stdout")
+            if use["output"] == "stdout"
+            else _code(run["id"], use["output"])
+        )
+        origin = _mount(run["id"], item, use.get("row_indices"))
+        column = use.get("source_rows_column")
+        key = (run["id"], use["output"], item["name"], column) if column else None
+        label = item.get("upload_name") or item["name"]
+        yield product, origin, "declared", label, use["output"], key
 
 
 def declared_products(session, research_id):
@@ -97,13 +109,14 @@ def declared_products(session, research_id):
         runs.payload["status"].as_string().label("status"),
         runs.payload["science_choices"]["calculation_inputs"].label("calculation_inputs"),
         code_basis.array_fields(runs, "artifacts", {"name":"name"}),
+        runs.payload["assessment"]["unit"].as_string().label("assessment"),
         code_basis.mount_fields(runs),
     ).where(runs.research_id == research_id, runs.payload["status"].as_string() == "succeeded")
     for row in session.execute(query).mappings():
         run = {**row, "science_choices": {"calculation_inputs": row["calculation_inputs"]}}
-        for product, source, role, _, _ in _code_inputs(run):
+        for product, source, role, _, _, key in _code_inputs(run):
             if role == "declared":
-                yield product, source
+                yield product, source, key
 
 
 def _comparisons(ctx, comparisons, requested=None):
@@ -168,7 +181,9 @@ def _chart_inputs(ctx, trace):
                     role="bound",
                     label=f"{mark.label} 的{role}" if len(selection.items) > 1 else role,
                     target=_code(ref.run_id, ref.artifact_name, row_indices=ref.row_indices),
-                    detail=source.member_group or source.member_unit or mark.unit,
+                    # A plotted language may be backed by many contexts or examples.
+                    # Its unit says nothing about the unit of an unlabelled source row.
+                    detail=source.member_group or source.member_unit,
                 )
     else:
         view = read_view(*ctx, target.id, target.artifact_name)
@@ -186,6 +201,18 @@ def _chart_inputs(ctx, trace):
 
 def _cited(session, rid, replaced, *, reading_task=None):
     """Rely on selections sealed when writing. No model requests or entire reports."""
+    note=db.StudyKnowledgeRow
+    for row in session.execute(
+        select(
+            note.id, note.title, note.payload["sources"], note.payload["criterion_id"].as_string()
+        ).where(note.research_id == rid)
+    ):
+        edition=RecordTarget(kind="knowledge",id=row[0])
+        for anchor in row[2] or ():
+            if anchor.get("target"):
+                yield edition,RecordTarget.model_validate(anchor["target"]),"cited",row[1]
+        if row[3]:
+            yield edition,RecordTarget(kind="knowledge",id=row[3]),"declared",row[1]
     memory = db.MemoryRow
     for row in session.execute(
         select(
@@ -271,63 +298,12 @@ def _cited(session, rid, replaced, *, reading_task=None):
                     "cited",
                     answer,
                 )
-    from grammosaic.app.reports import visible_report
+    from grammosaic.research.report_evidence import cited_passages
 
-    reports = db.ReportRow
-    evidence = func.json_each(reports.payload, "$.materials.evidence").table_valued("value")
-    by_report = defaultdict(dict)
-    for identity, ref, objects in session.execute(
-        select(
-            reports.id,
-            func.json_extract(evidence.c.value, "$.reference"),
-            func.json_extract(evidence.c.value, "$.workbench_objects"),
-        )
-        .select_from(reports)
-        .join(evidence, true())
-        .where(reports.research_id == rid, visible_report())
-    ):
-        by_report[identity][ref] = json.loads(objects or "[]")
-    for identity, title, narrative in session.execute(
-        select(
-            reports.id,
-            reports.payload["title"].as_string(),
-            reports.payload["materials"]["narrative"],
-        ).where(reports.research_id == rid, visible_report())
-    ):
-        if not narrative:
-            continue
+    for identity, title, _, _, sources in cited_passages(session, rid):
         product = RecordTarget(kind="report", id=identity)
-        parts = [
-            narrative.get("answer"),
-            *narrative.get("process", []),
-            *narrative.get("introduction", []),
-            *narrative.get("limitations", []),
-        ]
-        for finding in narrative.get("findings", []):
-            parts.append(finding.get("claim"))
-            for item in finding.get("artifacts", []):
-                yield product, _code(item["run_id"], item["name"]), "cited", title
-            for field in ("artifacts", "visualizations"):
-                parts.extend(finding.get(field, []))
-        for part in filter(None, parts):
-            for ref in [
-                *part.get("evidence_refs", []),
-                *part.get("source_refs", []),
-                *part.get("result_refs", []),
-            ]:
-                for obj in by_report[identity].get(ref, []):
-                    yield product, RecordTarget.model_validate(obj), "cited", title
-            for ref in part.get("comparison_refs", []):
-                yield (
-                    product,
-                    RecordTarget(
-                        kind="record",
-                        id=ref["record_id"],
-                        pointer=f"/key_comparisons/{ref['comparison_index']}",
-                    ),
-                    "cited",
-                    title,
-                )
+        for source in sources:
+            yield product, source, "cited", title
     for item in inquiry.current_items(session, rid):
         yield from _inquiry_links(item)
 
@@ -409,23 +385,72 @@ def _identify_replies(session, rid, links):
             replies[answer].detail = excerpt[:64].rstrip() + ("…" if len(excerpt) > 64 else "")
 
 
+def bound_results(session, ctx, t, replaced):
+    """Other materialized scientific links, independent of discussion and file availability."""
+    rid = ctx[2]
+    if t.kind == "measurement" and t.version:
+        for ref, columns in session.execute(
+            select(db.CommonSampleRow.ref, db.CommonSampleRow.basis["columns"]).where(
+                db.CommonSampleRow.research_id == rid
+            )
+        ):
+            for col in columns.values():
+                if col.get("definition") == {"id": t.id, "digest": t.version}:
+                    yield EvidenceLink(
+                        role="bound", label=col["name"],
+                        target=RecordTarget(kind="common_sample", id=ref),
+                    )
+    if t.kind == "code" and not t.selection_ids and not t.pointer:
+        for identity, title, comparisons in session.execute(
+            select(
+                db.MemoryRow.id,
+                db.MemoryRow.payload["title"].as_string(),
+                db.MemoryRow.payload["key_comparisons"],
+            ).where(db.MemoryRow.research_id == rid)
+        ):
+            if identity in replaced:
+                continue
+            for index, comparison in enumerate(comparisons or []):
+                product = RecordTarget(
+                    kind="record", id=identity, pointer=f"/key_comparisons/{index}"
+                )
+                for link in _comparisons(ctx, [comparison], t):
+                    if link.target.evidence_for(t):
+                        yield EvidenceLink(
+                            role="bound", label=link.label, detail=title, target=product
+                        )
+
+
+def replaced_entries(session, rid):
+    return set(session.scalars(
+        select(db.MemoryRow.payload["supersedes"].as_string()).where(
+            db.MemoryRow.research_id == rid,
+            db.MemoryRow.payload["supersedes"].as_string().is_not(None),
+        )
+    ))
+
+
 def _trace_links(ctx, trace):
+    from grammosaic.research.judgment_evolution import correction_cause, correction_scopes
+
     service, owner, rid = ctx
     t = trace.target
+    unlocated_rows = False
     with service.database.session() as session:
         service.require_owner(session, owner, rid)
-        replaced = set(
-            session.scalars(
-                select(db.MemoryRow.payload["supersedes"].as_string()).where(
-                    db.MemoryRow.research_id == rid,
-                    db.MemoryRow.payload["supersedes"].as_string().is_not(None),
-                )
-            )
-        )
+        if t.kind in {"upload", "code", "common_sample", "measurement", "input","knowledge"}:
+            for change, areas in correction_scopes(session, rid):
+                if cause := correction_cause(change, areas, [t]):
+                    trace.corrections.append(cause)
+        replaced = replaced_entries(session, rid)
         reading_task = t.id if t.kind == "task" else None
         relations = _cited(session, rid, replaced, reading_task=reading_task)
         for product, source, role, label in relations:
-            if t.overlaps(product) and not (t.kind == "record" and t.pointer):
+            if (
+                t.overlaps(product)
+                and t.kind != "knowledge"
+                and not (t.kind == "record" and t.pointer)
+            ):
                 if reading_task and role == "cited":
                     link = EvidenceLink(
                         target=source, role=role, label="助手答复", detail=label or None
@@ -436,44 +461,8 @@ def _trace_links(ctx, trace):
             if source.evidence_for(t):
                 _append(trace.uses, EvidenceLink(target=product, role=role, label=label))
         _identify_replies(session, rid, trace.uses)
-        if t.kind == "measurement" and t.version:
-            for ref, columns in session.execute(
-                select(db.CommonSampleRow.ref, db.CommonSampleRow.basis["columns"]).where(
-                    db.CommonSampleRow.research_id == rid
-                )
-            ):
-                for col in columns.values():
-                    if col.get("definition") == {"id": t.id, "digest": t.version}:
-                        _append(
-                            trace.uses,
-                            EvidenceLink(
-                                role="bound",
-                                label=col["name"],
-                                target=RecordTarget(kind="common_sample", id=ref),
-                            ),
-                        )
-        if t.kind == "code":
-            for identity, title, comparisons in session.execute(
-                select(
-                    db.MemoryRow.id,
-                    db.MemoryRow.payload["title"].as_string(),
-                    db.MemoryRow.payload["key_comparisons"],
-                ).where(db.MemoryRow.research_id == rid)
-            ):
-                if identity in replaced:
-                    continue
-                for index, comparison in enumerate(comparisons or []):
-                    product = RecordTarget(
-                        kind="record", id=identity, pointer=f"/key_comparisons/{index}"
-                    )
-                    for link in _comparisons(ctx, [comparison], t):
-                        if link.target.evidence_for(t):
-                            _append(
-                                trace.uses,
-                                EvidenceLink(
-                                    role="bound", label=link.label, detail=title, target=product
-                                ),
-                            )
+        for result in bound_results(session, ctx, t, replaced):
+            _append(trace.uses, result)
         runs = db.CodeRunRow
         projection = [
             runs.id,
@@ -482,26 +471,38 @@ def _trace_links(ctx, trace):
                 runs, "source_refs", {"name": "name", "locations": "locations"}
             ),
         ]
-        if t.kind in {"code", "common_sample", "input"}:
+        if t.kind in {"code", "common_sample", "input", "upload","knowledge"}:
             projection.extend(
                 (
                     runs.payload["status"].as_string().label("status"),
                     code_basis.array_fields(
                         runs,
                         "artifacts",
-                        {"name": "name", "title": "view.title", "origin": "view.chart.source"},
+                        {"name": "name", "title": "view.title"},
                     ),
                     runs.payload["science_choices"]["calculation_inputs"].label(
                         "calculation_inputs"
                     ),
                     code_basis.mount_fields(runs),
+                    runs.payload["assessment"]["unit"].as_string().label("assessment"),
                 )
             )
         query = select(*projection).where(runs.research_id == rid)
+        titles = {}
         for row in session.execute(query).mappings():
             run = {**row, "science_choices": {"calculation_inputs": row.get("calculation_inputs")}}
-            for product, source, role, name, detail in _code_inputs(run):
+            if t.kind == "code":
+                for item in run["artifacts"] or ():
+                    if item.get("title"):
+                        titles[run["id"], item["name"]] = item["title"]
+            for product, source, role, name, detail, key in _code_inputs(run):
+                addressed = code_record_links.at_selection(session, product, source, key, t)
+                if addressed is None:
+                    continue
+                product, source = addressed
                 if t.kind == "code" and t.id == run["id"] and product.overlaps(t):
+                    if role == "declared" and t.row_indices and not product.row_indices:
+                        unlocated_rows = True
                     _append(
                         trace.inputs,
                         EvidenceLink(role=role, target=source, label=name, detail=detail),
@@ -513,89 +514,39 @@ def _trace_links(ctx, trace):
                             role=role, target=product, label=run["title"] or name, detail=detail
                         ),
                     )
-                elif (
-                    role == "declared"
-                    and t.row_indices
-                    and not source.row_indices
-                    and source.overlaps(t)
-                ):
+                elif role in {"declared", "available"} and source.overlaps(t):
+                    possible = role == "available"
                     _append(
                         trace.uses,
                         EvidenceLink(
-                            role="unknown",
+                            role="available" if possible else "unknown",
                             target=product,
                             label=run["title"] or name,
-                            detail="作者注明使用了整份表，无法确认这些行是否参与计算。",
+                            detail=(
+                                "这次运行可以读取这份资料，未确认所选内容是否参与计算。"
+                                if possible
+                                else "作者注明使用了这份资料，无法确认所选部分是否参与计算。"
+                            ),
                         ),
                     )
-            if t.kind == "code" and (
-                not t.artifact_name or t.artifact_name.lower().endswith(".csv")
-            ):
-                _referencing_charts(ctx, trace, run)
+        for chart, certain in code_record_links.referencing_marks(session, rid, t):
+            _append(
+                trace.uses, EvidenceLink(
+                    role="bound" if certain else "unknown", target=chart,
+                    label=titles.get((chart.id, chart.artifact_name), "图表"),
+                    detail=None if certain else "已定位成员记录，尚未核实所选列的使用情况。",
+                ),
+            )
     if t.kind == "code":
         if not any(link.role in {"declared", "bound"} for link in trace.inputs):
             trace.inputs.append(
                 EvidenceLink(role="unknown", label="这次运行没有记录哪些输入实际参与了这项计算。")
             )
-        elif t.row_indices and any(link.role == "declared" for link in trace.inputs):
+        elif unlocated_rows:
             trace.inputs.append(
                 EvidenceLink(
-                    role="unknown", label="所列输入对应整张输出表，不能据此判定每行的计算依据。"
+                    role="unknown", label="部分输入只对应整张输出表，无法确认所选行用到了哪些记录。"
                 )
-            )
-
-
-def _referencing_charts(ctx, trace, run):
-    from grammosaic.research.code import read_artifact
-    from grammosaic.research.code_views import CodeView
-
-    target = trace.target
-    for file in run["artifacts"] or []:
-        if not (origin := file.get("origin")):
-            continue
-        chart = _code(run["id"], file["name"])
-        primary = _code(origin.get("run_id") or run["id"], origin["artifact_name"])
-        if not target.row_indices and primary.evidence_for(target):
-            _append(trace.uses, EvidenceLink(role="bound", target=chart, label=file["title"]))
-            continue
-        try:
-            path, _ = read_artifact(*ctx, run["id"], file["name"])
-            declaration = CodeView.model_validate_json(path.read_text())
-        except (ConflictError, NotFoundError, OSError, ValueError):
-            _append(
-                trace.uses,
-                EvidenceLink(role="unknown", label="无法核实图表「" + file["title"] + "」的来源"),
-            )
-            continue
-        marks = []
-        for mark in declaration.selections:
-            if any(
-                _code(
-                    source.run_id or run["id"], source.artifact_name, row_indices=source.row_indices
-                ).evidence_for(target)
-                for source in mark.sources
-            ):
-                marks.append(mark.id)
-        if target.row_indices and primary.overlaps(target):
-            from grammosaic.research.code_views import read_view
-
-            resolved = read_view(*ctx, run["id"], file["name"])
-            for mark in resolved.selections:
-                if mark.id not in marks and any(
-                    _code(
-                        s.run_id or run["id"], s.artifact_name, row_indices=s.row_indices
-                    ).evidence_for(target)
-                    for s in mark.sources
-                ):
-                    marks.append(mark.id)
-        if marks:
-            _append(
-                trace.uses,
-                EvidenceLink(
-                    role="bound",
-                    label=file["title"],
-                    target=chart.model_copy(update={"selection_ids": marks}),
-                ),
             )
 
 
@@ -749,6 +700,49 @@ def _trace_source(ctx, trace, *, include_page):
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise NotFoundError("这处原文或读数不存在。") from exc
     trace.original = unit or {"text" if isinstance(selected, str) else "value": selected}
+    if saved.get("tool") in {"knowledge.contrast","knowledge.compare"}:
+        data=saved["data"]["value"]
+        if data.get("collection")=="study":
+            contrast = saved["tool"]=="knowledge.contrast"
+            trace.title = data["question"] if contrast else "核对两版依据"
+            # Keep the exact scalar or row citation, and its original comparison
+            # for orientation. No need to re-run the calculation when reading.
+            trace.original["coding_contrast" if contrast else "edition_comparison"]=data
+            if t.pointer in {"/data","/data/value"}:
+                trace.original.pop("value",None)
+            # One link per table for the reader. The judgment graph separately
+            # records the actual columns used by the selected statistic.
+            for identity, title in dict.fromkeys(
+                (data[side]["id"], data[side]["title"]) for side in ("left", "right")
+            ):
+                trace.inputs.append(
+                    EvidenceLink(
+                        role="declared",
+                        target=RecordTarget(kind="knowledge", id=identity),
+                        label=title,
+                    )
+                )
+            return
+    if (
+        saved.get("tool") == "code.read" and t.pointer == "/data/value/text"
+        and isinstance(selected, str)
+        and (value := saved["data"]["value"]).get("text_field") in ("stdout", "stderr", "code")
+    ):
+        field = value["text_field"]
+        label = {"stdout": "脚本输出", "stderr": "运行诊断", "code": "脚本"}[field]
+        if value.get("run_status") == "running":
+            label += "（读取时仍在运行）"
+        start = value.get("start_line")
+        if start and selected:
+            last = start + len(selected.splitlines()) - 1
+            label += f"　第 {start} 行" if start == last else f"　第 {start}–{last} 行"
+        trace.title = label
+        trace.original["text_field"] = field
+        if field == "stdout" and value.get("run_status") == "succeeded" and value.get("run_id"):
+            trace.inputs.append(EvidenceLink(
+                target=_code(value["run_id"], pointer="/stdout"), role="bound", label="完整脚本输出"
+            ))
+        return
     if recorded := located_source(saved, t.id + "#" + t.pointer):
         from grammosaic.research.publication import publication_preview
 
@@ -764,7 +758,7 @@ def _trace_source(ctx, trace, *, include_page):
         trace.excerpt = selected_excerpt(saved, t.pointer, selected)
         if trace.excerpt:
             trace.title = trace.excerpt.label
-    if t.kind == "passage" and isinstance(selected, str):
+    if t.kind == "passage" and (isinstance(selected, str) or t.pointer == "/data/value/passages"):
         from grammosaic.research.web_readings import web_excerpt
 
         if excerpt := web_excerpt(saved, t.pointer, include_page=include_page):
@@ -775,6 +769,47 @@ def _trace_source(ctx, trace, *, include_page):
 def _read_other(ctx, trace):
     service, owner, rid = ctx
     t = trace.target
+    if t.kind == "knowledge":
+        from grammosaic.research.files import selected_records
+        from grammosaic.research.knowledge.assets import read_bytes
+        from grammosaic.research.knowledge.store import local, reading
+
+        with service.database.session() as session:
+            service.require_owner(session, owner, rid)
+            row=local(session,rid,t.id)
+            entry=reading(session,row)
+            origin=row.payload.get("table_origin")
+            if t.pointer or t.artifact_name or t.selection_ids or t.sample_reading:
+                raise InvalidInputError("请使用这版笔记或编码表中的具体位置。")
+            if t.column and (not entry.table or t.column not in entry.table.fields):
+                raise InvalidInputError("这版记录未包含所选字段。")
+            if t.row_indices and not entry.table:
+                raise InvalidInputError("这份记录没有编码行。")
+            if t.row_indices:
+                table=selected_records(read_bytes(session,row,"table.csv",entry.table.sha256),"csv",t.row_indices,t.column)
+            if key:=row.payload.get("criterion_id"):
+                trace.inputs.append(EvidenceLink(role="declared",target=RecordTarget(kind="knowledge",id=key),label="实际采用的判据"))
+        trace.title = entry.title
+        trace.original = {
+            "text": entry.statement,
+            "reading": entry.model_dump(mode="json", exclude_none=True),
+        }
+        if entry.table:
+            trace.original.update(sha256=entry.table.sha256,complete_file=entry.table.complete_file)
+        if t.row_indices:
+            trace.original["table"]=table.model_dump(mode="json")
+        for source in entry.sources:
+            if source.target:
+                target=source.target
+                if (t.row_indices and target.kind in {"upload","code","knowledge"} and
+                        target.model_dump(mode="json",exclude_none=True)==origin):
+                    positions=row.payload.get("base_positions")
+                    indices=[positions[i] for i in t.row_indices] if positions else t.row_indices
+                    target=target.model_copy(update={"row_indices":indices,"column":t.column})
+                trace.inputs.append(EvidenceLink(
+                    role="cited", target=target, label=source.citation or source.label,
+                ))
+        return
     if t.kind == "message":
         from grammosaic.research.history_reading import read_message
 
@@ -861,8 +896,11 @@ def _read_other(ctx, trace):
         from grammosaic.research.code import read_bound_input, read_run
 
         trace.title = t.artifact_name or "运行时输入"
-        bound = read_bound_input(service, read_run(*ctx, t.id), t.artifact_name)
-        trace.original = {k: bound[k] for k in ("format", "size", "sha256", "preview")}
+        bound = read_bound_input(service, read_run(*ctx, t.id), t.artifact_name,pointer=t.pointer)
+        trace.original = (
+            bound if t.pointer or bound.get("borrowed")
+            else {k: bound[k] for k in ("format", "size", "sha256", "preview")}
+        )
         return
     with service.database.session() as session:
         study = service.owned(session, owner, rid)
@@ -924,14 +962,46 @@ def _read_other(ctx, trace):
     raise NotFoundError("本研究中没有这份可读取的原件。")
 
 
-def read_trace(service, owner, research_id, target, *, include_page=False):
-    """Read a single hop. Only the address being opened may materialize original rows."""
+def _trace_upload(ctx, trace):
+    from grammosaic.research.code_inputs import path_format, upload_mount
+    from grammosaic.research.files import selected_records, verified_original
+
+    target = trace.target
+    item, data = verified_original(*ctx, target.id)
+    if target.version and item["sha256"] != target.version:
+        raise ConflictError("上传原件与引用版本不一致。")
+    target.version = item["sha256"]
+    trace.title = item["filename"]
+    trace.original = {
+        "filename": item["filename"], "sha256": item["sha256"],
+        "complete_file": upload_mount(item),
+        "read": {"tool": "research.files", "arguments": {"file_id": item["id"]}},
+    }
+    if archive := item.get("archive"):
+        trace.original["path"] = archive["path"]
+    if source := item.get("public_source"):
+        trace.original["public_source"] = source
+    if target.row_indices:
+        table = selected_records(
+            data,
+            path_format(item["filename"], item["media_type"]),
+            target.row_indices,
+            target.column,
+        )
+        trace.original["table"] = table.model_dump(mode="json")
+        trace.original["header_row"] = 1
+
+
+def read_original(service, owner, research_id, target, *, include_page=False):
+    """Resolve the version of one original, without walking its downstream uses."""
     ctx = service, owner, research_id
-    if target.version and target.kind not in {"measurement", "inquiry"}:
+    if target.version and target.kind not in {"measurement", "inquiry", "upload"}:
         raise NotFoundError("此类原件由保存时的标识定位，无法确认指定的版本。")
-    trace = EvidenceTrace(target=target, title="")
+    trace = EvidenceTrace(target=target.model_copy(), title="")
     if target.kind == "code":
         _trace_code(ctx, trace)
+    elif target.kind == "upload":
+        _trace_upload(ctx, trace)
     elif target.kind == "common_sample":
         _trace_sample(ctx, trace)
     elif (
@@ -942,10 +1012,18 @@ def read_trace(service, owner, research_id, target, *, include_page=False):
         _trace_source(ctx, trace, include_page=include_page)
     else:
         _read_other(ctx, trace)
-    _trace_links(ctx, trace)
+    return trace
+
+
+def read_trace(service, owner, research_id, target, *, include_page=False):
+    """Read a single hop. Only the address being opened may materialize original rows."""
+    trace = read_original(service, owner, research_id, target, include_page=include_page)
+    _trace_links((service, owner, research_id), trace)
     for links in (trace.inputs, trace.uses):
         # Do not show the same relationship twice when its exact role is known.
-        specific = [link.target for link in links if link.role in {"bound", "declared", "cited"}]
+        specific = [
+            link.target for link in links if link.role in {"bound", "declared", "cited", "unknown"}
+        ]
         links[:] = [
             link
             for link in links

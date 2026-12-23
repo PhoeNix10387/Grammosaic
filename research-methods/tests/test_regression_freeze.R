@@ -2,6 +2,20 @@ args <- commandArgs(TRUE)
 source(args[1])
 source(args[2])
 source(file.path(dirname(args[2]),"prior.R"))
+# Component-specific information can disappear even with many distinct units.
+rows <- function(K) function(i) K[i,,drop=FALSE]
+X <- matrix(1,6,1)
+K <- outer(1:6%%2,1:6%%2,"==") * 1
+perfect <- .relationship_geometry(X,rows(K),rows(2*K+diag(6)),block_size=2L)
+lost <- .relationship_geometry(cbind(X,1:6%%2),rows(K),rows(diag(6)))
+saturated <- .relationship_geometry(diag(6),rows(K),rows(K))
+stopifnot(abs(perfect$cosine-1)<1e-11,
+          is.na(lost$cosine),setequal(lost$absorbed,c("phylogeny","space")),
+          identical(saturated$reason,"insufficient_residual_dimensions"))
+failed <- regression_numerics(list(ok=FALSE,misc=list(mode.status=2,warnings="aborted")))
+stopifnot(failed$mode_status==2,!failed$solver_ok,failed$warnings=="aborted",
+          is.na(regression_numerics(list())$mode_status),
+          is.na(regression_numerics(list(mode=list(mode.status=1),misc=list(mode.status=0)))$mode_status))
 for (path in args[-(1:2)]) {
   z <- read_regression_input(path)
   stopifnot(identical(rownames(z$B), names(z$y)), identical(rownames(z$spatial$language_A),names(z$y)),
@@ -36,11 +50,28 @@ for (path in args[-(1:2)]) {
                                num.threads="1:1",logdens=FALSE,compute.mean=FALSE)
     A <- as.matrix(z$spatial$language_A)
     target <- A%*%Vc%*%t(A)
+    # Independent, dense projection of the two kernels on exactly this design.
+    P <- diag(n)-z$X%*%solve(crossprod(z$X),t(z$X))
+    partial <- function(x) {
+      K <- P%*%x%*%P
+      K-sum(diag(K))/sum(diag(P))*P
+    }
+    a <- partial(covariance)
+    b <- partial(target)
+    alignment <- relationship_alignment(z,2000)
+    stopifnot(abs(alignment$cosine-sum(a*b)/sqrt(sum(a*a)*sum(b*b)))<1e-8,
+              alignment$residual_dimensions==n-2L,alignment$point_role=="society")
+    other <- z
+    other$B <- other$B[n:1,]
+    stopifnot(inherits(try(relationship_alignment(other,2000),silent=TRUE),"try-error"))
     err_field <- max(abs(tcrossprod(A%*%draws)/5000-target))/max(diag(target))
     cat("Simulated BM, spatial covariance max relative errors",err_bm,err_field,"\n")
     stopifnot(err_bm<.1,err_field<.1)
   }
   r <- fit_regression_input(z)
+  stopifnot(isTRUE(r$numerics$solver_ok),
+            identical(r$numerics$mode_status,r$fit$misc$mode.status),
+            identical(r$numerics,regression_joint_draws(r,8L,3L)$numerics))
   stopifnot(identical(r$random_components,c("phylogeny","space")))
   estimates <- r$prior_mean + r$coefficient_transform %*% r$fit$summary.random$coef_id$mean
   stopifnot(estimates[match("beta:x",r$coefficient_names)] > 0, all(is.finite(estimates)),

@@ -5,6 +5,7 @@ import { memberFile, samplingTableTitle } from "../../shared/samplingArtifacts";
 import { ScientificReadingPanel } from "./ScientificReadingPanel";
 import { ExecutionRecordPanel } from "./ExecutionRecordPanel";
 import { RunScripts } from "./RunScripts";
+import { StopCalculation } from "./StopCalculation";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import {
   applicationDescription,
@@ -912,7 +913,6 @@ export function CodeRunsPanel({
   useEffect(() => {
     if (active) setOpenedResearch(research);
   }, [active, research]);
-  const [stopError, setStopError] = useState("");
   const availableFigures = runs.flatMap((candidate) =>
     candidate.status === "succeeded" || candidate.case_results?.some((item) => item.status === "succeeded")
       ? (candidate.artifacts ?? [])
@@ -997,15 +997,6 @@ export function CodeRunsPanel({
         : null,
     );
   }, [active, run?.id, artifactName, JSON.stringify(reading)]);
-  async function stop(runId: string) {
-    setStopError("");
-    try {
-      await codeApi.stop(research, runId);
-      refresh();
-    } catch (cause) {
-      setStopError(cause instanceof Error ? cause.message : "停止失败");
-    }
-  }
   const figureNavigation =
     (figures.length > 1 ||
       (figures.length === 1 &&
@@ -1092,10 +1083,10 @@ export function CodeRunsPanel({
                 />
               )}
             </span>
-            <button onClick={() => void stop(item.id)}>停止代码执行</button>
+            <StopCalculation research={research} id={item.id} refresh={refresh} />
           </div>
         ))}
-      {(error || stopError) && <p role="alert">{error || stopError}</p>}
+      {error && <p role="alert">{error}</p>}
       {busy && !runs.length && <p role="status">正在读取研究产物…</p>}
       {run && (active || openedResearch === research) ? (
         <CodeRunReading

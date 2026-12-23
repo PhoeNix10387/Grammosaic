@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import io
 import json
 import time
 from collections import Counter
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from research_methods.blind_prediction import fold_audit, release, score_cases, summarize
 from research_methods.holdouts import split_records
+from research_methods.recovery import RecoveryFrame, recovery_summary
 
 from grammosaic.errors import NotFoundError
 
@@ -18,10 +20,11 @@ from .assessment_views import write_assessment
 from .sample_views import _json
 
 
-def _frame(root, run):
+def _frame(root, run, frame=None):
     (source,) = run.resolved_files
-    p = code._safe_file(root / "files", source.name)
-    if hashlib.sha256(p.read_bytes()).hexdigest() != source.sha256:
+    if frame is None:
+        frame = code._safe_file(root / "files", source.name).read_bytes()
+    if hashlib.sha256(frame).hexdigest() != source.sha256:
         raise ValueError("The validation frame has changed")
     if source.kind == "prediction_frame":
         fixed = source.provenance
@@ -35,7 +38,7 @@ def _frame(root, run):
                 "Use unit_id, target and the bound auxiliary columns in a prediction_frame."
             )
     if source.format in ("csv", "tsv"):
-        with p.open(encoding="utf-8-sig", newline="") as f:
+        with io.TextIOWrapper(io.BytesIO(frame), encoding="utf-8-sig", newline="") as f:
             data = csv.DictReader(f, delimiter="," if source.format == "csv" else "\t")
             if not data.fieldnames or len(set(data.fieldnames)) != len(data.fieldnames):
                 raise ValueError("Supply one distinct name for each validation field")
@@ -43,7 +46,7 @@ def _frame(root, run):
             if any(None in r or None in r.values() for r in records):
                 raise ValueError("Each validation record must have the same columns")
     elif source.format == "json":
-        value = json.loads(p.read_bytes())
+        value = json.loads(frame)
         records = value.get("rows") if isinstance(value, dict) else value
     else:
         raise ValueError("Use a CSV, JSON records, or a prediction_frame input for assessment")
@@ -168,10 +171,21 @@ def _progress(root, marker, data):
         pass  # An optional display update cannot invalidate a fold.
 
 
-def evaluate(root, run, invoke):
+def _partition_frame(records, source, design):
+    """Use the common links for splitting only, never as actual observations."""
+    if source.kind != "prediction_frame" or not source.provenance.get("isolate_with"):
+        return records
+    fields = set(design.purge_links).intersection({"linked_languages", "source_works"})
+    if not fields:
+        return records
+    return [row | {k: row["holdout_links"][k] for k in fields} for row in records]
+
+
+def evaluate(root, run, invoke, *, frame=None):
     """One original program and model inventory. Never feed any held-out score into another fit."""
     scheme = run.assessment
-    records = _frame(root, run)
+    records = _frame(root, run, frame)
+    targets = [RecoveryFrame(scheme, records, t) for t in scheme.recovery]
     plans = []
     started = time.monotonic()
     for position, design in enumerate(scheme.designs, 1):
@@ -179,31 +193,46 @@ def evaluate(root, run, invoke):
             _progress(root, ".calculation-progress.json", {"stage": "prepare"})
             _progress(root, ".current-case.json", [position, len(scheme.designs)])
         split = split_records(
-            records,
+            _partition_frame(records, run.resolved_files[0], design),
             unit=scheme.unit,
             target=scheme.target,
             design=design,
             audit=scheme.audit,
             seed=scheme.seed,
         )
+        restoration = [[] for t in targets]
         folds = []
         cases = []
         for i, part in enumerate(split.partitions):
-            _progress(root, ".calculation-progress.json", {
-                "stage": "validate", "completed": i, "total": len(split.partitions),
-            })
+            _progress(
+                root,
+                ".calculation-progress.json",
+                {
+                    "stage": "validate",
+                    "completed": i,
+                    "total": len(split.partitions),
+                },
+            )
             report, predicted = _fold(root, run, records, part, scheme.seed + i, invoke)
             folds.append(report)
             for row in predicted:
                 row["fold"] = i
                 row["shared"] = [k for k, v in part.shared.items() if row["position"] in v]
+            for target, runs in zip(targets, restoration, strict=True):
+                runs.append(target.evaluate(predicted))
             cases.extend(predicted)
         summary = summarize(scheme, cases)
         if folds:
-            _progress(root, ".calculation-progress.json", dict(
-                stage="validate", completed=len(folds), total=len(folds),
-                elapsed_ms={"validate": round((time.monotonic() - started) * 1000)},
-            ))
+            _progress(
+                root,
+                ".calculation-progress.json",
+                dict(
+                    stage="validate",
+                    completed=len(folds),
+                    total=len(folds),
+                    elapsed_ms={"validate": round((time.monotonic() - started) * 1000)},
+                ),
+            )
         shared = Counter(k for c in cases for k in c["shared"])
         summary.update(
             units=len(records),
@@ -220,6 +249,10 @@ def evaluate(root, run, invoke):
                 cases=cases,
                 not_tested=split.ineligible,
                 summary=summary,
+                recovery=[
+                    dict(original=target.truth, summary=recovery_summary(runs), trials=runs)
+                    for target, runs in zip(targets, restoration, strict=True)
+                ],
             )
         )
     write_assessment(root / "work" / "outputs", run, records, plans)

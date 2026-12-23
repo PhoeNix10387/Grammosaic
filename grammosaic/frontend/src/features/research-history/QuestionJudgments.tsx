@@ -1,4 +1,5 @@
 import { sampleTitle } from "../samples/sampleReadings";
+import { useEditionChanges } from "../knowledge/editions";
 import { useRef, useState } from "react";
 import { operationId, request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
@@ -18,6 +19,7 @@ const verbs = {
   adopt: "采用条件",
   correct_fact: "事实纠正",
   pairing: "配对决定",
+  knowledge: "用途与版本",
   challenge: "提出异议",
   retain: "保留判断",
   narrow: "限定适用范围",
@@ -313,7 +315,7 @@ function History({
     return (
       <>
         <div className="judgment-when">
-          <strong>{d.kind === "pairing" ? ({adopt:"采用配对方案",reject:"不采用配对方案",defer:"暂不决定配对",compare:"仅作配对比较"})[d.disposition] : verbs[d.kind]}</strong>
+          <strong>{d.kind === "pairing" ? ({adopt:"采用配对方案",reject:"不采用配对方案",defer:"暂不决定配对",compare:"仅作配对比较",withdraw:"撤回采用的配对方案"})[d.disposition] : verbs[d.kind]}</strong>
           {origin.actor === "user" ? "研究者" : "助手"}
           <time dateTime={change.created_at}>
             {new Date(change.created_at).toLocaleString("zh-CN", {
@@ -338,6 +340,8 @@ function History({
             {d.condition}
           </p>
         )}
+        {d.kind === "knowledge" && <p>{d.purpose}　{d.edition_id
+          ? <TraceButton research={research} target={{kind:"knowledge",id:d.edition_id}} label="查看采用的版本" /> : "已撤回该用途"}</p>}
         {!comparison && record && (
           <p>
             {record.title}
@@ -491,7 +495,8 @@ export function QuestionJudgments({
     encodeURIComponent(question) +
     "/judgments?mode=" +
     mode;
-  const read = useObjectRead(url, (signal) => request<Reading>(url, { signal }), version);
+  const revision=useEditionChanges();
+  const read = useObjectRead(url, (signal) => request<Reading>(url, { signal }), version+"-"+revision);
   const view = read.value;
   const condition = view?.adoption?.decision;
   const selected = record && view?.answers.find(a => a.record_id === record && a.question_id === question);
@@ -530,6 +535,8 @@ export function QuestionJudgments({
         )}
       </div>
       {!view && <ReadFeedback label="判断" {...read} />}
+      {view && mode==="current" && view.knowledge?.map(({id,decision:d})=>d.kind==="knowledge"&&d.edition_id?
+        <TraceButton key={id} research={research} target={{kind:"knowledge",id:d.edition_id}} label={"采用版本　"+d.purpose}/>:null)}
       {view && mode === "current" && (record ? (
         <>
           {selected ? statement(selected) : (

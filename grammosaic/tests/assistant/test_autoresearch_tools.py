@@ -45,7 +45,7 @@ def test_autoresearch_native_tools_distinguish_execution_from_report_writing(too
 def test_report_receipt_excludes_html_and_preserves_delegation(monkeypatch):
     monkeypatch.setattr("grammosaic.assistant.tasks.autoresearch.current", lambda *a: {"id": "d"})
     report = SimpleNamespace(
-        materials=SimpleNamespace(evidence=[]),
+        materials=SimpleNamespace(evidence=[], closure_record_id=None),
         model_dump=lambda **kw: (
             {"id": "report"}
             if kw.get("exclude") == {"html", "materials"}
@@ -85,6 +85,18 @@ def test_report_receipt_excludes_html_and_preserves_delegation(monkeypatch):
     assert kwargs["evidence"][0].reference == "read#/data/value"
     assert kwargs["evidence"][0].value == "partial"
     assert kwargs["cited_record_ids"] == set()
+
+    report.materials.closure_record_id = "review"
+    report.materials.records = [
+        SimpleNamespace(id="finding"),
+        SimpleNamespace(id="review", closure_review=SimpleNamespace(outcome="evidence_limited")),
+    ]
+    reviewed = host.workspace_generate_report(
+        ctx, ReportGenerate(complete=False, report=narrative, closure_record_id="review"),
+    )
+    assert reviewed["value"] == {
+        **receipt["value"], "closure_record_id": "review", "closure_outcome": "evidence_limited",
+    }
 
 
 def test_delegation_keeps_one_execution_channel_and_a_reader_for_every_run():

@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
 
 
@@ -200,6 +201,11 @@ class MetadataClient:
                     break
                 delay = error.headers.get("Retry-After", "")
                 self.sleep(float(delay) if delay.isdigit() else 2 ** (attempt + 1))
+            except HTTPException as error:
+                # A truncated body is a transport failure, even when its prefix
+                # happens to be valid JSON. Do not cache any partial response.
+                result["attempts"].append({"error": type(error).__name__})
+                self.sleep(2 ** (attempt + 1))
             except (OSError, ValueError) as error:
                 result["attempts"].append({"error": str(error)})
                 self.sleep(2 ** (attempt + 1))

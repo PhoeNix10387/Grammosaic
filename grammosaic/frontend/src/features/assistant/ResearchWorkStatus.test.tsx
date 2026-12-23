@@ -19,6 +19,7 @@ import {
 } from "../../shared/api/researchActions";
 import type { components } from "../../shared/api/generated";
 import type { Study } from "../../shared/study";
+import { codeApi } from "../../shared/api/code";
 import type { Task } from "./taskState";
 
 vi.mock("../../shared/api/researchActions", () => ({
@@ -152,6 +153,30 @@ it("announces a readable table from the HUD while the discussion is closed", asy
   expect(options.onOpenTask).toHaveBeenCalled();
   view.rerender(<ResearchWorkStatus {...options} visibleDiscussionId={current.id} />);
   expect(screen.queryByText("1 张数表可查看")).toBeNull();
+});
+
+it("keeps remaining work distinct from a readable stage and opens that stage's exact table", async () => {
+  const onOpenProduct = vi.fn();
+  const values = props({ visibleDiscussionId: "current", onOpenProduct });
+  values.study.server.delegations = [delegation({ requested_outputs: ["table", "report"] })];
+  const table = { kind: "code", id: "original", artifact_name: "counts.csv" };
+  const stage = {
+    id: 1, generation: 1, at: "2026-11-19T07:45:00Z", kind: "progress",
+    data: {
+      disposition: "continue", text: "[先看表](E1.table1)",
+      reply_links: { "E1.table1": { kind: "evidence", id: table.id, location: table } },
+    },
+  };
+  const view = render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events: [stage] }} />);
+  await act(async () => {});
+  expect(screen.getByRole("status").textContent).toBe("阶段答复已发，研究报告待交付");
+  const details = openDetails();
+  fireEvent.click(details.getByRole("button", { name: /先看表/ }));
+  expect(onOpenProduct).toHaveBeenCalledWith(table);
+  expect(screen.queryByRole("region", { name: "工作状态" })).toBeNull();
+  view.rerender(<ResearchWorkStatus {...values}
+    activity={{ ...values.activity, events: [{ ...stage, generation: 2 }] }} />);
+  expect(screen.queryByText(/阶段答复已发/)).toBeNull();
 });
 
 it("distinguishes a quiet connection and a readable interrupted result in the HUD", async () => {
@@ -1127,6 +1152,32 @@ it("stops the exact current task and distinguishes failed acknowledgement, stopp
   await act(async () => {});
 });
 
+it("stops only the selected background run while the previous results are being read", async () => {
+  const stop = vi.spyOn(codeApi, "stop").mockRejectedValueOnce(new Error("未确认"))
+    .mockResolvedValue({status:"stopped"} as Awaited<ReturnType<typeof codeApi.stop>>);
+  const current = task("current", "succeeded", { result: waiting("slow","other") });
+  const onRefreshRuns = vi.fn();
+  const values = props({ task: current, tasks:[current], onRefreshRuns, onStopTask:vi.fn(), codeRuns:[
+    run("done", "succeeded", "上次结果"), run("slow", "running", "重复抽样"),
+    run("other", "queued", "独立校验"), {...run("foreign", "running", "另一研究"), research_id:"other"},
+  ]});
+  try {
+    render(<ResearchWorkStatus {...values} />);
+    const details = openDetails();
+    expect(details.queryByText(/另一研究/)).toBeNull();
+    const buttons = details.getAllByRole("button", {name:/停止计算/});
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(details.getByRole("button", {name:"停止计算《重复抽样》"}));
+    expect(await details.findByText("未确认")).toBeTruthy();
+    expect(onRefreshRuns).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(buttons[0]));
+    expect(stop.mock.calls).toEqual([["research","slow"],["research","slow"]]);
+    expect(onRefreshRuns).toHaveBeenCalledOnce();
+    expect(values.onStopTask).not.toHaveBeenCalled();
+  } finally {
+    stop.mockRestore();
+  }
+});
 it("keeps completed predictions distinct from checks in progress and an independent question", async () => {
   questions.mockResolvedValue([question()]);
   const current = task("current", "succeeded", {

@@ -1,6 +1,7 @@
 """Bind issued aliases to their originals at delivery, before the thread advances."""
 
 from functools import cache
+import re
 
 from markdown_it import MarkdownIt
 from sqlalchemy import select
@@ -16,7 +17,60 @@ from grammosaic.research.path import PathTarget
 _PARSER = MarkdownIt()
 
 
-def evidence_links(study, text, handles, lookup):
+def _script_link(value, pointer):
+    """A script can be saved but never run, or used by several different runs."""
+    if not isinstance(value, dict):
+        return None
+    if "diff" in value:
+        # Keep the ordered pair for the comparison itself. An explicit
+        # endpoint still opens just that edition, even after another edit.
+        if pointer in {"/data/value/revision", "/data/value/from_revision"}:
+            revision = value.get(pointer.rsplit("/", 1)[1])
+        elif pointer in {"", "/data", "/data/value", "/data/value/diff"}:
+            old, new = value.get("from_revision"), value.get("revision")
+            if all(isinstance(v, str) and v for v in (old, new)):
+                return {"kind": "script_revision", "id": new, "from_revision": old}
+            return None
+        else:
+            return None
+    elif "files" in value:
+        match = re.fullmatch(r"/data/value/files/(\d+)(/(?:name|revision))?", pointer)
+        if not match:
+            return None
+        item = value["files"][int(match[1])]
+        revision = item.get("revision") if isinstance(item, dict) and item.get("name") else None
+    elif value.get("name") and pointer in {
+        "", "/data", "/data/value", "/data/value/revision", "/data/value/name", "/data/value/text",
+    }:
+        revision = value.get("revision")
+    else:
+        return None
+    if isinstance(revision, str) and revision:
+        return {"kind": "script_revision", "id": revision}
+    return None
+
+
+_REPORT_READS = {"workspace.report.generate", "workspace.report.read"}
+
+
+def _published_edition(receipt, study):
+    # A draft and its eventual publication can have the same ID.
+    if receipt.get("tool") not in _REPORT_READS or receipt.get("status") != "ok":
+        return None
+    edition = (receipt.get("data") or {}).get("value")
+    if (
+        isinstance(edition, dict)
+        and edition.get("publication") == "published"
+        and edition.get("research_id") == study
+        and isinstance(edition.get("id"), str)
+        and edition.get("id")
+        and edition.get("report_id", edition["id"]) == edition["id"]
+    ):
+        return edition["id"]
+    return None
+
+
+def evidence_links(study, text, handles, lookup, *, issued=None):
     """Resolve only issued links with one identifiable destination in this study."""
     if not text or "[" not in text or not handles.locations:
         return {}
@@ -28,20 +82,70 @@ def evidence_links(study, text, handles, lookup):
             raise NotFoundError("The original reading is unavailable in this study.")
         return result
 
+    # Report tools expose both a receipt and a publication ID. Resolve either
+    # through the issued receipt. Never interpret a bare ID as a database key.
+    citations = dict(reply_citations(text))
+    unresolved = {
+        href for href in citations
+        if href not in handles.locations and href and not any(c in href for c in ":/#?")
+    }
+    editions = {}
+    if unresolved and issued:
+        for ref, reading in issued.items():
+            if ref not in handles.references:
+                continue
+            identity = _published_edition(reading, study)
+            if identity in unresolved:
+                editions[identity] = ref
+                unresolved.remove(identity)
+                if not unresolved:
+                    break
     targets = {}
-    for href in dict(reply_citations(text)):
-        if href.partition("#")[0] not in handles.locations:
-            continue
-        ref = handles.decode(href)
-        if ref == href:
+    for href in citations:
+        alias = href.partition("#")[0] in handles.locations
+        ref = handles.decode(href) if alias else editions.get(href)
+        if not ref or ref == href:
             continue
         try:
             original, address = citation_location(read(ref.partition("#")[0]), read, ref)
+            if not alias and _published_edition(original, study) != href:
+                continue
             root, _, pointer = address.partition("#")
             if pointer and pointer != "/data" and not pointer.startswith("/data/"):
                 continue
             resolve({root: original}, address)
+            tool = original.get("tool")
+            if tool in {"code.workspace", "code.edit"}:
+                if original.get("status") == "ok" and (
+                    target := _script_link(original["data"]["value"], pointer)
+                ):
+                    targets[href] = target
+                continue
+            if tool in _REPORT_READS:
+                if pointer in {
+                    "", "/data", "/data/value", "/data/value/id",
+                    "/data/value/report_id", "/data/value/title",
+                } and (identity := _published_edition(original, study)):
+                    targets[href] = {"kind": "report", "id": identity}
+                continue
+            if tool in {"knowledge.find", "knowledge.read", "knowledge.rows", "knowledge.retain"}:
+                # Persist only an opaque link. Opening it performs a fresh
+                # account check; it is never a study basis for a report.
+                item = original["data"]["value"]
+                if tool in {"knowledge.find", "knowledge.retain"}:
+                    if not (hit := re.match(r"^/data/value/items/(\d+)(?:/|$)", pointer)):
+                        continue
+                    item = item["items"][int(hit[1])]
+                if item.get("collection") == "personal":
+                    targets[href] = {"kind": "personal_note", "id": item["id"]}
+                    continue
             locations = cited_objects(original, pointer)
+            if tool in {"knowledge.compare", "knowledge.contrast"}:
+                # The frozen comparison is the natural destination. Its input
+                # columns remain dependencies, not competing link destinations.
+                saved = [t for t in locations if t.kind == "observation" and t.id == root]
+                if saved:
+                    locations = saved
         except (NotFoundError, ToolFailure, KeyError, IndexError, TypeError, ValueError):
             # A dangling citation must not prevent the rest of an answer from being read.
             continue

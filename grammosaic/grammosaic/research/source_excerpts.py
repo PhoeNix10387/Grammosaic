@@ -177,6 +177,11 @@ def read_excerpts(service, owner, research_id, targets: list[RecordTarget]):
     loaded = {}
 
     def excerpt(t):
+        if t.kind == "knowledge":
+            from grammosaic.research.knowledge.store import read
+
+            entry = read(*ctx, t.id)
+            return SourceExcerpt(label=entry.title, text=entry.statement)
         if t.version and t.kind not in {"measurement", "inquiry"}:
             raise ValueError("This source cannot be identified by version")
         if t.kind == "message":

@@ -14,8 +14,10 @@ from grammosaic.research.sample_validation_data import (
     _attribute,
     _observation_key,
     resolve_column,
-    source_work_keys,
 )
+
+from .pairing_projection import scenario_pairs
+from .source_review import coverage_review, provenance_review, work_trace
 
 MISSING = {"no_observation", "source_missing", "unknown"}
 SCOPE_EXCLUSIONS = {"outside_saved_measurement_scope", "outside_material_scope"}
@@ -114,11 +116,20 @@ def _temporal_status(target, auxiliary):
         return "temporal_scope_mismatch"
     if left != right:
         return "temporal_scope_unresolved"
-    return "declared_scope_agrees" if left else "timing_not_documented_in_frozen_ledger"
+    return "declared_scope_agrees" if left else "no_column_time_constraint"
 
 
 def _keys(candidate, column):
     return candidate["materials"].get(column, {}).get("object_keys", [])
+
+
+def _linked(candidate, exact):
+    if not candidate["actual_correspondence"]:
+        return False
+    fixed = candidate["fixed_match"]
+    if exact:
+        return bool(fixed and fixed["qualification"] == "exact_glottocode")
+    return bool(fixed or candidate.get("scenario_ref"))
 
 
 def _candidate_index(candidates, target, grain):
@@ -150,15 +161,14 @@ def _correspondences(original, candidates, target, column, same_grain, applicabl
             if original not in _keys(candidate, target):
                 continue
         else:
-            if not candidate["actual_correspondence"] or not candidate["fixed_match"]:
+            if not _linked(candidate, exact):
+                if exact and candidate["actual_correspondence"]:
+                    unavailable.add("outside_exact_pairing_selection")
                 unavailable.update(
                     entry["reason"]
                     for entry in candidate["exclusions"]
                     if entry["column_id"] is None
                 )
-                continue
-            if exact and candidate["fixed_match"]["qualification"] != "exact_glottocode":
-                unavailable.add("outside_exact_pairing_selection")
                 continue
             keys = _keys(candidate, column)
         if (reasons | _reasons([candidate], target)) & IDENTITY_EXCLUSIONS or len(keys) > 1:
@@ -247,7 +257,15 @@ def _auxiliary(
                 correspondences=[
                     {
                         name: candidate[name]
-                        for name in ("id", "language_key", "society_key", "fixed_match")
+                        for name in (
+                            "id",
+                            "language_key",
+                            "society_key",
+                            "fixed_match",
+                            "scenario_ref",
+                            "assignment_status",
+                        )
+                        if name in candidate
                     }
                     for candidate in links
                 ],
@@ -293,6 +311,7 @@ def _coverage(units, columns):
                 available=counts.pop("usable", 0),
                 reasons=dict(sorted(counts.items())),
                 with_correspondence=sum(bool(entry["endpoints"]) for entry in entries),
+                evidence_on_available=coverage_review(entries),
             )
         result[column] = populations
     return result
@@ -317,9 +336,16 @@ def _group_coverage(units, columns):
 
 
 def read_imputation_population(
-    service, owner, study, *, sample_ref, target_column, predictor_columns
+    service, owner, study, *, sample_ref, target_column, predictor_columns, scenario_ref=None
 ):
     """Project one row per original target, including eligible source missingness."""
+    if scenario_ref:
+        from .pairing_review import scenario_data
+
+        overview, changes = scenario_data(service, owner, study, scenario_ref, "changes")
+        if sample_ref and sample_ref != overview["sample_ref"]:
+            raise InvalidInputError("Compare pairing scenarios on the same frozen sample.")
+        sample_ref = overview["sample_ref"]
     selected = materialize(service, owner, study, sample_ref, include_members=False)
     exact = selected["match_filter"] == "exact_glottocode"
     sample = (
@@ -355,7 +381,13 @@ def read_imputation_population(
 
     ledgers = {col: _column_records(service, study, sample, col) for col in [target, *predictors]}
     applicable, source = ledgers[target]
-    candidates = _ledger(service, study, sample, "candidate_pairs") if predictors else []
+    candidates = (
+        _ledger(service, study, sample, "candidate_pairs")
+        if predictors or sample.get("matching")
+        else []
+    )
+    if scenario_ref:
+        candidates = scenario_pairs(candidates, changes, columns, scenario_ref)
     by_original = _candidate_index(candidates, target, grain)
     read_assets_id = sample["read_assets_id"]
     target_id = target_definition["measurement_id"]
@@ -416,20 +448,24 @@ def read_imputation_population(
                 exact,
                 column_hazards.get(column),
             )
+            if auxiliary[column]["status"] == "usable":
+                auxiliary[column]["evidence"] = provenance_review(
+                    records, auxiliary[column]["endpoints"]
+                )
         observed = status == "usable"
         endpoints = [e for info in auxiliary.values() for e in info["endpoints"]]
         linked = {
             link["language_key"]
-            for e in endpoints
-            for link in e["correspondences"]
-            if link["fixed_match"] and link["language_key"]
+            for link in by_original[original]
+            if link["language_key"] and _linked(link, exact)
         }
-        works = source_work_keys(
+        trace = work_trace(
             [
                 *records,
                 *(r for e in endpoints if e["status"] == "usable" for r in e["records"]),
             ]
         )
+        works = trace.validation_links()
         rows.append(
             dict(
                 unit_id=unit_id,
@@ -444,6 +480,8 @@ def read_imputation_population(
         units.append(
             dict(
                 **provenance,
+                source_coverage=trace.status,
+                known_source_works=trace.names(),
                 target_group="observed" if observed else "missing",
                 linked_languages=sorted(linked),
                 source_works=works,
@@ -455,20 +493,67 @@ def read_imputation_population(
             )
         )
     observed = sum(row["target"] is not None for row in rows)
+    observed_codes = {code_key(row["target"]) for row in rows if row["target"] is not None}
+    # A source may publish a category for "no data". Never promote that
+    # administrative code to a prediction level by copying the codebook.
+    missing_markers = {
+        code_key(raw): raw
+        for unit in units
+        for record in unit["records"]
+        if record["status"] in MISSING
+        and (raw := record.get("raw_code")) is not None
+        and _usable_value(raw)
+        and code_key(raw) not in observed_codes
+    }
     summary = dict(
         unit=grain,
         target_label=target_definition["name"],
+        source_missing_markers=list(missing_markers.values()),
         auxiliary_labels={column: columns[column]["name"] for column in predictors},
         auxiliary_temporal_scope={
             column: _temporal_status(target_definition, columns[column]) for column in predictors
         },
         eligible=len(rows),
         target_observed=observed,
+        observed_publication_coverage=dict(
+            sorted(
+                Counter(
+                    u["source_coverage"] for u in units if u["target_group"] == "observed"
+                ).items()
+            )
+        ),
         validation_links={
             field: sum(r["target"] is not None and bool(r[field]) for r in rows)
             for field in ("linked_languages", "source_works")
         },
         target_missing=len(rows) - observed,
+        original_target_audit={
+            "total": len(units) + len(exclusions),
+            "applicability_recorded_in_source": dict(
+                Counter(
+                    item.get("applicability") or "not_reported"
+                    for bucket in (units, exclusions)
+                    for item in bucket
+                )
+            ),
+            "missing_with_unknown_applicability": sum(
+                u["target_group"] == "missing" and u.get("applicability") == "unknown"
+                for u in units
+            ),
+            "overlapping_reasons": dict(
+                sorted(
+                    Counter(
+                        reason
+                        for bucket in (units, exclusions)
+                        for item in bucket
+                        for reason in set(item["reasons"])
+                    ).items()
+                )
+            ),
+            "multiple_reasons": sum(
+                len(set(item["reasons"])) > 1 for bucket in (units, exclusions) for item in bucket
+            ),
+        },
         target_missing_by_status=dict(
             sorted(
                 Counter(
@@ -484,7 +569,9 @@ def read_imputation_population(
             "family": sum(row["family"] is None for row in rows),
             "area": sum(row["area"] is None for row in rows),
         },
-        complete_sample_members=selected["count"],
+        complete_sample_members=overview["scenario"]["count"]
+        if scenario_ref
+        else selected["count"],
         match_filter=selected["match_filter"],
     )
     return ImputationPopulation(

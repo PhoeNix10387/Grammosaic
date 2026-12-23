@@ -871,6 +871,43 @@ it("prioritizes original discussion selection over an earlier domain interaction
     ),
   ).toBe("true");
 });
+it.each([false, true])("attaches the bar's own denominator once (plotted counts %s)", async (withCounts) => {
+  const mark = value.selections![0];
+  const member = {run_id:"upstream",artifact_name:"members.csv",sample_members:true};
+  const base = [1, 3, 5, 7];
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    ...(withCounts && {group_rates: {
+      partition: false, scale: 1 as const, unit: "语言",
+      cells: [{count: 2, total: 8}, {count: 3, total: 4}],
+    }}),
+    selections: [{...mark, sources: [
+      ...mark.sources,
+      {...member,member_role:"numerator",row_indices:[1,3,5]},
+      {...member,member_role:"denominator",row_indices:base},
+    ]}],
+  });
+  render(<NativeCodeView run={run} artifact={artifact} activeReader />);
+  fireEvent.click(await screen.findByRole("button", {name:withCounts ? "A，two: 0.75（3/4）" : "A，two: 0.75"}));
+  const ask = () => {
+    const listener = vi.fn();
+    window.addEventListener(RESEARCH_ATTACHMENT_EVENT, listener, {once:true});
+    fireEvent.click(screen.getByRole("button", {name:"就此提问"}));
+    return listener.mock.calls[0][0].detail;
+  };
+  expect(ask()).toMatchObject({
+    references:[{selection_ids:[mark.id],member_focus:{
+      role:"numerator",run_id:"upstream",artifact_name:"members.csv",row_indices:[1,3,5],reference_rows:base,
+    }}], selectionLabel:withCounts ? "A，two　0.75（3/4），已选分子" : "A，two　0.75，这一档 3/4 条记录",
+  });
+  fireEvent.click(screen.getByRole("button", {name:"组内其余 1"}));
+  const rest = ask();
+  expect(rest.references[0].member_focus).toMatchObject({role:"remainder",row_indices:[7],reference_rows:base});
+  expect(rest.selectionLabel).toContain(withCounts ? "组内其余 1 条记录" : "组内其余 1/4 条记录");
+  fireEvent.click(screen.getByRole("button", {name:"整组 4"}));
+  expect(ask().references[0].member_focus).not.toHaveProperty("reference_rows");
+});
+
 it.each([
   ["numerator", [1, 3, 5], "这一档 3"],
   ["remainder", [7], "组内其余 1"],
@@ -895,7 +932,7 @@ it.each([
   expect((await screen.findByRole("button", { name: label })).getAttribute("aria-pressed")).toBe("true");
   expect(onReference).toHaveBeenLastCalledWith(
     expect.objectContaining({ selection_ids: [original.id], member_focus: memberFocus }),
-    { label: "A，two　0.75，" + label },
+    { label: "A，two　0.75，" + label + " 条记录" },
   );
 });
 
@@ -1283,6 +1320,55 @@ it.each([true, false])(
     }
   },
 );
+
+it("wraps crowded categories without losing the original keys or brushing in later strips", async () => {
+  const names = Array.from({ length: 35 }, (_, i) => "分类组" + String(i).padStart(2, "0"));
+  const rows = [...names].reverse().map((key, i) => [key, "2", "id-" + i, "1", "3"]);
+  const data: NativeView = {
+    ...value,
+    chart: {
+      kind: "scatter", source: value.chart.source, x: "code", y: "value", lower: "lo", upper: "hi",
+      x_scale: "category", category_order: names, point_key: "id", x_jitter: 0.2, show_legend: false,
+    },
+    columns: ["code", "value", "id", "lo", "hi"], rows,
+    row_indices: rows.map((_, i) => i + 7), x_offsets: rows.map(() => 0.1),
+    derived_selections: true,
+    selections: rows.map(([, , id], i) => ({
+      id, label: "语言" + i + "（2 条）", unit: "语言",
+      sources: [{ ...value.chart.source, row_indices: [i + 7] }],
+    })),
+  };
+  vi.mocked(codeApi.view).mockResolvedValue(data);
+  const onReference = vi.fn();
+  render(<NativeCodeView run={run} artifact={artifact} onReference={onReference}/>);
+  const svg = await screen.findByRole("group", { name: data.title });
+  const panels = [...svg.querySelectorAll('[data-role="category-panel"]')];
+  expect(panels.length).toBeGreaterThan(1);
+  const ticks = [...svg.querySelectorAll('[data-role="x-tick"]')];
+  expect(ticks.map(t => t.textContent)).toEqual(names);
+  const marks = [...svg.querySelectorAll("[data-source-row]")];
+  expect(marks).toHaveLength(names.length);
+  const cy = (node: Element) => Number(node.querySelector("circle")!.getAttribute("cy"));
+  const last = svg.querySelector('[data-object-key="id-0"]')!;
+  expect(last.getAttribute("data-source-row")).toBe("7");
+  const step = Number(panels.at(-1)!.getAttribute("transform")!.split(" ")[1].replace(")", ""));
+  expect(cy(last) - cy(marks.at(-1)!)).toBeCloseTo(step);
+  const x = Number(last.querySelector("circle")!.getAttribute("cx"));
+  expect(x).toBeGreaterThan(Number(ticks.at(-1)!.getAttribute("x")));
+  vi.spyOn(svg, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, ...svg.getAttribute("viewBox")!.split(" ").slice(2).map(Number)),
+  );
+  for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+    const offset = type === "pointerdown" ? -10 : 10;
+    const event = new MouseEvent(type, {bubbles:true, clientX:x+offset, clientY:cy(last)+offset});
+    Object.defineProperty(event, "pointerId", { value: 1 });
+    fireEvent(svg, event);
+  }
+  await waitFor(() => expect(onReference).toHaveBeenLastCalledWith({
+    kind: "code", run_id: run.id, artifact_name: artifact.name, selection_ids: ["id-0"],
+  }));
+  expect(screen.getByText("语言0（2 条），分类组34")).toBeTruthy();
+});
 
 it("uses original category order, stable intra-category offsets and exact point keys", async () => {
   const scatter: NativeView = {

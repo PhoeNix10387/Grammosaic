@@ -70,6 +70,50 @@ def test_source_read_forwards_exact_selector():
     assert result["items"][0]["source_details"]["section"]["text"] == "Full original section"
 
 
+def test_each_source_directory_opens_its_own_text_and_keeps_citation_scope():
+    from grammosaic.app.evidence.references import resolve
+    from grammosaic.assistant.workflows.object_facts import scientific_facts
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    def receipt(items):
+        return dict(tool="variables.source", status="ok", result_ref="result:original",
+                    data={"items": items})
+
+    records = []
+    for identity in ("wals:37A", "wals:38A"):
+        records.append(dict(measurement={"id": identity}, source_details={
+            "documents": [{"title": "Shared title", "document_id": "doc-" + identity}],
+            "sections": [{"section_id": "s-" + identity, "content_role": "coding",
+                          "heading_path": ["Definition"], "content_sha256": "a" * 64}],
+            "links": [{"relation": "shared_context", "scope": "chapter"}],
+        }))
+    for item in compact(receipt(records))["data"]["items"]:
+        identity = item["measurement"]["id"]
+        details = item["source_details"]
+        assert details["links"][0]["scope"] == "chapter"
+        for key, prefix in (("document", "doc-"), ("section", "s-")):
+            read = details[key + "s"][0]["read"]
+            assert read["tool"] == "variables.source"
+            args = VariableSourceRead.model_validate(read["arguments"])
+            assert args.ids == [identity] and getattr(args, key + "_id") == prefix + identity
+    assert "read" not in records[0]["source_details"]["sections"][0]
+    for number, record in enumerate(records):
+        details = record["source_details"]
+        details["bibliography"] = {"citation": f"Chapter {number}"}
+        details["section"] = dict(details.pop("sections")[0], text=f"Original {number}." * 600)
+    original = receipt(records)
+    shown = compact(original)
+    facts = scientific_facts(shown)["published_sources"]
+    for index, item in enumerate(shown["data"]["items"]):
+        details = item["source_details"]
+        ref = facts[index]["text_read"]["arguments"]["result_ref"]
+        complete = resolve({original["result_ref"]: original}, ref)
+        assert details["section"]["text"] == complete == f"Original {index}." * 600
+        assert facts[index]["source_ref"] == item["source_ref"]
+        assert facts[index]["bibliography"]["citation"] == f"Chapter {index}"
+        assert "Original " not in str(facts)
+
+
 def test_source_selector_requires_one_measurement_and_one_body():
     for arguments in (
         {"ids": ["wals:1A", "wals:2A"], "section_id": "section-1"},
@@ -265,6 +309,31 @@ def test_direct_definition_read_validates_current_catalogue(tmp_path):
     result = tool.read_variables(None, VariableRead(ids=[reference["id"]]))
     assert calls == [reference["id"]]
     assert result["items"] == [{"measurement": reference, "definition": {"name": "Order"}}]
+
+
+@pytest.mark.parametrize("name", ["variables.read", "variables.source"])
+def test_public_reader_offers_exact_code_candidates_without_switching_sources(name):
+    from research_data.source_catalog import MEASUREMENT_SOURCES
+
+    from grammosaic.assistant.tools.types import ToolFailure
+    from grammosaic.assistant.workflows.contracts import VariableRead
+
+    tool = VariablesTools()
+    tool.evidence = SimpleNamespace(cards=dict.fromkeys([
+        "wals:42A", "grambank:42A", "grambank:42a", "dplace:42A2", "other:42A", "wals:77B",
+    ], {"sha256": "a" * 64}))
+    reader, schema = (
+        (tool.read_variables, VariableRead) if name == "variables.read"
+        else (tool.read_variable_sources, VariableSourceRead)
+    )
+    description = schema.model_json_schema()["properties"]["ids"]["description"]
+    assert all(source in description for source in MEASUREMENT_SOURCES)
+    with pytest.raises(ToolFailure) as error:
+        reader(None, schema(ids=["wals:77B", "collection:42A", "42A"]))
+    assert error.value.code == "invalid_reference"
+    message = error.value.message
+    assert message.count("wals:42A") == message.count("grambank:42A") == 1
+    assert not any(key in message for key in ("grambank:42a", "dplace:42A2", "other:", "wals:77B"))
 
 
 @pytest.mark.parametrize("name", ["variables.read", "variables.source"])

@@ -64,7 +64,12 @@
   min-width: 32px;
 }
 .graph-foot .graph-zoom button:enabled:hover { background: var(--leaf-soft); color: var(--leaf); }
-.graph-zoom .graph-zoom-reset { width: 54px; }
+.graph-foot .graph-zoom .graph-zoom-reset {
+  min-width: 54px;
+  flex: 0 0 auto;
+  padding-inline: 5px;
+  white-space: nowrap;
+}
 @container (max-width: 900px) {
   .graph-zoom > span { display: none; }
 }

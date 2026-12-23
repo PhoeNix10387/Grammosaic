@@ -1,6 +1,9 @@
 """Adopt explicit code output as an ordinary research-owned measurement."""
 
 import hashlib
+from collections import OrderedDict
+from functools import partial
+from threading import Lock
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, ValidationError
@@ -19,6 +22,7 @@ from grammosaic.data.exploration.types import (
     ExplorationObservation,
     ObservationPopulation,
 )
+from grammosaic.data.sources.record_files import record_table
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import code
@@ -31,6 +35,39 @@ from grammosaic.research.measurement_interpretations import (
 from grammosaic.research.operation_basis import record_operation
 from grammosaic.research.transforms import output_scope, product_storage, saved_products
 from grammosaic.research.workspace import now, output
+
+
+class PreviewTables:
+    """Reuse a recent parse within a study, never an authorization or a value decision."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._tables = OrderedDict()
+        self._epoch = 0
+
+    def discard(self, owner, study):
+        with self._lock:
+            self._epoch += 1
+            for key in list(self._tables):
+                if key[:2] == (owner, study):
+                    del self._tables[key]
+
+    def read(self, owner, study, digest, data, fmt, sheet):
+        key = (owner, study, digest, fmt, sheet)
+        with self._lock:
+            epoch = self._epoch
+            if key in self._tables:
+                self._tables.move_to_end(key)
+                return self._tables[key]
+        table = record_table(data, fmt, sheet)
+        # Large inputs are always readable. Only small tables stay resident across requests.
+        if len(data) <= 2 * 1024**2 and sum(map(len, table.rows.values())) <= 100_000:
+            with self._lock:
+                if epoch == self._epoch:
+                    self._tables[key] = table
+                    if len(self._tables) > 8:
+                        self._tables.popitem(last=False)
+        return table
 
 
 class FrozenSourceObservation(ExplorationObservation):
@@ -72,7 +109,7 @@ class CodeMeasurementPreview(Model):
     error: str | None = None
 
 
-def _prepare(service, owner, research_id, run, name, products):
+def _prepare(service, owner, research_id, run, name):
     if run.status != "succeeded":
         raise ConflictError("只有成功完成的代码运行可以保存新测量；请先处理执行错误。")
     available = [item.name for item in run.artifacts if item.name.endswith(".measurement.json")]
@@ -87,11 +124,7 @@ def _prepare(service, owner, research_id, run, name, products):
             f"新测量须由 .measurement.json 文件声明；运行 {run.id} 没有测量声明。"
             " Use code.measurements on the successful run that already produced the declaration."
         )
-    path, _ = code.read_artifact(service, owner, research_id, run.id, name)
-    artifact = next(a for a in run.artifacts if a.name == name)
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != artifact.sha256:
-        raise ConflictError("代码运行保存的测量声明已改变。")
+    data, artifact = code.calculation_input(service, owner, research_id, run.id, name)
     declaration = CodeMeasurement.model_validate_json(data)
     files = {f.name: f for f in run.resolved_files}
     # Both the logical name and its actual mounted path identify the same frozen file.
@@ -103,10 +136,16 @@ def _prepare(service, owner, research_id, run, name, products):
                 s.model_copy(update={"file": names.get(s.file, s.file)}) for s in declaration.inputs
             ],
             "values": [
-                value.model_copy(update={"sources": [
-                    ref.model_copy(update={"file": names.get(ref.file, ref.file)})
-                    for ref in value.sources
-                ]}) if value.sources else value
+                value.model_copy(
+                    update={
+                        "sources": [
+                            ref.model_copy(update={"file": names.get(ref.file, ref.file)})
+                            for ref in value.sources
+                        ]
+                    }
+                )
+                if value.sources
+                else value
                 for value in declaration.values
             ],
             "anchor": declaration.anchor.model_copy(
@@ -124,18 +163,31 @@ def _prepare(service, owner, research_id, run, name, products):
             else None,
         }
     )
-    # Normalizing two aliases of the same file must not bypass uniqueness checks.
-    declaration = CodeMeasurement.model_validate(declaration.model_dump())
+    if len({item.file for item in declaration.inputs}) != len(declaration.inputs):
+        raise InvalidInputError(
+            "Input file names must be nonempty and unique after resolving aliases"
+        )
     inputs, materials = {}, {}
     normalized_inputs = []
     external_bindings = {}
+    assets = None
     # Existing material populations can supply a verified object axis to an output
     # table regardless of declaration order. Matching still uses exact object keys.
     for declared in sorted(declaration.inputs, key=lambda s: bool(s.fields)):
         source = files.get(declared.file)
-        if source is None or source.kind not in {"materials", "observations", "upload", "artifact"}:
+        if source is None or source.kind not in {
+            "materials",
+            "observations",
+            "upload",
+            "artifact",
+            "knowledge",
+        }:
             raise InvalidInputError(
                 f"{declared.file} 必须指向本次运行的测量、上传或已保存产物文件。"
+            )
+        if source.provenance.get("borrowed"):
+            raise InvalidInputError(
+                "临时查阅的表不能作为长期测量的原件。请先获准另存到研究，再重算。"
             )
         try:
             source_path = code._safe_file(
@@ -146,29 +198,16 @@ def _prepare(service, owner, research_id, run, name, products):
             raise ConflictError(f"代码运行使用的文件已无法读取：{source.name}") from error
         if hashlib.sha256(data).hexdigest() != source.sha256:
             raise ConflictError(f"代码运行使用的文件已改变：{source.name}")
-        if source.kind in {"upload", "artifact"}:
+        if source.kind in {"upload", "artifact", "knowledge"}:
             if not declared.fields or declared.variable_ids:
-                raise InvalidInputError("上传和产物输入须声明原文件字段、对象键及对象对应。")
+                raise InvalidInputError("上传文件和计算产物请用 fields 指出所用的原表字段。")
             anchor_population = (
                 inputs[declaration.anchor.file].population
                 if declaration.anchor and declaration.anchor.file in inputs
                 else None
             )
-            if declared.object_kind == "external" and anchor_population is None:
-                raise InvalidInputError(
-                    "加入材料架须明确语言或社会对象：使用实际对象键并声明language或society，"
-                    "或提供原记录到已知对象的一一对应。未对应记录仍可用于开放代码、图表和报告。"
-                )
-            assets = service.exploration_assets()
-            targets = list(declared.object_mapping.values())
-            try:
-                objects = (
-                    {obj["object_id"]: obj for obj in assets.connections.objects(targets)}
-                    if targets
-                    else {obj["object_id"]: obj for obj in assets.connections.objects()}
-                )
-            except KeyError as error:
-                raise InvalidInputError("对象对应包含未知对象。") from error
+            if assets is None:
+                assets = service.exploration_assets()
             frozen, identifiers, mapping = external_population(
                 declared,
                 data,
@@ -176,25 +215,25 @@ def _prepare(service, owner, research_id, run, name, products):
                 kind=source.kind,
                 file_format=source.format,
                 read_assets_id=assets.id,
-                objects=objects,
-                classification_nodes=assets.connections.classification_nodes(),
+                connections=assets.connections,
                 file_provenance=source.provenance,
                 anchor_population=anchor_population,
+                table_reader=partial(
+                    service.preview_tables.read, owner, research_id, source.sha256
+                ),
             )
             inputs[source.name] = frozen
+            kind = frozen.population.variables[0].measurement.object_kind
             normalized_inputs.append(
                 declared.model_copy(
                     update={
                         "variable_ids": identifiers,
-                        "object_kind": frozen.population.variables[0].measurement.object_kind,
-                        "object_mapping": mapping,
+                        "object_kind": kind,
+                        "object_mapping": mapping if kind != "external" else {},
                     }
                 )
             )
-            external_bindings[source.name] = (
-                dict(zip([f.field for f in declared.fields], identifiers, strict=True)),
-                mapping,
-            )
+            external_bindings[source.name] = normalized_inputs[-1]
             continue
         if declared.fields:
             raise InvalidInputError("既有测量输入应使用 variable_ids。")
@@ -226,36 +265,34 @@ def _prepare(service, owner, research_id, run, name, products):
         )
     normalized = declaration
     if declaration.object_source is not None:
-        binding, mapping = external_bindings[declaration.object_source["file"]]
-        try:
-            values = [
-                v.model_copy(update={"object_key": mapping[v.object_key]})
-                for v in declaration.values
-            ]
-            members = {
-                field: None
-                if getattr(declaration, field) is None
-                else [mapping[key] for key in getattr(declaration, field)]
-                for field in ("estimation_members", "application_members")
-            }
-        except KeyError as error:
-            raise InvalidInputError("输出值和成员必须引用原文件中的对象键。") from error
+        binding = external_bindings[declaration.object_source["file"]]
+        fields = dict(zip([f.field for f in binding.fields], binding.variable_ids, strict=True))
         normalized = declaration.model_copy(
             update={
                 "inputs": normalized_inputs,
                 "object_source": None,
                 "anchor": CodeMeasurementAnchor(
                     file=declaration.object_source["file"],
-                    variable_id=binding[declaration.object_source["field"]],
+                    variable_id=fields[declaration.object_source["field"]],
                 ),
-                "values": values,
-                **members,
             }
         )
     elif external_bindings:
         normalized = declaration.model_copy(update={"inputs": normalized_inputs})
     identity = hashlib.sha256(f"{run.id}:{name}:{artifact.sha256}".encode()).hexdigest()
     variable_id = "derived:" + identity
+    upstream = {
+        column.variable_id
+        for declared in normalized.inputs
+        for column in inputs[declared.file].population.variables
+        if column.variable_id in declared.variable_ids
+        and column.measurement
+        and column.measurement.derivation
+    }
+    products = {}
+    if upstream:
+        with service.database.session() as session:
+            products = saved_products(session, research_id, upstream)
     product = build_code_measurement(
         normalized,
         inputs,
@@ -263,7 +300,7 @@ def _prepare(service, owner, research_id, run, name, products):
         run_id=run.id,
         artifact_name=name,
         artifact_sha256=artifact.sha256,
-        products={key: value for key, value in products.items() if key != variable_id},
+        products=products,
         research_id=research_id,
     )
     return declaration, product, list(materials.values())
@@ -292,9 +329,6 @@ def _storage(product, materials):
 
 def list_measurements(service, owner, research_id, run_id):
     run = code.read_run(service, owner, research_id, run_id)
-    with service.database.session() as session:
-        record = service.owned(session, owner, research_id)
-        products = saved_products(session, research_id)
     items = []
     for artifact in run.artifacts:
         if not artifact.name.endswith(".measurement.json"):
@@ -302,7 +336,7 @@ def list_measurements(service, owner, research_id, run_id):
         item = CodeMeasurementPreview(artifact_name=artifact.name)
         try:
             declaration, product, materials = _prepare(
-                service, owner, research_id, run, artifact.name, products
+                service, owner, research_id, run, artifact.name
             )
             _, _, material = _storage(product, materials)
         except (ValidationError, InvalidInputError, ConflictError) as error:
@@ -351,12 +385,11 @@ def list_measurements(service, owner, research_id, run_id):
 
 def save(service, owner, research_id, run_id, name, *, task_context=None, shelf_item=None):
     run = code.read_run(service, owner, research_id, run_id)
-    with service.database.session() as session:
-        service.owned(session, owner, research_id)
-        source_task = service.check_task(session, research_id, task_context)
-        products = saved_products(session, research_id)
+    if task_context is not None:
+        with service.database.session() as session:
+            service.check_task(session, research_id, task_context)
     try:
-        _, product, materials = _prepare(service, owner, research_id, run, name, products)
+        _, product, materials = _prepare(service, owner, research_id, run, name)
     except ValidationError as error:
         raise InvalidInputError("新测量声明无效：" + str(error)) from error
     with service.database.session() as session:

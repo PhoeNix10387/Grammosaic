@@ -7,7 +7,7 @@ from itertools import product
 from math import fsum, isfinite, prod
 from typing import Literal
 
-from .identification import Case, RangeResult, Unknown, Value
+from .identification import Case, RangeResult, Unknown, Value, _cardinality
 from .method_references import method_references
 
 
@@ -51,6 +51,8 @@ class Verification:
         """Start a hypothetical plan with explicit joint masses on the surviving cases."""
         if not model.strip():
             raise ValueError("Name the assumptions behind the joint probabilities")
+        if self.domain.terms:
+            raise ValueError("A probability model for joint outcomes requires explicit enumeration")
         positions, cases, _ = self._remaining()
         if any(c.state != "evaluated" for c in cases):
             raise ValueError("Squared loss needs a defined value in every feasible case")
@@ -80,12 +82,14 @@ class Verification:
         return updated
 
     def _remaining(self, trace=None):
-        if self.domain.method != "enumeration":
+        if self.domain.method != "enumeration" and not self.domain.terms:
             raise ValueError("A worst-case guarantee needs a full enumeration")
         positions = {u.key: i for i, u in enumerate(self.domain.unknowns)}
         fixed = {}
         cases = [c for c in self.domain.cases if c.state != "excluded"]
-        if not cases:
+        if self.domain.terms:
+            cases = self.domain
+        elif not cases:
             raise ValueError("The domain contains no feasible cases")
         if trace:
             trace(cases)
@@ -106,7 +110,10 @@ class Verification:
                 if fixed.setdefault(i, value) != value:
                     raise ValueError("Conflicting evidence requires a new decision")
                 additions[i] = value
-            cases = [c for c in cases if all(c.options[i] == v for i, v in additions.items())]
+            if self.domain.terms:
+                cases = self._condition(fixed)
+            else:
+                cases = [c for c in cases if all(c.options[i] == v for i, v in additions.items())]
             if not cases:
                 raise ValueError(
                     "Incompatible evidence. Revisit the assumptions before conditioning"
@@ -114,6 +121,9 @@ class Verification:
             if trace:
                 trace(cases)
         return positions, cases, fixed
+
+    def _condition(self, fixed):
+        return self.domain.conditioned({self.domain.unknowns[i].key: v for i, v in fixed.items()})
 
     def assess(
         self,
@@ -139,9 +149,16 @@ class Verification:
             trajectory.append(extent(rows))
 
         def extent(rows):
-            valid = [c.value for c in rows if c.state == "evaluated"]
-            defined = len(valid) == len(rows)
-            lo, hi = (min(valid), max(valid)) if defined else (None, None)
+            if isinstance(rows, RangeResult):
+                defined = rows.bounds is not None
+                lo, hi = rows.bounds or (None, None)
+                cases = _cardinality(len(u.options) for u in rows.unknowns)
+                undefined = rows.undefined if rows.undefined < 2**53 else rows.undefined_label
+            else:
+                valid = [c.value for c in rows if c.state == "evaluated"]
+                defined = len(valid) == len(rows)
+                lo, hi = (min(valid), max(valid)) if defined else (None, None)
+                cases, undefined = len(rows), len(rows) - len(valid)
             direction = "unresolved"
             if defined:
                 if lo > threshold:
@@ -151,8 +168,8 @@ class Verification:
                 elif lo == hi:
                     direction = "equal"
             return dict(
-                cases=len(rows),
-                undefined=len(rows) - len(valid),
+                cases=cases,
+                undefined=undefined,
                 lower=lo,
                 upper=hi,
                 direction=direction,
@@ -165,8 +182,21 @@ class Verification:
             raise ValueError("Resolve original fact keys before comparing checks")
         columns = [pos[k] for k in keys]
         partitions = defaultdict(list)
-        for case in cases:
-            partitions[tuple(case.options[i] for i in columns)].append(case)
+        if self.domain.terms:
+            if weight is not None or explanation is not None:
+                raise ValueError(
+                    "Joint probabilities and explanations need enumerated possibilities"
+                )
+            options = [
+                (fixed[i],) if i in fixed else self.domain.unknowns[i].options for i in columns
+            ]
+            for answer in product(*options):
+                partitions[answer] = self._condition(
+                    {**fixed, **dict(zip(columns, answer, strict=True))}
+                )
+        else:
+            for case in cases:
+                partitions[tuple(case.options[i] for i in columns)].append(case)
 
         def summary(rows):
             data = extent(rows)

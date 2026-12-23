@@ -1,5 +1,6 @@
 """Opt-in proportions and contrasts backed by exact saved CSV records."""
 
+import re
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, Inexact, localcontext
 from typing import Annotated, Literal
 
@@ -29,19 +30,24 @@ class ComparisonCondition(Model):
     value: str = Field(description="Exact saved CSV value.")
 
 
-class ComparisonRowCount(Model):
-    run_id: str = Field(min_length=1)
-    artifact_name: str = Field(min_length=1, pattern=r"(?i:\.csv)$")
+class _RowFilters(Model):
     where: list[ComparisonCondition] = Field(
         default_factory=list,
-        description="Count rows matching every exact equality. An empty list counts all data rows.",
+        description=(
+            "Select rows matching every exact equality before applying either group filter."
+        ),
     )
 
     @model_validator(mode="after")
     def distinct_columns(self):
         if len({condition.column for condition in self.where}) != len(self.where):
-            raise ValueError("Count conditions must use distinct columns")
+            raise ValueError("Row filters must use distinct columns")
         return self
+
+
+class ComparisonRowCount(_RowFilters):
+    run_id: str = Field(min_length=1)
+    artifact_name: str = Field(min_length=1, pattern=r"(?i:\.csv)$")
 
 
 ComparisonCount = Annotated[list[ComparisonCell], Field(min_length=1)] | ComparisonRowCount
@@ -64,8 +70,8 @@ class ComparisonGroup(Model):
         return self
 
 
-class ComparisonMemberSource(Model):
-    """One saved row per observational unit in this comparison's eligible set."""
+class ComparisonMemberSource(_RowFilters):
+    """One row per eligible unit. For two groups, unrelated rows stay outside the contrast."""
 
     run_id: Label
     artifact_name: str = Field(pattern=r"(?i:.+\.csv)$")
@@ -89,7 +95,11 @@ class ComparisonMemberSource(Model):
         default=None, description="Filter defining the focal subset."
     )
     reference: ComparisonCondition | None = Field(
-        default=None, description="Other group. Omit for a contrast with the overall baseline."
+        default=None,
+        description=(
+            "Other disjoint subset. Rows matching neither group are out of scope. Omit for an "
+            "overall baseline."
+        )
     )
     weight_column: Label | None = Field(default=None, description="Original contribution per unit.")
     assignment_column: Label | None = Field(
@@ -101,6 +111,7 @@ class ComparisonMemberSource(Model):
             self.target,
             self.unit,
             tuple(self.keys),
+            tuple(sorted((term.column, term.value) for term in self.where)),
             self.assignment_column,
             *(
                 (term.column, term.value) if term else None
@@ -263,7 +274,9 @@ def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
     def cell_value(cell, *, weighted):
         raw = cell_text(cell).strip()
         try:
-            value = Decimal(raw) if weighted else int(raw)
+            # CSV writers often store counts as 24.0 in columns shared with weights.
+            # Strip only an exact zero fraction. Never round via a binary float.
+            value = Decimal(raw) if weighted else int(re.sub(r"(?<=\d)\.0+\Z", "", raw))
             if weighted and not value.is_finite():
                 raise ValueError
             if value < 0:

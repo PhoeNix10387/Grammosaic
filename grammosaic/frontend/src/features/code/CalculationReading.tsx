@@ -8,6 +8,7 @@ const inputKinds: Record<
   string
 > = {
   materials: "已保存材料",
+  knowledge: "本研究保留的编码或复算输入",
   upload: "用户上传文件",
   observations: "公开测量的原观察",
   source_table: "公开数据库原表与目录",
@@ -90,7 +91,9 @@ export function CalculationInputs({
                     查看本次使用的共同样本
                   </button>
                 ) : (
-                  inputKinds[file.kind]
+                  file.kind === "upload" && file.provenance?.reading === "public_download"
+                    ? "从公开网站导入的文件"
+                    : inputKinds[file.kind]
                 )}
                 {prediction && (
                   <>

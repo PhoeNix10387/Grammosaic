@@ -10,6 +10,7 @@ from grammosaic.assistant.tools.handlers import public_text
 from grammosaic.assistant.tools.types import ToolFailure
 
 PROXY = "GRAMMOSAIC_CODEX_PROXY_URL"
+RETRY = "GRAMMOSAIC_WEB_TLS_RETRY"
 SITE = "https://paper.example/full?q=1"
 IP = "93.184.216.34"
 TUNNEL = b"HTTP/1.1 200 Connection Established\r\n\r\n"
@@ -39,6 +40,7 @@ class Wire(httpcore.AsyncMockStream):
 
 @pytest.fixture
 def network(monkeypatch):
+    monkeypatch.setenv(RETRY, "direct")
     monkeypatch.setenv(PROXY, "http://reader:secret@127.0.0.1:7890")
     monkeypatch.setenv("HTTPS_PROXY", "http://unrelated.example:7777")
     monkeypatch.setenv("NO_PROXY", "*")
@@ -86,6 +88,122 @@ def test_project_proxy_pins_each_hop_and_isolates_host_tls_and_auth(network):
         assert b"authorization" not in request.lower() and b"cookie:" not in request.lower()
         assert stream.names == [name] and stream.closed
     assert b"GET /full?q=1 HTTP/1.1" in first.sent
+
+
+class BrokenTLS(Wire):
+    def __init__(self, error):
+        super().__init__(TUNNEL)
+        self.error = error
+
+    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        self.names.append(server_hostname)
+        try:
+            try:
+                raise self.error
+            except ssl.SSLEOFError:
+                # AnyIO translates this to an end-of-stream signal from None.
+                raise EOFError from None
+        except (OSError, EOFError) as error:
+            raise httpcore.ConnectError("TLS failed") from error
+
+
+@pytest.mark.parametrize("error", [ssl.SSLEOFError(), ConnectionResetError()])
+def test_interrupted_site_handshake_reuses_ip_sni_and_checks_next_redirect(network, error):
+    broken = BrokenTLS(error)
+    direct = Wire(
+        b"HTTP/1.1 302 Found\r\nLocation: https://other.example/page\r\nContent-Length: 0\r\n\r\n"
+    )
+    last = Wire(TUNNEL, PAGE)
+    calls = network([[IP], [IP]], broken, direct, last)
+    assert public_text.acquire(SITE)["value"]["passages"] == ["Text\n"]
+    assert calls == [("127.0.0.1", 7890), (IP, 443), ("127.0.0.1", 7890)]
+    assert all(s.closed for s in (broken, direct, last))
+    assert broken.names == direct.names == ["paper.example"]
+    assert last.names == ["other.example"]
+    assert b"GET " not in broken.sent
+    assert direct.sent.startswith(b"GET /full?q=1 HTTP/1.1")
+    assert b"Host: paper.example" in direct.sent
+    assert b"authorization" not in direct.sent.lower()
+
+
+@pytest.mark.parametrize("policy", [None, "false", "*"])
+def test_retry_requires_explicit_operator_policy(network, monkeypatch, policy):
+    if policy is None:
+        monkeypatch.delenv(RETRY)
+    else:
+        monkeypatch.setenv(RETRY, policy)
+    wire = BrokenTLS(ssl.SSLEOFError())
+    calls = network([[IP]], wire)
+    with pytest.raises(public_text.PageUnavailable) as exc:
+        public_text.download(SITE)
+    assert exc.value.reason == "site_tls" and wire.closed
+    assert calls == [("127.0.0.1", 7890)]
+
+
+@pytest.mark.parametrize("error", [ssl.SSLCertVerificationError(), ssl.SSLError(), OSError()])
+def test_other_handshake_failures_never_change_route(network, error):
+    wire = BrokenTLS(error)
+    calls = network([[IP]], wire)
+    with pytest.raises(public_text.PageUnavailable) as exc:
+        public_text.download(SITE)
+    kind = "site_certificate" if isinstance(error, ssl.SSLCertVerificationError) else "site_tls"
+    assert exc.value.reason == kind and wire.closed
+    assert calls == [("127.0.0.1", 7890)]
+
+
+def test_direct_retry_stops_on_redirect_to_private_address(network):
+    direct = Wire(b"HTTP/1.1 302 Found\r\nLocation: https://private.example/\r\n\r\n")
+    calls = network([[IP], ["192.168.0.1"]], BrokenTLS(ssl.SSLEOFError()), direct)
+    with pytest.raises(ToolFailure) as exc:
+        public_text.download(SITE)
+    assert exc.value.code == "invalid_input" and direct.closed
+    assert calls == [("127.0.0.1", 7890), (IP, 443)]
+
+
+def test_dataset_never_follows_http_downgrade_even_after_recovery(network):
+    direct = Wire(b"HTTP/1.1 302 Found\r\nLocation: http://other.example/data.csv\r\n\r\n")
+    calls = network([[IP]], BrokenTLS(ConnectionAbortedError()), direct)
+    with pytest.raises(ToolFailure) as exc:
+        public_text.download(SITE, require_https=True)
+    assert exc.value.code == "invalid_input" and direct.closed
+    assert calls == [("127.0.0.1", 7890), (IP, 443)]
+
+
+def test_cancel_between_paths_prevents_the_direct_connection(network):
+    import threading
+
+    cancelled = threading.Event()
+
+    class StoppedTunnel(BrokenTLS):
+        async def aclose(self):
+            cancelled.set()
+            await super().aclose()
+
+    tunnel = StoppedTunnel(ssl.SSLEOFError())
+    calls = network([[IP]], tunnel)
+    with pytest.raises(ToolFailure) as exc:
+        public_text.download(SITE, cancelled=cancelled)
+    assert exc.value.code == "cancelled" and tunnel.closed
+    assert calls == [("127.0.0.1", 7890)]
+
+
+def test_second_handshake_failure_never_retries_and_does_not_skip_certificate_checks(network):
+    direct = BrokenTLS(ssl.SSLCertVerificationError())
+    calls = network([[IP]], BrokenTLS(ssl.SSLEOFError()), direct)
+    with pytest.raises(public_text.PageUnavailable) as exc:
+        public_text.download(SITE)
+    assert exc.value.reason == "site_certificate"
+    assert calls == [("127.0.0.1", 7890), (IP, 443)]
+    assert b"GET " not in direct.sent
+
+
+def test_server_denial_after_get_does_not_change_route(network):
+    wire = Wire(TUNNEL, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+    calls = network([[IP]], wire)
+    with pytest.raises(public_text.PageUnavailable) as exc:
+        public_text.download(SITE)
+    assert exc.value.reason == "http_403" and wire.closed
+    assert calls == [("127.0.0.1", 7890)]
 
 
 def test_http_site_via_https_proxy_uses_pinned_ipv6(network, monkeypatch):

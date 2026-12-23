@@ -85,6 +85,28 @@ def test_progress_duplicates_do_not_commit_or_hide_new_states(tools):
     assert kinds == ["model_progress"] * 4 + ["model_started", "model_progress"]
 
 
+def test_ongoing_output_advances_last_confirmation_without_repeated_commits(tools, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    task_id = str(uuid4())
+    with store.database.session() as session:
+        session.add(TaskRow(
+            id=task_id, research_id=ctx.research_id, kind="assistant",
+            status="running", version=1, generation=1, payload={},
+        ))
+        session.commit()
+    start = datetime(2026, 1, 2, tzinfo=UTC)
+    current = start
+    monkeypatch.setattr("grammosaic.assistant.tasks.store.now", lambda: current.isoformat())
+    for offset in (0, 0, 2, 30, 31, 60, 61):
+        current = start + timedelta(seconds=offset)
+        assert store.write(task_id, 1, "model_progress", {"state": "responding"})
+    times = [e["at"] for e in store.events(ctx.owner, ctx.research_id, task_id)]
+    assert times == [(start + timedelta(seconds=i)).isoformat() for i in (0, 30, 60)]
+
+
 def test_artifact_only_updates_task_when_literature_source_changes(tools):
     ctx = begin(tools)
     store = TaskStore(tools.service, tools.config)

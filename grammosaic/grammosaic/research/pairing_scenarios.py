@@ -331,7 +331,11 @@ def _save(service, owner, study, overview, pages):
                 dict(research_id=study, view=view, start=start, rows=zlib.compress(content))
             )
     ref = "pairing-scenario:" + digest.hexdigest()
-    overview = {**overview, "scenario_ref": ref}
+    overview = {
+        **overview,
+        "scenario_ref": ref,
+        "mount": {"kind": "pairing_scenario", "name": "alternative", "scenario_ref": ref},
+    }
     with service.database.session() as session:
         service.require_owner(session, owner, study)
         result = session.execute(
@@ -348,6 +352,20 @@ def _save(service, owner, study, overview, pages):
             )
         session.commit()
     return overview
+
+
+def changed_links(members):
+    """Rebuild the simultaneous assignments, including explicit withheld links."""
+    chosen = {}
+    for row in members:
+        side = row["scenario"]
+        if not side:
+            continue
+        if side.get("assignment_status"):
+            chosen[row["society_key"]] = row["language_key"]
+        elif side["status"] == "excluded_non_exact":
+            chosen[row["society_key"]] = None
+    return chosen
 
 
 def read_scenario(service, owner, study, query):
@@ -498,7 +516,7 @@ def evaluate_scenario(service, owner, study, query):
     before_states = {}
     changed_states = {}
     change_rows = []
-    for row in rows:
+    for site_index, row in enumerate(rows):
         key = row["language_key"], row["society_key"]
         society = row["society_key"]
         before = before_states[key] = _before(row, baseline.get(key))
@@ -536,6 +554,7 @@ def evaluate_scenario(service, owner, study, query):
                 society_name=(endpoints.locations.get(society) or {}).get("label"),
                 before_language_name=(endpoints.originals.get(key[0]) or {}).get("label"),
                 after_language_name=(endpoints.originals.get(after_key[0]) or {}).get("label"),
+                original_site_index=site_index,
                 before_language_key=key[0],
                 after_language_key=after_key[0],
                 before_included=before["member"] is not None,
@@ -615,4 +634,22 @@ def evaluate_scenario(service, owner, study, query):
         changed_groups=dict(Counter(row["dimension"] for row in groups if row["changed"])),
         pages={view: len(entries) for view, entries in pages.items()},
     )
+    from .pairing_projection import trial_candidate
+    from .sample_diagnosis import review_facts
+
+    # Keep a compact filter index in the same immutable object. A live
+    # judgment projection never needs to decompress source citations or raw values.
+    pages["review"] = []
+    for change in change_rows:
+        raw = by_society[change["society_key"]]
+        revised = trial_candidate(raw,change,sample["columns"])
+        item = {k:change[k] for k in ("society_key","original_index","original_site_index")}
+        for name,candidate in (("before",raw),("after",revised)):
+            member = change[name]["member"]
+            item[name]=dict(
+                language=candidate["language_key"],
+                values=member["values"] if member is not None else None,
+                audit=review_facts(candidate,sample["columns"],endpoints.applicable),
+            )
+        pages["review"].append(item)
     return _save(service, owner, study, overview, pages)

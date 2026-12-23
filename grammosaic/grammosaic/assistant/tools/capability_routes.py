@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 OBJECT_READERS = {
+    "knowledge": {"knowledge.read", "knowledge.find","knowledge.rows"},
     "report": {"workspace.report.read", "evidence.sources"},
     "upload": {"research.files"},
     "reduction": {"workspace.reduction.read"},
@@ -63,8 +64,9 @@ DOMAINS = (
             ),
             capability(
                 "public web",
-                "website webpage url public page internet original html pdf",
-                "web.fetch",
+                "website webpage url public page internet original html pdf "
+                "download import dataset zip cldf",
+                "web.fetch web.import_data",
             ),
             capability(
                 "uploads",
@@ -86,7 +88,7 @@ DOMAINS = (
     ),
     Domain(
         "measurements",
-        "Find variables, inspect source definitions, or interpret adopted measurements.",
+        "Find variables, verify definitions, reuse notes and compare research codings.",
         (
             capability(
                 "variable search",
@@ -97,6 +99,33 @@ DOMAINS = (
                 "source documentation",
                 "variable origin source definition documentation provenance",
                 "variables.source.search variables.source",
+            ),
+            capability(
+                "research knowledge",
+                "find reuse saved readings notes annotations criteria coding table rows",
+                "knowledge.find knowledge.read knowledge.rows",
+                "knowledge",
+            ),
+            capability(
+                "save readings",
+                "annotate observations save criterion coding "
+                "exceptions retain personal notes copy edition",
+                "knowledge.save knowledge.retain knowledge.copy",
+                "knowledge",
+            ),
+            capability(
+                "compare codings",
+                "recompute reuse recipe script compare editions "
+                "classifications groups proportion sensitivity",
+                "knowledge.compare knowledge.contrast knowledge.recipe",
+                "knowledge",
+            ),
+            capability(
+                "coding decisions",
+                "accept review confirm checked records adopt "
+                "choose question criterion coding version",
+                "knowledge.choices knowledge.adopt knowledge.review",
+                "knowledge",
             ),
             capability(
                 "adopted measurement",
@@ -439,7 +468,7 @@ def route_requests(names, permitted, objects=(), unavailable=()):
             # Open entry points together, not every reader and shelf action.
             exact.extend(
                 tool for tool in ("evidence.sources", "research.files", "literature.keyword",
-                                  "literature.hybrid", "web.fetch")
+                                  "literature.hybrid", "web.fetch", "web.import_data")
                 if tool in permitted and tool not in unavailable
             )
             continue

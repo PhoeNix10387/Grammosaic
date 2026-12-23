@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -141,6 +142,162 @@ def test_preflight_respects_dependencies_write_barriers_and_repeat_reads():
     assert len(_group(agent, [page, ready], 0, 2)) == 2
     agent.requirements.allowed_tools = ["web.fetch"]
     assert not _group(agent, [page, ready], 0, 2)
+
+
+def test_only_frozen_inputs_may_overlap_an_independent_source_request():
+    available = {"literature.read", "variables.read", "code.execute", "code.edit", "code.read"}
+    agent = SimpleNamespace(
+        ctx=SimpleNamespace(results={"result:seen": {}}),
+        tools=SimpleNamespace(tools=available),
+        requirements=SimpleNamespace(allowed_tools=None),
+        call_arguments=lambda step: step.arguments,
+    )
+
+    def step(name, /, **args):
+        return SimpleNamespace(step=SimpleNamespace(kind="tool", name=name, arguments=args)), name
+
+    source = step("literature.read", source_ref="result:seen#/data/value")
+    run = step("code.execute", files=[{"kind": "upload", "file_id": "original"}])
+    assert len(_group(agent, [source, run], 0, 2)) == 2
+    assert len(_group(agent, [run, source], 0, 2)) == 2
+    for first in [
+        step("literature.read", source_ref="result:unseen"),
+        step("code.read", run_id="diagnose"),
+        step("code.edit", name="fit.py"),
+        step("code.execute", repeat_run_id="already-submitted"),
+    ]:
+        assert not _group(agent, [first, run, source], 0, 3)
+    for fields in [
+        {"workspace_entry": "live.py"}, {"assessment": {"target":"unknown"}},
+        {"input_refs":[{"reference":"result:future#/data/value"}]},
+        {"files":[{"kind":"sample"}]}, {"files":[{"kind":"observations"}]},
+        {"files":[{"kind":"recovery_file"}]},
+    ]:
+        assert not _group(agent, [source, step("code.execute", **fields)], 0, 2)
+
+
+@pytest.mark.parametrize("stop_run", [False, True])
+def test_catalogues_have_own_connections_and_survive_failed_sibling_and_calculation(
+    action_lab, monkeypatch, stop_run,
+):
+    row = start(action_lab)
+    assert action_lab.runtime.store.write(
+        row["id"], row["generation"], "progress", {}, status="running"
+    )
+    tool, ctx = tools(action_lab, row)
+    ctx.native_origin = ("turn", "batch")
+    agent = SimpleNamespace(
+        ctx=ctx, tools=tool,
+        requirements=SimpleNamespace(allowed_tools=None, background_delivery=False),
+        emit=tool.emit,
+        call_arguments=lambda step: tool.tools[step.name].input.model_validate(
+            step.arguments, strict=True
+        ).model_dump(mode="json"),
+    )
+    calls = [
+        (SimpleNamespace(step=SimpleNamespace(kind="tool", name=name, arguments=args)), key)
+        for key, name, args in [
+            ("first", "literature.catalogue", {"query": "Order of Adposition"}),
+            ("failure", "literature.catalogue", {"query": "unavailable"}),
+            ("counts", "code.execute",
+             {"language": "python", "title": "Count", "code": "print(440+457)"}),
+        ]
+    ]
+    all_started = threading.Barrier(3, timeout=12)
+    calculated = threading.Event()
+    threads = set()
+    original = tool.library()
+    lookup = tool.tools["literature.catalogue"]
+    execute = tool.tools["code.execute"]
+    running, release = threading.Event(), threading.Event()
+    jobs = []
+    if stop_run:
+        # Make the single scheduled job span both reads and publication of
+        # the batch. Control the user stop independently of machine speed.
+        scheduler = action_lab.service.numerical_executor
+        submit = scheduler.submit_run
+
+        def hold(*args):
+            running.set()
+            assert release.wait(30)
+            return 0
+
+        def watch(*args):
+            job = submit(*args)
+            jobs.append(job)
+            return job
+
+        monkeypatch.setattr(code, "_invoke", hold)
+        monkeypatch.setattr(code, "FOREGROUND_WAIT_SECONDS", 0.01)
+        monkeypatch.setattr(scheduler, "submit_run", watch)
+
+    def read(reader, args):
+        assert reader is not ctx and reader.results is not ctx.results
+        assert reader.cancelled is ctx.cancelled and reader.native_origin == ctx.native_origin
+        thread = threading.get_ident()
+        reader_library = tool.library()
+        assert reader_library is not original
+        threads.add(thread)
+        all_started.wait()
+        if args.query == "unavailable":
+            raise ToolFailure("not_found", "No source here")
+        assert calculated.wait(16)
+        return lookup.handler(reader, args)
+
+    def count(local, args):
+        assert local.code_operation_id
+        all_started.wait()
+        return execute.handler(local, args)
+
+    save = tool.on_tool_completed
+
+    def completed(context, name, *args, **kwargs):
+        result = save(context, name, *args, **kwargs)
+        if name == "code.execute":
+            calculated.set()
+        return result
+
+    monkeypatch.setattr(tool, "on_tool_completed", completed)
+    monkeypatch.setitem(tool.tools, lookup.name, replace(lookup, handler=read))
+    monkeypatch.setitem(tool.tools, execute.name, replace(execute, handler=count))
+    try:
+        receipts = asyncio.run(independent_calls(agent, calls, 0, len(calls), lambda: None))
+        assert len(threads) == 2 and threading.get_ident() not in threads, [
+            item.error for _, item in receipts.values()
+        ]
+        assert tool.library() is original
+        assert list(receipts) == ["first", "failure", "counts"]
+        success, failure, result = [entry[1] for entry in receipts.values()]
+        assert result.status == "ok", result.error
+        assert success.status in {"ok", "no_matches"}, success.error
+        assert success.result_ref in ctx.results
+        assert failure.error.code == "not_found"
+        assert [item["arguments"] for item in ctx.trace] == [p[0] for p in receipts.values()]
+        scope = action_lab.service, action_lab.owner, action_lab.research["id"]
+        run, = code.list_runs(*scope)
+        if stop_run:
+            assert running.wait(10) and code.read_run(*scope, run.id).auto_background
+            assert code.stop(*scope, run.id).status == "stopped"
+            release.set()
+            assert len(jobs) == 1 and jobs[0].result(10).status == "stopped"
+            assert not code.read_run(*scope, run.id).artifacts
+        else:
+            assert code.read_run(*scope, run.id).stdout.strip() == "897"
+        saved = action_lab.a.get(f"{action_lab.root}/tasks/{row['id']}/events").json()
+        started = {
+            e["data"]["invocation_id"]: e["data"] for e in saved if e["kind"] == "tool_started"
+        }
+        ended = [e["data"] for e in saved if e["kind"] == "tool_completed"]
+        assert len(started) == len(ended) == 3
+        assert all(e["callback_id"] == "batch" and e["model_call_id"] == "turn" for e in ended)
+        assert [started[e["invocation_id"]]["arguments"]["query"] for e in ended
+                if e.get("error")] == ["unavailable"]
+        assert ended[-1]["result_ref"] == success.result_ref
+        # A second read uses the original result. Do not re-enter the barrier.
+        assert tool.call(ctx, lookup.name, receipts["first"][0]).result_ref == success.result_ref
+    finally:
+        release.set()
+        tool.close()
 
 
 def test_independent_pages_keep_request_order_scope_and_each_failure(action_lab, monkeypatch):

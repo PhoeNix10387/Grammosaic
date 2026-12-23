@@ -80,7 +80,8 @@ export function SourceReader({
   const original =
     saved?.reading?.kind === "source" &&
     saved.reading.document_id === reader.document_id &&
-    saved.reading.release === reader.release
+    saved.reading.release === reader.release &&
+    saved.reading.identity === reader.identity
       ? saved.reading
       : null;
   const [returnValue, setReturnValue] = useState<ResearchContinuity | null>(

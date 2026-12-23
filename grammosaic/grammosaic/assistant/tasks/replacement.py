@@ -4,6 +4,7 @@ from sqlalchemy import delete, select
 
 from grammosaic.app import storage as rows
 from grammosaic.assistant.tasks.turn_changes import restore_changes
+from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.research import background_work
 from grammosaic.research.claims import reply_findings
 from grammosaic.research.workspace import now
@@ -76,14 +77,18 @@ def _retire_events(session, task_id, condition, dependent, *, remove_reads):
         data = item.payload["data"]
         if ref := data.get("result_ref"):
             refs.add(ref)
-        if item.payload["kind"] == "model_completed":
+        if item.payload["kind"] in WEB_SOURCE_EVENTS:
             refs.update(entry["result_ref"] for entry in data.get("saved_web_sources", []))
         if item.payload["kind"] == "result":
             dependent.update(
                 f"task:{task_id}:claim:{i}" for i, _ in reply_findings(data)
             )
         kind = item.payload["kind"]
-        call = kind.startswith(("model_", "late_model_")) or kind == "external_call_unknown"
+        # Preserve the operation kind for accounting. Readers still see only a withdrawn event.
+        call = kind.startswith(("model_", "late_model_")) or kind in {
+            "external_call_unknown", "message", "tool_started", "tool_completed",
+            "evidence_reused", "code_work", "native_request", "native_feedback",
+        }
         item.payload = {
             **item.payload, "kind": "withdrawn", **({"call_kind": kind} if call else {}),
         }
@@ -97,9 +102,10 @@ def _retire_events(session, task_id, condition, dependent, *, remove_reads):
         )
         refs.difference_update(session.scalars(still_used))
         if any(ref.startswith("web-result:") for ref in refs):
-            # A model completion can issue several source receipts without a tool event.
+            # A single provider observation can issue multiple source receipts.
             for entries in session.scalars(select(event.payload["data"]["saved_web_sources"]).where(
-                event.task_id == task_id, event.payload["kind"].as_string() == "model_completed"
+                event.task_id == task_id,
+                event.payload["kind"].as_string().in_(WEB_SOURCE_EVENTS),
             )):
                 refs.difference_update(entry["result_ref"] for entry in entries or [])
         if refs:
@@ -660,4 +666,8 @@ def replace_message(store, owner, research_id, command):
             )
         )
         session.commit()
-        return result, cancelled
+        removed=session.info.get("knowledge_withdrawn")
+    if removed:
+        from grammosaic.research.knowledge.personal import finish_withdrawal
+        finish_withdrawal(store.service)
+    return result, cancelled

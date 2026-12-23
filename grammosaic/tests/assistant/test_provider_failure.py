@@ -19,6 +19,8 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
         ("provider_authentication", "更新凭据"),
         ("provider_usage_limit", "额度恢复后重试"),
         ("provider_rate_limit", "稍后重试"),
+        ("provider_content_refusal", "内容检查拒绝"),
+        ("provider_invalid_prompt", "无法接受这次输入"),
     ],
 )
 def test_first_message_preserves_request_and_reports_provider_remedy(

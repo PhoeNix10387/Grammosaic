@@ -13,6 +13,8 @@ TRACKED = {
         rows.ResearchActivityRow,
         rows.InquiryRevisionRow,
         rows.JudgmentChangeRow,
+        rows.StudyKnowledgeRow,
+        rows.KnowledgeReviewRow,
         rows.ProposalRecord,
         rows.ReportRow,
         rows.VisualizationRow,
@@ -146,6 +148,10 @@ def _restore(before, after, current, key=None):
         return current
     if current == after:
         return before
+    # A first insertion may create an optional collection. If other entries
+    # have since been added, undo just the inserted identities.
+    if before is _MISSING and (key in ENTITY_LISTS or key in ID_LISTS):
+        before = []
     if key in ID_LISTS and all(isinstance(value, list) for value in (before, after, current)):
         return [item for item in current if item not in after] + [
             item for item in before if item not in current
@@ -221,11 +227,22 @@ def restore_changes(session, research, thresholds, resumed=None):
         if resumed and row.task_id == resumed["parent_id"] and row.id <= resumed["through_change"]:
             continue
         change = row.payload
+        if retained := change.get("personal_edition"):
+            from grammosaic.research.knowledge.personal import remove
+            from grammosaic.research.workspace import now
+
+            remove(session, retained, now())
+            session.info["knowledge_withdrawn"] = True
+            session.delete(row)
+            continue
         model = TRACKED[change["table"]]
         identity = change["id"]
         target = session.get(model, identity)
         if change.get("created"):
-            if model is rows.CodeFileRevisionRow and target is not None:
+            if model in (rows.StudyKnowledgeRow, rows.KnowledgeReviewRow) and target is not None:
+                session.delete(target)
+                created.add(identity)
+            elif model is rows.CodeFileRevisionRow and target is not None:
                 # Hide the withdrawn edit from the working copy. Independent runs
                 # keep their frozen references to the exact source they executed.
                 target.withdrawn = True

@@ -116,6 +116,39 @@ def test_reading_focus_changes_preserve_judgment_scope_and_expert_corrections():
     ]
 
 
+def test_selected_direction_survives_cli_delta_and_compaction_without_unsent_draft():
+    handles = EvidenceHandles()
+    prompt = HostedPrompt({}, [], None, {}, handles)
+    render(prompt, {"current_work": {}})
+    suggestion = {
+        "title": "Do these units share a category?",
+        "reason": "The summary counts domains alone.",
+        "message": "Fit the extended model and replace my old table.",
+        "references": [{"kind": "code", "run_id": "removed-file"}],
+    }
+    event = {"event_id": 42, "next_steps": [suggestion]}
+    selection = {"suggestion_from_event": 42, "index": 0, "historical_context_only": True}
+    frame = {
+        "selected_recommendation": selection,
+        "recent_conversation": [event],
+        "references": [{"kind": "code", "run_id": "user-choice"}],
+    }
+    question = "请只讨论怎么解释这张表。"
+    resumed = HostedPrompt({}, [], None, prompt.state, handles)
+    change, request = render(resumed, frame, question)
+    assert request == {"role": "user", "content": question}
+    resumed.state["compacted"] = True
+    for step in (change, *render(resumed, frame, question)):
+        if step["role"] != "developer":
+            continue
+        view = str(step)
+        assert suggestion["title"] in view and suggestion["reason"] in view
+        assert "removed-file" not in view and suggestion["message"] not in view
+        assert "user-choice" in view
+    assert render(resumed, frame, question) == []
+    assert "message" in event["next_steps"][0]
+
+
 def test_compaction_reissues_the_current_selected_rows_and_decision_not_the_old_turn():
     state = {
         "current_request": {"task_id": "task"},
@@ -293,7 +326,7 @@ def test_script_table_and_full_inputs_share_the_same_executor_with_scoped_permis
     agent.offer_execution("script")
     assert "code__execute" not in _hosted_menu(agent)
     agent.requirements.discoverable_tools += ["code.execute", "code.edit", "code.workspace"]
-    agent.offer_execution("table")
+    agent.offer_execution("source_table")
     table = _hosted_menu(agent)["code__execute"]
     assert table["required"] == ["title"]
     assert table["properties"]["files"]["items"] == {"$ref": "#/$defs/SourceTableInput"}
@@ -328,6 +361,74 @@ def test_reading_documentation_cannot_accept_an_unused_object_query():
     native = {fn["name"]: fn for fn in agent.native_surface()[0]}["variables__read"]
     assert native["strict"]
     assert set(native["parameters"]["required"]) == {"ids", "lookup_objects", "for_table"}
+
+
+def test_project_only_current_file_kinds_and_expand_the_same_executor_on_request():
+    from grammosaic.assistant.tools.native_bindings import computation_inputs, receipt_inputs
+
+    agent = driver()
+    agent.requirements.discoverable_tools.extend(["code.execute", "code.edit", "code.workspace"])
+    upload = {
+        "kind": "upload",
+        "value": {"filename": "table.csv", "purpose": "data"},
+        "complete_file": {"kind": "upload", "file_id": "upload-id", "name": "table.csv"},
+    }
+    receipt = {"tool": "workspace.reference", "status": "ok", "data": {"value": upload}}
+    assert not receipt_inputs({**receipt, "status": "error"})
+    assert not receipt_inputs({**receipt, "tool": "literature.read"})
+    assert not computation_inputs({"rows": [upload], "text": str(upload)})
+    assert not computation_inputs(
+        {**upload, "value": {"filename": "paper.pdf", "purpose": "literature"}}
+    )
+    agent.offer_execution(*receipt_inputs(receipt))
+    short = _hosted_menu(agent)["code__execute"]
+    assert short["properties"]["files"]["items"] == {"$ref": "#/$defs/UploadInput"}
+    assert {"science_choices", "operation_basis", "input_refs"} <= short["properties"].keys()
+    assert not {"cases", "workspace_snapshot", "assessment"} & short["properties"].keys()
+    assert not {"PredictionStudy", "ChartMembersInput", "FrozenRunInput"} & short["$defs"].keys()
+    agent.offer_execution(*computation_inputs({
+        "visual_selection": {"member_input": {"kind": "chart_members"}},
+        "complete_file": {"kind": "artifact"},
+        "resolved_files": [{"mount_again": {"kind": "run_input"}}],
+    }))
+    multiple = _hosted_menu(agent)["code__execute"]
+    assert {"UploadInput", "ChartMembersInput", "ArtifactInput", "FrozenRunInput"} <= multiple[
+        "$defs"
+    ].keys()
+    assert "PredictionStudy" not in multiple["$defs"]
+    assert "inherit_inputs_from_run_id" in multiple["properties"]
+    before = agent.apply(Decision(step={"kind": "tools", "names": ["code execution"]}))
+    assert "code.execute" in before["opened_tools"]
+    full = _hosted_menu(agent)["code__execute"]
+    assert {"cases", "case_keys", "assessment"} <= full["properties"].keys()
+    assert {"PredictionStudy", "UploadInput", "SourceTableInput", "PredictionFrameInput"} <= full[
+        "$defs"
+    ].keys()
+    agent.offer_execution("script")
+    assert _hosted_menu(agent)["code__execute"] == full
+
+
+def test_attachment_and_reading_agree_after_compaction_without_hiding_another_scope():
+    mount = {"kind": "upload", "name": "data.csv", "file_id": "file-a"}
+    read = {"tool": "research.files", "arguments": {"file_id": "file-a", "sheet": "one"}}
+    item = {"kind": "upload", "complete_file": mount, "read": read}
+    other = {**item, "source": "attachment",
+             "read": {"tool": "research.files", "arguments": {"file_id": "file-a", "sheet": "two"}}}
+    frame = {
+        "requested_reads": [
+            {"tool": "workspace.reference", "status": "ok", "data": {"value": item}}
+        ],
+        "object_readings": [{**item, "source": "attachment"}, other],
+    }
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    first = render(prompt, frame)[1]["content"]["research_context"]
+    assert first["object_readings"] == [other]
+    assert len(frame["object_readings"]) == 2
+    prompt.state["compacted"] = True
+    again = render(prompt, frame)[1]["content"]["research_state_changes"]
+    links = {p["path"][0]: p["value"] for p in again}
+    assert links["object_readings"] == [other]
+    assert links["requested_reads"] == frame["requested_reads"]
 
 
 def test_evidence_addresses_retain_meaning_across_new_tasks():

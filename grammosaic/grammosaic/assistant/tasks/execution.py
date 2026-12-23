@@ -6,6 +6,7 @@ import hashlib
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from uuid import uuid4
 
 from grammosaic.app.evidence.references import reading_target
@@ -77,7 +78,7 @@ class DurableTools(ResearchTools):
         return super().call(ctx, name, arguments)
 
     def execute_handler(self, ctx, name, arguments, handler, parsed, *, timing):
-        if name == "web.fetch":
+        if name in {"web.fetch", "web.import_data"}:
             from sqlalchemy import select
 
             from grammosaic.app.storage import ResearchRecord
@@ -93,6 +94,15 @@ class DurableTools(ResearchTools):
             if allowed is not True:
                 raise ToolFailure("invalid_authorization", "This study no longer permits web access")
             timing["web_attempt"] = uuid4().hex
+        # A deliberate second read can return the same immutable result.
+        timing["invocation_id"] = uuid4().hex
+        if ctx.native_origin:
+            timing["model_call_id"], timing["callback_id"] = ctx.native_origin
+        if name == "code.execute":
+            # A committed run remains identifiable even if the connection
+            # drops before the tool receipt or the next decision is recorded.
+            timing["operation_id"] = timing["invocation_id"]
+            ctx = replace(ctx, code_operation_id=timing["operation_id"])
         accepted = self.emit(
             "tool_started",
             {
@@ -105,7 +115,7 @@ class DurableTools(ResearchTools):
             ctx.cancel()
             raise ToolFailure("cancelled", "Task stopped before tool execution")
 
-        if name == "web.fetch":
+        if name in {"web.fetch", "web.import_data"}:
             try:
                 with measure(timing):
                     return handler(ctx, parsed)
@@ -149,6 +159,12 @@ class DurableTools(ResearchTools):
                 timing["retrieval_ms"] = max(
                     0, round((time.monotonic() - start) * 1000) - timing.get("retrieval_wait_ms", 0)
                 )
+        if (getattr(self, "yield_to_question", False)
+                and tool_effect(self.tools[name], arguments) != "read"):
+            from grammosaic.assistant.tasks.interjections import foreground_action
+
+            with foreground_action(self.row["id"], self.generation):
+                return handler(ctx, parsed)
         return handler(ctx, parsed)
 
     def on_tool_completed(self, ctx, name, arguments, result, started, *, timing):
@@ -163,6 +179,17 @@ class DurableTools(ResearchTools):
         )
         tool = self.tools.get(name)
         effect = tool_effect(tool, arguments) if tool else None
+        from grammosaic.research.knowledge.access import transient
+
+        protected_read = transient(
+            {
+                "tool": name,
+                "object_ref": result.object_ref,
+                "input": arguments,
+                "data": result.data,
+            },
+            ctx.results,
+        )
         accepted = self.runtime.store.write(
             self.row["id"],
             self.generation,
@@ -171,6 +198,7 @@ class DurableTools(ResearchTools):
                 "tool": name,
                 "duration_ms": round((time.monotonic() - started) * 1000),
                 **timing,
+                "invocation_id": timing.get("invocation_id") or uuid4().hex,
                 "status": result.status,
                 "result_ref": result.result_ref,
                 **({"object_ref": result.object_ref} if result.object_ref else {}),
@@ -191,7 +219,7 @@ class DurableTools(ResearchTools):
                 ),
             },
             artifact=None
-            if repeated_read
+            if repeated_read or protected_read
             else storable_selection(result.model_dump(), ctx.results),
         )
         return accepted
@@ -200,6 +228,9 @@ class DurableTools(ResearchTools):
         accepted = self.emit(
             "evidence_reused",
             {
+                "invocation_id": uuid4().hex,
+                **({"model_call_id": ctx.native_origin[0], "callback_id": ctx.native_origin[1]}
+                   if ctx.native_origin else {}),
                 "tool": result.tool,
                 "status": result.status,
                 "arguments": arguments,
@@ -291,17 +322,21 @@ class LoggedClient:
         if getattr(self.client, "reasoning_effort", None):
             kwargs["thinking"] = self.client.reasoning_effort
         call_id = str(uuid4())
-        declared_tools = getattr(self.client, "declared_tools", None)
-        project_tools = getattr(self.client, "project_tools", None)
+        if (native := kwargs.get("native")) is not None:
+            native.model_call_id = call_id
+        prepare_request = getattr(self.client, "prepare_request", None)
         from grammosaic.platform.model_requests import ModelResponseError, model_input_metrics
 
         try:
             tools = kwargs.get("tools")
-            if callable(project_tools):
-                tools = project_tools(tools, schema=kwargs.get("schema"))
-            elif callable(declared_tools):
-                tools = declared_tools(tools, schema=kwargs.get("schema"))
-            input_metrics = model_input_metrics(kwargs["input"], tools, kwargs.get("schema"))
+            if callable(prepare_request):
+                # Only this invocation may reuse the projection. A callback can
+                # change the same thread's available tools before its next request.
+                prepared = prepare_request(kwargs["input"], tools, kwargs.get("schema"))
+                kwargs["prepared"] = prepared
+                tools, input_metrics = prepared.tools, prepared.metrics
+            else:
+                input_metrics = model_input_metrics(kwargs["input"], tools, kwargs.get("schema"))
         except ModelResponseError as exc:
             self.emit(
                 "model_failed",
@@ -322,6 +357,7 @@ class LoggedClient:
                 "call_id": call_id,
                 **({"codex_thread_id": thread} if isinstance(thread, str) and thread else {}),
                 "name": kwargs["name"],
+                **({"tool_exchange": "native"} if native is not None else {}),
                 "input": kwargs["input"],
                 "schema": kwargs.get("schema"),
                 "tools": tools,
@@ -352,10 +388,15 @@ class LoggedClient:
             while not call.done():
                 await asyncio.wait({call}, timeout=0.2)
                 if self.cancelled.is_set() and not call.done():
-                    # Only a graceful service shutdown sets this shared deadline.
-                    # Never retry the request or wait on a normal user cancellation.
+                    # Shutdown can allow the provider to finish. A user stop
+                    # invalidates delivery immediately. Interrupt an accepted
+                    # native turn and drain only its final accounting events.
                     if self.receipt_deadline and time.monotonic() < self.receipt_deadline():
                         continue
+                    if native is not None and native.notify_question():
+                        await asyncio.wait({call}, timeout=2)
+                        if call.done():
+                            break
                     call.cancel()
                     await asyncio.gather(call, return_exceptions=True)
                     raise RuntimeError("Provider outcome unknown after cancellation")

@@ -12,6 +12,7 @@ from grammosaic.app.storage import SampleFormationPage
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import materialize
+from grammosaic.research.observation_scope import pairing_scope
 from grammosaic.research.pairing_evidence import read_pairing_evidence
 
 
@@ -124,6 +125,7 @@ def _sample_review(service, owner, study, query):
             "view": "evidence",
             "sample_ref": query.sample_ref,
             "sample_member": chosen,
+            "measurement_evidence": pairing_scope(service, study, assets.root, sample, chosen),
             "offset": query.offset,
             **evidence,
         }

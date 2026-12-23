@@ -67,6 +67,9 @@ def cited_quantities(reference, artifact, pointer):
     owned = (artifact.get("data") or {}).get("value") or {}
     if not isinstance(owned, dict) or artifact.get("status", "ok") != "ok":
         return []
+    if tool == "knowledge.contrast" and owned.get("collection") == "study":
+        from grammosaic.research.knowledge.quantities import readings
+        return readings(reference, artifact, owned, pointer)
     if tool in {"research.record.read", "research.record.save"}:
         readings = owned.get("quantity_readings") or []
         if pointer in {
@@ -241,6 +244,7 @@ def _sample_quantities(reference, artifact, owned, pointer):
             context={
                 "target": target.model_dump(mode="json", exclude_none=True),
                 **_present(cell, "qualifications"),
+                **_present(sample, "comparison"),
             },
         )
     ]
@@ -379,6 +383,9 @@ def quantity_text(reading):
     """A local note at an evidence link. Never interpret a raw field as a rate."""
     meaning = reading.semantics
     values = {**(reading.context.get("basis") or {}), **reading.values}
+    if reading.kind == "coding_contrast":
+        from grammosaic.research.knowledge.quantities import describe
+        return describe(reading, values)
     if reading.kind == "table_cell":
         return f"{meaning['label']} = {values['value']}（原表值）"
     if reading.kind not in {"sample_rate", "plotted_value"}:

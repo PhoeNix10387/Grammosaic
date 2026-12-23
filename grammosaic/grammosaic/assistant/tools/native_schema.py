@@ -51,33 +51,55 @@ def control_parameters(model):
 
 
 def execution_parameters(schema, profile):
-    """Narrow a private copy of CodeExecute for a known table or working script.
-
-    The executor, input model and authority are unchanged. The regular schema
-    projection drops definitions that are no longer reachable.
-    """
+    """Project the same executor onto the active bindings, without changing validation."""
     fields = schema["properties"]
-    fields.pop("assessment")
-    if profile == "table":
-        fields.pop("cases")
-        fields.pop("case_keys")
-        items = fields["files"]["items"]
-        table, = [item for item in items["oneOf"] if item.get("$ref") == "#/$defs/SourceTableInput"]
-        fields["files"]["items"] = table
-        instruction = (
-            "Create a table from the selected source tables with Python or R. Mount each as "
-            "kind=source_table. /work/files.json lists named descriptors. Read each path as JSON "
-            "with native fields in rows[].values. Save a CSV in /work/outputs/."
+    for name in ("assessment", "cases", "case_keys"):
+        fields.pop(name)
+    kinds = profile - {"script"}
+    instructions = []
+    if kinds:
+        files = fields["files"]
+        # Derive the union from CodeFileInput. A new kind cannot accidentally expose
+        # a renamed or unrelated contract and no other executor needs maintaining.
+        mapping = files["items"]["discriminator"]["mapping"]
+        refs = [{"$ref": ref} for kind, ref in mapping.items() if kind in kinds]
+        if len(refs) != len(kinds):
+            raise ValueError("Unknown execution binding")
+        files["items"] = refs[0] if len(refs) == 1 else {"oneOf": refs}
+        files["description"] = (
+            "Copy the supplied file bindings into this list. /work/files.json is an array "
+            "of named descriptors with path and format. Local names must be distinct."
         )
-    elif profile == "script":
-        fields.pop("files")
-        instruction = (
-            "Run the saved script using workspace_entry or a pinned workspace_snapshot. "
-            "Keep its analysis, frozen inputs and helpers unless a change is intended."
-        )
+        if "upload" in kinds:
+            instructions.append(
+                "complete_file mounts the whole upload. Respect any selected sheet or rows."
+            )
+        if "source_table" in kinds:
+            instructions.append(
+                "Read each source_table path as JSON with native fields in rows[].values."
+            )
+        if "artifact" in kinds or "chart_members" in kinds:
+            instructions.append(
+                "Use selected_file or member_input for selected records, "
+                "complete_file for the original."
+            )
     else:
-        raise ValueError("Unknown execution profile")
-    return (
-        instruction + " For new file bindings, other data sources or fold assessment, "
-        "open the full contract with tools(names=['code execution'])."
-    )
+        fields.pop("files")
+    if "script" not in profile and "run_input" not in kinds:
+        for name in ("workspace_entry", "workspace_snapshot", "inherit_inputs_from_run_id",
+                     "repeat_run_id", "fresh_inputs"):
+            fields.pop(name)
+    else:
+        instructions.append(
+            "For a script use workspace_entry or a pinned workspace_snapshot, retaining its "
+            "inputs and helpers unless you choose fresh_inputs."
+        )
+        if "run_input" in kinds:
+            instructions.append("To rename a frozen input, keep input_name fixed and change name.")
+    return " ".join([
+        "Run Python or R on the current material. Save artifacts with provenance. "
+        "research_methods supports Bernoulli, Gaussian and ordinal regression.",
+        *instructions,
+        "For other inputs, variants, or isolated prediction assessment, expand this same "
+        "operation with tools(names=['code execution']).",
+    ])

@@ -2,7 +2,8 @@ import type { ProgressReport } from "../../shared/api/report";
 
 type Passage = NonNullable<ProgressReport["affected_passages"]>[string];
 type Citation = Passage["citations"][string];
-type Link = { key: string; citation: Citation; marker: HTMLElement };
+type Link = { key: string; citation: Citation };
+type Correction = NonNullable<Passage["evidence_changes"]>[number];
 export type ReadingStop = { path: string; status: Passage["status"]; label: string; judgments?: string[] };
 
 export function reviewSummary(stops: ReadingStop[]) {
@@ -115,7 +116,7 @@ export function passageStart(marker: HTMLElement) {
       const heading = el.previousElementSibling;
       return heading?.matches("h2,h3") ? heading : el;
     }
-    if (el.matches("[data-cited-judgment]") && el.getAttribute("data-passage")) break;
+    if (el.matches(".reading-change[data-passage]")) break;
   }
   return marker;
 }
@@ -137,28 +138,33 @@ export function reportMargins(markers: HTMLElement[], report: ProgressReport, ca
       if (citation.claim_path === path) incoming.set(key, citation);
     }
   }
-  const groups = new Map<string, Link[]>();
+  const groups = new Map<string, { marker: HTMLElement; entries: Link[] }>();
+  const changesByKey = new Map<string, Correction>();
   const links = new Map<string, Citation>();
   for (const marker of markers) {
+    const path = marker.dataset.evidencePassage;
+    if (path && report.affected_passages?.[path]?.evidence_changes?.length && !groups.has(path)) {
+      groups.set(path, { marker, entries: [] });
+    }
     const key = marker.dataset.citationKey;
     if (!key || links.has(key)) continue;
     const citation = incoming.get(key);
     if (!citation || citation.record_id !== marker.dataset.citedJudgment) continue;
     links.set(key, citation);
-    const group = groups.get(citation.claim_path) ?? [];
-    group.push({ key, citation, marker });
+    const group = groups.get(citation.claim_path) ?? { marker, entries: [] };
+    group.entries.push({ key, citation });
     groups.set(citation.claim_path, group);
   }
   const changes: ReadingStop[] = [];
-  for (const [path, entries] of groups) {
-    const { status } = report.affected_passages![path];
-    const { marker } = entries[0];
+  for (const [path, { marker, entries }] of groups) {
+    const { status, evidence_changes = [] } = report.affected_passages![path];
+    marker.hidden = false;
     marker.className = "reading-change";
     marker.dataset.passage = path;
     marker.dataset.state = status;
     const id = "reading-review-" + changes.length;
     const header = marker.ownerDocument.createElement(canOpen ? "button" : "strong");
-    header.textContent = action[status];
+    header.textContent = status === "review" && evidence_changes.length ? "核对本段依据" : action[status];
     header.className = "change-toggle";
     if (canOpen) {
       header.setAttribute("type", "button");
@@ -169,9 +175,24 @@ export function reportMargins(markers: HTMLElement[], report: ProgressReport, ca
     const details = write(marker, "change-body", "");
     details.id = id;
     details.hidden = canOpen;
+    for (const cause of evidence_changes) {
+      const row = write(details, "change-entry", "");
+      write(row, "change-reason", cause.reason);
+      if (canOpen && cause.source) {
+        const button = row.ownerDocument.createElement("button");
+        const key = path + ":" + cause.id;
+        changesByKey.set(key, cause);
+        button.type = "button";
+        button.dataset.changeKey = key;
+        button.textContent = "查看更正位置";
+        row.append(button);
+      }
+    }
     explain(details, entries, canOpen);
     changes.push({path, status, label:labelAt(marker), judgments: entries.map(({citation}) =>
       JSON.stringify([citation.question_id, citation.record_id]))});
   }
-  return { changes, links, unplaced: incoming.size > links.size };
+  const unplaced = incoming.size > links.size || Object.entries(report.affected_passages ?? {})
+    .some(([path, p]) => p.evidence_changes?.length && !groups.has(path));
+  return { changes, links, changesByKey, unplaced };
 }

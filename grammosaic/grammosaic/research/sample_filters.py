@@ -80,7 +80,13 @@ class AuditPosition(Model):
         description="Select a subset within the reference. Complement keeps the same reference.",
     )
     by: list[Grouping] = Field(default_factory=list, description="Cross the chosen dimensions.")
-    contrast: WithinContrast | None = None
+    contrast: WithinContrast | None = Field(
+        default=None,
+        description=(
+            "Two codes in reference, comparison order. Add outcome to check distinct measured "
+            "observations."
+        ),
+    )
     outcome: str | None = Field(
         default=None, description="Describe observed outcome variation in each group."
     )
@@ -123,8 +129,11 @@ class AuditPosition(Model):
 
 
 class AuditQuery(Model):
-    sample_ref: str
+    sample_ref: str = Field(
+        description="Frozen sample. An exact_glottocode selection requires audit.base=joint. "
+        "Use its parent sample to examine losses."
+    )
     audit: AuditPosition = Field(default_factory=AuditPosition)
-    view: Literal["overview", "groups", "members", "records", "points"] = "overview"
+    view: Literal["overview", "groups", "members", "records", "points", "works"] = "overview"
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=1000)

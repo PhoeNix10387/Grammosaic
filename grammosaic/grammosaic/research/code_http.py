@@ -16,7 +16,12 @@ from grammosaic.research.code_views import (
     read_view,
     save_chart,
 )
-from grammosaic.research.code_workspace import read_file
+from grammosaic.research.code_workspace import (
+    ScriptComparison,
+    ScriptRevision,
+    read_file,
+    read_revision,
+)
 from grammosaic.research.record_views import ResearchFinding
 from grammosaic.research.sample_distribution import SampleDistribution, table_distribution
 
@@ -24,6 +29,17 @@ from grammosaic.research.sample_distribution import SampleDistribution, table_di
 def install_routes(app, research, user):
     CurrentUser = Annotated[object, Depends(user)]
     base = "/api/researches/{research_id}/code-runs"
+
+    @app.get(
+        "/api/researches/{research_id}/script-revisions/{revision}",
+        response_model=ScriptRevision | ScriptComparison,
+    )
+    def script_revision(
+        research_id: str, revision: str, current: CurrentUser, from_revision: str | None = None,
+    ):
+        return read_revision(
+            research, current.id, research_id, revision, from_revision=from_revision
+        )
 
     @app.post(base + "/{run_id}/views", response_model=code.CodeArtifact)
     def author_chart(research_id: str, run_id: str, body: SaveChart, current: CurrentUser):

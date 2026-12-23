@@ -1,5 +1,6 @@
 import json
 import urllib.error
+from http.client import IncompleteRead
 from io import BytesIO
 
 import pymupdf
@@ -71,6 +72,22 @@ def test_reference_doi_is_ignored_and_nonmatch_is_cached(tmp_path, monkeypatch):
         }
     assert len(requests) == 1
     assert "cited-work" not in requests[0]
+
+
+def test_incomplete_registry_responses_preserve_local_bibliographic_evidence(tmp_path, monkeypatch):
+    path = _pdf(tmp_path, embedded={"title": _TITLE, "subject": "DOI: 10.1234/villages"})
+
+    def truncated(*args, **kwargs):
+        raise IncompleteRead(b'{"message":')
+
+    monkeypatch.setattr(upload_metadata.urllib.request, "urlopen", truncated)
+    monkeypatch.setattr(upload_metadata, "_bounded_pause", lambda _: None)
+    result = upload_metadata.lookup_pdf_metadata(path, tmp_path / "cache")
+    assert result["metadata_status"] == "unavailable"
+    assert result["title"] == _TITLE
+    assert result["doi"] == "10.1234/villages"
+    assert result["metadata_provenance"]["doi"]
+    assert "year" not in result
 
 
 def test_transient_doi_failure_can_be_retried_without_repeating_cached_404(tmp_path, monkeypatch):

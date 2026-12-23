@@ -4,11 +4,17 @@ import asyncio
 import json
 import os
 import signal
-from collections import deque
+from collections import defaultdict, deque
 from time import monotonic
 from uuid import UUID
 
 from grammosaic.platform.codex_web import WebSearch
+from grammosaic.platform.codex_workbench import (
+    WORKBENCH,
+    declined,
+    valid_invocation,
+    verify_registration,
+)
 from grammosaic.platform.model_requests import ModelResponseError
 
 # One policy for thread creation, resumption and every turn, including retries.
@@ -29,11 +35,54 @@ _ACTIVITY_INTERVAL = 30
 _QUIET_INTERVAL = 60
 _STATUS_TIMEOUT = 30
 _IDLE_GRACE = 5
+# Both conditions must hold for *one run* of insignificant JSON whitespace.
+# Neither total output length nor time spent on a tool or on reasoning counts.
+_PADDING_FLOOR = 64 * 1024
+
+
+class _MessageProgress:
+    """Track structural whitespace across chunks without retaining any message text."""
+
+    def __init__(self):
+        self.quoted = self.escaped = False
+        self.padding = 0
+        self.since = None
+
+    def advance(self, delta, now):
+        progress = False
+        for char in delta:
+            if not self.quoted and char in " \t\n\r":
+                if not self.padding:
+                    self.since = now
+                self.padding += 1
+                continue
+            self.padding = 0
+            self.since = None
+            progress = True
+            if self.escaped:
+                self.escaped = False
+            elif char == "\\" and self.quoted:
+                self.escaped = True
+            elif char == '"':
+                self.quoted = not self.quoted
+        return progress
+
+    def stalled(self, now):
+        return self.padding >= _PADDING_FLOOR and now - self.since >= _QUIET_INTERVAL
+
+
+def _padding_failure():
+    return ModelResponseError(
+        "CLI structured reply stalled on whitespace outside string values",
+        code="provider_stalled_output",
+    )
 
 
 def cli_permissions(web):
     """Both CLI transports may use public retrieval, never local execution."""
-    disabled = ("shell_tool", "multi_agent", "plugins", "apps", "image_generation",
+    # The workbench waits for committed runs and resumes the owning study.
+    # A CLI-local timer would hold a slot and has no knowledge of that queue.
+    disabled = ("shell_tool", "sleep_tool", "multi_agent", "plugins", "apps", "image_generation",
                 "view_image", "hooks", "memories")
     return [
         *(arg for feature in disabled for arg in ("--disable", feature)),
@@ -64,6 +113,13 @@ def codex_failure_code(error, *, resuming=False):
         if kind == "modelNotFound":
             return "model_unavailable"
     message = str(error).lower()
+    if "flagged as potentially violating our usage policy" in message:
+        return "provider_content_refusal"
+    if isinstance(error, dict) and (
+        kind in {"invalidPrompt", "invalid_prompt"}
+        or error.get("codex_error_info") == "invalid_prompt"
+    ):
+        return "provider_invalid_prompt"
     if resuming and any(s in message for s in (
         "no rollout found", "rollout not found", "thread not found", "no session found",
         "failed to load rollout",
@@ -85,6 +141,7 @@ class CodexSession:
     def __init__(self):
         self.process = None
         self.thread = None
+        self.workbench = False
         self.request_id = 0
         self._retired_checks: set[int] = set()
         self.web = WebSearch()
@@ -121,8 +178,14 @@ class CodexSession:
         if not raw:
             raise _failure("CLI closed its connection")
         event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise _failure("Invalid Codex message")
         if "id" in event and "method" in event:
-            raise _failure("Unexpected native request")
+            if not self.workbench or event["method"] != "item/tool/call":
+                raise _failure("Unexpected native request")
+            if not isinstance(event.get("params"), dict):
+                # Decline a malformed callback without affecting later valid calls.
+                event["params"] = {}
         return event
 
     async def _receive(self):
@@ -130,7 +193,7 @@ class CodexSession:
         # late reply can be ignored, including during the next turn/start.
         while True:
             msg = await self._read()
-            if msg.get("id") not in self._retired_checks:
+            if "method" in msg or msg.get("id") not in self._retired_checks:
                 return msg
             self._retired_checks.remove(msg["id"])
 
@@ -143,6 +206,12 @@ class CodexSession:
         request = await self._request(method, params)
         while True:
             msg = await self._receive()
+            if "id" in msg and "method" in msg:
+                if early is not None:
+                    early.append(msg)
+                else:
+                    await self._send({"id": msg["id"], "result": declined(msg.get("params") or {})})
+                continue
             if "id" in msg:
                 if msg["id"] != request or "error" in msg:
                     raise _failure(msg.get("error"), resuming=method == "thread/resume")
@@ -181,7 +250,10 @@ class CodexSession:
                 params["config"]["mcp_servers"] = {name: {"enabled": False} for name in servers}
             if expected:
                 response = await self._rpc("thread/resume", {**params, "threadId": expected, "excludeTurns": True})
+                verify_registration(response["thread"], env, self.workbench)
             else:
+                if self.workbench:
+                    params["dynamicTools"] = [WORKBENCH]
                 response = await self._rpc("thread/start", params)
             if response.get("model", MODEL) != MODEL:
                 raise ModelResponseError("Codex selected another model", code="model_unavailable")
@@ -200,13 +272,16 @@ class CodexSession:
         return started["turn"]["id"]
 
     async def step(self, executable, cwd, env, expected, prompt, schema, timeout=300,
-                   *, on_progress=None, web=None):
+                   *, on_progress=None, web=None, native=None):
         current = web or WebSearch()
-        if self.process is not None and self.web.mode != current.mode:
+        if self.process is not None and (
+            self.web.mode != current.mode or self.workbench != (native is not None)
+        ):
             # The setting belongs to the CLI connection. Resume the same thread
             # with the new permissions, even for a temporary structured-only step.
             await self.close()
         self.web = current
+        self.workbench = native is not None
         self.reset_receipt(expected)
         self.receipt["codex_prompt_characters"] = len(prompt)
         early = deque()
@@ -214,21 +289,51 @@ class CodexSession:
         async with asyncio.timeout(timeout):
             turn = await self._start(executable, cwd, env, expected, prompt, schema, early)
 
+        # An accepted CLI turn may produce several independently metered responses.
+        self.receipt["codex_turn_id"] = turn
         accepted = monotonic()
         self.receipt["codex_accept_ms"] = round((accepted - opening) * 1000)
         if on_progress is not None:
             on_progress("accepted")
-        body, _ = await self._completion(turn, early, timeout, on_progress=on_progress)
-        self.receipt["codex_turn_ms"] = round((monotonic() - accepted) * 1000)
+        listener = None
+        if native is not None:
+            listener = asyncio.create_task(self._followup(native, turn))
+        try:
+            body, _ = await self._completion(
+                turn, early, timeout, on_progress=on_progress, native=native
+            )
+        finally:
+            if listener is not None:
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+            self.receipt["codex_turn_ms"] = round((monotonic() - accepted) * 1000)
         return body, dict(self.receipt)
 
-    async def _turn_events(self, turn, early, timeout):
+    async def _followup(self, native, turn):
+        await native.wait_for_question()
+        await self._interrupt(turn)
+
+    async def _interrupt(self, turn):
+        if self.receipt.get("codex_interrupted"):
+            return
+        self.receipt["codex_interrupted"] = True
+        self.request_id += 1
+        # The acknowledgement and final usage can arrive in either order.
+        self._retired_checks.add(self.request_id)
+        await self._send({"id": self.request_id, "method": "turn/interrupt", "params": {
+            "threadId": self.thread, "turnId": turn,
+        }})
+
+    async def _turn_events(self, turn, early, timeout, native=None):
         """Read notifications and local health checks from the same stream."""
         interval = min(timeout, _QUIET_INTERVAL)
         deadline = monotonic() + interval
         check = None
         idle = False
         seen_items = set()
+        dispatched = set()
+        streams = defaultdict(_MessageProgress)
+        stalled = False
         while True:
             if early:
                 event = early.popleft()
@@ -240,6 +345,8 @@ class CodexSession:
                     async with asyncio.timeout(remaining):
                         event = await self._receive()
                 except TimeoutError:
+                    if stalled:
+                        raise _padding_failure() from None
                     if check is not None or idle:
                         raise
                     # A check never starts another turn, nor does its reply
@@ -251,6 +358,49 @@ class CodexSession:
                             "threadId": self.thread, "includeTurns": False,
                         })
                     continue
+                except (OSError, ValueError, ModelResponseError):
+                    # A failed drain (e.g. EOF or an oversized final line) must
+                    # not hide why we interrupted or certify the earlier usage.
+                    if stalled:
+                        raise _padding_failure() from None
+                    raise
+            if "id" in event and "method" in event:
+                if native is None or event["method"] != "item/tool/call":
+                    raise _failure("Unexpected native request")
+                params = event.get("params") or {}
+                identity = params.get("callId")
+                if (params.get("threadId") != self.thread or params.get("turnId") != turn
+                        or self.receipt.get("codex_interrupted")
+                        or not isinstance(identity, str) or not identity or identity in dispatched
+                        or not valid_invocation(params)):
+                    await self._send({"id": event["id"], "result": declined(params)})
+                    continue
+                dispatched.add(identity)
+                if check is not None:
+                    self._retired_checks.add(check)
+                    check = None
+                self.receipt["codex_native_callbacks"] = len(dispatched)
+                for stream in streams.values():
+                    if stream is not None:
+                        stream.padding = 0
+                # Host computation is outside the provider's quiet-time watchdog.
+                # There is no callback installed on the pooled connection at rest.
+                feedback = await native.invoke(
+                    params, dict(self.receipt), list(self.web.completed.values())
+                )
+                if feedback is None or self.receipt.get("codex_interrupted"):
+                    await self._interrupt(turn)
+                else:
+                    await self._send({"id": event["id"], "result": {
+                        "success": True, "structuredContent": feedback,
+                    }})
+                    self.receipt["codex_feedback_characters"] = (
+                        self.receipt.get("codex_feedback_characters", 0)
+                        + len(json.dumps(feedback, ensure_ascii=False, separators=(",", ":")))
+                    )
+                idle = False
+                deadline = monotonic() + interval
+                continue
             if "id" in event:
                 if check is None or event["id"] != check or "error" in event:
                     raise _failure(event.get("error"))
@@ -271,10 +421,43 @@ class CodexSession:
             done = method == "turn/completed"
             if (p["turn"]["id"] if done else p.get("turnId")) != turn:
                 continue
+            if stalled:
+                # No late answer, new action or progress update can revive this
+                # turn. Retain accounting if it arrives before the interrupt ends.
+                if method == "thread/tokenUsage/updated" or done:
+                    yield method, p, False
+                if done:
+                    return
+                continue
             activity = method in _RESPONSE_DELTAS and bool(p.get("delta"))
+            if (activity and method == "item/agentMessage/delta"
+                    and (stream := streams[p.get("itemId")]) is not None):
+                now = monotonic()
+                activity = stream.advance(p["delta"], now)
+                if stream.stalled(now) and not self.receipt.get("codex_interrupted"):
+                    stalled = True
+                    self.receipt["codex_padding_characters"] = stream.padding
+                    self.receipt["codex_padding_ms"] = round((now - stream.since) * 1000)
+                    if check is not None:
+                        self._retired_checks.add(check)
+                        check = None
+                    try:
+                        async with asyncio.timeout(min(timeout, _STATUS_TIMEOUT)):
+                            await self._interrupt(turn)
+                    except (TimeoutError, OSError):
+                        raise _padding_failure() from None
+                    deadline = monotonic() + min(timeout, _STATUS_TIMEOUT)
+                    continue
+            if method == "error" and p.get("willRetry"):
+                streams.clear()
             if method in {"item/started", "item/completed"}:
                 item = p["item"]
                 identity = item.get("id") or item.get("call_id")
+                if item["type"] == "agentMessage":
+                    if method == "item/completed":
+                        streams.pop(identity, None)
+                    elif item.get("phase") == "commentary":
+                        streams[identity] = None  # Free-form progress, not a JSON reply.
                 if item["type"] in {"reasoning", "agentMessage", "webSearch"}:
                     activity = not identity or (method, identity) not in seen_items
                     if identity:
@@ -289,17 +472,24 @@ class CodexSession:
             if done:
                 return
 
-    async def _completion(self, turn, early, timeout, *, on_progress=None):
+    async def _completion(self, turn, early, timeout, *, on_progress=None, native=None):
         message = usage = None
-        usage_complete = False
+        usage_complete = usage_after_stall = False
         retry_code = terminal_error = None
         receipt = getattr(self, "receipt", {})
         last_notice = monotonic()
         waiting = last_notice
-        async for method, p, activity in self._turn_events(turn, early, timeout):
+        async for method, p, activity in self._turn_events(turn, early, timeout, native):
             if method == "turn/completed":
-                if usage_complete:
+                stalled = bool(receipt.get("codex_padding_characters"))
+                if usage_complete and (not stalled or usage_after_stall):
                     receipt.pop("codex_usage_incomplete", None)
+                if stalled:
+                    raise _padding_failure()
+                if receipt.get("codex_interrupted") and p["turn"]["status"] in {
+                    "interrupted", "completed"
+                }:
+                    return {}, usage
                 if p["turn"]["status"] != "completed":
                     raise _failure(p["turn"].get("error") or terminal_error)
                 break
@@ -308,6 +498,8 @@ class CodexSession:
                 and p.get("item", {}).get("type") == "contextCompaction"
             ):
                 receipt["codex_context_compacted"] = True
+                if native is not None:
+                    receipt["codex_compaction_epoch"] = receipt.get("codex_compaction_epoch", 0) + 1
             if method == "error":
                 if p.get("willRetry") is True:
                     # Notifications are not necessarily distinct provider requests.
@@ -340,7 +532,11 @@ class CodexSession:
                 item = p["item"]
                 if item["type"] == "webSearch":
                     self.web.observe(item, done=method == "item/completed")
+                elif item["type"] == "dynamicToolCall" and native is not None:
+                    continue
                 elif item["type"] not in ("userMessage", "reasoning", "contextCompaction", "agentMessage"):
+                    # Do not retain an unknown action's arguments or content.
+                    receipt["codex_unexpected_item"] = str(item["type"])[:80]
                     raise _failure("Unexpected native action")
                 elif (method == "item/completed" and item["type"] == "agentMessage"
                       and item.get("phase") in {None, "final_answer"}):
@@ -358,6 +554,9 @@ class CodexSession:
                         and all(type(n) is int and n >= 0 for n in reading.values())
                         and reading["cached_input_tokens"] <= reading["input_tokens"]
                         and all(reading.get(key, 0) >= value for key, value in (usage or {}).items())):
+                    if reading != usage:
+                        receipt["codex_usage_updates"] = receipt.get("codex_usage_updates", 0) + 1
+                        usage_after_stall = bool(receipt.get("codex_padding_characters"))
                     usage = reading
                     usage_complete = True
                     receipt["codex_thread_usage"] = usage

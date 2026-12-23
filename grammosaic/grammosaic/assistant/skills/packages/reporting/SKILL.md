@@ -10,7 +10,7 @@ Preserve the reference population, direction and denominator across figures and 
 
 Use a comparison already returned by the original result or a saved judgment. Bind original count cells with `key_comparisons`. For weighted rates, supply `weighting` and bind the original weight-sum cells for both numerator and denominator. Cite the saved comparison in the report so the weighting rule, group totals and contrast stay together. Consult the original input or full record for a missing condition, a challenge or a requested independent check. Repeated readings or explanations of the same observation retain its original evidential basis.
 
-For a comparison likely to be revised, bind an existing eligible-unit CSV in `member_source` when available. Use original identifiers at the unit of analysis, including both IDs for a pair. Keep the same target only for the same population, measurements, event and reference. A change in weighting can change the scientific target. Totals alone cannot identify changes of members or explain a cause.
+For a central comparison, bind the original unit CSV in `member_source` when available. Apply `where` for any shared restriction and keep both group filters on the same original table. Use original identifiers at the unit of analysis, including both IDs for a pair. Keep the same target only for the same population, measurements, event and reference. A change in weighting can change the scientific target. Totals alone cannot identify changes of members or explain a cause.
 
 ## Preserve and deliver
 

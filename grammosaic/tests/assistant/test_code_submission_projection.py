@@ -270,7 +270,7 @@ def test_frozen_input_alias_reads_original_and_remounts_the_local_copy():
     value = receipt["data"]["value"]
     assert value["files"][0]["source_read"]["arguments"] == {"run_id": "old", "input_file": "folds"}
     assert value["resolved_files"][0]["mount_again"] == {
-        "kind": "run_input", "run_id": "comparison", "name": "prior",
+        "kind": "run_input", "run_id": "comparison", "name": "prior", "input_name": "prior",
     }
 
 

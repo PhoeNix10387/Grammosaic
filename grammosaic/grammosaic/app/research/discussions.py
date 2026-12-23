@@ -540,11 +540,13 @@ def freeze_reference(researches, owner, research_id, request):
             request=request, value=value, selection=selection, visual_selection=visual_selection
         ).model_dump(mode="json")
     if request.kind == "upload":
-        from grammosaic.app.research.discussion_contracts import UploadSnapshot
+        from grammosaic.app.research.discussion_contracts import UploadedTableHeader, UploadSnapshot
+        from grammosaic.data.sources.record_files import delimited_header, text_encoding
+        from grammosaic.research.code_inputs import path_format
         from grammosaic.research.files import read_content, verified_original
 
         if request.sheet is None:
-            item, _ = verified_original(researches, owner, research_id, request.file_id)
+            item, original = verified_original(researches, owner, research_id, request.file_id)
         else:
             read = read_content(
                 researches, owner, research_id, request.file_id, sheet=request.sheet, limit=1
@@ -554,7 +556,25 @@ def freeze_reference(researches, owner, research_id, request):
             item = read["file"]
         if item["sha256"] != request.sha256:
             raise ConflictError("这份文件与选择时的版本不符，请重新选择。")
-        return UploadSnapshot(request=request, value=item).model_dump(mode="json")
+        header = None
+        if request.sheet is not None:
+            header = UploadedTableHeader(format="xlsx", columns=read["columns"])
+        else:
+            fmt = path_format(item["filename"], item["media_type"])
+            if request.row_indices:
+                from grammosaic.research.files import selected_records
+
+                selected = selected_records(original, fmt, request.row_indices, request.column)
+                header = UploadedTableHeader(
+                    format=fmt, columns=selected.columns, encoding=text_encoding(original)
+                )
+            elif fmt in {"csv", "tsv"} and item.get("readable"):
+                header = UploadedTableHeader(
+                    format=fmt,
+                    columns=delimited_header(original, fmt),
+                    encoding=text_encoding(original),
+                )
+        return UploadSnapshot(request=request, value=item, header=header).model_dump(mode="json")
     if request.kind == "report":
         from grammosaic.app.reports import read_report_preview
         from grammosaic.app.research.discussion_contracts import ReportSnapshot

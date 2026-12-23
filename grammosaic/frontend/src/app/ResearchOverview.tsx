@@ -63,6 +63,7 @@ type Props = {
   onOpen: (target: PathTarget) => void;
   onResume?: () => void;
   onDiscussion?: () => void;
+  onDelivery?: () => void;
 };
 
 export function ResearchOverview({
@@ -90,6 +91,7 @@ export function ResearchOverview({
   onOpen,
   onResume,
   onDiscussion,
+  onDelivery,
 }: Props) {
   const directory = useMemo(
     () => graphDirectory(catalog, delivery, analyses, drafts?.count),
@@ -120,6 +122,12 @@ export function ResearchOverview({
         <span className="graph-count">{totals[key]}</span>
       </button>
     ) : null;
+  const answer = onDelivery && (
+    <button type="button" onClick={onDelivery}>
+      <Icon name="chat" size={15} />
+      阅读委托答复
+    </button>
+  );
   const resume =
     onResume && !initialSection ? (
       <button type="button" onClick={onResume}>
@@ -152,6 +160,7 @@ export function ResearchOverview({
           onHistory={onHistory}
           onResume={onResume}
           onDiscussion={onDiscussion}
+          onDelivery={onDelivery}
           back={inquiry ? () => setPlace(undefined) : undefined}
           navigate={setPlace}
         />
@@ -186,6 +195,7 @@ export function ResearchOverview({
           }
           shortcuts={
             <>
+              {answer}
               {shortcut("unassigned", "未关联问题的分析")}
               {shortcut("findings", "其他判断")}
               {shortcut("activities", "研究活动")}
@@ -197,6 +207,7 @@ export function ResearchOverview({
       ) : (
         <section className="graph-waiting">
           <h1>{catalog?.research_path?.question || question}</h1>
+          {answer}
           {resume}
         </section>
       )}

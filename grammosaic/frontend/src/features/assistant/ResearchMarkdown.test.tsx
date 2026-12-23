@@ -4,7 +4,33 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ResearchMarkdown } from "./ResearchMarkdown";
 import { ReplyReading } from "./ReplyReading";
+import { pathDestination } from "../../app/workspaceNavigation";
 import type { ResearchFile } from "../../shared/api/files";
+
+it("opens the script revision bound to this reply, including after a handle is reused", () => {
+  const open = vi.fn();
+  const entry = (id: string) => (
+    <ResearchMarkdown text="[分析脚本](E6)" onOpenDelivery={open}
+      task={{reply_links: {E6: {kind: "script_revision", id}}}} />
+  );
+  const view = render(entry("old"));
+  for (const id of ["new", "old"]) {
+    view.rerender(entry(id));
+    fireEvent.click(screen.getByTitle("打开引用的这版脚本"));
+    expect(pathDestination(open.mock.calls.at(-1)![0])).toEqual({
+      kind: "evidence", target: {kind: "script_revision", id},
+    });
+  }
+});
+
+it("preserves both endpoints of the cited script comparison", () => {
+  const open = vi.fn();
+  const link = {kind: "script_revision" as const, id: "current", from_revision: "original"};
+  render(<ResearchMarkdown text="[比较脚本](E7)" onOpenDelivery={open}
+    task={{reply_links: {E7: link}}} />);
+  fireEvent.click(screen.getByTitle("对照两版脚本"));
+  expect(pathDestination(open.mock.calls[0][0])).toEqual({kind: "evidence", target: link});
+});
 
 it("handles CJK emphasis beside punctuation without changing literal code, escapes or links", () => {
   const text = "**结论：**该组有**「差异」**的证据。\n\n" +
@@ -17,6 +43,48 @@ it("handles CJK emphasis beside punctuation without changing literal code, escap
     expect(view.container.textContent).toContain("**原文**");
     expect(screen.getByRole("link", { name: "原表" }).getAttribute("href")).toBe("https://example.org/source?a=2");
   }
+});
+
+it("keeps file downloads distinct from table readings and rejects other studies", () => {
+  const url = "/api/researches/study/files/data/download";
+  const openTable = vi.fn();
+  const file = { id: "data", filename: "data.csv" } as ResearchFile;
+  render(<ReplyReading.Provider value={{
+    research: "study", files: [file], openTable, tasks: [], openTarget: vi.fn(),
+  }}>
+    <ResearchMarkdown
+      text={"[查看原表](" + url + ") [下载](" + url + "#download) [其他研究](" +
+        url.replace("/study/", "/other/") + "#download)"}
+      task={{ research_id: "study" }}
+    />
+  </ReplyReading.Provider>);
+  const link = screen.getByRole("link", { name: "下载" });
+  expect(link.hasAttribute("download")).toBe(true);
+  expect(link.getAttribute("href")).toBe(url + "#download");
+  expect(screen.queryByRole("link", { name: "其他研究" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看原表" }));
+  expect(openTable).toHaveBeenCalledOnce();
+});
+
+it("opens clean tab files as tables and preserves originals with leading notes as downloads", () => {
+  const openTable = vi.fn();
+  const files = [
+    { id: "clean", filename: "clean.TAB", media_type: "text/tab-separated-values" },
+    { id: "notes", filename: "notes.tab", media_type: "text/plain" },
+  ] as ResearchFile[];
+  const base = "/api/researches/study/files/";
+  render(<ReplyReading.Provider value={{
+    research: "study", files, openTable, tasks: [], openTarget: vi.fn(),
+  }}>
+    <ResearchMarkdown
+      text={"[原表](" + base + "clean/download) [含引文的原件](" + base + "notes/download)"}
+      task={{ research_id: "study" }}
+    />
+  </ReplyReading.Provider>);
+  expect(screen.getByRole("link", { name: "含引文的原件" }).getAttribute("href"))
+    .toBe(base + "notes/download");
+  fireEvent.click(screen.getByRole("button", { name: "原表" }));
+  expect(openTable).toHaveBeenCalledOnce();
 });
 
 it("resolves an explicit row or an unambiguous table coordinate without guessing from numbers", () => {
@@ -91,6 +159,33 @@ it("opens the exact saved file in the workbench from its reply, including encode
   expect(screen.queryByRole("link")).toBeNull();
   view.rerender(<ResearchMarkdown text={text} task={{reply_links: {}}} onOpenDelivery={open} />);
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("downloads only an explicitly bound whole table and still opens ordinary citations", () => {
+  const target = {kind: "code" as const, id: "original", artifact_name: "data/语序 1.csv"};
+  const file = "/api/researches/study/code-runs/original/files/data/" + encodeURIComponent("语序 1.csv");
+  const raw = file + "#download";
+  const other = raw.replace("/study/", "/other/");
+  const missing = raw.replace("original", "absent");
+  const open = vi.fn();
+  const key = decodeURIComponent(raw);
+  const text = `[原表](E3.file1) [CSV](${raw}) [另一个研究](${other}) [未登记](${missing})`;
+  const entry = (selected: boolean) => <ResearchMarkdown
+    task={{research_id: "study", reply_links: {
+      "E3.file1": target,
+      [key]: selected ? {...target, row_indices: [1]} : target,
+      [decodeURIComponent(other)]: target,
+    }}}
+    onOpenDelivery={open} text={text} />;
+  const view = render(entry(false));
+  const download = screen.getByRole("link", {name:"CSV"});
+  expect(download.getAttribute("href")).toBe(raw);
+  expect(download.getAttribute("download")).toBe("语序 1.csv");
+  expect(screen.getAllByRole("link")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", {name: "原表"}));
+  expect(open.mock.calls).toEqual([[target]]);
+  view.rerender(entry(true));
+  expect(screen.queryByRole("link")).toBeNull();
 });
 
 it("opens a bound passage in the evidence reader and leaves unbound handles inert", () => {

@@ -7,21 +7,36 @@ from sqlalchemy import JSON, func, select
 
 from grammosaic.platform.contracts import Model
 
-
 RunStatus = Literal["queued", "running", "succeeded", "failed", "stopped", "timed_out"]
 
 
 class CalculationInput(Model):
     name: str = Field(
-        min_length=1, description="Exact file mount used, including inherited mounts."
+        min_length=1, description="Exact mount name, or outputs/<file.csv> with source_rows_column "
+        "for detail rows saved alongside the summary in this run."
     )
     output: str = Field(min_length=1, description="One output file name or stdout.")
+    source_rows_column: str | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Column in the output CSV. Required for an outputs/ source, optional for "
+        "a mount. Each cell holds the contributing row index or JSON array of indices in "
+        "the source CSV or uploaded TSV, zero-based without the header. Use [] for a known "
+        "empty contribution. Omit the entire outputs/ link if correspondence is unknown.",
+    )
+    pairing_side: Literal["baseline", "scenario", "both"] | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description=(
+            "For a pairing_scenario file only. Identify which side informed this output. "
+            "Omit when unknown."
+        ),
+    )
     row_indices: list[StrictInt] | None = Field(
         default=None,
         min_length=1,
         description=(
-            "Zero-based positions in the mounted CSV after any file selection, excluding the "
-            "header. Omit when using the whole mount or when exact use is unknown."
+            "Zero-based positions in the mounted CSV (or uploaded TSV) after any selection, "
+            "excluding the header. Omit when using the whole mount or when exact use is unknown."
         ),
     )
 
@@ -32,16 +47,54 @@ def declarations(run):
     ):
         return ()
     files = {item["name"] for item in run.get("artifacts") or ()}
-    return [
+    declared = [
         use
         for use in (run.get("science_choices") or {}).get("calculation_inputs") or ()
         if (use["output"] == "stdout" and run["status"] == "succeeded") or use["output"] in files
     ]
+    if run.get("assessment") and len(run.get("resolved_files") or ()) == 1:
+        # A host-scored assessment has one sealed input. Its outputs cannot
+        # come from another mount, even when the worker is silent about them.
+        bound = run["resolved_files"][0]["name"]
+        linked = {u["output"] for u in declared if u["name"] == bound}
+        declared.extend(dict(name=bound, output=name) for name in sorted(files - linked))
+    return declared
 
 
-def used_files(files, declared, output=None):
-    names = {d["name"] for d in declared if not output or output == d["output"]}
-    return [f for f in files if f.get("name") in names]
+def sibling_csv(name, output, artifacts):
+    """Resolve a declaration against published artifact names, never a supplied path."""
+    prefix, _, table = name.partition("/")
+    if (
+        prefix == "outputs"
+        and table != output
+        and table.lower().endswith(".csv")
+        and table in artifacts
+    ):
+        return table
+    return None
+
+
+def bound_inputs(run):
+    """Resolve only explicit uses. A sibling CSV is not an additional mount."""
+    mounted = {item["name"]: item for item in run.get("resolved_files") or ()}
+    files = {item["name"] for item in run.get("artifacts") or ()}
+    for use in declarations(run):
+        if item := mounted.get(use["name"]):
+            yield item, use
+        elif use.get("source_rows_column") and (
+            table := sibling_csv(use["name"], use["output"], files)
+        ):
+            yield (
+                dict(kind="artifact", name=use["name"], run_id=run["id"], artifact_name=table),
+                use,
+            )
+
+
+def inputs_for(run, output=None):
+    """One dependency per known use. Preserve the side of a paired comparison."""
+    for item, use in bound_inputs(run):
+        if not output or output == use["output"]:
+            yield {**item, "pairing_side": use.get("pairing_side")}
 
 
 def validate_inputs(choices, files):
@@ -49,10 +102,23 @@ def validate_inputs(choices, files):
 
     if not choices or not choices.calculation_inputs:
         return
-    mounts = {item.name for item in files}
+    mounts = {item.name: item for item in files}
     for entry in choices.calculation_inputs:
+        if entry.name.startswith("outputs/") and entry.name not in mounts:
+            # The source only exists after execution. Index it with the other published CSVs.
+            if not entry.source_rows_column or entry.pairing_side or entry.row_indices:
+                raise InvalidInputError(
+                    f"For {entry.name} → {entry.output}, specify source_rows_column in the "
+                    "output, without pairing_side or row_indices. Omit this link if unknown."
+                )
+            continue
         if entry.name not in mounts:
-            raise InvalidInputError("The declared calculation input must name a mounted file.")
+            raise InvalidInputError(
+                "Name a mounted file, or use outputs/<file.csv> with source_rows_column "
+                "for a table in this run."
+            )
+        if entry.pairing_side is not None and mounts[entry.name].kind != "pairing_scenario":
+            raise InvalidInputError("A pairing side refers only to a paired scenario file.")
         if entry.row_indices and (
             min(entry.row_indices) < 0 or len(set(entry.row_indices)) != len(entry.row_indices)
         ):
@@ -69,10 +135,23 @@ def validate_rows(choices, files, directory):
     for entry in choices.calculation_inputs:
         if entry.row_indices:
             item = mounts[entry.name]
+            if item.provenance.get("borrowed"):
+                if any(i < 0 or i >= item.rows for i in entry.row_indices):
+                    raise InvalidInputError("所选记录超出借用表的范围。")
+                continue
+            if item.kind in {"upload", "knowledge"}:
+                from grammosaic.research.files import selected_records
+
+                selected_records(
+                    (directory / entry.name).read_bytes(), item.format, entry.row_indices
+                )
+                continue
             if item.kind != "artifact" or not item.provenance["artifact"]["name"].lower().endswith(
                 ".csv"
             ):
-                raise InvalidInputError("Selected records require a saved CSV artifact.")
+                raise InvalidInputError(
+                    "Selected records require a CSV artifact or CSV/TSV upload."
+                )
             read_table_selection(directory / entry.name, entry.row_indices, mounted_csv=True)
 
 
@@ -100,12 +179,26 @@ def mount_fields(model, *, include_materials=False):
         "run_id": "provenance.run_id",
         "artifact_name": "provenance.artifact.name",
         "source_selection": "provenance.selection",
+        "upload_id": "provenance.upload.id",
+        "upload_sha256": "provenance.upload.sha256",
+        "upload_name": "provenance.upload.filename",
+        "edition_id": "provenance.edition_id",
+        "borrowed": "provenance.borrowed",
+        "edition_input": "provenance.input_name",
         "sample_ref": "provenance.sample_ref",
+        "scenario_ref": "provenance.scenario_ref",
         "sample_reading": "provenance.sample_reading",
         "weighting": "provenance.weighting",
     }
     if include_materials:
-        fields["materials"] = "provenance.materials"
+        fields.update(
+            materials="provenance.materials",
+            population="provenance.population",
+            target_column="provenance.target_column",
+            predictor_columns="provenance.predictor_columns",
+            isolate_with="provenance.isolate_with",
+            view="provenance.artifact_name",
+        )
     else:
         fields.update(
             view="provenance.artifact_name",

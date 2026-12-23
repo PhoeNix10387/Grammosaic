@@ -78,7 +78,11 @@ def test_ongoing_stage_text_and_explicit_continue_keep_same_loop_working(tools):
     started = tools.call(
         ctx,
         "workspace.delegation.start",
-        {"operation_id": uuid4().hex, "authorization_excerpt": request},
+        {
+            "operation_id": uuid4().hex,
+            "authorization_excerpt": request,
+            "requested_outputs": ["report"],
+        },
     )
     assert started.status == "ok", started
     agent = ResearchAgent(tools, ctx, TaskRequirements(allowed_tools=["research.history"]))

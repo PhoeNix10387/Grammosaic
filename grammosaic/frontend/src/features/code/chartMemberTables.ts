@@ -5,9 +5,14 @@ export type FigureReference = Extract<ResearchObjectReference, {kind:"code"}>;
 type Focus = NonNullable<FigureReference["member_focus"]>;
 export const scopeNames = {numerator:"这一档", remainder:"组内其余", denominator:"整组", records:"所选记录"};
 
-export function memberReference(mark: FigureReference, table: {runId:string; name:string}, rows: number[],
+export function memberReference(mark: FigureReference, table: {runId:string; name:string; proportion?: Proportion}, rows: number[],
   role: Focus["role"] = "records"): FigureReference {
-  return {...mark,member_focus:{run_id:table.runId,artifact_name:table.name,row_indices:rows,role}};
+  // The basis belongs to this mark (or the explicit union), never to the entire figure.
+  const base = table.proportion?.denominator;
+  return {...mark,member_focus:{
+    run_id:table.runId, artifact_name:table.name, row_indices:rows, role,
+    ...((role === "numerator" || role === "remainder") && base?.length && {reference_rows:base}),
+  }};
 }
 
 export function focusRows(ref: FigureReference | undefined, rows: number[]) {
@@ -15,8 +20,11 @@ export function focusRows(ref: FigureReference | undefined, rows: number[]) {
   if (!focus || !rows.length) return;
   const allowed = new Set(focus.row_indices);
   if (!rows.every(row => allowed.has(row))) return;
-  return rows.length === allowed.size ? ref :
-    {...ref, member_focus:{...focus,role:"records" as const,row_indices:rows}};
+  if (rows.length === allowed.size) return ref;
+  return {...ref, member_focus:{
+    ...focus, role:"records" as const, row_indices:rows,
+    ...(focus.role === "denominator" && {reference_rows:focus.row_indices}),
+  }};
 }
 
 type Mark = NonNullable<NativeView["selections"]>[number];
@@ -193,6 +201,23 @@ export function chartMemberTables(marks: Mark[], figureRun: string, view?: Nativ
       const role = group.length === 1 && group[0].proportion;
       if (role && rows.length === 1 && !role.numerator && role.denominator &&
           emptyNumerators.get(rows[0]) === role.denominator.length) role.numerator = [];
+    }
+  }
+  if (view?.chart.contributions && view.contribution_readings?.length) {
+    const spec = view.chart.contributions;
+    const empty = new Map(view.contribution_readings.flatMap(row =>
+      row.groups.length === 1 && !row.groups[0].positive
+        ? [[row.plot_row, row.groups[0].row_indices] as const] : []));
+    for (const mark of marks) {
+      const rows = plottingRows(mark, figureRun, view.chart.source);
+      const complete = rows.length === 1 && empty.get(rows[0]);
+      if (!complete) continue;
+      for (const table of resolved(mark)) {
+        const role = table.proportion;
+        if (role?.denominator && !role.numerator && table.name === spec.artifact_name &&
+            table.runId === (spec.run_id ?? figureRun) && complete.length === role.denominator.length &&
+            complete.every((index,i) => index === role.denominator![i])) role.numerator = [];
+      }
     }
   }
   if (view?.group_rates?.partition) for (const table of selected) {

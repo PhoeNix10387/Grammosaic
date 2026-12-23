@@ -10,6 +10,8 @@
 
 更换测量定义、章节或测量与原文的关联后，应依据当前的测量目录重新构建[变量索引](../../scripts/data/README.md)。即使全部原文和向量保持不变，测量与段落的关联仍可能发生变化。发布前的 `bash launch.sh --check` 会核对馆藏清单，并在启用 GPU 且已选择变量索引时核对测量目录、分段与向量。该检查不会加载模型。仅使用关键词的部署可以省略变量向量索引。切换后仍需核对语义检索实际就绪。
 
+启用 GPU 后，用已登录的测试账户查看 `GET /api/retrieval/status`。只有 `semantic_state` 为 `ready` 才表示语义检索就绪，顶层 `state` 为 `ready` 也可能只提供关键词检索。若日志提示 `GPU transfer mismatch`，请保留设备编号、检查时间和报错，联系管理员核查设备。选择通过核验的设备后重启服务，分别复查变量与文献检索。未通过传输核验的进程不会恢复使用该设备。
+
 ## 初始化与开发
 
 先按[隔离开发环境](commands.md#隔离开发环境)设置 runtime、数据库和只读资产指针：
@@ -25,9 +27,13 @@ python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_R
 
 ## 内部发布
 
-项目 Codex CLI 和公开原文下载工具 `web.fetch` 共用 `GRAMMOSAIC_CODEX_PROXY_URL`。在安装机的 `scripts/dev/env.local.sh` 所指向的外部配置文件中设置 `export GRAMMOSAIC_CODEX_PROXY_URL=http://127.0.0.1:7890`（按本机端口修改）。每次发布生成的后端启动脚本都会读取该文件。修改后需重新启动后端。未设置该项时，CLI 沿用进程环境，原文下载直接连接已核验的公网地址。
+项目 Codex CLI、原文读取 `web.fetch` 和公开数据导入 `web.import_data` 共用 `GRAMMOSAIC_CODEX_PROXY_URL`。在安装机的 `scripts/dev/env.local.sh` 所指向的外部配置文件中设置 `export GRAMMOSAIC_CODEX_PROXY_URL=http://127.0.0.1:7890`（按本机端口修改）。每次发布生成的后端启动脚本都会读取该文件。修改后需重新启动后端。未设置该项时，CLI 沿用进程环境，下载器直接连接已核验的公网地址。
 
-原文下载支持 HTTP 和 HTTPS 代理。代理需要允许向公网 IP 的目标端口建立 CONNECT 隧道，普通网页使用 80，HTTPS 网页使用 443。原文下载不读取终端的通用代理或绕过列表，项目代理不可用时不会改用直连。上线核验应分别检查 CLI 的实际回复和原文下载的连接目标。检查首页、CLI 登录或代理端口只能验证其中一部分。
+下载器支持 HTTP 和 HTTPS 代理。代理需要允许向已核验的公网 IP 建立 CONNECT 隧道，普通网页使用 80 端口，HTTPS 使用 443 端口。下载器不读取终端的通用代理或绕过列表。配置项目代理后默认只经该代理访问。
+
+允许直接访问公网的安装环境可在同一外部配置文件设置 `export GRAMMOSAIC_WEB_TLS_RETRY=direct`。只有代理已建立隧道、目标网站的 TLS 握手被提前关闭或重置、尚未发送网页请求时，下载器才对同一已核验地址直接连接一次。源站此时可见服务器的出口地址。每次重定向仍从地址核验和代理连接开始。此项对 CLI 登录、模型请求和原生网页搜索无效。要求流量仅经代理的环境应保持该项未设置。
+
+上线核验应分别检查 CLI 的实际回复、公开网页的正文和数据文件的原件。工具耗时中的 `web_direct_retry_ms` 表示发生过直连尝试，是否成功以最终回执为准。连接代理失败、隧道被拒绝、证书错误、HTTP 拒绝访问和传输中断均不会触发改道。
 
 发布账户需要可执行的 PM2 和 Caddy 2，首次发布从 PATH 查找二者。后续发布可沿用已登记的 Caddy 路径。
 

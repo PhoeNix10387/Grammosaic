@@ -114,8 +114,11 @@ def test_grouped_shares_bind_each_bar_to_its_own_member_rows(saved_csv):
     ]
     for i, expected in enumerate(([1], [4], [0, 2], [3])):
         selection = read_visual_selection(*ctx, art.name, [f"row:{i}"])
-        source, = [s for s in selection.items[0].sources if s.sample_members]
-        assert source.selection.row_indices == expected
+        sources = {s.member_role: s.selection.row_indices
+                   for s in selection.items[0].sources if s.sample_members}
+        assert sources["denominator"] == expected
+        assert sources.get("numerator", []) == ([], [], [2], [3])[i]
+        assert set(sources) <= {"numerator", "denominator"}
 
 
 @pytest.mark.parametrize(

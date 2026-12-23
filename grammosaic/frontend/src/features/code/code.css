@@ -64,6 +64,18 @@
   padding: 6px 12px;
   border: 0;
 }
+.code-record-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-related);
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.code-record-pages > span { margin-inline-end: auto; }
+.code-record-pages label { margin: 0; }
+.code-record-pages input { width: 5.5em; padding: 3px 5px; text-align: center; }
 
 .code-measurement-list {
   display: grid;
@@ -287,6 +299,38 @@ button.figure-calculation {
   cursor: pointer;
 }
 .figure-calculation:hover { background: var(--color-surface-soft); }
+.figure-operand,
+.comparison-operand-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.figure-operand strong, .comparison-operand-link {
+  text-decoration: underline dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.comparison-operand-link {
+  color: var(--color-primary);
+  padding: 3px 8px;
+  margin: -3px -8px;
+  min-width: 32px;
+}
+.comparison-operand-link:is(:hover, [aria-expanded="true"]),
+.figure-operand:is(:hover, :focus-visible) strong {
+  background: var(--color-surface-soft);
+  text-decoration-style: solid;
+}
+.comparison-members { margin-block: 14px; }
+.comparison-members .code-artifact-table { max-height: 36vh; }
+.modal.comparison-dialog:has(.comparison-operand-link) {
+  width: min(1100px, 90vw);
+  margin-block: 5dvh auto;
+}
 .modal.comparison-dialog {
   padding: 0;
   width: min(810px, 90vw);
@@ -319,29 +363,29 @@ button.figure-calculation {
 }
 .comparison-record { padding-block: 12px; }
 .comparison-basis p { margin-block: 6px; }
-.comparison-basis table {
+.comparison-basis > table {
   width: 100%;
   table-layout: fixed;
   margin-block: 10px;
   border-collapse: collapse;
   font-size: var(--text-reading);
 }
-.comparison-basis caption {
+.comparison-basis > table caption {
   text-align: start;
   padding-block-end: 8px;
   color: var(--color-text-secondary);
 }
-.comparison-basis :is(th, td) {
+.comparison-basis > table :is(th, td) {
   text-align: end;
   border-bottom: 1px solid var(--color-border);
   padding: 6px;
   font-weight: 400;
 }
-.comparison-basis th:first-child { text-align: start; }
-.comparison-basis thead th:first-child { width: 34%; }
-.comparison-basis thead th:nth-child(2) { width: 28%; }
-.comparison-basis thead th:last-child { width: 15%; }
-.comparison-basis thead th {
+.comparison-basis > table th:first-child { text-align: start; }
+.comparison-basis > table thead th:first-child { width: 34%; }
+.comparison-basis > table thead th:nth-child(2) { width: 28%; }
+.comparison-basis > table thead th:last-child { width: 15%; }
+.comparison-basis > table thead th {
   background: var(--color-surface-soft);
   color: var(--color-text-secondary);
   font-size: 14px;
@@ -946,6 +990,9 @@ button.figure-calculation {
   width: 100%;
   margin-block: 0;
   min-height: 0;
+}
+.research-results-figures .source-table-region:has(> .code-record-pages) {
+  grid-template-rows: auto auto auto minmax(10rem, 1fr);
 }
 
 /* One chart, one member scope and one toolbar. The table keeps its own scroll. */

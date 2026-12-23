@@ -1066,6 +1066,58 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
         save_chart(service, owner, rid, run.id, spec)
 
 
+def test_described_evidence_is_not_counted_as_sample_members(saved_csv):
+    from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
+    from grammosaic.research.code_views import read_visual_selection
+    from grammosaic.research.evidence_trace import read_trace
+    from grammosaic.research.objects import RecordTarget
+
+    _, service, owner, rid, run, _ = saved_csv
+    spec = command()
+    source = spec.selections[0].sources[0]
+    source.member_unit = "语境"
+    source.language_key_column = "category"
+    chart = save_chart(service, owner, rid, run.id, spec)
+    selection = read_visual_selection(service, owner, rid, run.id, chart.name, ["row-0"])
+    brief = chart_selection_reading(selection.model_dump(), run_id=run.id, artifact_name=chart.name)
+    item = brief["items"][0]
+    row = item["sources"][0]
+    assert (row["member_unit"], row["language_key_column"]) == ("语境", "category")
+    assert not row.get("sample_members") and not item.get("member_tables")
+    assert "member_input" not in brief
+    selected = RecordTarget(
+        kind="code", id=run.id, artifact_name=chart.name, selection_ids=["row-0"]
+    )
+    trace = read_trace(service, owner, rid, selected)
+    assert [ref.detail for ref in trace.inputs if ref.role == "bound"] == ["语境"]
+    source.glottocode_column = "nonexistent"
+    with pytest.raises(InvalidInputError, match="nonexistent"):
+        save_chart(service, owner, rid, run.id, spec)
+
+
+def test_repeated_chart_errors_retain_exact_ranges_and_independent_problems():
+    from pydantic import ValidationError
+
+    from grammosaic.research.code_views import CodeView, _view_issues
+
+    spec = command().model_dump(exclude={"operation_id"})
+    original = spec["selections"][0]
+    spec["selections"] = [
+        {**original, "id": str(i), "sources": [
+            *original["sources"],
+            dict(artifact_name="table.csv", row_indices=[i], member_role="denominator")
+            if i != 6 else dict(artifact_name="table.csv", row_indices=[i, i]),
+        ]}
+        for i in range(325)
+    ]
+    with pytest.raises(ValidationError) as caught:
+        CodeView.model_validate(spec)
+    text = _view_issues(caught.value)
+    assert text.count("require sample_members=true") == 1
+    assert "selections[0-5,7-324].sources.1" in text
+    assert "selections[6].sources.1" in text and "must be distinct" in text
+
+
 def test_member_records_without_language_key_can_be_opened_and_mounted(saved_csv, tmp_path):
     import json
 
@@ -1169,6 +1221,7 @@ def test_attached_mark_and_its_original_rows_survive_correction_and_report(saved
     from grammosaic.research.evidence_trace import read_trace
 
     chart_reading = read_trace(service, owner, study, target)
+    assert all(link.detail is None for link in chart_reading.inputs if link.role == "bound")
     rows = next(link.target for link in chart_reading.inputs if link.role == "bound")
     assert rows.row_indices == [0]
     origin = read_trace(service, owner, study, rows)
@@ -1365,3 +1418,35 @@ Path('outputs/control.csv').write_text('value\\n3\\n')
     assert [x.target for x in read_trace(*ctx, source).uses if x.role=="declared"] == [selected]
     other = source.model_copy(update={"row_indices":[1]})
     assert not any(x.role=="declared" for x in read_trace(*ctx, other).uses)
+
+
+@pytest.mark.parametrize(
+    "numerator", ["24", "24.0", "24.000", "24.5", "24.0000000000000001", "-1.0", "NaN"]
+)
+def test_saved_count_cells_keep_integral_csv_values_without_rounding(tmp_path, numerator):
+    from grammosaic.research.code import read_table_selection
+    from grammosaic.research.key_comparisons import KeyComparison, resolve_key_comparisons
+
+    path = tmp_path / "counts.csv"
+    path.write_text(f"observations\n{numerator}\n62.0\n0.5\n")
+    cells = [
+        dict(run_id="run", artifact_name=path.name, row_index=i, column="observations")
+        for i in range(2)
+    ]
+    spec = KeyComparison(
+        kind="proportion",
+        scope="all",
+        outcome="event",
+        focal=dict(label="count", numerator=cells[:1], denominator=cells[1:]),
+    )
+
+    def load(run_id, name, indices):
+        return read_table_selection(path, indices)
+
+    if numerator in ("24", "24.0", "24.000"):
+        (value,) = resolve_key_comparisons([spec], load)
+        assert value.focal.numerator_count == 24
+        assert value.focal.denominator_count == 62
+    else:
+        with pytest.raises(InvalidInputError, match="integer count"):
+            resolve_key_comparisons([spec], load)

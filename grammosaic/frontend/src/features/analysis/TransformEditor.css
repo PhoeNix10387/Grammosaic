@@ -295,7 +295,7 @@
   flex: none;
   padding: 3px 7px;
   border-radius: 5px;
-  font: 500 var(--text-control)/1.45 ui-monospace, monospace;
+  font: 500 var(--text-control)/1.45 var(--font-code);
   color: var(--color-primary);
   background: var(--color-selected-surface);
 }
@@ -595,7 +595,7 @@ ol.processing-category-rows { max-inline-size: 44rem; }
 }
 .processing-formula-fields input { width: 100%; }
 .processing-formula-fields input[aria-label="加工公式"] {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-code);
   font-size: var(--text-title);
 }
 .transform-source-reading {

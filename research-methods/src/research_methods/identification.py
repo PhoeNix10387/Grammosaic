@@ -125,6 +125,7 @@ class Endpoint:
     value: Number
     assignment: Mapping[str, Value | Fraction]
     denominator: Fraction | None = None
+    sides: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def exact(self):
@@ -149,13 +150,45 @@ def _cardinality(factors: Iterable[int]) -> int | str:
     return " × ".join(f"{size}^{n}" for size, n in sorted(counts.items()) if size > 1)
 
 
+@dataclass(frozen=True)
+class _RatioTerms:
+    """Materialized local choices. Condition later without re-running the user's callback."""
+
+    target: str
+    assumptions: str
+    offset: tuple[Fraction, Fraction]
+    effects: dict[str, dict[Value, tuple[Fraction, Fraction]]]
+
+    def restrict(self, unknowns, fixed):
+        numerator, denominator = self.offset
+        rest = []
+        for item in unknowns:
+            if item.key not in self.effects:
+                continue
+            if item.key in fixed:
+                a, b = self.effects[item.key][fixed[item.key]]
+                numerator += a
+                denominator += b
+            else:
+                rest.append(item)
+        return ratio_bounds(
+            rest,
+            lambda k, v: self.effects[k][v],
+            target=self.target,
+            assumptions=self.assumptions,
+            offset=(numerator, denominator),
+        )
+
+
 @dataclass
 class RangeResult:
     """Extrema belong to the declared domain, conditional on the statistic being defined."""
 
     target: str
     assumptions: str
-    method: Literal["enumeration", "random_search", "linear", "fractional", "unresolved"]
+    method: Literal[
+        "enumeration", "random_search", "linear", "fractional", "ratio_difference", "unresolved"
+    ]
     unknowns: tuple[Unknown | Interval, ...]
     minimum: Endpoint | None = None
     maximum: Endpoint | None = None
@@ -166,6 +199,26 @@ class RangeResult:
     seed: int | None = None
     needs: list[str] = field(default_factory=list)
     iterations: tuple[int, int] | None = None
+    terms: tuple[_RatioTerms, ...] = field(default=(), repr=False)
+
+    frame_roles: dict[str, dict[str, tuple[int, ...]]] = field(default_factory=dict, repr=False)
+
+    def conditioned(self, fixed: Mapping[str, Value]):
+        """Evaluate the original independent domains with specified options held fixed."""
+        if not self.terms:
+            raise ValueError(
+                "Only exact additive ratios and their disjoint differences support this operation"
+            )
+        options = {u.key: u.options for u in self.unknowns}
+        for k, v in fixed.items():
+            if not any(type(v) is type(x) and x == v for x in options.get(k, ())):
+                raise ValueError(f"Outside the declared alternatives for {k}")
+        arms = [spec.restrict(self.unknowns, fixed) for spec in self.terms]
+        if len(arms) == 1:
+            return arms[0]
+        return ratio_difference(
+            reference=arms[0], comparison=arms[1], target=self.target, assumptions=self.assumptions
+        )
 
     def __post_init__(self):
         if not self.target.strip() or not self.assumptions.strip():
@@ -194,7 +247,7 @@ class RangeResult:
     @property
     def references(self):
         keys = ["partial-identification"]
-        if self.method == "fractional":
+        if self.method in ("fractional", "ratio_difference"):
             keys.append("fractional-optimization")
         return method_references(*keys)
 
@@ -208,10 +261,15 @@ class RangeResult:
             unknowns=len(self.unknowns),
             reasons=dict(Counter(d.kind for d in self.unknowns)),
         )
-        if self.method in ("random_search", "enumeration", "fractional"):
+        if self.method in ("random_search", "enumeration", "fractional", "ratio_difference"):
             report["configurations"] = _cardinality(len(d.options) for d in self.unknowns)
             report["undefined"] = self.undefined if self.undefined < 2**53 else self.undefined_label
             report["excluded"] = self.excluded
+        if self.frame_roles:
+            report["frame_counts"] = {
+                name: {role: len(indices) for role, indices in roles.items()}
+                for name, roles in self.frame_roles.items()
+            }
         if self.cases:
             report.update(
                 attempts=len(self.cases), evaluated=len(self.cases) - self.excluded - self.undefined
@@ -222,7 +280,11 @@ class RangeResult:
             report["needs"] = self.needs
         if self.iterations:
             report["iterations"] = self.iterations
-        if self.method in ("fractional", "linear") and self.minimum and self.maximum:
+        if (
+            self.method in ("fractional", "ratio_difference", "linear")
+            and self.minimum
+            and self.maximum
+        ):
             report["optimization_gap"] = 0
         for side, endpoint in (("lower", self.minimum), ("upper", self.maximum)):
             if endpoint is None:
@@ -232,6 +294,8 @@ class RangeResult:
             if endpoint.exact:
                 report[label + side + "_exact"] = str(endpoint.value)
                 report[label + side + "_rounding_error"] = str(endpoint.rounding_error)
+            if endpoint.sides:
+                report[label + side + "_sides"] = endpoint.sides
             if endpoint.denominator is not None:
                 report[label + side + "_denominator"] = str(endpoint.denominator)
         return report
@@ -242,6 +306,17 @@ def unresolved(*, target: str, assumptions: str, needs: Sequence[str]):
     if isinstance(needs, str) or not needs or any(not note.strip() for note in needs):
         raise ValueError("Name each missing condition")
     return RangeResult(target, assumptions, "unresolved", (), needs=list(needs))
+
+
+def _selections(facts, draws, seed):
+    if draws is None:
+        if seed is not None:
+            raise ValueError("Supply a seed only for random exploration")
+        return product(*(f.options for f in facts))
+    if type(draws) is not int or draws < 1 or type(seed) is not int:
+        raise ValueError("Set positive random draws and a seed")
+    rng = Random(seed)
+    return (tuple(rng.choice(f.options) for f in facts) for _ in range(draws))
 
 
 def configurations(
@@ -265,16 +340,7 @@ def configurations(
         target, assumptions, "enumeration" if draws is None else "random_search", facts, seed=seed
     )
     keys = tuple(f.key for f in facts)
-    if draws is None:
-        if seed is not None:
-            raise ValueError("Supply a seed only for random exploration")
-        assignments = product(*(f.options for f in facts))
-    else:
-        if type(draws) is not int or draws < 1 or type(seed) is not int:
-            raise ValueError("Set positive random draws and a seed")
-        rng = Random(seed)
-        assignments = (tuple(rng.choice(f.options) for f in facts) for _ in range(draws))
-    for row in assignments:
+    for row in _selections(facts, draws, seed):
         trial = dict(zip(keys, row, strict=True))
         reason = reject(trial.copy()) if reject else None
         if reason is not None:
@@ -370,6 +436,17 @@ def ratio_bounds(
         effects.append(alternatives)
     if base_den < 0 or any(b < 0 for group in effects for _, b in group):
         raise ValueError("Give nonnegative denominator contributions")
+    result.terms = (
+        _RatioTerms(
+            target,
+            assumptions,
+            (base_num, base_den),
+            {
+                fact.key: dict(zip(fact.options, choices, strict=True))
+                for fact, choices in zip(facts, effects, strict=True)
+            },
+        ),
+    )
     if not base_den:
         zero_mass = [sum(b == 0 for _, b in group) for group in effects]
         result.undefined = prod(zero_mass)
@@ -416,4 +493,58 @@ def ratio_bounds(
     result.minimum, lo = solve(-1)
     result.maximum, hi = solve(1)
     result.iterations = lo, hi
+    return result
+
+
+def ratio_difference(
+    *, reference: RangeResult, comparison: RangeResult, target: str, assumptions: str
+) -> RangeResult:
+    """Sharp comparison minus reference for variation-independent finite ratio problems.
+
+    Unknowns must not affect both arms. Use joint configurations when
+    membership, eligibility or a shared source couples their choices.
+    """
+    arms = (reference, comparison)
+    if any(a.method != "fractional" or len(a.terms) != 1 for a in arms):
+        raise ValueError("Use two exact ratio_bounds results")
+    if reference.terms[0].effects.keys() & comparison.terms[0].effects.keys():
+        raise ValueError("Shared unknowns require a joint calculation")
+    result = RangeResult(
+        target,
+        assumptions,
+        "ratio_difference",
+        reference.unknowns + comparison.unknowns,
+        terms=reference.terms + comparison.terms,
+    )
+    r, c = [prod(len(f.options) for f in a.unknowns) for a in arms]
+    result.undefined = r * c - (r - reference.undefined) * (c - comparison.undefined)
+    if result.undefined >= 2**53:
+
+        def display(a):
+            return a.undefined if a.undefined < 2**53 else a.undefined_label
+
+        rn, cn = [_cardinality(len(x.options) for x in a.unknowns) for a in arms]
+        result.undefined_label = (
+            f"({rn}) × ({cn}) − ({rn} − ({display(reference)})) × ({cn} − ({display(comparison)}))"
+        )
+    for role, arm in zip(("reference", "comparison"), arms, strict=True):
+        if arm.frame_roles:
+            result.frame_roles[role] = arm.frame_roles["rate"]
+    if result.undefined == r * c:
+        return result
+
+    def side(a, e):
+        return dict(
+            target=a.target, numerator=str(e.value * e.denominator), denominator=str(e.denominator)
+        )
+
+    def endpoint(ref, cmp):
+        return Endpoint(
+            cmp.value - ref.value,
+            {**ref.assignment, **cmp.assignment},
+            sides=dict(reference=side(reference, ref), comparison=side(comparison, cmp)),
+        )
+
+    result.minimum = endpoint(reference.maximum, comparison.minimum)
+    result.maximum = endpoint(reference.minimum, comparison.maximum)
     return result

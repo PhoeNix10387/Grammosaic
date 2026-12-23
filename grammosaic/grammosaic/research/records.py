@@ -798,7 +798,7 @@ def read_records(
         if pending:
             item.status = "needs_review"
             item.review_reasons = list(dict.fromkeys([*item.review_reasons, *pending]))
-    from grammosaic.research.judgment_dependencies import enrich_dependencies
+    from grammosaic.research.judgment_dependencies import _FrozenReads, enrich_dependencies
     from grammosaic.research.judgment_impacts import project_impacts
 
     # A finding that originally described a fixed sample may subsequently be
@@ -806,7 +806,8 @@ def read_records(
     from grammosaic.research.judgment_state import QuestionApplication
     live_uses = {e.decision.record_id for e in decisions if isinstance(e.decision, QuestionApplication)
                  and e.decision.scope_basis in {"current", "unspecified"}}
-    enrich_dependencies(session, research, entries, live_uses=live_uses)
+    reads = _FrozenReads(session, research)
+    enrich_dependencies(session, research, entries, live_uses=live_uses, reads=reads)
     from grammosaic.research.measurement_interpretations import store_for
 
     project_impacts(
@@ -815,7 +816,7 @@ def read_records(
         adoption_store=store_for(session),
         research_id=research.id,
     )
-    judgment_evolution.project(session, research, entries, decisions)
+    judgment_evolution.project(session, research, entries, decisions, reads=reads)
     if not include_citations:
         # The compact reader needs the effect of a cited location, not the
         # potentially large sets of selected rows behind each task judgment.

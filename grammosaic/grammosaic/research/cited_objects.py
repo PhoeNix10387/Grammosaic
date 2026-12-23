@@ -41,6 +41,8 @@ def _sample(sample, part, reading=None):
     table = sample.get("table") or {}
     focus = {"weighting": sample["weighting"]} if sample.get("weighting") else {}
     selected = sample.get("sample_reading") or reading or {}
+    if selected.get("design"):
+        focus["design"] = selected["design"]
     if not part or _under(part, "/sample_reading"):
         focus.update(selected)
         if table.get("axes"):
@@ -76,6 +78,94 @@ def _column(selection, part):
     loc = re.search(r"/selection/rows/\d+/(\d+)$", part)
     columns = selection.get("columns") or []
     return columns[int(loc[1])] if loc and int(loc[1]) < len(columns) else None
+
+
+def _upload_records(value, pointer):
+    """Bind a cited page, row or cell to original positions, not to a tool call."""
+    from grammosaic.research.code_inputs import upload_location
+
+    if loc := re.fullmatch(r"/data/value/files/(\d+)", pointer):
+        files = value.get("files") or []
+        number = int(loc[1])
+        file = files[number] if number < len(files) else None
+        if file and file.get("id") and file.get("sha256"):
+            return [RecordTarget(**upload_location(file))]
+        return []
+    item = value.get("file") or {}
+    if pointer == "/data/value/file" and item.get("id") and item.get("sha256"):
+        return [RecordTarget(**upload_location(item))]
+    if value.get("format") not in {"csv", "tsv"} or not item.get("id") or not item.get("sha256"):
+        return []
+    match = re.fullmatch(r"/data/value/rows(?:/(\d+)(?:/(\d+))?)?", pointer)
+    if not match and pointer not in {"", "/data", "/data/value"}:
+        return []
+    rows = value.get("rows") or []
+    indices = [n - 2 for n in value.get("row_numbers") or ()] or [
+        (value.get("offset") or 0) + i for i in range(len(rows))
+    ]
+    column = None
+    if match and match[1]:
+        position = int(match[1])
+        if position >= len(indices):
+            return []
+        indices = [indices[position]]
+        if match[2]:
+            header = value.get("columns") or []
+            col = int(match[2])
+            if col >= len(header) or not header[col] or header.count(header[col]) != 1:
+                return []
+            column = header[col]
+    if not indices:
+        return []
+    return [RecordTarget(**upload_location(item), row_indices=indices, column=column)]
+
+
+def _traced_record(trace, pointer):
+    """A row in an original reading is relative to that reading, not to the file."""
+    target = RecordTarget.model_validate(trace["target"])
+    match = re.fullmatch(r"/data/evidence/original/table/rows/(\d+)(?:/(\d+))?", pointer)
+    if not match or target.kind not in {"code", "upload"}:
+        return [target]
+    table = (trace.get("original") or {}).get("table") or {}
+    indices = table.get("row_indices") or []
+    i = int(match[1])
+    if i >= len(indices) or (target.row_indices and indices[i] not in target.row_indices):
+        return []
+    column = target.column
+    if match[2]:
+        columns = table.get("columns") or []
+        j = int(match[2])
+        if j >= len(columns) or not columns[j] or columns.count(columns[j]) != 1:
+            return []
+        column = columns[j]
+    return [target.model_copy(update={"row_indices": [indices[i]], "column": column})]
+
+
+def _run_product(value, part):
+    """The preview is a view of the named product, including its original record numbers."""
+    loc = re.fullmatch(r"/(artifacts|saved_tables)/(\d+)(/.*)?", part)
+    if not loc:
+        return []
+    group, index, path = loc[1], int(loc[2]), loc[3]
+    entries = value.get(group) or []
+    if index >= len(entries) or not (name := entries[index].get("name")):
+        return []
+    product = dict(kind="code", id=value["id"], artifact_name=name)
+    if not path:
+        return [RecordTarget(**product)]
+    rows = re.fullmatch(r"/rows(?:/(\d+)(?:/(\d+))?)?", path)
+    if group != "saved_tables" or not rows:
+        return []
+    table = entries[index]
+    indices = table.get("row_indices") or []
+    if rows[1]:
+        number = int(rows[1])
+        indices = indices[number : number + 1]
+    if not indices:
+        return []
+    return [
+        RecordTarget(**product, row_indices=indices, column=_column(table, "/selection" + path))
+    ]
 
 
 def _saved(original, pointer, kind="observation"):
@@ -149,6 +239,41 @@ def selected_judgment(original, pointer):
     return None, None
 
 
+def _comparison_inputs(value, part):
+    """A changed unused column is not a changed result. Shared stages need both frames."""
+    sides = ("left", "right")
+    index = re.match(r"^/stages/(\d+)(?:/|$)", part)
+    if index and int(index[1]) < len(value.get("stages", [])):
+        stage = value["stages"][int(index[1])]["stage"]
+        if stage in sides:
+            sides = (stage,)
+    elif position := re.match(r"^/(left|right)(?:/|$)", part):
+        sides = (position[1],)
+    columns = {}
+    for side in sides:
+        frame = value[side]
+        table = frame.get("table") or frame
+        fields = columns.setdefault(frame["id"], {})
+        fields.update(dict.fromkeys(table.get("key", ())))
+        if criteria := frame.get("criteria"):
+            fields.update(dict.fromkeys(criteria.get("where", {})))
+            fields.update(dict.fromkeys(criteria[k] for k in (
+                "outcome", "language", "assignment", "weight"
+            ) if criteria.get(k)))
+            if group := criteria.get("group"):
+                fields[group["column"]] = None
+        elif value.get("alignment") == "by_declared_keys_in_order":
+            comparisons = value["fields"]
+            if field := re.match(r"^/fields/(\d+)(?:/|$)", part):
+                comparisons = comparisons[int(field[1]):int(field[1]) + 1]
+            if not _under(part, "/membership"):
+                fields.update(dict.fromkeys(pair[side]["field"] for pair in comparisons))
+    return [
+        RecordTarget(kind="knowledge", id=identity, column=column)
+        for identity, fields in columns.items() for column in (fields or [None])
+    ]
+
+
 def cited_objects(original, pointer=""):
     tool = original.get("tool")
     data = original.get("data") or {}
@@ -162,7 +287,7 @@ def cited_objects(original, pointer=""):
             pointer in {"", "/data", "/data/evidence"} or _under(pointer, "/data/evidence/original")
         )
     ):
-        return [RecordTarget.model_validate(data["evidence"]["target"])]
+        return _traced_record(data["evidence"], pointer)
     if tool == "workspace.read" and data.get("judgments"):
         identity, _ = selected_judgment(original, pointer)
         if identity:
@@ -190,6 +315,8 @@ def cited_objects(original, pointer=""):
             if found:
                 return found
         return _saved(original, pointer, "measurement")
+    if tool == "research.files" and isinstance(value, dict):
+        return _upload_records(value, pointer) or _saved(original, pointer, "passage")
     if (tool or "").startswith(("literature.", "web.")) or tool == "research.files":
         return _saved(original, pointer, "passage")
     if not isinstance(value, dict):
@@ -199,7 +326,75 @@ def cited_objects(original, pointer=""):
     if not whole and not _under(pointer, "/data/value"):
         return []
     part = pointer.removeprefix("/data/value") if not whole else ""
+    if tool in {"knowledge.compare","knowledge.contrast"}:
+        if value.get("collection")!="study":
+            return []
+        if loc:=re.match(r"^/records/(\d+)(?:/(left|right))?(?:/|$)",part):
+            rows=value.get("records",[])
+            if int(loc[1])>=len(rows):
+                return []
+            row=rows[int(loc[1])]
+            targets = []
+            for side in ("left", "right"):
+                item = row.get(side) or {}
+                if (loc[2] and side != loc[2]) or not item.get("target"):
+                    continue
+                target = RecordTarget.model_validate(item["target"])
+                if cell := re.search(r"/values/([^/]+)$", part):
+                    column = cell[1].replace("~1", "/").replace("~0", "~")
+                    if column not in item.get("values", {}):
+                        continue
+                    target = target.model_copy(update={"column": column})
+                elif key := re.search(r"/(group|language_id|value|assignment_key|weight)$", part):
+                    criteria = value[side].get("criteria", {})
+                    column = (
+                        (criteria.get("group") or {}).get("column") if key[1] == "group"
+                        else criteria.get({"value": "outcome", "language_id": "language",
+                                           "assignment_key": "assignment"}.get(key[1], key[1]))
+                    )
+                    if column:
+                        target = target.model_copy(update={"column": column})
+                targets.append(target)
+            return targets
+        refs=_saved(original,pointer or "/data/value")
+        return [*refs, *_comparison_inputs(value, part)]
+    if tool in {"knowledge.read","knowledge.rows"}:
+        if value.get("collection")!="study" or not value.get("id"):
+            return []
+        if tool=="knowledge.read":
+            return [RecordTarget(kind="knowledge",id=value["id"])]
+        page=value.get("records",[])
+        column=None
+        if loc:=re.fullmatch(r"/records/(\d+)(?:/values(?:/([^/]+))?)?",part):
+            index=int(loc[1])
+            if index>=len(page):
+                return []
+            page=[page[index]]
+            if loc[2]:
+                column=loc[2].replace("~1","/").replace("~0","~")
+                if column not in page[0]["values"]:
+                    return []
+        elif part not in {"","/records"}:
+            return []
+        indices=list(dict.fromkeys(record["index"] for record in page))
+        return (
+            [RecordTarget(kind="knowledge", id=value["id"], row_indices=indices, column=column)]
+            if indices
+            else []
+        )
     if tool in {"code.read", "code.execute"}:
+        if tool == "code.read" and value.get("text_field"):
+            # A stream can grow between reads. The saved text is the exact
+            # excerpt the assistant saw, including for byte-cursor reads.
+            if (
+                value.get("run_id")
+                and args.get("run_id") in {None, value["run_id"]}
+                and isinstance(value.get("text"), str)
+                and value["text"]
+                and (whole or part == "/text")
+            ):
+                return _saved(original, "/data/value/text")
+            return []
         run = value.get("id")
         if (
             not run
@@ -208,7 +403,11 @@ def cited_objects(original, pointer=""):
         ):
             return []
         if value.get("input_file") and (whole or part.startswith("/preview")):
+            if (value.get("original") or {}).get("kind") == "upload":
+                return [RecordTarget.model_validate(value["original"])]
             return [RecordTarget(kind="input", id=run, artifact_name=value["input_file"])]
+        if part.startswith(("/saved_tables/", "/artifacts/")):
+            return _run_product(value, part) or _saved(original, pointer)
         if part.removeprefix("/").partition("/")[0] in {"id", "research_id", "status", "run_id"}:
             return []
         return [RecordTarget(kind="code", id=run, pointer=part if part == "/stdout" else None)]
@@ -216,6 +415,11 @@ def cited_objects(original, pointer=""):
     if snapshot:
         kind = value.get("kind")
         address = value.get("request") or {}
+        if kind == "upload" and whole and address.get("file_id") and address.get("sha256"):
+            return [RecordTarget(
+                kind="upload", id=address["file_id"], version=address["sha256"],
+                row_indices=address.get("row_indices"), column=address.get("column"),
+            )]
         if kind == "common_sample" and (whole or _under(part, "/value")):
             return _sample(
                 value.get("value") or {}, part.removeprefix("/value"), address.get("sample_reading")
@@ -237,7 +441,9 @@ def cited_objects(original, pointer=""):
         run, file = address.get("run_id"), address.get("artifact_name")
     elif tool == "code.artifact":
         run, file = value.get("run_id"), value.get("name")
-        if args.get("run_id", run) != run or args.get("name", file) != file:
+        if not args.get("source_pointer") and (
+            args.get("run_id", run) != run or args.get("name", file) != file
+        ):
             return []
     elif tool == "exploration.read" and _under(part, "/descriptive"):
         sample = value.get("descriptive") or {}
@@ -248,7 +454,7 @@ def cited_objects(original, pointer=""):
         tool == "data.connections" and _under(part, "/summary/matched_sample")
     ):
         sample = value if tool == "exploration.sample" else value["summary"]["matched_sample"]
-        if part.startswith(("/formation", "/levels", "/columns")):
+        if part.startswith(("/formation", "/levels", "/columns","/observation_evidence")):
             return _saved(original, pointer)
         return _sample(sample, part.removeprefix("/summary/matched_sample")) or _saved(
             original, pointer

@@ -396,7 +396,7 @@ type DiscussionProps = Omit<
 function uploadLabel(ref: UploadReference, study?: Study) {
   const files = study?.server.files ?? [];
   const file = selectedFile(ref, files);
-  return file && fileTitle(file, files, ref.sheet);
+  return file && fileTitle(file, files, ref);
 }
 
 export function DiscussionContext(props: DiscussionProps) {

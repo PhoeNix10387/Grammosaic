@@ -3,9 +3,8 @@
 from collections import Counter
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
 
-from grammosaic.data.sources.record_files import delimited_rows
+from grammosaic.data.sources.record_files import delimited_format, delimited_rows
 from grammosaic.errors import GrammosaicError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code import read_artifact, read_run_fields, read_table_selection
@@ -117,10 +116,10 @@ def compare_members(service, owner, rid, before, after, old_chart, new_chart):
         old, new = sources(old_chart, before), sources(new_chart, after)
         file_id, digest = singleton(set.intersection(*(uploads(m.run) for _, m in old + new)))
         item, raw = verified_original(service, owner, rid, file_id)
-        suffix = Path(item["filename"]).suffix.lower()
-        if digest != item["sha256"] or suffix not in {".csv", ".tsv"}:
+        fmt = delimited_format(item["filename"], item["media_type"])
+        if digest != item["sha256"] or not fmt:
             return None
-        source = delimited_rows(raw, suffix[1:])
+        source = delimited_rows(raw, fmt)
         headers = next(source, [])
         original, lookup = {}, {}
         for number, row in enumerate(source, 2):

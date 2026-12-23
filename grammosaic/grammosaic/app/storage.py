@@ -69,6 +69,105 @@ class JudgmentChangeRow(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
+class StudyKnowledgeRow(Base):
+    """An immutable study edition. Publication to an account is a separate action."""
+    __tablename__ = "workspace_knowledge"
+    __table_args__ = (
+        UniqueConstraint("research_id", "series", "revision"),
+        Index("ix_knowledge_scope", "research_id", "kind", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE")
+    )
+    series: Mapped[str] = mapped_column(String)
+    revision: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String)
+    title: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String)
+    search_text: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+class KnowledgeReviewRow(Base):
+    """Researcher checks on exact editions, separate from their adoption."""
+    __tablename__ = "workspace_knowledge_reviews"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), index=True
+    )
+    edition_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_knowledge.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+class PersonalKnowledgeRow(Base):
+    """Only explicitly retained content. No FK to an originating study or task."""
+    __tablename__ = "personal_knowledge"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "series", "revision"),
+        Index("ix_personal_scope", "owner_id", "kind", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey(UserRecord.id, ondelete="CASCADE"))
+    series: Mapped[str] = mapped_column(String)
+    revision: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String)
+    title: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String)
+    search_text: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+class StudyKnowledgeFile(Base):
+    """CSV and lineage bytes are loaded only for an actual table read."""
+    __tablename__ = "workspace_knowledge_files"
+    edition_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_knowledge.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    sha256: Mapped[str] = mapped_column(String)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class PersonalKnowledgeFile(Base):
+    __tablename__ = "personal_knowledge_files"
+    edition_id: Mapped[str] = mapped_column(
+        ForeignKey("personal_knowledge.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    sha256: Mapped[str] = mapped_column(String)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class KnowledgeWithdrawal(Base):
+    __tablename__ = "privacy_knowledge_withdrawals"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    series: Mapped[str | None] = mapped_column(String, index=True)
+    revision: Mapped[int | None] = mapped_column(Integer)
+    deleted_at: Mapped[str] = mapped_column(String)
+    pending: Mapped[bool] = mapped_column(default=True)
+
+
+class KnowledgeUseRow(Base):
+    """Opaque keys only. Prevent a stale CLI thread from replaying a revoked personal item."""
+    __tablename__ = "workspace_knowledge_uses"
+    __table_args__ = (
+        Index("ix_knowledge_attempt", "research_id", "task_id", "generation", "after_event"),
+    )
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
+    )
+    edition_id: Mapped[str] = mapped_column(String, primary_key=True, index=True)
+    task_id: Mapped[str] = mapped_column(String, primary_key=True,default="")
+    generation: Mapped[int] = mapped_column(Integer, primary_key=True,default=0)
+    thread_id: Mapped[str | None] = mapped_column(String)
+    after_event: Mapped[int] = mapped_column(Integer,default=0)
+    pending: Mapped[bool] = mapped_column(default=False,index=True)
+
+
 class PrivacyDomain(Base):
     """Bind recovery material to one installation, independently of accounts."""
     __tablename__ = "privacy_domain"
@@ -107,6 +206,13 @@ TABLES = [
     RevisionRecord.__table__,
     InquiryRevisionRow.__table__,
     JudgmentChangeRow.__table__,
+    StudyKnowledgeRow.__table__,
+    KnowledgeReviewRow.__table__,
+    PersonalKnowledgeRow.__table__,
+    StudyKnowledgeFile.__table__,
+    PersonalKnowledgeFile.__table__,
+    KnowledgeWithdrawal.__table__,
+    KnowledgeUseRow.__table__,
     ReceiptRecord.__table__,
 ]
 
@@ -442,7 +548,36 @@ class CodeExitRow(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
-TABLES += [CodeRunRow.__table__, CodeExitRow.__table__]
+class CodeRecordLinks(Base):
+    """An optional positional index over an explicitly named CSV column. No record values."""
+
+    __tablename__ = "workspace_code_record_links"
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_code_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    output: Mapped[str] = mapped_column(String, primary_key=True)
+    mount: Mapped[str] = mapped_column(String, primary_key=True)
+    column: Mapped[str] = mapped_column(String, primary_key=True)
+    positions: Mapped[list] = mapped_column(JSON)
+
+
+class CodeMarkLinks(Base):
+    """Reverse lookup of the rows bound to a saved figure's selectable marks."""
+
+    __tablename__ = "workspace_code_mark_links"
+    source_run: Mapped[str] = mapped_column(String, primary_key=True)
+    source_name: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_code_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    output: Mapped[str] = mapped_column(String, primary_key=True)
+    positions: Mapped[dict] = mapped_column(JSON)
+    columns: Mapped[list] = mapped_column(JSON)
+
+
+TABLES += [
+    CodeRunRow.__table__, CodeExitRow.__table__, CodeRecordLinks.__table__, CodeMarkLinks.__table__
+]
 
 
 class CodeFileRevisionRow(Base):

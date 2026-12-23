@@ -156,8 +156,8 @@ def test_simultaneous_final_deliveries_publish_once(delivery, clients, monkeypat
     completions = []
     original_finalize = autoresearch.finalize
 
-    def count_completion(record, task):
-        original_finalize(record, task)
+    def count_completion(record, task, **kwargs):
+        original_finalize(record, task, **kwargs)
         completions.append(task.id)
 
     monkeypatch.setattr(autoresearch, "finalize", count_completion)
@@ -193,6 +193,57 @@ def test_final_report_is_visible_without_an_assistant_tool_receipt(delivery, cli
     assert response.status_code == 200
     assert response.json()["report_id"] == report.id != interim.id
     assert response.json()["delegation_id"] == delegation["id"]
+
+
+def test_publishing_a_report_cannot_end_a_different_agreement(delivery, clients):
+    from grammosaic.research.delegations import find, put
+
+    f, service, delegation = delivery
+    report = generate(delivery)
+    read_for_delivery(delivery, report)
+    with service.database.session() as session:
+        record = session.get(ResearchRecord, f.research["id"])
+        put(record, {**find(record, delegation["id"]), "requested_outputs": []})
+        session.commit()
+    with pytest.raises(InvalidInputError, match="does not request a formal report"):
+        publish(delivery, report)
+    assert clients[0].get(f"/api/researches/{f.research['id']}/delivery").json() is None
+
+
+def test_report_and_delivered_table_share_the_original_among_diagnostic_tables(delivery, clients):
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.research.delegations import find, put
+
+    f, service, delegation = delivery
+    task_id = delegation["task_id"]
+    research_id = f.research["id"]
+    with service.database.session() as session:
+        record = session.get(ResearchRecord, research_id)
+        put(record, {**find(record, delegation["id"]), "requested_outputs": ["table", "report"]})
+        session.add(CodeRunRow(
+            id="run", research_id=research_id, operation_id="run",
+            payload={
+                "status": "succeeded",
+                "task_context": {"task_id": task_id, "generation": 1},
+                "artifacts": [
+                    {"name": name, "media_type": "text/csv", "size": 20}
+                    for name in ("diagnostic.csv", "main.csv", "other.csv")
+                ],
+            },
+        ))
+        session.commit()
+    assert service.actions.runtime.store.write(task_id, 1, "progress", {
+        "text": "[查看两个分母](T2)", "disposition": "continue",
+        "reply_links": {"T2": {"kind": "evidence", "id": "source", "location": {
+            "kind": "code", "id": "run", "artifact_name": "main.csv",
+        }}},
+    })
+    url = f"/api/researches/{research_id}/delivery"
+    assert clients[0].get(url).json() is None
+    report = finalize(delivery, generate(delivery))
+    response = clients[0].get(url).json()
+    assert response["report_id"] == report.id
+    assert [item["target"]["artifact_name"] for item in response["artifacts"]] == ["main.csv"]
 
 
 @pytest.mark.parametrize("change", ["support", "guidance", "unrelated"])

@@ -13,7 +13,7 @@
 
 ## 当前开发计划
 
-各计划记录开发范围和验收条件。
+各计划记录开发范围和验收条件。论文写作可查阅[专题讨论文献与证据索引](plans/discussion-references.md)及 [BibTeX 书目](plans/discussion-references.bib)。
 
 - [研究系统重构计划与专题共识](plans/research-system-redesign.md)
   - 第一阶段　[重构方案](plans/research-system-redesign.md#第一阶段重构方案)、[实施批次](plans/research-system-redesign.md#第一阶段分批实施计划)、[综合验收](plans/research-system-redesign.md#第一阶段综合验收标准)与[研究图基准](plans/research-system-redesign.md#研究图验收基准)
@@ -30,11 +30,22 @@
     - [专题 15 研究助手与对话设计](plans/frontend-redesign.md#专题-15研究助手与对话设计)与[实施验收](plans/frontend-redesign.md#专题-15-实施验收)
     - [专题 16 操作一致性、反馈与可发现性](plans/frontend-redesign.md#专题-16操作一致性反馈与可发现性)与[实施验收](plans/frontend-redesign.md#专题-16-实施验收)
     - [专题 17 首次使用与长期研究体验](plans/frontend-redesign.md#专题-17首次使用与长期研究体验)与[实施验收](plans/frontend-redesign.md#专题-17-实施验收)
-- [样本分析与缺失研究](plans/sample-analysis.md)
+- [样本与科学推断](plans/sample-analysis.md)
+  - 本轮审阅第一阶段　[迭代方案](plans/sample-analysis.md#第一阶段迭代方案)、[分批实施](plans/sample-analysis.md#第一阶段分批实施)与[综合验收](plans/sample-analysis.md#第一阶段综合验收)
+  - [独立复算、真实研究与论文实验方案](plans/sample-inference-validation.md)
+  - [样本方法专题 01　语言与社会的对应](plans/sample-analysis.md#样本方法专题-01语言与社会的对应)
+  - [样本方法专题 02　谱系、空间与语言接触](plans/sample-analysis.md#样本方法专题-02谱系空间与语言接触)
+  - [样本方法专题 03　缺失补全与科学推断](plans/sample-analysis.md#样本方法专题-03缺失补全与科学推断)
+- [研究知识的积累](plans/research-knowledge.md)
+  - 本轮审阅第二阶段　专题 04 [四项决定](plans/research-knowledge.md#已确认的四项决定)、[重构方案](plans/research-knowledge.md#第二阶段重构方案)、[十二批实施](plans/research-knowledge.md#第二阶段分批实施)、[验收记录](plans/research-knowledge.md#真实研究与工程验收记录)与[当前读写和采用规则](implementation/research-knowledge.md)
+- [自主科研助手](plans/autonomous-research.md)
+  - 本轮审阅第三阶段　[专题 05 科研主动性](plans/autonomous-research.md#专题-05-已确认的三项决定)与[专题 06 持续执行和交付](plans/autonomous-research.md#专题-06-已确认的三项决定)已确认。[重构方案](plans/autonomous-research.md#第三阶段重构方案)、[十四批实施计划](plans/autonomous-research.md#第三阶段分批实施)与[综合验收](plans/autonomous-research.md#第三阶段综合验收)已列明。[第一部分](plans/autonomous-research.md#第一部分明确研究委托兑现约定成果)与[第二部分](plans/autonomous-research.md#第二部分缩短现有流程建立公平对照)已完成开发与隔离验收，第 08–14 批待实施
 - [研究级代码工作区](plans/code-workspace.md)
 - [托管会话与研究工作区重构](plans/hosted-conversations.md)
 
 ## 更新文档时
+
+每次专题讨论同步维护[文献与证据索引](plans/discussion-references.md)和[书目](plans/discussion-references.bib)。在讨论记录中链接对应依据，写清文献支持的论点与限度、数据版本和原文位置。区分已核对的原文、转引、项目复算与研究决策。未决方案保留讨论状态。
 
 改变研究者可依赖的行为，在系统设计说明的对应章节说明设计理由与实际行为。改变接口、命令或资产位置，在相应维护入口更新精确约定。一次试用得到的读数、失败及验证条件进入验证记录。发布基线只登记已确认的交付范围与仍待回答的问题。
 

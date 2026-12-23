@@ -42,6 +42,28 @@
 .evidence-sheet header button {
   flex-shrink: 0;
 }
+.evidence-sheet .script-revision {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-size: var(--text-control);
+  line-height: 1.6;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.script-revision [data-change="context"] {
+  color: var(--color-text-secondary);
+}
+.script-revision [data-change="added"] {
+  background: var(--color-selected-surface);
+  color: var(--color-primary-hover);
+}
+.script-revision [data-change="removed"] {
+  background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface));
+  color: var(--color-danger);
+}
 .evidence-sheet summary {
   width: fit-content;
   cursor: pointer;
@@ -100,6 +122,7 @@
   max-height: 32vh;
 }
 .evidence-table table {
+  width: max-content;
   border-collapse: collapse;
   font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
@@ -110,9 +133,44 @@
   text-align: start;
   white-space: nowrap;
 }
+.evidence-table td {
+  max-width: 26rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  line-height: 1.55;
+}
+.evidence-record > p {
+  margin-bottom: 0.4rem;
+  color: var(--color-text-secondary);
+}
+.evidence-record .evidence-table {
+  max-height: none;
+  overflow: visible;
+}
+.evidence-record table {
+  width: 100%;
+  table-layout: fixed;
+}
+.evidence-record th[scope="row"] {
+  width: 30%;
+}
+.evidence-record thead th:first-child {
+  width: 24%;
+}
+.evidence-record th {
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.evidence-record td {
+  max-width: none;
+}
 .evidence-table thead th {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--color-surface-soft);
 }
 .evidence-table [data-focus="true"] {
@@ -176,11 +234,12 @@ dialog.modal.evidence-reader {
 .evidence-table tbody th {
   position: sticky;
   left: 0;
+  vertical-align: top;
   background: var(--color-surface-soft);
 }
 .evidence-table thead th:first-child {
   left: 0;
-  z-index: 1;
+  z-index: 2;
 }
 .evidence-sheet .evidence-table tr:hover td:not([data-focus="true"]) {
   background: var(--color-surface-soft);

@@ -42,7 +42,9 @@ def test_interest_discovers_explores_runs_and_delivers_one_ordinary_research(jou
     interest = (
         "Find language and society measurements, investigate their relationship and save a report."
     )
-    response = f.a.post(f.root + "/delegations", json=op(request=interest))
+    response = f.a.post(
+        f.root + "/delegations", json=op(request=interest, requested_outputs=["report"]),
+    )
     assert response.status_code == 200, response.text
     state = response.json()
     assert state["materials"] == []

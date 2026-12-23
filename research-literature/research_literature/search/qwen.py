@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from research_literature.errors import SemanticRetrievalUnavailable
+from research_literature.errors import RetrievalDeviceError, SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE
 from research_literature.search.qwen_profile import snapshot_path
 
@@ -21,6 +21,15 @@ def _device_memory(torch):
         ) from error
 
 
+def _verify_transfer(torch):
+    """Probe once at model load. Corrupt transfers can still yield finite scores."""
+    sample = np.random.default_rng(0).integers(256, size=16 << 20, dtype=np.uint8)
+    with _device_memory(torch):
+        returned = torch.from_numpy(sample).to("cuda").cpu().numpy()
+    if not np.array_equal(sample, returned):
+        raise RetrievalDeviceError("GPU transfer mismatch. Semantic retrieval is unavailable.")
+
+
 class QwenEncoder:
     def __init__(
         self, cache: Path, *, reranker=False, on_stage=None, instruction=None, profile=PROFILE
@@ -34,21 +43,30 @@ class QwenEncoder:
         except ModuleNotFoundError as exc:
             if exc.name != "torch":
                 raise
-            raise SemanticRetrievalUnavailable("The semantic retrieval runtime is not installed.") from exc
+            raise SemanticRetrievalUnavailable(
+                "The semantic retrieval runtime is not installed."
+            ) from exc
 
         report("检查 GPU 配置")
         if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
-            raise SemanticRetrievalUnavailable("Semantic retrieval requires one configured CUDA device.")
+            raise SemanticRetrievalUnavailable(
+                "Semantic retrieval requires one configured CUDA device."
+            )
+        _verify_transfer(torch)
         try:
             snapshot = snapshot_path(cache, self.profile["reranker" if reranker else "embedding"])
         except FileNotFoundError as exc:
-            raise SemanticRetrievalUnavailable("The selected retrieval model weights are not installed.") from exc
+            raise SemanticRetrievalUnavailable(
+                "The selected retrieval model weights are not installed."
+            ) from exc
         try:
             from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
         except ModuleNotFoundError as exc:
             if exc.name != "transformers":
                 raise
-            raise SemanticRetrievalUnavailable("The semantic retrieval runtime is not installed.") from exc
+            raise SemanticRetrievalUnavailable(
+                "The semantic retrieval runtime is not installed."
+            ) from exc
         torch.set_num_threads(8)
         self.torch = torch
         self.reranker = reranker
@@ -94,8 +112,10 @@ class QwenEncoder:
         with _device_memory(self.torch), self.torch.inference_mode():
             hidden = self.model(**self._batch(texts), use_cache=False).last_hidden_state[:, -1]
             vectors = self.torch.nn.functional.normalize(hidden.float(), dim=1).cpu().numpy()
-        if not np.isfinite(vectors).all():
-            raise ValueError("Non-finite embedding")
+        if not np.isfinite(vectors).all() or not np.allclose(
+            np.linalg.norm(vectors, axis=1), 1, atol=2e-4
+        ):
+            raise SemanticRetrievalUnavailable("The embedding model returned an invalid vector.")
         return vectors
 
     def encode(self, query, *, instruction=None):
@@ -164,6 +184,8 @@ class QwenEncoder:
                     .float()
                 )
                 values = (logits[:, yes] - logits[:, no]).cpu().tolist()
+                if not np.isfinite(values).all():
+                    raise SemanticRetrievalUnavailable("The reranker returned a non-finite score.")
                 for i, value in zip(batch, values, strict=True):
                     results[i] = float(value)
         return results

@@ -229,27 +229,33 @@ def snapshot_for_task(service, owner, research_id, task_id, generation):
                 if _pending_notice(session, identity, kind, row):
                     notices.add((kind, row.id, state["generation"], state["status"]))
             return work, notices
-        origins = origin_turns(session, research_id, task_id, generation)
-        work = []
-        candidates = (
-            session.scalars(select(TaskRow).where(TaskRow.research_id == research_id))
-            if assistant.MULTI_AGENT_ENABLED else ()
-        )
-        for row in candidates:
-            worker = row.payload.get("worker") or {}
-            if (
-                not row.payload.get("worker_continuation_task_id")
-                and (worker.get("parent_task_id"), worker.get("parent_generation")) in origins
-            ):
-                work.append(describe("worker", row))
-        for row in session.scalars(select(CodeRunRow).where(CodeRunRow.research_id == research_id)):
-            context = row.payload.get("task_context") or {}
-            if (
-                row.payload.get("background")
-                and (context.get("task_id"), context.get("generation")) in origins
-            ):
-                work.append(describe("code", row))
-        return work, set()
+        return bounded_work(session, task), set()
+
+
+def bounded_work(session, task):
+    """Inspect the same bounded work at finish and during atomic handover recovery."""
+    research_id = task.research_id
+    origins = origin_turns(session, research_id, task.id, task.generation)
+    work = []
+    candidates = (
+        session.scalars(select(TaskRow).where(TaskRow.research_id == research_id))
+        if assistant.MULTI_AGENT_ENABLED else ()
+    )
+    for row in candidates:
+        worker = row.payload.get("worker") or {}
+        if (
+            not row.payload.get("worker_continuation_task_id")
+            and (worker.get("parent_task_id"), worker.get("parent_generation")) in origins
+        ):
+            work.append(describe("worker", row))
+    for row in session.scalars(select(CodeRunRow).where(CodeRunRow.research_id == research_id)):
+        context = row.payload.get("task_context") or {}
+        if (
+            row.payload.get("background")
+            and (context.get("task_id"), context.get("generation")) in origins
+        ):
+            work.append(describe("code", row))
+    return work
 
 
 def status_for_task(service, owner, research_id, task_id, generation):

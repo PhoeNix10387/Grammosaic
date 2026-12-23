@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import tempfile
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -19,7 +20,7 @@ from grammosaic.platform.codex_session import (
     codex_failure_code,
 )
 from grammosaic.platform.codex_web import WebSearch
-from grammosaic.platform.model_requests import ModelResponseError, model_input_metrics
+from grammosaic.platform.model_requests import ModelInput, ModelResponseError
 
 ACTION_SCHEMA = {
     "type": "object",
@@ -48,6 +49,20 @@ OPENING_ACTION_SCHEMA = {
     "required": [*ACTION_SCHEMA["required"], "work_intent"],
 }
 
+TERMINAL_SCHEMA = deepcopy(ACTION_SCHEMA)
+TERMINAL_SCHEMA["properties"]["calls"]["items"]["properties"]["name"]["enum"] = ["finish"]
+TERMINAL_SCHEMA["properties"]["calls"]["maxItems"] = 1
+
+_NATIVE_INSTRUCTIONS = (
+    "Use the native workbench tool for research operations. Each entry in calls takes the "
+    "catalog name and arguments as an object. Definitions have name and parameters at the "
+    "top level. Use results in order; apply updates and tools "
+    "before the next action. Pass a returned reference directly when it determines the next "
+    "input. "
+    "For the terminal reply use plain text with empty calls, or one finish in the final "
+    "calls array with arguments encoded as a JSON object string. Never send finish to workbench."
+)
+
 _ACTION_INSTRUCTIONS = (
     "Return one step for Grammosaic. Interpret the supplied Responses input in order. "
     "Request workbench operations by returning their exact available function names in calls, "
@@ -74,7 +89,10 @@ _CATALOG_INSTRUCTIONS = (
     "the names in remove. A null tools value leaves availability unchanged. "
     "Research state changes update the named paths in the current workbench view. Removing a path "
     "from the view does not revoke a scientific finding. Apply expert requirements at their stated scope. "
-    "A tool receipt's call_position identifies its call in your immediately preceding batch."
+    "A tool receipt's call_position identifies its call in your immediately preceding batch. "
+    "Group independent source reads and fixed-input calculations. For a fixed script needing "
+    "only a pending file, bind the producer's run and filename. If a definition, sample choice "
+    "or diagnostic could change the next action, read the evidence before choosing it."
 )
 
 
@@ -150,8 +168,11 @@ class CodexClient:
     async def close(self):
         pass
 
-    def _request_tools(self, tools, schema):
+    def project_tools(self, tools, *, schema=None):
         return tools
+
+    def prepare_request(self, input, tools=None, schema=None):
+        return ModelInput.encode(input, self.project_tools(tools, schema=schema), schema)
 
     def _instructions(self, schema):
         if schema is not None:
@@ -163,16 +184,23 @@ class CodexClient:
 
     async def respond(
         self, *, owner_id, input, tools=None, schema=None, name="research_step",
-        thinking=REASONING_EFFORT, timeout=300,
+        thinking=REASONING_EFFORT, timeout=300, native=None, prepared=None,
     ):
         if not self.executable:
             raise ModelResponseError("Codex CLI not installed", code="model_unavailable")
-        request_tools = self._request_tools(tools, schema)
-        dimensions = model_input_metrics(input, request_tools, schema)
+        request = prepared or self.prepare_request(input, tools, schema)
+        request_tools = request.tools
         tool_step = schema is None
         opening = tool_step and name == "research_opening"
         self.web = WebSearch(self.native_web and tool_step, self.on_progress)
         instructions = self._instructions(schema)
+        if native is not None:
+            instructions = _NATIVE_INSTRUCTIONS
+            if not self.tool_catalog:
+                instructions += " " + _CATALOG_INSTRUCTIONS + (
+                    " In a tools delta, restore re-enables earlier definitions by name "
+                    "and, when given, the exact set of top-level fields."
+                )
         if self.web.enabled and (opening or not self.persistent or not self.tool_catalog):
             instructions += " " + _WEB_INSTRUCTIONS
         if isinstance(request_tools, dict) and (restore := request_tools.get("restore")):
@@ -182,17 +210,30 @@ class CodexClient:
                     " For a restore entry with fields, switch to the previously supplied "
                     "definition with exactly those top-level parameters, including its constraints."
                 )
-        if opening:
+        if opening and native is not None:
+            instructions += (
+                " Include work_intent on the first workbench call: one plain sentence in "
+                "the researcher's language saying what they will be able to see or decide."
+            )
+        elif opening:
             instructions += " " + _OPENING_INSTRUCTIONS
-        prompt = instructions + "\n\nGrammosaic request:\n" + json.dumps(
-            {"input": input, "tools": request_tools}, ensure_ascii=False, separators=(",", ":")
-        )
+        prompt = instructions + "\n\nGrammosaic request:\n" + request.content
         output_schema = schema
         if tool_step:
             output_schema = OPENING_ACTION_SCHEMA if opening else ACTION_SCHEMA
-        body, transport = await self._run(prompt, output_schema, timeout)
+        if native is None:
+            body, transport = await self._run(prompt, output_schema, timeout)
+        else:
+            body, transport = await self._run(prompt, TERMINAL_SCHEMA, timeout, native=native)
+            tools = native.tools
+            # A callback may have refreshed the projection after the last
+            # compaction. Keep the actual compaction on the accounting record.
+            if (not transport.get("codex_interrupted")
+                    and transport.get("codex_compaction_epoch")
+                    and transport["codex_compaction_epoch"] == native.epoch):
+                transport = {**transport, "codex_projection_refreshed": True}
         metrics = {
-            **dimensions,
+            **request.metrics,
             **transport,
             **self.web.metrics(),
             "model": MODEL,
@@ -200,16 +241,32 @@ class CodexClient:
             "provider_api": False,
         }
         self._save_response(transport, tools, schema)
+        # A workbench callback already committed the search observations it
+        # received. Only the remaining actions belong to the terminal event.
+        sources = list(self.web.completed.values())
+        if native is not None and sources:
+            sources = native.new_sources(sources)
+        if transport.get("codex_interrupted"):
+            response = {"status": "interrupted", "model": MODEL, "output": []}
+            if sources:
+                response["web_calls"] = sources
+            return response, metrics
         try:
+            if native is not None and (
+                len(body.get("calls", [])) > 1
+                or any(call.get("name") != "finish" for call in body.get("calls", []))
+            ):
+                raise ModelResponseError("Unexpected operation in terminal reply",
+                                         code="provider_schema_violation")
             output = self._project_response(body, tool_step)
         except ModelResponseError as exc:
             exc.metrics = metrics
             raise
         response = {"status": "completed", "model": MODEL, "output": output}
-        if self.web.completed:
+        if sources:
             # The CLI has already consumed these sources in its own thread. They
             # belong to the workbench journal, not to the next prompt's output.
-            response["web_calls"] = list(self.web.completed.values())
+            response["web_calls"] = sources
         if opening and isinstance(intent := body.get("work_intent"), str) and intent.strip():
             response["work_intent"] = intent.strip()
         return response, metrics
@@ -366,12 +423,13 @@ class ContinuousCodexClient(CodexClient):
     async def close(self):
         await self.session.close()
 
-    async def _run(self, prompt, schema, timeout):
+    async def _run(self, prompt, schema, timeout, *, native=None):
         expected = self._get_thread()
         try:
             return await self.session.step(
                 self.executable, self.binding.cwd, cli_environment(self.codex_home), expected,
                 prompt, schema, timeout, on_progress=self.on_progress, web=self.web,
+                **({"native": native} if native is not None else {}),
             )
         except TimeoutError as exc:
             await self._close_failed_step()
@@ -383,6 +441,11 @@ class ContinuousCodexClient(CodexClient):
                                      metrics=self.failure_metrics()) from exc
         except (ModelResponseError, asyncio.CancelledError) as exc:
             exc.metrics = self.failure_metrics()
+            await self._close_failed_step()
+            raise
+        except Exception:
+            # A host-side refusal or failure must not leave the CLI awaiting
+            # the previous task's callback when a different lease is granted.
             await self._close_failed_step()
             raise
 
@@ -457,9 +520,6 @@ class ContinuousCodexClient(CodexClient):
             self.prompt_state = dict(state)
 
     def project_tools(self, tools, *, schema=None):
-        return self._request_tools(tools, schema)
-
-    def _request_tools(self, tools, schema):
         self._get_thread()
         if schema is not None:
             return None
@@ -500,7 +560,10 @@ class ContinuousCodexClient(CodexClient):
     def _save_response(self, transport, tools, schema):
         thread_id = transport["codex_thread_id"]
         catalog = self.tool_catalog
-        if transport.get("codex_context_compacted"):
+        if transport.get("codex_interrupted") or (
+            transport.get("codex_context_compacted")
+            and not transport.get("codex_projection_refreshed")
+        ):
             # The CLI summary need not retain any previously supplied definition.
             catalog = {}
         elif schema is None:
@@ -514,3 +577,7 @@ class ContinuousCodexClient(CodexClient):
             self.binding.save(thread_id, tool_catalog=catalog)
             self.thread_id = thread_id
             self.tool_catalog = catalog
+
+    def checkpoint_tools(self, transport, tools):
+        """A native callback confirms the previous catalog reached this CLI thread."""
+        self._save_response(transport, tools, None)

@@ -575,6 +575,7 @@ export function Candidates({
       {canLookUp && (
         <VariableLookup
           key={study.server.id}
+          research={study.server.id}
           active={browsing}
           cards={cards}
           bag={bag}

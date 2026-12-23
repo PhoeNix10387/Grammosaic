@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { operationId, request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
+import type { PathTarget } from "../../shared/api/workspace";
 import type { Study } from "../../shared/study";
 import { activeTask, type Task } from "./taskState";
 
 type Delegation = components["schemas"]["ResearchDelegation"];
 const unfinished = (value: Delegation) =>
-  ["active", "waiting", "delivering", "needs_input"].includes(value.status);
+  ["active", "waiting", "delivering", "needs_input", "blocked"].includes(value.status);
 const archived = (value: Delegation) =>
   ["completed", "stopped"].includes(value.status);
 const labels: Record<Delegation["status"], string> = {
@@ -14,22 +15,31 @@ const labels: Record<Delegation["status"], string> = {
   waiting: "等待后台工作",
   delivering: "正在交付",
   needs_input: "等待补充",
+  blocked: "工作受阻",
   completed: "已交付",
   failed: "未完成",
   stopped: "已停止",
   interrupted: "已中断",
 };
+const productNames = { table: "表格", figure: "图", report: "研究报告" };
 export function Delegations({
   study,
   openTask,
+  openProduct,
+  resume,
+  compact = false,
   tasks = [],
 }: {
   study: Study;
   openTask: (id: string) => void;
+  openProduct?: (target: PathTarget) => void;
+  resume?: (id: string) => Promise<unknown> | void;
+  compact?: boolean;
   tasks?: Task[];
 }) {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const values = study.server.delegations ?? [];
   if (!values.length) return null;
   const linkedTasks = (value: Delegation) =>
@@ -42,11 +52,15 @@ export function Delegations({
     linkedTasks(value).find((task) => task.status === "waiting_for_input");
   const canResume = (value: Delegation) =>
     !hasActiveTask(value) &&
-    ["active", "failed", "interrupted", "needs_input", "stopped"].includes(value.status);
+    ["active", "blocked", "failed", "interrupted", "needs_input", "stopped"].includes(value.status);
   const command = async (value: Delegation, action: "stop" | "resume") => {
     setBusy(value.id);
     setError("");
     try {
+      if (action === "resume" && resume) {
+        await resume(value.id);
+        return;
+      }
       await request(
         `/researches/${study.server.id}/delegations/${value.id}/${action}`,
         {
@@ -66,7 +80,7 @@ export function Delegations({
     if (!unfinished(value) || !wanted.length) return null;
     const pending = wanted.filter((item) => study.server.pending_shelf_item_ids?.includes(item.id));
     return <p>可复用材料已入架 {wanted.length - pending.length}/{wanted.length}
-      {pending.length > 0 && ` · 待入架或更新：${pending.map((item) => item.label).join("、")}`}
+      {pending.length > 0 && `，${pending.map((item) => item.label).join("、")}待入架或更新`}
     </p>;
   };
   const render = (value: Delegation) => (
@@ -81,7 +95,11 @@ export function Delegations({
             : labels[value.status]}
         </span>
       </header>
-      {!!value.targets.length && (
+      {value.change_source && <p>最新要求「{value.change_source.excerpt}」</p>}
+      {!!value.requested_outputs?.length && value.status !== "completed" && (
+        <p>约定交付{value.requested_outputs.map(kind => productNames[kind]).join("、")}和答复</p>
+      )}
+      {!!value.targets?.length && (
         <p className="delegation-targets">
           涉及：
           {value.targets
@@ -94,21 +112,33 @@ export function Delegations({
                     ? study.server.analyses?.find((item) => item.id === target.id)
                         ?.title
                     : "试验";
-              return label ?? target.id;
+              return label ?? "原研究对象";
             })
             .join("、")}
         </p>
       )}
 
       {shelfStatus(value)}
-      {value.feedback && (
+      {value.feedback && value.status !== "completed" && !hasActiveTask(value) && (
         <p className="delegation-feedback">{value.feedback}</p>
       )}
-      {value.task_id && (
+      {value.delivered_reply ? (
+        <button type="button" onClick={() => openTask(value.delivered_reply!.task_id)}>
+          阅读委托答复
+        </button>
+      ) : value.task_id && (
         <button type="button" onClick={() => openTask(value.task_id!)}>
           查看原工作与交付
         </button>
       )}
+      {openProduct && value.delivered_artifacts?.map(({ target, label, artifact_category }, index, all) => {
+        const kind = artifact_category === "table" ? "原表" : "原图";
+        return (
+          <button type="button" key={index} title={label} onClick={() => openProduct(target)}>
+            打开{kind}{all.length > 1 ? `　${label}` : ""}
+          </button>
+        );
+      })}
       {(unfinished(value) || ["failed", "interrupted"].includes(value.status)) && (
         <button
           type="button"
@@ -137,6 +167,13 @@ export function Delegations({
         )
       )}
     </div>
+  );
+  if (compact) return (
+    <details className="assistant-delegations" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>委托与交付</summary>
+      {expanded && [...values].reverse().map(render)}
+      {error && <p role="alert">{error}</p>}
+    </details>
   );
   return (
     <div className="assistant-delegations" aria-label="研究委托">

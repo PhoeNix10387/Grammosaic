@@ -23,7 +23,7 @@ vi.mock("../../shared/api/files", () => ({
     preview: vi.fn(),
     sameValues: vi.fn(),
     prepared: vi.fn(),
-    download: () => "/download",
+    download: (research: string, id: string) => `/${research}/${id}/download`,
     original: (_research: string, _file: string, page?: number) =>
       page ? `/original#page=${page}` : "/original",
   },
@@ -417,6 +417,31 @@ it("imports a ZIP once, explains skipped files and distinguishes repeated names"
   await waitFor(() =>
     expect(filesApi.preview).toHaveBeenCalledWith("r", "f2", 0, 1, undefined),
   );
+});
+
+it("distinguishes the original public archive, its source, and a member download", async () => {
+  const url = "https://data.example/study/observations.zip";
+  const file = {
+    ...saved,
+    archive: {
+      id: "batch", filename: "observations.zip", path: "data/records.csv",
+      sha256: "source", skipped_count: 1,
+    },
+    public_source: { url, final_url: url, size: 100, archive_file_id: "zip-original" },
+  };
+  vi.mocked(filesApi.preview).mockResolvedValueOnce({
+    file, format: "csv", offset: 0, columns: ["ID"], rows: [["a"]], total_rows: 1,
+  });
+  setup([file]);
+  const zip = screen.getByRole("link", { name: "下载原始 ZIP（含未导入文件）" });
+  expect(zip.getAttribute("href")).toBe("/r/zip-original/download");
+  expect(zip.getAttribute("download")).toBe("observations.zip");
+  fireEvent.click(screen.getByRole("button", { name: /observations.zip/ }));
+  fireEvent.click(screen.getByRole("button", { name: /records.csv/ }));
+  expect(await screen.findByText("来源 data.example")).toHaveProperty("title", url);
+  const member = screen.getByRole("link", { name: "下载原文件" });
+  expect(member.getAttribute("href")).toBe("/r/f1/download");
+  expect(member.getAttribute("download")).toBe(saved.filename);
 });
 
 it("keeps separate imports, retrieves skipped paths only on demand, and puts unreadable originals first", async () => {

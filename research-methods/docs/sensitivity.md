@@ -1,5 +1,40 @@
 # Sample sensitivity and repeated designs
 
+## 互斥、联动与暂不对应
+
+`research_methods.linkage.Linkage(baseline, choices, forbidden=...)` 接收每个原始记录对应的对象或空值。每个选择有若干选项，一个选项可同时调整多条记录。未涉及的部分沿用原对应。`None` 表示暂不对应。同一记录受多项条件影响时列在同一选择中，跨选择的不可共存条件通过 `(选项组合, 理由)` 指定。
+
+```python
+from research_methods.linkage import Linkage
+
+plan = Linkage(
+    {"a": "L", "b": "M", "c": "N"},
+    {"source": {"keep": {}, "swap": {"a": "M", "b": "L"}},
+     "time": {"include": {}, "set_aside": {"c": None}}},
+    forbidden=[({"source": "swap", "time": "include"}, "incompatible time periods")],
+)
+result = plan.compare(lambda links: sum(v is not None for v in links.values()),
+                      target="linked records", assumptions="indicated dates")
+```
+
+每次回调拿到一套完整配法。按当前成员重建分摊、对照和估计。返回文字表示可行但无法估计的原因，另可用 `reject(links)` 指出不可行原因。仅遍历全部可行组合且量均有定义时，`result.bounds` 返回该假设下的界。传入 `draws` 和 `seed` 时只给出实际见到的值，均匀搜索频率不代表配法概率。
+
+有外部校准依据时，`AssignmentLaw(probabilities, basis, reliability).average(result)` 计算每套配法下同一目标量的期望，概率键为按选择声明顺序排列的选项元组。正概率的配法缺失估计时返回其概率质量，保留无法合并的结论。方法不自动给出抽样区间。记录连接的不确定性传播参见 [Sadinle（2018）](https://doi.org/10.1214/18-AOAS1178)。
+
+### 对应和社会缺失同时存在时
+
+`plan.propagate(resolve, target=..., assumptions=...)` 先确定配法。回调 `resolve(links)` 对当前用到的社会构造 `identification.configurations` 等方法的结果，目标相同，允许内层的未知项和假设不同。可行但无对照时返回理由。每个具体观测只生成一份值，随后才展开到各项贡献。采用原观测的权重时须在展开后核对贡献总量。外层 `trials` 与内层 `result.cases` 分别保留选择和无法估计的原因。任一层只探索了部分可能值时，`summary()` 只列见到的范围。若某区失去一侧，固定两区平均缺乏支持，仍有对照的地区平均属于另一目标。
+
+在配法和每种配法下的未知量都具有明确的有限联合分布时，`outer_law.mixture(result, conditional=...)` 按先配法、后条件取值的顺序计算。外层与内层均使用 `AssignmentLaw`，各说明概率来源与可靠性。条件分布按外层选项元组索引，各分布用本层未知量的选项元组作键。没有活跃缺口的一种配法只有一个空取值 `{(): 1}`。每个可行状态均须出现，含零概率状态。搜索的次数、配法的条数、匹配算法给出的距离均不提供此类概率。
+
+返回 `within_variance`（配法给定时方差的加权平均）、`between_variance`（配法条件均值之间的方差）及两者之和 `input_variance`。它们只反映声明的离散输入分布。对总体抽样的误差、模型后验的不确定性和多重插补的推断方差需另行计算。只要无法估计的状态具有正概率，保留其总质量 `undefined_probability`，总体均值与方差留空。
+
+## 直接对照与资料集中
+
+`research_methods.contrast_support.observed_sides(arms, observations, contrast=(reference, comparison), minimum=1)` 用原始结局标识分别计数，列出两侧共用的原件。若两侧集合为 A、B，最多可组成的互不复用观测的对数为 `min(|A|, |B|, floor(|A ∪ B| / 2))`。这里只要求两侧为不同原件，不要求指定的两条记录还满足其他配对限制。多个位置可能引用同一原件。能参与至少一种配法的位置由 `positions` 给出。它们不能视为同等数目的独立证据。
+
+`concentration(groups, weights=...)` 按实际权重计算最大组的份额及未知归属的份额，未分类成员仍在分母内。`work_overlap(works, observations)` 接受每行的文献集合和原始观察标识。返回每篇文献涉及的不同观察数及相应的行。一本书可涉及多个观察，一项观察也可引用多本书，不把引用次数相加作为样本量。
+
 ## A fixed statistic on aligned records
 
 `research_methods.sensitivity.compare_sensitivity` compares a baseline with named alternatives using one fixed target. It estimates a weighted mean or the weighted proportion of a fixed category code. An optional two-group contrast subtracts the reference group's estimate from the comparison group's estimate. Every scenario uses the same statistic, category code, and group codes. Scenario estimates and differences are descriptive and conditional on the supplied observations, assignments, and weights.
@@ -47,13 +82,15 @@ comparison = compare_paths(cases, baseline="reference", paths=[
 
 ## Support within groups
 
-`group_contrasts(rows, strata=..., contrast=(reference, comparison), statistic="mean", category=None, minimum=1, weighting="size")` in the same module accepts fixed-statistic rows plus stratum columns. Strata are intersections in the given order. Within a group the estimate uses the supplied row weights. The minimum applies separately to contributing units on each side. An observed zero and an absent comparison group give different results.
+`group_contrasts(rows, strata=..., contrast=(reference, comparison), statistic="mean", category=None, minimum=1, weighting="size")` in the same module accepts fixed-statistic rows plus stratum columns. Strata are intersections in the given order. Within a group the estimate uses the supplied row weights. 默认以各侧贡献单位判断支持。若同一观测被多行或两侧共用，指定 `observation="观测键所在列"`。此时按可以同时分配给两侧的不同原始观测检查 `minimum`。该检查不改变原贡献权重。对于指定质量的组，只要有一个正质量组缺失或不满足对照条件，`estimate` 即不可估计。`missing_strata` 列出这些组，`supported_estimate` 只针对有资料的部分重算。 An observed zero and an absent comparison group give different results.
 
 Read the unstratified contrast (`all`), pooling retained rows (`pooled`) and averaging the supported within-group contrasts (`estimate`) separately. The latter gives each group mass equal to its contributing row count under `size`, one under `equal`, or a supplied nonnegative mass keyed by stratum tuple. Only groups with positive mass enter the pooled and standardized results. `unknown_rows` and the original positions in every group preserve exclusions and side-specific support. A row count measures languages only with one row per language.
 
 `group_deletions(result, sizes=(1, 2))` enumerates every single and paired omission from positive-mass groups, renormalizing remaining masses. Attempts give omitted strata and zero-based rows, estimate, change and failure reason. An optional `recalculate(remaining_positions)` can refit on retained support. Specify the search range before inspecting influential omissions. A count of reversals describes the search and carries no probability interpretation.
 
 ## Stratified random draws
+
+`paired_draws(frame, estimators={"a": fn_a, "b": fn_b}, baseline="a", target="…", **design)` 将相同的抽取和纳入规则用于多个方法。每次接纳后，各回调均得到同一组从零开始的行号。在同一目标、方向和尺度上返回估计值，或返回原因字符串或 None。若某方法没有可用的对照，不为它再抽一份。各方法的 `series` 保留完整抽取过程，各 `comparisons` 同时给出接纳数、双方均可计算的次数、每次差值及可配对差值的均值。若失败集中在特定地区或语系，该均值仅适用于共同可估的抽取。
 
 抽样总体可以是按顺序排列的记录，也可以是列名唯一的 pandas DataFrame。两种输入都按当前行序从 0 编号。同一个抽样单位的多条记录保留各自的位置。DataFrame 的索引标签不参与定位，需要保留来源行号或语言标识时，请将它们作为列传入。用 `research_methods.sampling.frame_records` 可取得相同顺序的记录，缺失单元为 `None`。使用 DataFrame 计算统计量时，回调收到的位置应交给 `iloc`，不要用索引标签选择。
 
@@ -101,3 +138,10 @@ assert out.summary()["lower_exact"] == "3/10"
 - `ratio_bounds(facts, contribution, offset=(0,0), target=..., assumptions=...)` takes additive numerator and nonnegative denominator contributions from `contribution(key, option)`, summed across all occurrences of the key. Choices must be independent. Combine mutually constrained choices into a single domain or enumerate them. The [Dinkelbach (1967)](https://doi.org/10.1287/mnsc.13.7.492) iteration optimizes the numerator minus a trial ratio times the denominator. Each step optimizes over the finite product with positive denominator. A zero-denominator maximizer requires a positive-mass choice with the least loss in the objective. The optimal residual is exactly zero at termination. Configurations without mass are counted and excluded from the conditional extrema.
 
 `RangeResult.bounds` is present for complete, defined extrema. `minimum` and `maximum` give assignments attaining individual endpoints with any denominator used by the fractional algorithm. The set between two attainable endpoints can contain gaps. A conditional range excludes undefined cases, an explored range only describes the examined assignments. `unresolved(target=..., assumptions=..., needs=[...])` identifies absent conditions. Each case retains its values, state and reason. The summary includes the method, scope, numerical status and rational conversion error where applicable. Large combinatorial counts are represented exactly as products of powers. Float inputs to the two analytical routines are taken at their binary values. Use fractions for exact decimal premises. Enumeration inherits the numerical accuracy of the evaluation function. None of the resulting bounds imply a sampling confidence level.
+
+
+### 固定分组下的比例差
+
+`Population.event_bounds(event=[...], inapplicable=[...], members=..., missing_applicability="unknown", target=..., assumptions=...)` 使用同一份原始名录和离散编码。传入该组原始单位的键。已声明码表中除事件和不适用编码外的适用取值留在分母。已有范围排除、身份冲突等继续排除。缺失项若可能不适用，允许分子和分母同时不增加。已知适用时用 `"known"`，只对部分缺口不能确定时传入该组适用性未知的键。范围以每个原始单位一次、固定分组为条件。复杂权重需用 `ratio_bounds` 明确给出每种取值的贡献。
+
+`ratio_difference(reference=r, comparison=c, target=..., assumptions=...)` 返回比较组减参照组的范围。两组的未知取值必须可以自由组合。此时差值下界为比较组最小值减参照组最大值，上界反之。两端都保留各侧达到该值的分子、分母和具体选择。任何组合内有一侧分母为零时，结果注明条件，不把可算组合的极值称为完整范围。两个组若受同一笔未知记录、互斥配对或共同总量约束，须改用联合计算。见[补证计划](verification.md)。

@@ -71,6 +71,12 @@ def writing(service, research_id, *areas, owner):
                     raise NotFoundError
             else:
                 service.require_owner(session, owner, research_id)
+            if "codex-surrogate" in areas:
+                from grammosaic.errors import ConflictError
+                from grammosaic.research.knowledge.access import pending
+
+                if pending(session, research_id):
+                    raise ConflictError("已撤回的个人资料正在清理，请稍后重新提问。")
             # ExitStack releases all directory locks before retrying removal.
             held.callback(finish_pending, service, research_id)
             for area in areas:

@@ -18,7 +18,7 @@ import {
 import { ReplyReading } from "./ReplyReading";
 import { remarkTableRows } from "./remarkTableRows";
 import type { PathTarget } from "../../shared/api/workspace";
-import type { Task } from "./taskState";
+import { replyDestination, type Task } from "./taskState";
 
 // Let a value and its parenthesized details wrap independently. A soft
 // break keeps the copied text intact and never splits a number or a link.
@@ -71,13 +71,30 @@ const components: Components = {
   a: function ReplyAnchor({ children, href }) {
     const { workspace, research, files, replyTarget, onOpenDelivery } =
       useContext(LinkContext)!;
+    if (href?.endsWith("/download#download") && isStudyUploadLink(href, research))
+      return <a href={href} download>{children}</a>;
     const target = href && replyTarget(href);
+    // Only the study's registered whole file can be downloaded from a reply.
+    // Cell, row and figure references keep their original reading destinations.
+    if (research && href && target && target.kind === "code" &&
+        target.artifact_name && !target.row_indices?.length && !target.selection_ids?.length &&
+        !target.column && !target.pointer && !target.sample_reading && !target.version &&
+        href.endsWith("#download") && !href.includes("?") &&
+        decodeURIComponent(href) ===
+          `/api/researches/${research}/code-runs/${target.id}/files/${target.artifact_name}#download`) {
+      return <a href={href} download={target.artifact_name.split("/").at(-1)}>{children}</a>;
+    }
     if (target)
       return (
         <button
           type="button"
           className="assistant-file-link"
           title={
+            target.kind === "personal_note" ? "核对引用的个人笔记" :
+            target.kind === "script_revision" ? (
+              target.from_revision ? "对照两版脚本" : "打开引用的这版脚本"
+            ) :
+            target.kind === "report" ? "打开这版研究报告" :
             target.kind === "evidence"
               ? "查看原始证据"
               : "在工作台打开原件，可在原件页下载"
@@ -137,7 +154,7 @@ export function ResearchMarkdown({
     try {
       const key = decodeURIComponent(url);
       return Object.hasOwn(task.reply_links, key)
-        ? task.reply_links[key]
+        ? replyDestination(task.reply_links[key])
         : undefined;
     } catch {
       return undefined;

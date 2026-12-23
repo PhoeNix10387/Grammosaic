@@ -7,6 +7,7 @@ from pathlib import Path
 from research_data.access import open_database
 from research_data.linking.geographic_areas import open_geographic_areas
 from research_data.linking.language_society import EARTH_RADIUS_KM, open_language_society
+from research_data.observation_context import society_context
 from research_data.tool_response import json_safe, next_offset, validate_page
 
 MAX_CANDIDATES_PER_PAGE = 100
@@ -250,6 +251,7 @@ def read_pairing_evidence(
                     "matching_rule": data.metadata.get("matching_rule"),
                     "inputs": {key: item["source"] for key, item in inputs.items()},
                 },
+                "society_record": society_context(original),
                 "society": _endpoint(
                     society,
                     society_node,

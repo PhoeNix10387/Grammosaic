@@ -112,25 +112,36 @@ class ReportPassage(BaseModel):
 
     status: Literal["review", "unresolved", "revised", "retired"]
     citations: dict[str, ReportJudgmentUpdate]
+    evidence_changes: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
-def affected_passages(changes: dict[str, ReportJudgmentUpdate]) -> dict[str, ReportPassage]:
+def affected_passages(
+    changes: dict[str, ReportJudgmentUpdate],
+    evidence: dict[str, list[ReviewCause]] | None = None,
+) -> dict[str, ReportPassage]:
     by_path = defaultdict(dict)
     for key, change in changes.items():
         by_path[change.claim_path][key] = change
+    for path in evidence or ():
+        by_path.setdefault(path, {})
     passages = {}
     for path, links in by_path.items():
+        direct = (evidence or {}).get(path, [])
         # One paragraph can mention a revision and a separate open question.
         # Pick a single navigation category. The two readings remain distinct.
-        if any(c.needs_review for c in links.values()):
+        if any(c.needs_review for c in links.values()) or any(c.kind == "fact" for c in direct):
             status = "review"
-        elif any(c.unresolved for c in links.values()):
+        elif any(c.unresolved for c in links.values()) or direct:
             status = "unresolved"
         elif all(c.retired for c in links.values()):
             status = "retired"
         else:
             status = "revised"
-        passages[path] = ReportPassage(status=status, citations=links)
+        mentioned = {(c.id, c.kind) for link in links.values() for c in link.causes}
+        passages[path] = ReportPassage(
+            status=status, citations=links,
+            evidence_changes=[c for c in direct if (c.id, c.kind) not in mentioned],
+        )
     return passages
 
 

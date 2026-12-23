@@ -589,7 +589,7 @@ function DrawMembers({
               <th>原表记录</th>
               {columns.map((i) => (
                 <th key={i}>
-                  {all ? result.fields[i] : summaryHeading(result.fields[i])}
+                  {all ? result.fields[i] : summaryHeading(result.fields[i], result.fields)}
                 </th>
               ))}
             </tr>

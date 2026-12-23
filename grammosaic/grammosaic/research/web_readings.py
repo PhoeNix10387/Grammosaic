@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.platform.contracts import Model
 from grammosaic.research.bibliography import web_source
+from grammosaic.research.passages import verification_only, verification_title
 
 
 class WebPosition(Model):
@@ -21,6 +22,16 @@ class WebDocument(Model):
     title: str
     url: str
     positions: list[WebPosition]
+
+
+def saved_verification_only(session, task_id, ref, title):
+    """Keep normal access indexes metadata-only. A title alone cannot exclude a page."""
+    if not verification_title(title):
+        return False
+    value = session.scalar(select(ArtifactRow.payload["data"]["value"]).where(
+        ArtifactRow.task_id == task_id, ArtifactRow.ref == ref,
+    ))
+    return verification_only(value)
 
 
 def web_documents(service, owner, research_id, task_id=None):
@@ -52,11 +63,14 @@ def web_documents(service, owner, research_id, task_id=None):
             branch = parent_links(session, research_id, task_id, task_id)
             receipts = receipts.where(TaskRow.id.in_(branch))
         pages = {}
-        for ref, url, title in session.execute(
+        for task, ref, url, title in session.execute(
             receipts.with_only_columns(
-                ArtifactRow.ref, value["url"].as_string(), value["title"].as_string()
+                ArtifactRow.task_id, ArtifactRow.ref,
+                value["url"].as_string(), value["title"].as_string(),
             ).where(event["tool"].as_string() == "web.fetch")
         ):
+            if saved_verification_only(session, task, ref, title):
+                continue
             if address := web_source(url, title):
                 pages[ref] = WebDocument(url=url, title=address["title"], positions=[])
         if not pages:
@@ -123,6 +137,20 @@ def web_excerpt(saved, pointer, *, include_page=False):
     location = reading["reading"].get("location") or {}
     index = location.get("passage_index")
     if index is None:
+        if pointer == "/data/value/passages":
+            page = saved["data"]["value"]
+            first_heading = next((
+                i for i, place in enumerate(page.get("locations") or []) if place.get("heading")
+            ), 0)
+            return {
+                "url": reading["source"]["url"],
+                "title": reading["source"]["title"],
+                "collection": True,
+                "format": page.get("format"),
+                "scope": reading["reading"]["scope"],
+                "first_heading": first_heading,
+                "location": {},
+            }
         return None
     page = saved["data"]["value"]
     units = page["passages"]

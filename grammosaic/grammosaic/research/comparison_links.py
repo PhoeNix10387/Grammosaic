@@ -3,12 +3,13 @@
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from grammosaic.app import storage as s
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.code_basis import RunStatus
+from grammosaic.research.comparison_target import DesignUse, comparison_for, question_version
 from grammosaic.research.objects import RecordTarget
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -61,6 +62,11 @@ class ResearchComparison(Model):
     target: Text = Field(
         description="Population, unit, denominator, event and direction as relevant."
     )
+    design: DesignUse | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Use an existing frozen target for this question. Target text explains it.",
+    )
     baseline: ComparisonCase
     alternatives: list[ComparisonCase] = Field(min_length=1)
 
@@ -92,24 +98,18 @@ class ComparisonRun(Model):
 def bind_comparison(session, study, content: ResearchComparison, prior):
     """Check new references at save time. A new comparison never adopts a judgment."""
     from grammosaic.research import code
-    from grammosaic.research.inquiry import visible_revision
     from grammosaic.research.records import read_basis_records, validate_targets
 
     before = prior.content if prior else None
-    if before and before.question_id == content.question_id:
+    if before and before.question_id == content.question_id and before.design == content.design:
         version = prior.compared_question_version
     else:
-        revision = s.InquiryRevisionRow
-        version = session.scalar(
-            select(func.max(revision.version)).where(
-                revision.research_id == study.id,
-                revision.subject_id == content.question_id,
-                revision.payload["content"]["kind"].as_string() == "question",
-                visible_revision(),
-            )
-        )
-        if version is None:
-            raise NotFoundError("请指定本研究中需要比较的问题。")
+        version = question_version(session, study.id, content.question_id)
+        if content.design:
+            target = comparison_for(session, study.id, content.design)
+            if target.get("question_id") and target["question_id"] != content.question_id:
+                raise InvalidInputError("请引用当前问题的比较方案。研究问题可以共用原始样本。")
+            version = target.get("question_version", version)
     if content.record_id and (not before or content.record_id != before.record_id):
         finding = read_basis_records(session, study, {content.record_id}).get(content.record_id)
         if finding is None or finding.record_type != "finding":

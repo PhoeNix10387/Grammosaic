@@ -40,9 +40,12 @@ const summaryHeadings = new Map([
   ["glottocode","Glottocode"], ["society_area","社会所在区域"], ["macroarea","大区"],
   ["language_name", "语言名称"], ["society_name", "社会名称"], ["societies", "社会"],
   ["distinct_languages", "不同语言数"], ["language_id", "语言标识"],
+  ["outcome_label", "结果类别"], ["group_label", "分组名称"],
 ]);
 
-export function summaryHeading(name: string) {
+export function summaryHeading(name: string, columns?: string[]) {
+  if (name === "family" && columns?.some(key => ["language_key", "glottocode", "family_root"].includes(key)))
+    return "语系";
   return summaryHeadings.get(name) ?? name.replaceAll("_", " ");
 }
 

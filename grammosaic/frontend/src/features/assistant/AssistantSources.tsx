@@ -41,7 +41,15 @@ export function AssistantSources({
         const source = entries.find((entry) => entry.title) ?? entries[0];
         const byline = source.chapter ? source.chapter.authors : source.authors;
         const pages = new Map<string, Source[]>();
+        const destinations = new Set<string>();
         for (const entry of entries) {
+          // The measurement and library readers can land at the same unit.
+          // Keep all receipts for saving, and distinct selections for navigation.
+          if (entry.identity && !entry.result_ref.includes("#")) {
+            const address = JSON.stringify([entry.identity, entry.page]);
+            if (destinations.has(address)) continue;
+            destinations.add(address);
+          }
           const label = sourceLocation(entry);
           const page = pages.get(label) ?? [];
           page.push(entry);

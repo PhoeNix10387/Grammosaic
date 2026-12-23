@@ -140,6 +140,37 @@ it("aborts the old source and ignores its delayed success after switching", asyn
     expect(screen.queryByText("Old wrong passage")).toBeNull(),
   );
 });
+it.each(["unit:another", null])(
+  "does not overwrite a citation when reading a different passage in the same work (%s)",
+  async (identity) => {
+    vi.mocked(request).mockResolvedValue(source);
+    const study = makeStudy();
+    const saveContinuity = vi.fn();
+    render(<SourceReader study={{
+      ...study,
+      saveContinuity,
+      context: {
+        ...study.context,
+        reader_return: "overview",
+        reader: { ...reader, mode: "text", identity },
+        continuity: {
+          version: "research-continuity-v1",
+          reading: {
+            ...reader, mode: "text", kind: "source",
+            task_id: "original-task", reference: "result:original",
+          },
+          return_to: { kind: "reference", task_id: "original-task", reference: "result:prior", scroll: 0 },
+        },
+      },
+    }} />);
+    await screen.findByText("Original passage");
+    expect(screen.queryByText("保存原来源阅读位置")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "← 返回研究图" }));
+    expect(study.updateContext).toHaveBeenCalledWith({center: "overview"});
+    expect(saveContinuity).not.toHaveBeenCalled();
+  },
+);
+
 it("checkpoints original source and return identity before leaving for an original reference", async () => {
   vi.mocked(request).mockResolvedValue(source);
   const saveContinuity = vi.fn(async () => ({}));

@@ -5,6 +5,8 @@ from collections import defaultdict
 from sqlalchemy import func, select
 
 from grammosaic.app.storage import ArtifactRow
+from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
+from grammosaic.research.web_readings import saved_verification_only
 
 
 def previous_page(service, ctx, url):
@@ -83,7 +85,7 @@ def project_access(session, events):
     pages, documents, covered = {}, {}, set()
     for event in events:
         kind, data = event.payload["kind"], event.payload["data"]
-        if kind == "model_completed":
+        if kind in WEB_SOURCE_EVENTS:
             for item in data.get("saved_web_sources", []):
                 source = item["source"]
                 reading = item["reading"]
@@ -145,6 +147,12 @@ def project_access(session, events):
         url = row["url"] or row["source_url"]
         if url:
             entry = pages.setdefault(url, {"url": url})
+            if tool == "web.fetch" and saved_verification_only(
+                session, event.task_id, row["ref"], row["title"]
+            ):
+                entry["last_access"] = "browser_challenge"
+                covered.add(event.id)
+                continue
             title = row["title"] or row["source_title"]
             if title:
                 entry["title"] = title

@@ -1,9 +1,30 @@
 /* assistant feature */
 .assistant-delegations {
-  max-height: 30vh;
-  overflow: auto;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-border);
+  margin-block: 10px;
+  border-block: 1px solid var(--color-border);
+  font-size: var(--text-reading);
+}
+.assistant-delegations summary {
+  cursor: pointer;
+  color: var(--color-primary);
+  padding-block: 7px;
+}
+.assistant-delegations .delegation-item {
+  padding-block: 8px;
+}
+.assistant-delegations .delegation-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  justify-content: space-between;
+}
+.assistant-delegations .delegation-heading strong {
+  font-weight: 500;
+  white-space: pre-wrap;
+}
+.assistant-delegations .delegation-heading span {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
   font-size: var(--text-small);
 }
 .delegation-item + .delegation-item {
@@ -794,6 +815,24 @@
 .assistant-interim-message {
   margin-bottom: 18px;
 }
+.assistant-stages {
+  margin-block: 8px 14px;
+}
+.assistant-stages > section > span,
+.assistant-stages > details > summary {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  line-height: 1.8;
+}
+.assistant-stages > details > summary {
+  width: fit-content;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.assistant-stages .assistant-interim-message {
+  margin-top: 6px;
+}
 .assistant-interim-message > time {
   display: block;
   margin-bottom: 5px;
@@ -859,6 +898,8 @@
 }
 .assistant-page-links ul { list-style: none; margin: 0; padding: 0; }
 .research-markdown .assistant-file-link {
+  max-inline-size: 100%;
+  white-space: normal;
   padding: 0;
   border: 0;
   background: transparent;
@@ -910,6 +951,22 @@
   background: var(--color-selected-surface);
 }
 .assistant-page-links button span { white-space: normal; overflow-wrap: anywhere; }
+.assistant-paired-reading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  padding-block: 6px;
+  font-size: var(--text-small);
+}
+.assistant-paired-reading > span {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.assistant-page-links .assistant-paired-reading button {
+  display: inline-flex;
+  width: auto;
+  gap: 5px;
+}
 .assistant-compose .workspace-reference-list:not(:empty) {
   padding-bottom: 5px;
   border-bottom: 1px solid var(--color-border);
@@ -1131,6 +1188,14 @@
 .assistant-paired-result span { font-weight: 600; }
 .assistant-paired-result small { font: inherit; color: var(--color-text); }
 .assistant-paired-result:hover, .assistant-paired-results button:hover { border-color: var(--color-primary); }
+.assistant-paired-actions {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.assistant-paired-results { min-width: 0; }
+.assistant-paired-results[open] { flex-basis: 100%; }
 .assistant-paired-results summary { color: var(--color-primary); cursor:pointer; }
 .assistant-paired-results button { margin-top: 6px; }
 

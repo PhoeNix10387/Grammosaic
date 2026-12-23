@@ -7,6 +7,7 @@ import pytest
 
 from grammosaic.assistant.tasks.retrieval import Retrieval
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
+from grammosaic.assistant.tools.types import Invocation
 
 
 def retrieval(tmp_path):
@@ -28,7 +29,9 @@ def test_routing_separates_device_availability_from_the_variable_index(tmp_path,
     assert service.manifest is None and service._encoder is None
 
 
-def test_only_consumers_of_a_failed_encoder_see_the_outage_and_exact_retry_recovers(tmp_path, monkeypatch):
+def test_only_consumers_of_a_failed_encoder_see_the_outage_and_exact_retry_recovers(
+    tmp_path, monkeypatch
+):
     from research_literature.errors import SemanticRetrievalUnavailable
     from research_literature.search import qwen
 
@@ -48,6 +51,39 @@ def test_only_consumers_of_a_failed_encoder_see_the_outage_and_exact_retry_recov
     assert set(service.known_unavailable()) == {"variables.semantic"}
     service.encoder(reranker=True)
     assert service.known_unavailable() == {}
+
+
+def test_bad_gpu_transfer_also_disables_cached_embedding_and_keeps_keyword(tmp_path, monkeypatch):
+    from research_literature.errors import RetrievalDeviceError
+    from research_literature.search import qwen
+
+    service = retrieval(tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+
+    def keyword():
+        service._keyword_state = "ready"
+
+    monkeypatch.setattr(service, "_foundation_lexical", keyword)
+    monkeypatch.setattr(service, "check", lambda: None)
+    seen = []
+
+    def load(*args, reranker, **kwargs):
+        seen.append(reranker)
+        if reranker:
+            raise RetrievalDeviceError("transfer mismatch")
+        return object()
+
+    monkeypatch.setattr(qwen, "QwenEncoder", load)
+    service.warmup()
+    assert service.status()["keyword_state"] == "ready"
+    assert service.status()["semantic_state"] == "unavailable"
+    assert set(service.known_unavailable()) == {"variables.semantic", "literature.hybrid"}
+    with pytest.raises(RetrievalDeviceError):
+        service.literature_vector("language")
+    with pytest.raises(RetrievalDeviceError):
+        service.encoder(reranker=True)
+    service.warmup()
+    assert seen == [False, True]
 
 
 def test_warmup_loads_existing_resources_once_and_reports_stages(tmp_path, monkeypatch):
@@ -267,7 +303,8 @@ def test_retrieval_wait_is_measured_separately_and_keyword_search_bypasses_it(mo
 
     tools = execution.DurableTools.__new__(execution.DurableTools)
     gpu = threading.Lock()
-    tools.emit = lambda *args: True
+    starts = []
+    tools.emit = lambda kind, data: starts.append((kind, data)) or True
     tools.runtime = SimpleNamespace(gpu=gpu)
     tools.check = lambda ctx: None
     clock = iter([0.0, 0.1, 0.9, 1.1, 1.2, 1.3])
@@ -279,17 +316,24 @@ def test_retrieval_wait_is_measured_separately_and_keyword_search_bypasses_it(mo
             assert gpu.locked()
         assert not gpu.locked()
 
-    tools.execute_handler(None, "variables.semantic", {}, hybrid, None, timing=timing)
+    ctx = Invocation("owner", "research", {})
+    tools.execute_handler(ctx, "variables.semantic", {}, hybrid, None, timing=timing)
+    semantic_id = timing.pop("invocation_id")
+    assert semantic_id and starts[-1][1]["invocation_id"] == semantic_id
     assert timing.pop("query_embedding_ms") >= 0
     assert timing == {"retrieval_wait_ms": 800, "retrieval_ms": 300}
     assert not gpu.locked()
     tools.runtime.gpu = None  # A keyword search cannot acquire the device.
     timing = {}
-    tools.execute_handler(None, "literature.keyword", {}, lambda *a: None, None, timing=timing)
+    tools.execute_handler(ctx, "literature.keyword", {}, lambda *a: None, None, timing=timing)
+    keyword_id = timing.pop("invocation_id")
+    assert keyword_id and keyword_id != semantic_id and starts[-1][1]["invocation_id"] == keyword_id
     assert timing == {"retrieval_ms": 100}
 
 
-@pytest.mark.parametrize(("tool", "subject"), [("variables.semantic", "变量"), ("literature.hybrid", "文献")])
+@pytest.mark.parametrize(
+    ("tool", "subject"), [("variables.semantic", "变量"), ("literature.hybrid", "文献")]
+)
 def test_gpu_wait_reports_only_changed_stages_and_checks_stop(tool, subject):
     from grammosaic.assistant.tasks.execution import DurableTools
     from grammosaic.assistant.tools.dispatcher import ToolFailure
@@ -327,10 +371,16 @@ def test_gpu_wait_reports_only_changed_stages_and_checks_stop(tool, subject):
         with stage("query_embedding", device=True):
             pytest.fail("Cancelled while waiting for the device")
 
+    timing = {}
     with pytest.raises(ToolFailure, match="stopped"):
-        tools.execute_handler(SimpleNamespace(), tool, {}, handler=query, parsed=None, timing={})
+        tools.execute_handler(
+            Invocation("owner", "research", {}), tool, {}, handler=query, parsed=None, timing=timing
+        )
     waits = [data["text"] for kind, data in events if kind == "progress"]
-    assert events[0] == ("tool_started", {"tool": tool, "arguments": {}})
+    assert timing["invocation_id"]
+    assert events[0] == (
+        "tool_started", {"tool": tool, "arguments": {}, "invocation_id": timing["invocation_id"]}
+    )
     assert waits == [f"正在准备查找{subject}"]
     assert attempts == 4
 
@@ -368,12 +418,15 @@ def test_encoder_reports_actual_loading_stages(tmp_path, monkeypatch):
     )
     from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE
 
-    profile = {**VARIABLE_PROFILE, "embedding": {**VARIABLE_PROFILE["embedding"], "revision": "isolated"}}
+    profile = {
+        **VARIABLE_PROFILE, "embedding": {**VARIABLE_PROFILE["embedding"], "revision": "isolated"}
+    }
     def snapshot(cache, spec):
         assert spec["revision"] == "isolated"
         return tmp_path
 
     monkeypatch.setattr(qwen_retrieval, "snapshot_path", snapshot)
+    monkeypatch.setattr(qwen_retrieval, "_verify_transfer", lambda torch: calls.append("verify"))
     encoder = qwen_retrieval.QwenEncoder(tmp_path, on_stage=stages.append, profile=profile)
     assert stages == [
         "导入模型依赖",
@@ -383,7 +436,7 @@ def test_encoder_reports_actual_loading_stages(tmp_path, monkeypatch):
         "将模型传入 GPU",
         "模型已就绪",
     ]
-    assert calls == ["读取分词器", "加载本地模型权重", "cuda"]
+    assert calls == ["verify", "读取分词器", "加载本地模型权重", "cuda"]
     assert encoder.model == "model"
 
 

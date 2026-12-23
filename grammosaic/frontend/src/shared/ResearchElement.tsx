@@ -98,6 +98,10 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const text = (value: unknown): value is string =>
   typeof value === "string" && !!value.trim();
 const strings = (value: unknown) => Array.isArray(value) && value.every(text);
+const selectedRows = (value: unknown) =>
+  Array.isArray(value) && value.length > 0 &&
+  value.every((index) => Number.isInteger(index) && index >= 0) &&
+  new Set(value).size === value.length;
 const selectedMembers = (value: unknown) =>
   value == null ||
   (Array.isArray(value) &&
@@ -162,17 +166,14 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
             selectedMembers(value.selection_ids))) &&
         !(value.selection_ids != null && value.row_indices != null) &&
         (value.row_indices == null ||
-          (text(value.artifact_name) &&
-            Array.isArray(value.row_indices) &&
-            value.row_indices.length > 0 &&
-            value.row_indices.every(
-              (index) => Number.isInteger(index) && index >= 0,
-            ) &&
-            new Set(value.row_indices).size === value.row_indices.length))
+          (text(value.artifact_name) && selectedRows(value.row_indices)))
       );
     case "upload":
       return text(value.file_id) && text(value.sha256) && /^[a-f0-9]{64}$/.test(String(value.sha256))
-        && (value.sheet == null || text(value.sheet));
+        && (value.sheet == null || text(value.sheet))
+        && (value.row_indices == null
+          ? value.column == null
+          : value.sheet == null && selectedRows(value.row_indices) && (value.column == null || text(value.column)));
     case "report":
       return text(value.report_id);
     case "transform":

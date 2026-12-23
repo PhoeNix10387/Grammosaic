@@ -9,6 +9,7 @@ from grammosaic.assistant.tasks.session import (
     reference_call_input,
     reference_code_submission,
 )
+from grammosaic.assistant.workflows.code_feedback import selected_output, selection_bindings
 from grammosaic.assistant.workflows.conversation import ModelExchange
 from grammosaic.platform.model_requests import ModelResponseError
 
@@ -59,6 +60,29 @@ def _changes(old, new, value, path, changes):
         changes.append({"path": path, "value": value})
 
 
+def _selected_direction(frame, history):
+    """On resume the linked parent event is absent from the state delta."""
+    selection = frame.get("selected_recommendation") or {}
+    suggestion = selection.get("suggestion")
+    if selection.get("suggestion_from_event") is not None:
+        for event in history.get("recent_conversation", ()):
+            if event.get("event_id") == selection["suggestion_from_event"]:
+                suggestion = event["next_steps"][selection["index"]]
+                break
+    if not isinstance(suggestion, dict):
+        return
+    # Preserve the scientific meaning even after compaction, without replaying
+    # an unsent action or reattaching objects removed from the actual message.
+    frame["selected_recommendation"] = {
+        **{k: v for k, v in selection.items() if k != "suggestion"},
+        "suggestion": {
+            k: v
+            for k, v in suggestion.items()
+            if k in {"title", "reason", "consequence", "sketch"} and v
+        },
+    }
+
+
 def _after_compaction(previous, frame):
     """Refresh current science and exact readers, keeping removals visible in the delta."""
     previous = dict(previous)
@@ -77,6 +101,72 @@ def _after_compaction(previous, frame):
         previous["research_state"] = dict(previous["research_state"])
         previous["research_state"].pop("requirements", None)
     return previous
+
+
+def _present_selections(frame):
+    """Link a large selection once without changing the role of the original message."""
+    current = frame.get("current_request") or {}
+    screen = current.get("screen_focus_at_send")
+    objects = frame.get("object_readings") or []
+    if (
+        screen and screen.get("kind") == "code" and len(objects) == 1
+        and objects[0].get("source") == "screen"
+    ):
+        reading = objects[0]
+        if reader := reading.get("request_read"):
+            pointer = reader["arguments"]["result_ref"]
+            frame["object_readings"] = [selection_bindings(reading, screen, pointer)]
+            frame["current_request"] = {
+                **current, "screen_focus_at_send": {
+                    k: v for k, v in screen.items() if k not in {"row_indices", "member_focus"}
+                },
+            }
+    originals = frame.get("requested_reads")
+    if not originals:
+        return
+    projected = [selected_output(r) for r in originals]
+    frame["requested_reads"] = projected
+    linked = {
+        r["result_ref"] + "#/data/value": r["data"]["value"]["request"]
+        for r, shown in zip(originals, projected, strict=True) if shown is not r
+    }
+    if not linked:
+        return
+
+    def directory_item(entry):
+        read = entry.get("read") or {}
+        ref = (read.get("arguments") or {}).get("result_ref")
+        if (read.get("tool") == "evidence.result" and ref in linked
+                and entry.get("request") == linked[ref]):
+            return {k: v for k, v in entry.items() if k != "request"}
+        return entry
+
+    if frame.get("references"):
+        frame["references"] = [directory_item(r) for r in frame["references"]]
+    if (delegated := frame.get("delegated_request")) and delegated.get("references"):
+        frame["delegated_request"] = {
+            **delegated, "references": [directory_item(r) for r in delegated["references"]],
+        }
+
+
+def _distinct_readings(frame):
+    """An attachment may also be in focus. Match the actual file and selected view."""
+    readings = frame.get("object_readings")
+    if not readings:
+        return
+    uploads = []
+    for result in frame.get("requested_reads", ()):
+        if result.get("tool") != "workspace.reference" or result.get("status") != "ok":
+            continue
+        value = (result.get("data") or {}).get("value")
+        if isinstance(value, dict) and value.get("kind") == "upload" and value.get("complete_file"):
+            uploads.append((value.get("read"), value["complete_file"]))
+    if uploads:
+        frame["object_readings"] = [
+            item for item in readings
+            if item.get("source") != "attachment" or item.get("kind") != "upload"
+            or (item.get("read"), item.get("complete_file")) not in uploads
+        ]
 
 
 def _separate_reading_links(frame):
@@ -152,8 +242,11 @@ class HostedPrompt(ResearchPrompt):
         # The CLI receives one JSON envelope. State and receipts are already
         # structured. Keep the user and document strings inside it verbatim.
         frame.pop("context_update_protocol", None)
+        _distinct_readings(frame)
+        _present_selections(frame)
         _separate_reading_links(frame)
-        if self.state.get("compacted"):
+        compacted = bool(self.state.get("compacted"))
+        if compacted:
             self.shared_replies.clear()
         if self.shared_replies and (resume := frame.get("resume_original_work")):
             # The uninterrupted CLI already saw both messages. Keep exact event
@@ -169,6 +262,8 @@ class HostedPrompt(ResearchPrompt):
         # History belongs to reconstruction, never to the changing research view.
         history = {key: value for key in ("previous_turns", "recent_conversation")
                    if (value := frame.pop(key, None))}
+        if self.state.get("frame") is not None:
+            _selected_direction(frame, history)
         messages = []
         if self.state.get("compacted") or self.state.get("guidance") != _digest(guidance):
             messages.append({"role": "system", "content": guidance})
@@ -214,8 +309,10 @@ class HostedPrompt(ResearchPrompt):
                 # Only a receipt adjacent to its CLI reply can refer to submitted
                 # fields by call. Recovery and interjections need the effective values.
                 call_id = item["call_id"]
-                result = reference_code_submission(item["outcome"], call_id, self.exchanges)
-                result = reference_call_input(result, call_id, item["submitted"])
+                result = selected_output(self.reference_resources(call_id, item["outcome"]))
+                if not compacted:
+                    result = reference_code_submission(result, call_id, self.exchanges)
+                    result = reference_call_input(result, call_id, item["submitted"])
                 messages.append({"type": "function_call_output", "call_id": call_id,
                                  "name": item["name"], "call_position": item["call_position"],
                                  "output": result})
@@ -306,24 +403,31 @@ class HostedPrompt(ResearchPrompt):
 
 class HostedConversation(ModelExchange):
     hosted = True
+    native = None
+
+    async def _advance(self, messages, tools, schema):
+        if self.native and schema is None:
+            return await self.native.advance(messages, tools)
+        return await super().respond(messages, tools, schema)
 
     async def respond(self, messages, tools, schema):
         try:
-            result = await super().respond(messages, tools, schema)
+            result = await self._advance(messages, tools, schema)
         except ModelResponseError as error:
-            if error.code != "conversation_not_found" or self.recovered_thread:
+            if (error.code != "conversation_not_found" or self.recovered_thread
+                    or (self.native and not (error.metrics or {}).get("codex_not_sent"))):
                 raise
             self.check_active()
             if not self.restart_thread():
                 raise
             self.recovered_thread = True
-            result = await super().respond(self.surface.recover(self.read_branch()), tools, schema)
+            result = await self._advance(self.surface.recover(self.read_branch()), tools, schema)
         response, metrics = result
         if response.get("web_calls"):
             # A terminal reply can be the first and last native search of a turn.
             self.surface.has_sources = True
             self.surface.state["has_sources"] = True
-        if metrics.get("codex_context_compacted"):
+        if metrics.get("codex_context_compacted") and not metrics.get("codex_projection_refreshed"):
             # Remember the event even when it arrived with the terminal reply.
             # The next decision rebuilds these fields from the *then current*
             # projection, not a copy of today's claims or yesterday's selection.
@@ -334,7 +438,7 @@ class HostedConversation(ModelExchange):
         return result
 
 
-def hosted_conversation(state, save_state, handles, *, restart_thread, read_branch):
+def hosted_conversation(state, save_state, handles, *, restart_thread, read_branch, native=False):
     @asynccontextmanager
     async def open_conversation(client, invocation, *, frame, history, skills, thinking, saved, check_active):
         surface = HostedPrompt(frame, history, skills, state, handles)
@@ -344,6 +448,16 @@ def hosted_conversation(state, save_state, handles, *, restart_thread, read_bran
         conversation.recovered_thread = False
         conversation.restart_thread = restart_thread
         conversation.read_branch = read_branch
-        yield conversation
+        if native and not conversation.replaying:
+            from grammosaic.assistant.workflows.native_turn import NativeTurn
+
+            conversation.native = NativeTurn(conversation, invocation)
+            invocation.notify_question = conversation.native.notify_question
+        try:
+            yield conversation
+        finally:
+            if conversation.native:
+                invocation.notify_question = None
+                await conversation.native.interrupt()
 
     return open_conversation

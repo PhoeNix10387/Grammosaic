@@ -150,6 +150,7 @@ def test_interpretation_basis_reaches_shared_service():
 
 def test_code_handler_preserves_optional_operation_basis(monkeypatch):
     from grammosaic.assistant.tools.handlers.code import CodeExecute, CodeTools
+    from grammosaic.assistant.tools.types import Invocation
 
     received = []
     run = SimpleNamespace(id="run", status="succeeded", artifacts=[], science_choices=None, model_dump=lambda **_: {"id": "run"})
@@ -162,7 +163,7 @@ def test_code_handler_preserves_optional_operation_basis(monkeypatch):
     args = CodeExecute(
         title="Check population", language="python", code="pass", operation_basis=BASIS
     )
-    tools.code_execute(SimpleNamespace(owner="owner", research_id="research", task_id=None), args)
+    tools.code_execute(Invocation("owner", "research", {}), args)
     assert received[0].operation_basis.model_dump() == BASIS
     assert CodeExecute(title="Check", language="python", code="pass").operation_basis is None
 

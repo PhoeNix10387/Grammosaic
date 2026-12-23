@@ -1,5 +1,7 @@
 """Explicit definitions and scientific readings of actually executed derived measurements."""
 
+from research_data.observation_context import observation_context
+
 from grammosaic.data.measurements.models import (
     CategoryInterpretation,
     Derivation,
@@ -14,7 +16,10 @@ def direct_input_record(row):
     if row.source == "uploaded" and row.raw_record and "file" in row.raw_record:
         # The uploaded row supplies the original cells and exact file locator.
         return row.model_dump(mode="json")
-    return row.model_dump(mode="json", exclude={"raw_record"})
+    result = row.model_dump(mode="json", exclude={"raw_record"})
+    if context := observation_context(row.source, row.raw_record):
+        result["source_context"] = context
+    return result
 
 
 def product_dependencies(product, products):
@@ -74,33 +79,47 @@ def product_object_source_ids(product, products):
 
 
 def uploaded_source_populations(products, requested):
-    """Recover genuine external field facts retained by the selected saved products.
+    """Reopen only the participating subjects of each uploaded object axis.
 
-    These are the saved measurement's input members, not a claim to the complete
-    uploaded file population. Complete original files remain code inputs.
+    A record used in the calculation can describe a different subject, or none.
+    Only the anchor bindings belong to the population used to explore the result.
     """
     from grammosaic.data.exploration.types import ExplorationObservation
 
-    result = {}
+    result, visited = {}, set()
     for identifier in requested:
         if identifier not in products:
             continue
         for product in product_dependencies(products[identifier], products).values():
-            for definition in product.input_definitions:
-                if not definition.id.startswith("uploaded:"):
-                    continue
-                entry = result.setdefault(definition.id, {"definition": definition, "rows": {}})
-                if content_reference(entry["definition"]) != content_reference(definition):
-                    raise ValueError("Saved external field definitions disagree")
-                for output in product.observations:
-                    records = (output.raw_record or {}).get("inputs", {}).get(definition.id, [])
-                    for value in records:
-                        row = ExplorationObservation.model_validate(value)
-                        key = (row.object_key, row.observation_id, row.ordinal)
-                        previous = entry["rows"].get(key)
-                        if previous is not None and previous != row:
-                            raise ValueError("Saved external field observations disagree")
+            if product.variable_id in visited:
+                continue
+            visited.add(product.variable_id)
+            method = product.command.method
+            anchor = method.anchor if method.kind == "code" else None
+            if not anchor or not anchor.variable_id.startswith("uploaded:"):
+                continue
+            vid = anchor.variable_id
+            definition = next(d for d in product.input_definitions if d.id == vid)
+            entry = result.setdefault(vid, {"definition": definition, "rows": {}})
+            if content_reference(entry["definition"]) != content_reference(definition):
+                raise ValueError("Saved external field definitions disagree")
+            for output in product.observations:
+                raw = output.raw_record
+                binding = next(
+                    origin for origin in raw["origins"]
+                    if origin["file"] == anchor.file and origin["variable_id"] == vid
+                )
+                for index in binding["anchor_indices"]:
+                    row = ExplorationObservation.model_validate(raw["inputs"][vid][index])
+                    key = (row.object_key, row.observation_id, row.ordinal)
+                    previous = entry["rows"].get(key)
+                    if previous is None:
                         entry["rows"][key] = row
+                    elif previous != row:
+                        # Logical names belong to individual runs, not the original file.
+                        alias = {"raw_record": {"file", "mount_index"}}
+                        if previous.model_dump(exclude=alias) != row.model_dump(exclude=alias):
+                            raise ValueError("Saved external field observations disagree")
     return {
         key: {"definition": entry["definition"], "rows": list(entry["rows"].values())}
         for key, entry in result.items()

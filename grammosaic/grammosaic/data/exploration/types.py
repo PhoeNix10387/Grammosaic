@@ -204,6 +204,8 @@ class ExplorationObservation(ExplorationPoint):
     # Direct input projections omit raw payloads; earlier processing is read
     # through the saved input product rather than recursively nested here.
     raw_record: dict[str, Any] | None = None
+    # Kept only in a projection whose original cells are stored elsewhere.
+    source_context: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     @property
     def outside_measurement_scope(self) -> bool:
@@ -636,6 +638,14 @@ class TransformCommand(TransformRequest):
 
 
 class CodeMeasurementField(Model):
+    scope_columns: dict[Literal[
+        "community", "variety", "place", "observation_period", "publication_year",
+        "citation", "work_id", "note"
+    ], str] = Field(
+        default_factory=dict, exclude_if=lambda v: not v,
+        description="Optional roles mapped to original headers. Identify scope and source "
+        "only where supplied. Publication year is not the observation period.",
+    )
     definition: str | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None
     )
@@ -643,7 +653,10 @@ class CodeMeasurementField(Model):
         default_factory=list, exclude_if=lambda value: not value
     )
     field: str = Field(min_length=1)
-    declared_type: Literal["continuous", "nominal", "ordinal"]
+    declared_type: Literal["continuous", "nominal", "ordinal"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Omit for a raw source field. Its original cells remain uninterpreted.",
+    )
     unit: str | None = None
     categories: list[Category] = Field(default_factory=list)
     category_order: list[str] | None = None
@@ -653,7 +666,14 @@ class CodeMeasurementInput(Model):
     file: str = Field(min_length=1)
     variable_ids: list[str] = Field(default_factory=list)
     fields: list[CodeMeasurementField] = Field(default_factory=list, exclude_if=lambda v: not v)
-    object_key: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    record_key: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="Optional source record ID column. Frozen row positions always remain usable.",
+    )
+    object_key: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="Column identifying the subject of a record. Repeated subjects are allowed.",
+    )
     object_kind: Literal["language", "society", "external"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -663,13 +683,14 @@ class CodeMeasurementInput(Model):
     @model_validator(mode="after")
     def input_binding(self):
         if self.fields:
-            if not self.object_key or self.object_kind is None:
-                raise ValueError("External fields require an object key field and object kind")
+            if self.object_kind in {"language", "society"} and not self.object_key:
+                raise ValueError("A language or society binding requires its object key field")
             names = [value.field for value in self.fields]
             if len(names) != len(set(names)):
                 raise ValueError("External input fields must be unique")
         elif (
             not self.variable_ids
+            or self.record_key
             or self.object_key
             or self.object_kind
             or self.object_mapping
@@ -690,7 +711,7 @@ CodeMeasurementCoverage = Literal["full", "subset"]
 
 
 class CodeInputProvenance(CodeMeasurementInput):
-    kind: Literal["materials", "observations", "upload", "artifact"]
+    kind: Literal["materials", "observations", "upload", "artifact", "knowledge"]
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     read_assets_id: str
     query: ExplorationQuery

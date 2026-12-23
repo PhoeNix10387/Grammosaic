@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardRef } from "../../shared/contracts";
 import { Icon } from "../../shared/Icon";
 import { databaseName } from "../../shared/materials";
+import { RelatedReadings } from "../knowledge/RelatedReadings";
 import "./variable-lookup.css";
 
 type Measurement = Pick<CardRef, "id" | "sha256">;
@@ -13,8 +14,9 @@ const pageSize = 30;
 // Direct lookup searches the loaded manifest. It is independent of assistant
 // recommendations and cannot add a catalogue hit to a saved candidate group.
 export function VariableLookup({
-  cards, bag, excluded, save, openCard, active,
+  cards, bag, excluded, save, openCard, active, research,
 }: {
+  research: string;
   cards: CardRef[];
   bag: Measurement[];
   excluded: string[];
@@ -126,6 +128,7 @@ export function VariableLookup({
           ))}
         </div>
         <div className="lookup-summary">
+          {active && !source && query.trim() && <RelatedReadings research={research} query={query.trim()} />}
           <span role="status">
             {pages > 1 ? `${start + 1}–${start + visible.length} / ${matches.length}` : `${matches.length} 项`}
           </span>

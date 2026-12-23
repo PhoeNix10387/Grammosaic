@@ -37,6 +37,10 @@ def passage_matches_view(result):
     return {**result, "data": {"value": {**info, "passages": passages}}}
 
 
+def _source_read(identity, **selector):
+    return {"tool": "variables.source", "arguments": {"ids": [identity], **selector}}
+
+
 def publication_view(link):
     """Give the host's exact read selectors. The original stays in its own reading."""
     chapter = link["chapter"]
@@ -50,11 +54,40 @@ def publication_view(link):
         "sections": [{
             "title": row["title"], "scope": row["scope"],
             **({"shared_by": row["variable_ids"]} if row["scope"] == "group" else {}),
-            "read": {"tool": "variables.source", "arguments": {
-                "ids": [identifier], "section_id": row["section_id"],
-            }},
+            "read": _source_read(identifier, section_id=row["section_id"]),
         } for row in link["sections"]],
     }
+
+
+def measurement_sources(result):
+    """A directory opens each original directly. A chosen text stays verbatim and citable."""
+    items = []
+    for index, item in enumerate(result["data"]["items"]):
+        base = f"{result['result_ref']}#/data/items/{index}"
+        identity = item["measurement"]["id"]
+        details = dict(item.get("source_details") or {})
+        if link := details.get("publication"):
+            publication = publication_view(link)
+            # The data source's own directory below includes the exact scopes
+            # and selectors. A selected section has already supplied its text.
+            publication.pop("sections")
+            details["publication"] = publication
+        for kind in ("section", "document"):
+            if (details.get(kind) or {}).get("text") is not None:
+                details["text_read"] = evidence_read(f"{base}/source_details/{kind}/text")
+            if directory := details.get(kind + "s"):
+                field = kind + "_id"
+                details[kind + "s"] = [
+                    {
+                        **{k: v for k, v in entry.items() if k not in {
+                            "content_sha256", "source_version", "source_locator",
+                        }},
+                        "read": _source_read(identity, **{field: entry[field]}),
+                    }
+                    for entry in directory
+                ]
+        items.append({**item, "source_details": details, "source_ref": base})
+    return {**result, "data": {**result["data"], "items": items}}
 
 
 def related_measurements(source):
@@ -65,6 +98,28 @@ def related_measurements(source):
     return {
         "passage_scope": info["scope"], "applies_to": info["variable_ids"],
         "chapter_measurements": ids,
+    }
+
+
+def selected_wording(page, root):
+    """A complete text reader for this page of units, independent of catalogue offsets."""
+    count = sum(
+        1 for unit in page["units"] for _ in reading_lines(unit.get("text") or "")
+    )
+    if not count:
+        return {}
+    return {
+        "text_read": {
+            "tool": "evidence.find_passages",
+            "arguments": {
+                "result_ref": root, "start_line": 1, "limit": count, "include_text": True,
+            },
+        },
+        "reading_note": (
+            "Read a phrase or section with locate_text, or use text_read for this page's "
+            "wording with citable locations. full_read_ref also expands the extraction and "
+            "layout records. next_offset continues the source catalogue."
+        ),
     }
 
 

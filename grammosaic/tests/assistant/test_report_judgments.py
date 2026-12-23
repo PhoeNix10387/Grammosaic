@@ -525,3 +525,64 @@ def test_original_identity_ignores_only_live_review_state(author):
     assert not same_original(old, {**snapshot, "content": REVISED})
     assert not same_original(old, {**snapshot, "research_question": "A different question"})
     assert not same_original(old, {**snapshot, "evidence_refs": []})
+
+
+def test_direct_upload_citation_changes_only_the_cited_passage_without_a_judgment(author):
+    from uuid import uuid4
+
+    from tests.fixtures.inquiry import ok
+
+    source = ok(
+        author.client.post(
+            author.root + "/files",
+            params={"filename": "rows.csv", "purpose": "data", "operation_id": uuid4().hex},
+            content=b"language,form\na,affix\nb,affix\n",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    )
+    ref = author.run("research.files", file_id=source["id"]).result_ref
+    rows = ref + "#/data/value/rows/"
+    doc = draft(rows + "0/1")
+    doc["answer"]["text"] = "The first language has an affix."
+    doc["process"] = [
+        {
+            **doc["answer"],
+            "text": "The second language has an affix.",
+            "evidence_refs": [rows + "1/1"],
+        },
+        {
+            **doc["answer"],
+            "text": "The same source supplies the inventory.",
+            "evidence_refs": [ref],
+        },
+    ]
+    rid = author.write(report=doc)
+    author.check(rid)
+    edition = author.release(rid)
+    assert "查看上传原表第 2 行" in edition.html
+    assert 'data-evidence-passage="process[0]"' in edition.html
+    assert not author.preview(rid).affected_passages
+    assert not edition.materials.judgment_citations
+    original = dict(kind="upload", id=source["id"], version=source["sha256"])
+    cell = dict(original, row_indices=[0], column="form")
+    event = decide(author.client, author.root, "correct_fact", source=cell)
+    preview = author.preview(rid)
+    assert preview.html == edition.html
+    passages = preview.affected_passages
+    assert {path: p.status for path, p in passages.items()} == {
+        "answer": "review", "process[1]": "unresolved",
+    }
+    assert passages["answer"].evidence_changes[0].id == event["id"]
+    assert reports.read_report_updates(*author.args, rid) == passages
+    for mode in ("body", "figures", "draft", "html"):
+        review = author.run("workspace.report.read", report_id=rid, reading=mode)
+        updates = review.data["value"]["evidence_updates"]
+        assert set(updates) == set(passages)
+        assert updates["answer"][0]["source"] == event["decision"]["source"]
+    from grammosaic.research.inquiry import published_reports
+
+    service, _, study = author.args
+    with service.database.session() as session:
+        (report,) = published_reports(session, study, [])
+        assert report.passages_to_review == report.unresolved_passages == 1
+    assert author.preview(rid).html == edition.html

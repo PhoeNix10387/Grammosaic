@@ -263,5 +263,15 @@
     "citation": "Nelder & Wedderburn (1972). Generalized Linear Models.",
     "url": "https://doi.org/10.2307/2344614",
     "supports": "Specifying a response family and a link from its mean to the linear predictor, including the Gaussian identity and binomial logit cases."
+  },
+  "multiple-membership": {
+    "citation": "Tranmer, Steel & Browne (2014). Multiple-Membership Multiple-Classification Models for Social Network and Group Dependences. JRSS A 177, 439–455.",
+    "url": "https://doi.org/10.1111/rssa.12021",
+    "supports": "Model common contributions from several groups to a single outcome. Exposure weights and the choice of response scale need study-specific evidence."
+  },
+  "linkage-uncertainty": {
+    "citation": "Sadinle (2018). Bayesian propagation of record linkage uncertainty into population size estimation of human rights violations. Annals of Applied Statistics 12, 1013–1038.",
+    "url": "https://doi.org/10.1214/18-AOAS1178",
+    "supports": "Propagating uncertain links into downstream inference. The feasible language–society assignments and any probability law require separate evidence."
   }
 }

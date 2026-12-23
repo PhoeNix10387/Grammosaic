@@ -23,7 +23,7 @@ def study(tools):  # noqa: F811
     return tools, ctx, store
 
 
-def web(ctx, store, url, title, action="open_page", **values):
+def web(ctx, store, url, title, action="open_page", *, event_kind="model_completed", **values):
     response = {
         "web_calls": [
             {
@@ -33,7 +33,7 @@ def web(ctx, store, url, title, action="open_page", **values):
             }
         ]
     }
-    assert store.write(ctx.task_id, ctx.task_generation, "model_completed", {"response": response})
+    assert store.write(ctx.task_id, ctx.task_generation, event_kind, {"response": response})
     [item] = web_artifacts(response, research_id=ctx.research_id)
     ctx.results[item["result_ref"]] = item
     return item["result_ref"]
@@ -363,17 +363,18 @@ def test_only_explicit_selection_or_confirmed_doi_can_join_retained_readings(stu
     assert ambiguous.status == "error" and a in ambiguous.error.message
 
 
-def test_branch_access_history_only_sees_its_own_lineage(study):
+@pytest.mark.parametrize("event_kind", ["model_completed", "native_request"])
+def test_branch_access_history_only_sees_its_own_lineage(study, event_kind):
     from grammosaic.assistant.tasks.session import recent_history
 
     host, ctx, store = study
-    base = web(ctx, store, "https://example.org/parent", "Parent")
+    base = web(ctx, store, "https://example.org/parent", "Parent", event_kind=event_kind)
     assert store.write(
         ctx.task_id, ctx.task_generation, "result", {"text": "Done"}, status="succeeded"
     )
     sibling = host.begin(ctx.owner, ctx.research_id)
     task(host, sibling, store, ctx.task_id)
-    other = web(sibling, store, "https://example.org/sibling", "Sibling")
+    other = web(sibling, store, "https://example.org/sibling", "Sibling", event_kind=event_kind)
     assert store.write(
         sibling.task_id, sibling.task_generation, "result", {"text": "Done"}, status="succeeded"
     )
@@ -386,7 +387,10 @@ def test_branch_access_history_only_sees_its_own_lineage(study):
     assert other not in str(history) and "https://example.org/sibling" not in str(history)
 
 
-def test_withdrawing_part_of_a_generation_keeps_shared_web_artifact(study):
+@pytest.mark.parametrize(
+    "earlier, later", [("model_completed", "native_request"), ("native_request", "model_completed")]
+)
+def test_withdrawing_part_of_a_generation_keeps_shared_web_artifact(study, earlier, later):
     from sqlalchemy import select
 
     from grammosaic.app.storage import ArtifactRow, EventRow
@@ -402,11 +406,11 @@ def test_withdrawing_part_of_a_generation_keeps_shared_web_artifact(study):
             }
         ]
     }
-    assert store.write(ctx.task_id, ctx.task_generation, "model_completed", {"response": seen})
+    assert store.write(ctx.task_id, ctx.task_generation, earlier, {"response": seen})
     with host.service.database.session() as session:
         boundary = max(session.scalars(select(EventRow.id).where(EventRow.task_id == ctx.task_id)))
-    assert store.write(ctx.task_id, ctx.task_generation, "model_completed", {"response": seen})
-    new = web(ctx, store, "https://example.org/new", "Withdrawn")
+    assert store.write(ctx.task_id, ctx.task_generation, later, {"response": seen})
+    new = web(ctx, store, "https://example.org/new", "Withdrawn", event_kind=later)
     [item] = web_artifacts(seen, research_id=ctx.research_id)
     with host.service.database.session() as session:
         _retire_events(session, ctx.task_id, EventRow.id > boundary, set(), remove_reads=True)
@@ -415,6 +419,10 @@ def test_withdrawing_part_of_a_generation_keeps_shared_web_artifact(study):
             session.scalars(select(ArtifactRow.ref).where(ArtifactRow.task_id == ctx.task_id))
         )
         assert item["result_ref"] in refs and new not in refs
+        _retire_events(session, ctx.task_id, EventRow.id == boundary, set(), remove_reads=True)
+        session.commit()
+        assert session.get(ArtifactRow, (ctx.task_id, item["result_ref"])) is None
+        assert session.get(EventRow, boundary).payload["call_kind"] == earlier
 
 
 def test_library_chapters_and_report_corrections_are_position_specific(study):
@@ -586,6 +594,11 @@ def test_reader_index_only_actual_words_in_this_branch_and_owned_trace(study):
     position, = doc.positions
     assert position.page == 43 and "actual wording" not in doc.model_dump_json()
     assert web_documents(*args, "missing-task") == []
+    whole = read_trace(*args, RecordTarget(kind="passage", id=root, pointer="/data/value/passages"))
+    assert whole.title == "Grammar"
+    assert whole.original["value"][1] == "one\nactual wording\nnext\n"
+    assert whole.original["web_excerpt"]["collection"] is True
+    assert whole.original["web_excerpt"]["format"] == "pdf"
     original = read_trace(*args, RecordTarget(
         kind="passage", id=root, pointer=position.reference.partition("#")[2],
     )).original

@@ -1,0 +1,565 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { ApiError, operationId, request } from "../../shared/api/client";
+import {
+  base,
+  changed,
+  kept,
+  kinds,
+  type Edition,
+  type S,
+  type Summary,
+  type Target,
+  useEditionChanges,
+} from "./editions";
+import { EditionActions } from "./EditionActions";
+import { CodingTable } from "./CodingTable";
+import { Decisions } from "./Decisions";
+export type { Edition } from "./editions";
+import { ReadFeedback } from "../../shared/ReadFeedback";
+import { useObjectRead } from "../../shared/useObjectRead";
+import "./readings.css";
+
+type ViewProps = {
+  research: string;
+  selection?: Target;
+  select: (t: Target) => void;
+  viewPersonal?: (s: Summary | null) => void;
+};
+
+function Excerpt({ value }: { value: unknown }) {
+  if (
+    value &&
+    typeof value === "object" &&
+    "rows" in value &&
+    Array.isArray(value.rows) &&
+    "columns" in value &&
+    Array.isArray(value.columns)
+  ) {
+    return (
+      <div className="knowledge-cells">
+        <table>
+          <thead>
+            <tr>
+              {value.columns.map((v, i) => (
+                <th key={i}>{String(v)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {value.rows.map((row, i) => (
+              <tr key={i}>
+                {row.map((v: unknown, k: number) => (
+                  <td key={k}>{String(v ?? "")}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return (
+    <blockquote>
+      {typeof value === "object" ? JSON.stringify(value) : String(value)}
+    </blockquote>
+  );
+}
+
+function PublicRecord({
+  research,
+  id,
+  index,
+}: {
+  research: string;
+  id: string;
+  index: number;
+}) {
+  const result = useObjectRead(id + "-" + index, (signal) =>
+    request<{ value: Record<string, unknown> }>(
+      base(research) +
+        "/editions/" +
+        encodeURIComponent(id) +
+        "/public/" +
+        index,
+      { signal },
+    ),
+  );
+  return (
+    <>
+      <ReadFeedback {...result} label="公共原表" />
+      {result.value && (
+        <dl>
+          {Object.entries(result.value.value).map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v == null ? "空值" : String(v)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </>
+  );
+}
+
+function Source({
+  source: s,
+  index,
+  entry,
+  research,
+  select,
+}: {
+  source: Edition["sources"][number];
+  index: number;
+  entry: Edition;
+} & ViewProps) {
+  const [read, setRead] = useState(false);
+  const ctx = s.context;
+  const role = (
+    { counterexample: "反例", reported: "转引", context: "背景" } as Record<
+      string,
+      string
+    >
+  )[s.role ?? "original"];
+  return (
+    <div className="knowledge-source">
+      <strong>{s.citation ?? s.label}</strong>
+      {s.described_by && <span>　{s.described_by}</span>}
+      {role && <small>　{role}</small>}
+      {ctx && (
+        <p>
+          {[ctx.language, ctx.variety, ctx.community, ctx.time, ctx.setting]
+            .filter(Boolean)
+            .join("，")}
+        </p>
+      )}
+      {ctx?.uncertainty && <p>范围待查　{ctx.uncertainty}</p>}
+      {ctx?.works?.map((work) => (
+        <small key={work}>{work}</small>
+      ))}
+      {s.excerpt != null && <Excerpt value={s.excerpt} />}
+      {s.rights && <small>使用条件　{s.rights}</small>}
+      {s.target && (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => select(s.target!)}
+        >
+          查看原件
+        </button>
+      )}
+      {s.address.type === "public" && !s.address.path && (
+        <>
+          <button
+            type="button"
+            className="text-button"
+            aria-expanded={read}
+            onClick={() => setRead(!read)}
+          >
+            {read ? "收起原表" : "核对公共原表"}
+          </button>
+          {read && (
+            <PublicRecord research={research} id={entry.id} index={index} />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function EditionText({
+  entry,
+  ...props
+}: { entry: Edition } & ViewProps) {
+  const [show, setShow] = useState(!!props.selection?.row_indices?.length);
+  return (
+    <div className="knowledge-text">
+      <small className="edition-meta">
+        <span>{kinds[entry.kind]}</span>
+        <span>第 {entry.revision} 版</span>
+        <span>{entry.recorded_by === "assistant" ? "助手记录" : "研究者记录"}</span>
+        {entry.collection === "personal" && entry.retention && <span>{kept[entry.retention]}</span>}
+      </small>
+      <p>{entry.statement}</p>
+      {entry.scope && (
+        <p>
+          <b>适用范围</b>　{entry.scope}
+        </p>
+      )}
+      {entry.unresolved && <p>尚待核对　{entry.unresolved}</p>}
+      {entry.protocol && (
+        <details>
+          <summary>比较判据与例外</summary>
+          <p>比较单位　{entry.protocol.unit}</p>
+          {entry.protocol.comparable_when && (
+            <p>适用条件　{entry.protocol.comparable_when}</p>
+          )}
+          {entry.protocol.undecided_when && (
+            <p>保留未定　{entry.protocol.undecided_when}</p>
+          )}
+          {entry.protocol.exceptions?.map((x, i) => (
+            <p key={i}>例外　{x}</p>
+          ))}
+          {entry.protocol.motivated_by && (
+            <p>判据来源　{entry.protocol.motivated_by}</p>
+          )}
+        </details>
+      )}
+      {entry.table && (
+        <details open={show} onToggle={(e) => setShow(e.currentTarget.open)}>
+          <summary>
+            查看编码表　{entry.table.rows} 条
+            {props.selection?.column
+              ? "　" + entry.table.fields[props.selection.column]
+              : ""}
+          </summary>
+          {show && <CodingTable entry={entry} {...props} />}
+        </details>
+      )}
+      {entry.sources.length > 0 && (
+        <details>
+          <summary>记录与出处</summary>
+          {entry.sources.map((s, i) => (
+            <Source key={i} entry={entry} source={s} index={i} {...props} />
+          ))}
+        </details>
+      )}
+      <Decisions key={entry.id} entry={entry} {...props} />
+      <EditionActions key={entry.id} entry={entry} {...props} />
+    </div>
+  );
+}
+
+export function PersonalDetail({
+  summary,
+  backLabel = "返回个人笔记",
+  ...props
+}: { summary: Pick<Summary, "id">; backLabel?: string } & ViewProps) {
+  const revision = useEditionChanges();
+  const result = useObjectRead(
+    props.research + summary.id,
+    (signal) =>
+      request<Edition>(
+        base(props.research) + "/editions/" + encodeURIComponent(summary.id),
+        { signal },
+      ).catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }),
+    String(revision),
+  );
+  return (
+    <div className="knowledge-list">
+      <button
+        className="text-button"
+        type="button"
+        onClick={() => props.viewPersonal?.(null)}
+      >
+        {backLabel}
+      </button>
+      <ReadFeedback label="个人笔记" {...result} />
+      {result.value === null && (
+        <p role="status">这版笔记已撤回或无法访问。当前答复仍可阅读。</p>
+      )}
+      {result.value && (
+        <>
+          <strong>{result.value.title}</strong>
+          <EditionText {...props} entry={result.value} />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function LocateReadings({
+  research,
+  source,
+  select,
+}: {
+  research: string;
+  source: Target;
+  select: (value: Target) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (
+    ![
+      "upload",
+      "observation",
+      "passage",
+      "message",
+      "code",
+      "common_sample",
+      "measurement",
+      "knowledge",
+      "input",
+      "inquiry",
+      "record",
+    ].includes(source.kind)
+  )
+    return null;
+  return (
+    <details
+      open={open}
+      className="knowledge-inline"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>查看或添加注释</summary>
+      {open && <Readings research={research} source={source} select={select} />}
+    </details>
+  );
+}
+
+function AddNote({
+  research,
+  source,
+  saved,
+}: {
+  research: string;
+  source?: Target;
+  saved: (s: Summary) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [key, setKey] = useState(operationId);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const data = new FormData(form);
+    const statement = String(data.get("statement") ?? "").trim();
+    if (!statement || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const entry = {
+        kind: source ? "annotation" : "criterion",
+        title:
+          String(data.get("title") ?? "").trim() || statement.split("\n")[0],
+        statement,
+        sources: source
+          ? [
+              {
+                target: source,
+                ...Object.fromEntries(
+                  ["citation", "described_by", "rights", "quote"].map((k) => [
+                    k,
+                    String(data.get(k) ?? "").trim() || undefined,
+                  ]),
+                ),
+              },
+            ]
+          : [],
+      };
+      const [result] = await request<Summary[]>(base(research), {
+        method: "POST",
+        body: JSON.stringify({ operation_id: key, entries: [entry] }),
+      });
+      form.reset();
+      setKey(operationId());
+      saved(result);
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form
+      onSubmit={submit}
+      className="knowledge-entry"
+      onChange={() => setKey(operationId())}
+    >
+      <input
+        name="title"
+        aria-label="简短名称"
+        placeholder="简短名称（选填）"
+        disabled={busy}
+      />
+      <textarea
+        name="statement"
+        rows={3}
+        aria-label={source ? "注释" : "比较判据"}
+        required
+        disabled={busy}
+        placeholder={
+          source ? "这处记录说明了什么？" : "哪些情况可以归为同一类？"
+        }
+      />
+      {source && (
+        <details>
+          <summary>引文与出处（选填）</summary>
+          <label>
+            选段原文
+            <textarea name="quote" rows={2} />
+          </label>
+          <label>
+            出处与位置
+            <input name="citation" />
+          </label>
+          <label>
+            原始记录者
+            <input name="described_by" />
+          </label>
+          <label>
+            来源注明的使用条件
+            <input name="rights" />
+          </label>
+        </details>
+      )}
+      {error && <span role="alert">{error}</span>}
+      <button className="text-button" disabled={busy}>
+        {busy ? "保存中…" : "存入本研究"}
+      </button>
+    </form>
+  );
+}
+
+export function Readings({
+  research,
+  source,
+  select,
+  refresh,
+  initialSearch,
+}: {
+  research: string;
+  source?: Target;
+  select: (target: Target) => void;
+  refresh?: number;
+  initialSearch?: { query: string; collection: "study" | "personal" };
+}) {
+  const [input, setInput] = useState(initialSearch?.query ?? "");
+  const [query, setQuery] = useState(initialSearch?.query ?? "");
+  const [offset, setOffset] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const revision = useEditionChanges();
+  const [collection, setCollection] = useState<"personal" | "study">(
+    initialSearch?.collection ?? "study",
+  );
+  const [personal, viewPersonal] = useState<Summary | null>(null);
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setOffset(0);
+      setQuery(input);
+    }, 200);
+    return () => clearTimeout(id);
+  }, [input]);
+  const body = JSON.stringify({ source, query, offset, collection });
+  const result = useObjectRead(
+    research + body,
+    (signal) =>
+      request<S["ReadingPage"]>(base(research) + "/find", {
+        method: "POST",
+        readOnly: true,
+        signal,
+        body,
+      }),
+    String(revision) + "/" + String(refresh),
+  );
+  const data = result.value;
+  if (personal)
+    return (
+      <PersonalDetail
+        key={personal.id}
+        summary={personal}
+        viewPersonal={viewPersonal}
+        research={research}
+        select={select}
+      />
+    );
+  return (
+    <div className="knowledge-list">
+      <div className="knowledge-controls" role="group" aria-label="笔记范围">
+        {(["study", "personal"] as const).map((name) => (
+          <button
+            type="button"
+            key={name}
+            className="text-button"
+            aria-pressed={collection === name}
+            onClick={() => {
+              setCollection(name);
+              setOffset(0);
+              setEditing(false);
+            }}
+          >
+            {name === "study" ? "本研究" : "个人笔记"}
+          </button>
+        ))}
+      </div>
+      {!source && (
+        <input
+          type="search"
+          placeholder="搜索研究笔记"
+          aria-label="搜索研究笔记"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+      )}
+      {collection === "study" && (
+        <button
+          type="button"
+          className="text-button"
+          aria-expanded={editing}
+          onClick={() => setEditing(!editing)}
+        >
+          {editing ? "收起编辑" : source ? "添加注释" : "新建比较判据"}
+        </button>
+      )}
+      {editing && (
+        <AddNote
+          research={research}
+          source={source}
+          saved={() => {
+            setEditing(false);
+            setInput("");
+            setOffset(0);
+            changed();
+          }}
+        />
+      )}
+      <ReadFeedback label="研究笔记" {...result} />
+      {data?.total === 0 && !editing && (
+        <p className="knowledge-empty">
+          {query
+            ? "没有找到相关记录。"
+            : collection === "personal"
+              ? "这里仅显示你明确留给今后研究的笔记。可以打开本研究的笔记选择留存范围。"
+              : source
+                ? "这处记录还没有注释。"
+                : "核对原行或原文时可以添加注释，也可以请助手记录你们用过的分类办法。"}
+        </p>
+      )}
+      {data?.items.map((item) => (
+        <button
+          type="button"
+          className="knowledge-item"
+          key={item.id}
+          onClick={() =>
+            item.target ? select(item.target) : viewPersonal(item)
+          }
+        >
+          <small>
+            {kinds[item.kind]}　版本 {item.revision}
+          </small>
+          <span>{item.title}</span>
+          {item.scope && <small>{item.scope}</small>}
+        </button>
+      ))}
+      {offset > 0 && (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => setOffset(Math.max(0, offset - 20))}
+        >
+          上一页
+        </button>
+      )}
+      {data?.next_offset != null && (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => setOffset(data.next_offset!)}
+        >
+          下一页
+        </button>
+      )}
+    </div>
+  );
+}

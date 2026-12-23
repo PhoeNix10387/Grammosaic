@@ -27,6 +27,7 @@ import type {
   Material,
   PathNode,
   ReportDelivery,
+  ResearchDelivery,
   ResearchPath,
   ResearchObjectReference,
 } from "../shared/api/workspace";
@@ -122,7 +123,7 @@ import {
   type ResearchQuestion,
 } from "../shared/api/researchActions";
 const state = vi.hoisted(() => ({
-  delivery: vi.fn(async (): Promise<ReportDelivery | null> => null),
+  delivery: vi.fn(async (): Promise<ResearchDelivery | null> => null),
   stop: vi.fn(),
   report: vi.fn(),
   savePlan: vi.fn(),
@@ -340,6 +341,9 @@ vi.mock("../features/report/ReportPanel", () => ({
 }));
 vi.mock("../features/measurements/VariableDefinition", () => ({
   Card: () => <div>变量原始定义</div>,
+}));
+vi.mock("../features/sources/SourceReader", () => ({
+  SourceReader: () => <p>当前阅读的原文</p>,
 }));
 vi.mock("../features/samples/SourceExploration", () => ({
   SourceExploration: ({
@@ -1279,6 +1283,32 @@ it("returns from the rail's research graph to the same analysis section and draf
   expect(screen.getByRole("tabpanel", { name: "保存分析" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "退出沉浸" }));
   expect(screen.getByRole("tab", { name: "保存分析", selected: true })).toBeTruthy();
+});
+it("keeps the source during delivery but reveals the requested report on an explicit click", async () => {
+  const task = {
+    id:"writing", research_id:"r", generation:1, status:"running", products:[], references:[],
+    created_at:"2026-10-25T06:00:00Z", updated_at:"2026-10-25T06:00:00Z",
+  } as unknown as Task;
+  state.tasks = [task];
+  const desk = () => <View initialContext={{
+    center: "source", reader_return: "analysis", active_analysis_id: "a",
+    reader: { document_id: "text", release: "edition", identity: "paragraph",
+      offset: 0, scroll: 0, page: 1, mode: "text", zoom: 1 },
+  }} />;
+  const view = render(desk());
+  await screen.findByText("当前阅读的原文");
+  state.tasks = [{ ...task, status:"succeeded", products:[
+    {label:"本次报告", target:{kind:"report", id:"edition"}},
+  ] }];
+  view.rerender(desk());
+  const reminder = await screen.findByRole("button", { name:"查看新结果" });
+  expect(screen.getByText("当前阅读的原文")).toBeTruthy();
+  fireEvent.click(reminder);
+  const report = await screen.findByRole("tabpanel", {name:"研究报告"});
+  expect((await within(report).findByLabelText("原报告引用")).textContent).toBe("edition");
+  expect(screen.queryByText("当前阅读的原文")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"收起研究报告"}));
+  expect(screen.getByRole("tabpanel", {name:"保存分析"})).toBeTruthy();
 });
 it("opens the report in the workspace and preserves the same editor, assistant and report across tabs", async () => {
   render(<View />);
@@ -2787,6 +2817,7 @@ const deliveredMandate = {
   message_event_id: null,
   source_task_id: null,
   targets: [],
+  requested_outputs: ["report"],
   shelf_delivery: [],
   task_id: "parent",
   feedback: null,
@@ -2812,6 +2843,20 @@ const deliveredReport: ReportDelivery = {
   },
   artifacts: [],
 };
+it("reopens the delivered discussion without a placeholder report", async () => {
+  const reply = { task_id: "follow-up", generation: 1 };
+  state.delivery.mockResolvedValue({
+    ...reply, research_id: "r", delegation_id: deliveredMandate.id,
+    created_at: deliveredMandate.updated_at, artifacts: [],
+  });
+  render(<View delegations={[{ ...deliveredMandate, requested_outputs: [], delivered_reply: reply }]}
+    initialContext={{ center: "overview" }} />);
+  const open = await screen.findByRole("button", { name: "阅读委托答复" });
+  expect(screen.queryByRole("button", { name: /^报告\s*1$/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "阅读研究报告" })).toBeNull();
+  fireEvent.click(open);
+  expect(screen.queryByRole("tabpanel", { name: "研究报告" })).toBeNull();
+});
 it("opens the saved report from the graph directory without replacing it with records", async () => {
   state.delivery.mockResolvedValue(deliveredReport);
   render(

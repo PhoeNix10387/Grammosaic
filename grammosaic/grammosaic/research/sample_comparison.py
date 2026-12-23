@@ -3,6 +3,7 @@
 from grammosaic.data.exploration.sample_comparison import (
     SampleComparison,
     compare_samples,
+    support_counts,
 )
 from grammosaic.data.exploration.sampling import sample_variables, select_population_sample
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
@@ -11,6 +12,14 @@ from grammosaic.research.material_description import read_material_population
 from grammosaic.research.measurement_interpretations import exploration_inputs
 from grammosaic.research.objects import ResearchExplorationQuery
 from grammosaic.research.transforms import saved_products
+
+
+def keyed_support(before,after):
+    """A keyed descriptive contrast has no synthetic matching or population metadata."""
+    return support_counts(
+        {k:r["weight"] for k,r in before.items()},
+        {k:r["weight"] for k,r in after.items()},
+    )
 
 
 def compare_explorations(service, owner, research_id, left, right) -> SampleComparison:

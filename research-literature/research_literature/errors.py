@@ -11,3 +11,7 @@ class LiteratureUnavailableError(FileNotFoundError):
 
 class SemanticRetrievalUnavailable(RuntimeError):
     """The installed process cannot run the requested semantic retrieval model."""
+
+
+class RetrievalDeviceError(SemanticRetrievalUnavailable):
+    """A byte-for-byte transfer failed on the shared retrieval device."""

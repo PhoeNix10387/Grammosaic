@@ -17,8 +17,10 @@ from grammosaic.assistant.tasks.session import (
     recent_history,
 )
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut, TaskResult, TaskStore
+from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.delivery import NextStepDraft, Report
 from grammosaic.assistant.workflows.runner import ResearchAgent
+from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.errors import ConflictError, NotFoundError
 from tests.fixtures.assistant.native import current_frame, native_parameters, response
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
@@ -149,6 +151,84 @@ def test_initial_interest_delivers_editable_advice_without_discovery_or_a_follow
         assert initial["data"]["text"] == request
     finally:
         runtime.close()
+
+
+def test_choices_attach_the_actual_table_positions_files_and_chart_marks_across_turns(tools):
+    research = tools.service.command("alice", "create", CreateResearch(**operation()))
+    rid = research["id"]
+    store = TaskStore(tools.service, tools.config)
+    parent = start(store, research, "Which comparison?")
+    handles = EvidenceHandles()
+
+    def save(tool, value):
+        ref = f"result:{uuid4()}"
+        receipt = {
+            "status": "ok", "result_ref": ref, "tool": tool, "input": {}, "data": {"value": value}
+        }
+        assert store.write(parent["id"], 1, "tool", {}, artifact=receipt)
+        handles.register(receipt)
+        return handles.encode(compact(receipt))
+
+    sha = "a" * 64
+    files = save("research.files", {"files": [
+        {"filename": "terms.csv", "id": i, "sha256": sha} for i in ("old-copy", "new-copy")
+    ]})["data"]["value"]["files"]
+    workbook = save("research.files", {
+        "file": {"id": "book", "filename": "terms.xlsx", "sha256": sha},
+        "sheet": "Terms", "rows": [["one"]], "columns": ["term"],
+    })["data"]["value"]
+    page = save("research.files", {
+        "file": {"id": "new-copy", "filename": "terms.csv", "sha256": sha},
+        "format": "csv", "columns": ["term", "note"], "offset": 8,
+        "rows": [["A", ""], ["B", "not observed"]],
+    })["data"]["value"]
+    run = save("code.execute", {
+        "id": "run", "status": "succeeded",
+        "artifacts": [{"name": "groups.csv"}, {"name": "counts.csv"}],
+        "saved_tables": [{"name": "counts.csv", "row_indices": [0, 1], "rows": [[6], [5]]}],
+    })["data"]["value"]
+    table = save("code.artifact", {
+        "run_id": "run", "name": "groups.csv",
+        "selection": {"row_indices": [8, 3], "columns": ["value"], "rows": [[2], [7]]},
+    })
+    marks = save("code.artifact", {
+        "run_id": "run", "name": "groups.view.json",
+        "visual_selection": {"items": [{"id": key, "sources": []} for key in ("east", "west")]},
+    })
+    next_ctx = tools.begin("alice", rid)
+    agent = ResearchAgent(tools, next_ctx)
+    draft = recommendation([
+        files[0]["attach_ref"], files[1]["attach_ref"], workbook["attach_ref"],
+        run["saved_tables"][0]["attach_ref"], run["artifacts"][1]["attach_ref"],
+        table["result_ref"], table["data"]["value"]["selection_ref"],
+        marks["result_ref"], page["page_rows_ref"], page["page_rows_ref"] + "/1/1",
+        "result:not-issued",
+    ])
+    restored = EvidenceHandles()
+    restored.restore_addresses(handles.thread_addresses())
+    response = agent.next_step_recommendation(NextStepDraft(**restored.decode_inputs(draft)))
+    old, new, sheet, counts, rows, figure, records, cell = response["references"]
+    assert [old, new] == [
+        {"kind": "upload", "file_id": i, "sha256": sha} for i in ("old-copy", "new-copy")
+    ]
+    assert sheet == {"kind": "upload", "file_id": "book", "sha256": sha, "sheet": "Terms"}
+    assert counts["artifact_name"] == "counts.csv" and counts["run_id"] == "run"
+    assert rows["artifact_name"] == "groups.csv" and rows["row_indices"] == [8, 3]
+    assert figure["selection_ids"] == ["east", "west"]
+    assert records == {**new, "row_indices": [8, 9]}
+    assert cell == {**new, "row_indices": [9], "column": "note"}
+
+    agent.handles.restore_addresses(handles.thread_addresses())
+    start_ref = page["page_rows_ref"]
+    again = recommendation([start_ref + "/1"])
+    again["reason"] = (
+        f"Read [the second]({start_ref}/1) and [the first]({start_ref}/0) side by side."
+    )
+    again["message"] = f"Compare [the first]({start_ref}/0) with [this note]({start_ref}/1/1)."
+    selected = agent.next_step_recommendation(NextStepDraft(**agent.handles.decode_inputs(again)))
+    assert selected["reason"] == "Read the second and the first side by side."
+    assert selected["message"] == "Compare the first with this note."
+    assert selected["references"] == [{**new, "row_indices": [9, 8]}, cell]
 
 
 def test_native_finish_restores_original_references_and_send_preserves_user_edits(tools):

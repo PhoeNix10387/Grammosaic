@@ -28,6 +28,7 @@ class ResourceConfig(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "development"
     cli_scope: Literal["development", "test", "production"] | None = None
+    cli_tool_exchange: Literal["stepped", "native"] = "stepped"
     runtime_root: Path = PROJECT_ROOT / "runtime"
     data_root: Path = PROJECT_ROOT / "data"
     research_data_root: Path = PROJECT_ROOT.parent / "research-data"

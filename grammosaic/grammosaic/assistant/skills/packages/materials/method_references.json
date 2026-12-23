@@ -17,7 +17,9 @@
     "nested-selection",
     "ranked-probability",
     "mixed-distance",
-    "probability-score"
+    "probability-score",
+    "simulation-performance",
+    "observation-weighting"
   ],
   "missingness": [
     "missing-mechanism",
@@ -47,5 +49,10 @@
     "factor-methods",
     "famd",
     "feature-dependence"
+  ],
+  "pairing": [
+    "multiple-membership",
+    "linkage-uncertainty",
+    "partial-identification"
   ]
 }

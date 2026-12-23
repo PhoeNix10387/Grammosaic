@@ -127,6 +127,7 @@ function FileEntry({
           <small>
             {folder && `${folder}　`}
             {fileKind(file)}
+            {file.public_source && !file.archive && "　来自公开网站"}
           </small>
           {!file.readable && (
             <small className="file-attention">导入时无法预览，可下载原件</small>
@@ -159,6 +160,7 @@ function ArchiveGroup({
 }) {
   const [expanded, setExpanded] = useState(false);
   const latest = receipt?.files[0]?.archive?.id === origin.id;
+  const zipFile = files[0]?.public_source?.archive_file_id;
   const unreadable = files.filter((file) => !file.readable);
   const items = matched ?? [
     ...unreadable,
@@ -194,6 +196,15 @@ function ArchiveGroup({
           </small>
         </span>
       </button>
+      {zipFile && (
+        <a
+          className="file-batch-download"
+          href={filesApi.download(research, zipFile)}
+          download={origin.filename}
+        >
+          下载原始 ZIP{origin.skipped_count ? "（含未导入文件）" : ""}
+        </a>
+      )}
       {!!origin.skipped_count && (
         <SkippedMembers
           archive={origin}
@@ -478,7 +489,13 @@ export function FileReader({
             {reading.archive && (
               <small className="file-archive-path">{sourceName(reading)}</small>
             )}
-            本研究上传的{fileKind(reading)}　{fileSize(reading.size)}
+            {reading.public_source ? "从公开网站导入的" : "本研究上传的"}
+            {fileKind(reading)}　{fileSize(reading.size)}
+            {reading.public_source && (
+              <>　<span title={reading.public_source.url}>
+                来源 {new URL(reading.public_source.url).hostname}
+              </span></>
+            )}
           </span>
           {onSelectSheet && !readingPage && !previewError && preview?.sheet && (
             <button type="button" onClick={() => onSelectSheet(preview.sheet!)}>选用这张工作表</button>

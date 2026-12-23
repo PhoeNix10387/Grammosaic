@@ -30,6 +30,7 @@ class Estimate:
     counts: list[dict] = field(default_factory=list)
     problem: str | None = None
     cluster_counts: tuple[int, ...] = ()
+    inapplicable_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,22 @@ class Analysis:
     @property
     def included_keys(self):
         return tuple(dict.fromkeys(self.members[i]["unit_id"] for i in self.included))
+
+    def denominator_keys(self, repetition=0):
+        """Unique original observations in this set's denominator before weighting."""
+        result = self.sets[repetition]
+        if isinstance(result, str):
+            raise ValueError(result)
+        outside = set(result.inapplicable_keys)
+        return tuple(key for key in self.included_keys if key not in outside)
+
+    def is_applicable(self, value):
+        return value is not None and _category(value) not in self.design["inapplicable_codes"]
+
+    def is_event(self, value):
+        if self.design["event"] is None:
+            raise ValueError("A numeric mean has no event")
+        return _category(value) in self.design["event_codes"]
 
     @property
     def full_frame(self):
@@ -343,6 +360,7 @@ def analyze(
     *,
     estimand: str,
     event=None,
+    inapplicable=(),
     difference=None,
     strata=None,
     standard=None,
@@ -375,11 +393,16 @@ def analyze(
             raise ValueError("Use two distinct columns for crossed clusters")
     if not estimand.strip() or not 0 < mass < 1:
         raise ValueError("Name the estimand and choose an interval mass strictly between 0 and 1")
-    if frame.levels and (
-        event is None or _category(event) not in set(map(_category, frame.levels))
-    ):
-        raise ValueError("Choose an original event code for a discrete target")
-    if not frame.levels and (event is not None or link == "logit"):
+    events, excluded = set(), set()
+    if frame.levels:
+        if event is None:
+            raise ValueError("Choose an original event code for a discrete target")
+        codes = event if isinstance(event, (list, tuple)) else [event]
+        events, excluded = frame.event_partition(codes, inapplicable)
+        ordered = [v for v in frame.levels if _category(v) in events]
+        event = ordered[0] if len(ordered) == 1 else ordered
+        inapplicable = [v for v in frame.levels if _category(v) in excluded]
+    if not frame.levels and (event is not None or inapplicable or link == "logit"):
         raise ValueError("Numeric outcomes use their observed scale")
     if difference and (
         len(difference) != 3 or _category(difference[1]) == _category(difference[2])
@@ -413,6 +436,9 @@ def analyze(
     rows = [all_rows[i] for i in indices]
     design = dict(
         event=event,
+        event_codes=tuple(_category(v) for v in frame.levels if _category(v) in events),
+        inapplicable=tuple(inapplicable),
+        inapplicable_codes=tuple(_category(v) for v in inapplicable),
         difference=difference,
         strata=strata,
         standard=standard,
@@ -444,34 +470,56 @@ def analyze(
         for i in range(len(scenario.repetitions) or 1):
             try:
                 values = scenario.original_values(i)
+                outside = (
+                    tuple(
+                        k for k, v in values.items() if k in selected and _category(v) in excluded
+                    )
+                    if excluded
+                    else ()
+                )
+                omitted = set(outside)
+                at = [j for j, r in enumerate(rows) if r["unit_id"] not in omitted]
+                if not at:
+                    raise ValueError("No applicable observations in this completed data set")
+                contributing = [rows[j] for j in at]
                 y = np.array(
                     [
                         values[r["unit_id"]]
                         if event is None
-                        else float(_category(values[r["unit_id"]]) == _category(event))
-                        for r in rows
+                        else float(_category(values[r["unit_id"]]) in events)
+                        for r in contributing
                     ],
                     dtype=float,
                 )
+                weights = w[at]
                 if fit:
                     data = [
                         dict(
                             r,
                             analysis_value=float(y[j]),
-                            analysis_weight=float(w[j]),
+                            analysis_weight=float(weights[j]),
                             completed_target=values[r["unit_id"]],
                         )
-                        for j, r in enumerate(rows)
+                        for j, r in enumerate(contributing)
                     ]
                     result = fit(data)
                     if not isinstance(result, Estimate):
                         raise TypeError("A custom fit must return Estimate")
                 else:
                     point, score, counts = (_coefficient if contrast else _quantity)(
-                        y, w, rows, design
+                        y, weights, contributing, design
                     )
-                    u, df, problem, groups = _variance(scenario, all_rows, indices, score, cluster)
+                    # Keep all respondents for the sampling design and for estimating
+                    # response rates. Inapplicable units have zero direct influence on
+                    # the domain ratio. They are not missing responses or non-events.
+                    full_score = np.zeros(len(rows))
+                    full_score[at] = score
+                    u, df, problem, groups = _variance(
+                        scenario, all_rows, indices, full_score, cluster
+                    )
                     result = Estimate(point, u, df, counts, problem, groups)
+                if outside:
+                    result = replace(result, inapplicable_keys=outside)
                 if not isfinite(result.point):
                     raise ValueError("Nonfinite estimate")
                 if result.variance is not None and (
@@ -518,6 +566,10 @@ def attainable(analysis: Analysis, *, assumptions, limits=None):
     from .identification import Interval, linear_bounds
 
     design = analysis.design
+    if design["inapplicable"]:
+        raise ValueError(
+            "Use Population.event_bounds with explicit applicability for varying denominators"
+        )
     if design["custom"] or design["contrast"]:
         raise ValueError("Specify a separate bound for regression or custom estimands")
     event = design["event"]
@@ -558,7 +610,7 @@ def attainable(analysis: Analysis, *, assumptions, limits=None):
                 (Interval(k, lo, hi, (frame.positions[k],), str(frame.row(k).get("label") or k)), c)
             )
         elif event is not None:
-            constant += c * int(_category(value) == _category(event))
+            constant += c * int(analysis.is_event(value))
         else:
             constant += c * Fraction(value)
     return linear_bounds(

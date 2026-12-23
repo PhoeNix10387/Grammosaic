@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 import time
 
 from pydantic import ValidationError
@@ -48,6 +49,7 @@ from grammosaic.errors import (
     StaleVersionError,
     diagnostic,
 )
+from grammosaic.research.passages import verification_only
 
 # These tools read pinned sources without depending on the submitted research selection.
 REUSABLE_READS = frozenset(
@@ -96,7 +98,9 @@ class ResearchTools(
 ):
     def __init__(self, service, config, retrieval=None, *, allow_web=True):
         self.service, self.evidence, self.config = service, service.evidence, config
-        self._library = None
+        # A catalogue and its passage readers own SQLite connections. A batch
+        # may use other threads, but never shares those handles across threads.
+        self._readers = threading.local()
         literature = config.literature_root / "current.json"
         search_root = config.variable_search_root or (
             config.runtime_root / "data/foundation-search"
@@ -226,6 +230,8 @@ class ResearchTools(
                     continue
                 saved_args = tool.input.model_validate(previous_input, strict=True).model_dump()
                 if name == "web.fetch":
+                    if verification_only((value.get("data") or {}).get("value")):
+                        continue
                     saved_args["refresh"] = False
                 if saved_args != parsed:
                     continue
@@ -530,17 +536,19 @@ class ResearchTools(
         return result
 
     def library(self):
-        if self._library is None:
-            self._library = LiteratureKnowledgeBase(self.config.literature_root)
+        reader = getattr(self._readers, "library", None)
+        if reader is None:
+            reader = self._readers.library = LiteratureKnowledgeBase(self.config.literature_root)
         try:
-            self._library.check()
+            reader.check()
         except ValueError as error:
             raise ToolFailure("stale_version", "Selected literature changed") from error
-        return self._library
+        return reader
 
     def close(self):
-        if self._library:
-            self._library.close()
+        if reader := getattr(self._readers, "library", None):
+            del self._readers.library
+            reader.close()
 
     def retrieval_service(self):
         if self.retrieval is None:

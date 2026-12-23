@@ -315,6 +315,42 @@ def test_selected_reader_directory_and_quote_boundaries():
             library.quote(other_document, unit["id"], 0, 1, unit["text_sha256"])
 
 
+def test_saved_units_open_all_selected_wording_without_expanding_layout_records():
+    from grammosaic.assistant.tools.contracts import PassageLookup
+    from grammosaic.research.passages import locate
+
+    units = [
+        {
+            "id": f"unit:{i}", "section_path": [f"Section {i}"], "page": 19 + i,
+            "text": f"Example {i}\n" + "人称代词、格与一致。 " * 132 + "\n  end",
+            "raw": {"unrelated": "LAYOUT_SENTINEL" * 200}, "segments": [i],
+        }
+        for i in range(22)
+    ]
+    root = "result:selected"
+    original = {
+        "tool": "literature.contents", "status": "ok", "result_ref": root,
+        "data": {"value": {"source": {"title": "Collection", "document_id": "one"},
+                           "offset": 41, "total": 128, "next_offset": 63, "units": units}},
+    }
+    view = compact(original)["data"]["value"]
+    saved = catalogue_reread(original, "")
+    for index in (view, saved):
+        assert "人称代词" not in str(index) and "LAYOUT_SENTINEL" not in str(index)
+        reader = index["text_read"]
+        assert reader["tool"] == "evidence.find_passages"
+        args = PassageLookup(**reader["arguments"])
+        assert args.result_ref == root
+        match = locate(original, args)
+        assert match["next_offset"] is None and match["line_count"] == args.limit
+        refs = [f"{root}#/data/value/units/{i}/text" for i in range(len(units))]
+        assert match["matched_passages"] == refs
+        assert [match["original_text"][ref] for ref in refs] == [u["text"] for u in units]
+        assert [p["page"] for p in match["locations"]] == list(range(19, 41))
+        assert catalogue_reread(original, index["full_read_ref"].split("#")[1]) == units
+        assert index["offset"] == 41 and index["next_offset"] == 63
+
+
 @pytest.mark.parametrize("web", [True, False])
 def test_whole_saved_reading_points_to_exact_text_and_preserves_full_read(web):
     from grammosaic.app.evidence.references import saved_library_unit

@@ -6,7 +6,9 @@ Use this guidance for substantial inference, consequential supplementary analysi
 
 Identify baseline checks needed to interpret the proposed answer, then assess which plausible choices could materially change it. Sensitivity is not reserved for a failed diagnostic. Good computation and apparently adequate prediction can coexist with conclusions sensitive to measurement, matching, sample composition, dependence assumptions or priors. Conversely, a recorded weakness may be addressed by narrowing the claim rather than calculating another model.
 
-For language–society research, use only the perspectives that bear on the current judgment. These are prompts for scientific scrutiny, not a checklist to complete or document item by item; original materials may reveal concerns outside them:
+Trace a comparison back to the observations that supply each side. Multiple rows can inherit a single recorded value. Where agreement is forced by a shared record, separate it from comparisons that could have differed. If a conclusion shifts, locate the groups driving the change and distinguish a changed sample from a changed reading of the same observations.
+
+For language–society research, choose the perspectives that bear on the current judgment. Original materials may reveal concerns outside them:
 
 - Measurement and matching: read original definitions, category/event direction, coding, aggregation and the actual language–society linkage. Assess temporal and substantive comparability; matching identifiers alone do not establish it. Do not assume category codes form an ordered numeric scale.
 - Units, sample and missingness: distinguish languages, societies, contributions and weights. Inspect joint coverage, exclusions and concentration relevant to the claim. Consider whether selection or missingness could sustain an alternative account. A changed sample changes the target population or estimand; it is not automatically a controlled comparison of methods.

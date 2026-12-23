@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BeforeValidator, Field, StrictInt, model_validator
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research.comparison_target import DesignUse
 from grammosaic.research.sample_filters import AuditPosition
 
 # Tool calls and persisted messages use JSON arrays. Restore only the container,
@@ -16,6 +17,7 @@ SampleCoordinates = Annotated[
 
 
 class SampleReading(Model):
+    design: DesignUse | None = Field(default=None, exclude_if=lambda v: v is None)
     audit: AuditPosition | None = Field(default=None, exclude_if=lambda v: v is None)
     weighting: Literal["members", "equal_language"] = "members"
     axes: SampleCoordinates | None = None
@@ -27,6 +29,7 @@ class SampleReading(Model):
     def coordinates(self):
         if self.audit is not None and (
             self.weighting != "members"
+            or self.design
             or self.axes
             or self.cell
             or self.metric
@@ -44,7 +47,7 @@ class SampleReading(Model):
     def includes(self, other: "SampleReading") -> bool:
         return self.weighting == other.weighting and all(
             getattr(self, k) is None or getattr(self, k) == getattr(other, k)
-            for k in ("axes", "cell", "member_index", "metric", "audit")
+            for k in ("axes", "cell", "member_index", "metric", "audit", "design")
         )
 
     def title(self, sample="共同样本"):

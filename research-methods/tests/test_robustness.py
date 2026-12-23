@@ -136,8 +136,37 @@ def test_unresolved_stratum_components_do_not_form_a_comparison_group():
     frame[0]["root"] = float("nan")
     frame[1]["area"] = ("known region", None)
     result = group_contrasts(
-        frame, strata=("root", "area"), contrast=("x", "y"),
-        statistic="proportion", category="yes",
+        frame,
+        strata=("root", "area"),
+        contrast=("x", "y"),
+        statistic="proportion",
+        category="yes",
     )
     assert result["unknown_rows"] == [0, 1, 8]
     assert result["rows"] == [3, 4]
+
+
+def test_losing_a_required_stratum_changes_target_instead_of_silently_reweighting():
+    rows = [
+        dict(unit_key="A", root="east", group="village", value=1, weight=1),
+        dict(unit_key="B", root="east", group="village", value=0, weight=1),
+        dict(unit_key="C", root="west", group="village", value=1, weight=1),
+        dict(unit_key="D", root="west", group="town", value=0, weight=1),
+    ]
+    options = dict(strata=("root",), contrast=("village", "town"))
+    actual = group_contrasts(rows, **options, weighting="equal")
+    fixed = group_contrasts(rows, **options, weighting={("east",): 1, ("west",): 1})
+    assert actual["estimate"] == -1 and actual["scope"] == "observed_supported_strata"
+    assert fixed["estimate"] is None and fixed["supported_estimate"] == -1
+    assert fixed["missing_strata"] == [("east",)]
+    assert fixed["all"]["estimate"] == pytest.approx(-2 / 3)
+    with pytest.raises(ValueError, match="fixed target"):
+        group_deletions(fixed)
+    no_rows = group_contrasts(rows[2:], **options, weighting={("east",): 1, ("west",): 1})
+    assert no_rows["estimate"] is None and no_rows["missing_strata"] == [("east",)]
+    with pytest.raises(ValueError, match="stratum masses"):
+        group_contrasts(rows, **options, weighting={("absent",): -2})
+    for row in rows:
+        row["origin"] = "only"
+    repeated = group_contrasts(rows, **options, observation="origin")
+    assert repeated["estimate"] is None and repeated["groups"][-1]["observations"]["shared"] == 1

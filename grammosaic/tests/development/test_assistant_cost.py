@@ -2,6 +2,8 @@ import json
 import sqlite3
 import zlib
 
+import pytest
+
 from scripts.check.assistant_cost import (
     canonical_json,
     canonical_request,
@@ -116,6 +118,108 @@ def test_codex_steps_attribute_input_deltas_and_keep_journal_spans_separate():
     assert "latency_ms" not in first
     assert tasks["t/2"]["only_contract_or_skill_inputs"] == 50
     assert "model_event_span_ms" not in tasks["t/2"]
+
+
+@pytest.mark.parametrize("event", ["external_call_unknown", "model_failed", "late_model_failed"])
+def test_interrupted_native_turns_show_only_attested_observations(tmp_path, event):
+    db = request_archive()
+
+    def emit(kind, call, generation=1, **data):
+        number = db.execute("SELECT count(*) FROM workspace_task_events").fetchone()[0]
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES ('t',?,?,?)",
+            (generation, number, json.dumps(dict(kind=kind, data=dict(call_id=call, **data)))),
+        )
+
+    def callback(call, turn, generation=1):
+        emit("native_request", call, generation, callback_id=call + "-read",
+             codex_thread_id="thread", codex_turn_id=turn)
+
+    def lost(call):
+        emit(event, call, metrics={"codex_usage_incomplete": True})
+
+    callback("first", "cut")
+    callback("first", "cut")
+    lost("first")
+    callback("replaced", "next", 2)
+    lost("replaced")
+    callback("conflict", "left")
+    callback("conflict", "right")
+    lost("conflict")
+    callback("double", "shared")
+    callback("other", "shared")
+    lost("double")
+    lost("other")
+    callback("late", "saved")
+    # Startup can record a missing response before the retiring owner
+    # supplies its one terminal event. A failure is itself terminal.
+    emit("external_call_unknown", "late", metrics={"codex_usage_incomplete": True})
+    counts = dict(input_tokens=30, cached_input_tokens=24, output_tokens=4)
+    emit("late_model_completed", "late", metrics={
+        "codex_thread_id": "thread", "codex_turn_id": "saved",
+        "codex_thread_usage": counts, "codex_resumed": False,
+    })
+    path = tmp_path / "receipts.jsonl"
+    path.write_text("\n".join(
+        json.dumps(dict(type="token_usage_record", payload=dict(
+            thread_id="thread", turn_id=name, response_id=str(i), usage=counts,
+        ))) for i, name in enumerate(("cut", "cut", "next", "left", "right", "shared", "saved"))
+    ))
+    audit, steps = {}, []
+    stats = read_tasks(db, [], codex_steps=steps, rollouts=[path, path], receipt_audit=audit)["t/1"]
+    assert stats["codex_usage_unavailable"] == stats["unconfirmed_response_counts"] == 5
+    assert stats["model_responses"] == 1
+    assert stats["codex_input_tokens"] == stats["reconciled_input_tokens"] == 30
+    assert stats["partial_responses"] == 2
+    assert stats["partial_input_tokens"] == 60
+    assert stats["partial_cache_miss_tokens"] == 12
+    assert stats["partial_output_tokens"] == 8
+    assert audit["partial_turns"] == 1 and audit["unpaired_rollout_turns"] == 4
+    beginning, = [r for r in steps if "partial_usage" in r]
+    assert beginning["call"] == "first" and beginning["model_responses"] is None
+    assert beginning["usage"] is None and beginning["partial_responses"] == 2
+    assert "partial_input_tokens" not in read_tasks(db, [])["t/1"]
+    db.close()
+
+
+def test_native_callbacks_have_distinct_decisions_but_no_per_callback_token_receipt():
+    db = request_archive()
+    rows = [("model_started", {"call_id": "a", "tool_exchange": "native"})]
+    for callback, decision in (
+        ("discover", {"decision": {"step": {"kind": "tools"}}}),
+        ("lookup", {"feedback": {"status": "error"}}),
+    ):
+        pair = {"call_id": "a", "callback_id": callback}
+        events = [
+            ("native_request", pair),
+            ("decision", {"model_call_id": "a", "callback_id": callback,
+                          "function_call_id": "first", **decision}),
+            ("native_feedback", pair),
+        ]
+        rows.extend(events * 2)
+    rows.append(("model_completed", {"call_id": "a", "metrics": {
+        "codex_thread_id": "thread", "codex_turn_id": "turn", "codex_resumed": False,
+        "codex_native_callbacks": 2, "codex_feedback_characters": 650, "codex_usage_updates": 3,
+        "codex_thread_usage": {"input_tokens": 900, "cached_input_tokens": 40, "output_tokens": 50},
+    }}))
+    for i, (kind, data) in enumerate(rows):
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES ('t',1,?,?)",
+            (i, json.dumps({"kind": kind, "data": data})),
+        )
+    steps = []
+    stats = read_tasks(db, [], codex_steps=steps)["t/1"]
+    db.close()
+    assert len(steps) == stats["codex_executions"] == stats["native_turn_starts"] == 1
+    assert stats["native_requests"] == stats["native_feedback"] == 2
+    assert stats["codex_native_callbacks"] == 2
+    assert stats["codex_usage_updates"] == 3 and "model_responses" not in stats
+    assert steps[0]["codex_feedback_characters"] == stats["codex_feedback_characters"] == 650
+    assert stats["codex_input_tokens"] == 900
+    assert stats["tool_discovery"] == stats["discovery_only_steps"] == 1
+    assert stats["model_steps_with_tool_feedback_error"] == 1
+    assert "only_contract_or_skill_inputs" not in stats
+    assert "inputs_on_steps_with_tool_feedback_error" not in stats
 
 
 def test_wire_carryover_counts_exact_items_with_multiplicity_and_resets_at_gaps():
@@ -396,3 +500,143 @@ def test_research_totals_keep_users_and_repeated_thread_names_separate():
     usage = {k: v["codex_weighted_tokens"] for k, v in all_studies.items()}
     assert usage == {"r": 54, "other": 154}
     assert selected == {"r": all_studies["r"]}
+
+
+def test_replayed_steps_actual_calculations_and_unique_responses(tmp_path):
+    db = request_archive()
+    db.execute("INSERT INTO workspace_tasks VALUES ('followup','r')")
+    sequence = 0
+
+    def emit(kind, task="t", *, old=False, **data):
+        nonlocal sequence
+        sequence += 1
+        row = {"kind": kind, "data": data}
+        if old:
+            row.update(kind="withdrawn", call_kind=kind)
+        db.execute(
+            "INSERT INTO workspace_task_events VALUES (?,1,?,?)",
+            (task, sequence, json.dumps(row)),
+        )
+
+    fields = ("input_tokens", "cached_input_tokens", "output_tokens")
+
+    def usage(n):
+        return dict(zip(fields, (10*n, 6*n, 2*n), strict=True))
+
+    def receipt(turn, n):
+        return dict(codex_thread_id="same", codex_turn_id=turn, codex_resumed=n != 3,
+                    codex_thread_usage=usage(n))
+
+    for _ in range(2):
+        emit("message", old=True, source="initial_question", operation_id="opening")
+        emit("model_started", old=True, call_id="x")
+        emit("model_completed", old=True, call_id="x", metrics=receipt("before", 3))
+        emit("decision", function_call_id="discover", model_call_id="x",
+             decision={"step": {"kind": "tools"}})
+        emit("decision", function_call_id="read", model_call_id="x",
+             decision={"step": {"kind": "tool"}})
+        emit("tool_started", old=True, invocation_id="read")
+        emit("tool_completed", old=True, invocation_id="read", result_ref="same")
+        emit("code_work", old=True, run_id="a", status="running")
+    emit("message", "followup", source="host")
+    emit("evidence_reused", "followup", invocation_id="reread", result_ref="same")
+    emit("code_work", "followup", run_id="a", status="succeeded")
+    emit("code_work", "followup", run_id="a", status="succeeded")
+    emit("code_work", "followup", run_id="b", status="queued")
+    emit("model_completed", "followup", call_id="y", metrics=receipt("resumed", 4))
+    emit("decision", "followup", function_call_id="discover", model_call_id="y",
+         decision={"step": {"kind": "tools"}})
+    emit("late_model_completed", "followup", call_id="y", metrics=receipt("resumed", 4))
+    records = [
+        json.dumps(dict(type="token_usage_record", payload=dict(
+            thread_id="same", turn_id="resumed" if i == 4 else "before",
+            response_id=f"response{i}", usage=usage(1), thread_token_usage=usage(i),
+        ))) for i in range(1, 5)
+    ]
+    rollout = tmp_path / "usage.jsonl"
+    rollout.write_text("\n".join(records[::-1]))
+    summaries = {}
+    steps = []
+    audit = {}
+    read_tasks(db, [], codex_steps=steps, researches=summaries, rollouts=[rollout, rollout],
+               receipt_audit=audit)
+    totals = summaries["r"]
+    assert [s["model_responses"] for s in steps] == [3, 1]
+    assert audit["duplicates"] == audit["model_responses"] == 4
+    assert totals["codex_input_tokens"] == 40
+    assert totals["model_started"] == totals["user_questions"] == 1
+    assert totals["codex_executions"] == totals["tool_calls"] == 2
+    assert totals["steps_with_discovery"] == totals["tool_discovery"] == 2
+    assert totals["discovery_only_steps"] == 1
+    assert totals["calculations"] == totals["successful_calculations"] == 1
+
+    # One missing response must not silently change a three-response turn to two.
+    rollout.write_text("\n".join(records[1:]))
+    steps = []
+    read_tasks(db, [], codex_steps=steps, rollouts=[rollout])
+    assert [s["model_responses"] for s in steps] == [None, 1]
+    assert steps[0]["usage"]["input_tokens"] == 30
+    # An inconsistent copy cannot be used as an extra receipt or override either original.
+    bad = json.loads(records[0])
+    bad["payload"]["usage"] = usage(2)
+    rollout.write_text("\n".join([*records, json.dumps(bad), "{\"token_usage_record\""]))
+    steps = []
+    audit = {}
+    read_tasks(db, [], codex_steps=steps, rollouts=[rollout], receipt_audit=audit)
+    assert audit["conflicting"] == audit["unreadable"] == 1
+    assert [s["model_responses"] for s in steps] == [None, 1]
+    # An invalid intermediate reading is not rescued by an exact final sum.
+    bad = json.loads(records[1])
+    bad["payload"]["thread_token_usage"]["input_tokens"] += 1
+    rollout.write_text("\n".join([records[0], json.dumps(bad), *records[2:]]))
+    steps = []
+    read_tasks(db, [], codex_steps=steps, rollouts=[rollout], receipt_audit=audit)
+    assert audit["inconsistent_turns"] == 1
+    assert [s["model_responses"] for s in steps] == [None, 1]
+    db.close()
+
+
+def test_compaction_responses_count_once_for_both_transport_accounting_modes(tmp_path):
+    # In a live CLI turn the compaction appeared as its own response AND as
+    # latest_token_usage_record. Only the second response increased the journal.
+    from scripts.check.assistant_receipts import match_rollouts
+
+    def counts(n):
+        return dict(input_tokens=10 * n, cached_input_tokens=n, output_tokens=n)
+
+    def step(turn, delta, end):
+        return dict(thread="t", turn=turn, total=counts(end), usage=dict(
+            input_tokens=10 * delta, cache_hit_tokens=delta,
+            cache_miss_tokens=9 * delta, output_tokens=delta,
+        ))
+
+    def record(turn, response, n, within, total):
+        return dict(type="token_usage_record", payload=dict(
+            thread_id="t", turn_id=turn, response_id=response,
+            usage=counts(n), turn_token_usage=counts(within), thread_token_usage=counts(total),
+        ))
+
+    compact = record("b", "summary", 3, 3, 4)
+    marker = dict(type="compacted", payload=dict(
+        compaction_response_id="summary", latest_token_usage_record=compact["payload"],
+    ))
+    rows = [record("a", "first", 1, 1, 1), compact, marker, record("b", "reply", 2, 5, 6),
+            record("c", "after", 4, 4, 10)]
+    path = tmp_path / "compact.jsonl"
+    path.write_text("\n".join(map(json.dumps, reversed(rows))))
+    for included, n in ((True, 5), (False, 2)):
+        steps = [step("a", 1, 1), step("b", n, n + 1), step("c", 4, n + 5)]
+        audit = match_rollouts([path, path], steps)
+        assert audit["model_responses"] == 4 and audit["compaction_responses"] == 1
+        assert [row["model_responses"] for row in steps] == [1, 2, 1]
+        assert steps[1]["compaction_in_journal"] is included
+        assert steps[1]["compaction_usage"]["input_tokens"] == 30
+        assert steps[1]["usage"]["input_tokens"] == 10 * n
+        assert sum(s["model_usage"]["input_tokens"] for s in steps) == 100
+
+    # Do not infer a compaction from a coincidental delta or trust an incomplete turn.
+    for missing in (compact, marker):
+        path.write_text("\n".join(json.dumps(row) for row in rows if row != missing))
+        attempt = step("b", 2, 3)
+        match_rollouts([path], [attempt])
+        assert attempt["model_responses"] is None

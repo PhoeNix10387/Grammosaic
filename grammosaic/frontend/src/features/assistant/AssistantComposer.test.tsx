@@ -895,6 +895,41 @@ it("sends a follow-up from an early artifact and links back to the resumed work"
   await screen.findByText(original.question, {selector: ".user-question"});
 });
 
+it("keeps the follow-up readable and opens the answer from its actual background continuation", async () => {
+  questions = [];
+  const first = { ...originalTask, status: "succeeded", result: {
+    text: "正在按语系重抽。", disposition: "wait_background",
+  }} as Task;
+  const origin = { task_id: first.id, generation: first.generation };
+  const child = { ...first, id: "question", parent_id: first.id, question: "有几个语系？",
+    interrupted_work: origin, result: { text: "142 个语系。" } } as Task;
+  const resumed = { ...first, id: "delivery", origin: "host_continuation",
+    parent_id: first.id, background_from: origin, question: "Internal notice",
+    result: { text: "重抽完成，区间跨过了一。", disposition: "deliver" },
+    products: ["样本表", "逐次结果"].map((label) => ({
+      artifact_category: "table", label,
+      target: { kind: "code", id: "fitted", artifact_name: label + ".csv" },
+    })),
+  } as Task;
+  const stale = { ...resumed, background_from: { ...origin, generation: 1 } };
+  const open = vi.fn();
+  const show = (delivery: Task) => <View tasks={[first, child, delivery]} openPair={open} />;
+  const view = render(show(stale));
+  expect(screen.queryByText(/一起看成果/)).toBeNull();
+  expect(screen.getByRole("button", {name: "查看原任务进展"})).toBeTruthy();
+  fireEvent.change(message(), { target: { value: "我想细看这个结果" } });
+  view.rerender(show(resumed));
+  expect(screen.getByText("142 个语系。")).toBeTruthy();
+  const reply = await screen.findByRole("button", { name: "查看原问题的答复" });
+  fireEvent.click(reply);
+  await screen.findByText("重抽完成，区间跨过了一。");
+  expect(screen.queryByText("Internal notice")).toBeNull();
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "返回刚才的追问" }));
+  expect(message().value).toBe("我想细看这个结果");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "查看原问题的答复" }));
+});
+
 it("delivers the answering follow-up and parents the next message to the discussion being read", async () => {
   questions = [];
   const original = {
@@ -1023,7 +1058,8 @@ it("opens the cited comparison with its answer, then restores the exact follow-u
   fireEvent.change(message(), {target: {value: "确认分母"}});
   const done = {...previous, status: "succeeded"} as Task;
   view.rerender(show(done));
-  expect(screen.getByText(/选择要和原答复/)).toBeTruthy();
+  expect(screen.getByText(/一起看成果（2）/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "查看原问题的答复" })).toBeTruthy();
   expect(open).not.toHaveBeenCalled();
   view.rerender(show({...done, reply_links:{a:two.target}} as Task));
   fireEvent.click(await screen.findByRole("button", {name:/一起看新图.*专用形式/}));

@@ -16,6 +16,8 @@ import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { CiteSelection, writeResearchElementsDrag } from "../../shared/ResearchElement";
 import { FileShelf } from "../files/FileShelf";
+import { Readings } from "../knowledge/Readings";
+import { EvidenceReader, type Location } from "../evidence/EvidenceReader";
 import { LiteratureShelf } from "../sources/LiteratureShelf";
 import { TransformProvenance } from "../analysis/TransformEditor";
 import "./VariableBag.css";
@@ -32,7 +34,7 @@ const scopeLabel = (scope: Material["scope"]) => {
 
 const groups = ["全部", "语言", "社会", "加工产物"] as const;
 type Group = (typeof groups)[number];
-const materialTabs = ["variables", "literature", "files"] as const;
+const materialTabs = ["variables", "literature", "files", "readings"] as const;
 type MaterialTab = (typeof materialTabs)[number];
 const identity = (measurement: Material) => measurement.id;
 const naturalOrder = new Intl.Collator("en", {
@@ -63,6 +65,7 @@ export function VariableBag({
 }) {
   const Container = embedded ? "div" : "aside";
   const [tab, setTab] = useState<MaterialTab>("variables");
+  const [reading, setReading] = useState<Location>();
   const tabsId = useId();
   const tooltipId = useId();
   const [tooltip, setTooltip] = useState<{
@@ -588,9 +591,14 @@ export function VariableBag({
                   ? `变量 · ${bag.length}`
                   : value === "literature"
                     ? `文献 · ${study.server.literature?.length ?? 0}`
-                    : `文件 · ${study.server.files?.length ?? 0}`}
+                    : value === "readings" ? "笔记" : `文件 · ${study.server.files?.length ?? 0}`}
               </button>
             ))}
+          </div>
+          <div className="bag-tab-content" id={`${tabsId}-readings-panel`} role="tabpanel"
+            aria-labelledby={`${tabsId}-readings`} hidden={tab !== "readings"}>
+            {tab === "readings" && <Readings research={studyId} select={setReading} refresh={study.server.version}/>}
+            {reading && <EvidenceReader research={studyId} target={reading} close={() => setReading(undefined)}/>}
           </div>
           <div
             className="bag-tab-content"

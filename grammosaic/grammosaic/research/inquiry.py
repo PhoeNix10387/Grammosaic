@@ -163,10 +163,14 @@ def delivered_links(session, research_id):
 
 def published_reports(session, research_id, entries):
     from grammosaic.app.report_judgments import affected_passages, judgment_updates
+    from grammosaic.research.report_evidence import evidence_updates
 
+    direct = evidence_updates(session, research_id)
     for identity, title, task_id, citations in delivered_links(session, research_id):
         uses = dict.fromkeys((c.record_id, c.question_id, c.use) for c in citations)
-        passages = affected_passages(judgment_updates(citations, entries)) if citations else {}
+        passages = affected_passages(
+            judgment_updates(citations, entries) if citations else {}, direct.get(identity)
+        )
         states = [p.status for p in passages.values()]
         yield InquiryReport(
             id=identity, title=title, task_id=task_id,

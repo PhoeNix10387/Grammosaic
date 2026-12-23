@@ -1,5 +1,7 @@
 """Bind foreground questions to the precise turn whose remaining work they affect."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal
 
 from pydantic import Field
@@ -10,6 +12,44 @@ from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow, TaskThread
 from grammosaic.platform.contracts import Model
 
 InterruptionDisposition = Literal["continue", "fulfilled", "superseded", "stopped"]
+
+
+class QuestionWaiting(Exception):
+    """The next decision belongs after a researcher message already in the queue."""
+
+
+_foreground_action = ContextVar("foreground_action", default=None)
+
+
+@contextmanager
+def foreground_action(task_id, generation):
+    """Only an in-flight foreground tool can yield to its own queued question."""
+    token = _foreground_action.set((task_id, generation))
+    try:
+        yield
+    finally:
+        _foreground_action.reset(token)
+
+
+def yield_if_queued(session, task, *, during_write=False):
+    if during_write and _foreground_action.get() != (task.id, task.generation):
+        return
+    queued = queued_question(task.research_id, task.id, task.generation)
+    if session.scalar(queued.with_only_columns(TaskRow.id)):
+        raise QuestionWaiting
+
+
+def queued_question(research_id, task_id, generation):
+    link = TaskRow.payload["interrupted_work"]
+    return select(TaskRow).where(
+        TaskRow.research_id == research_id,
+        TaskRow.status == "queued",
+        TaskRow.payload["origin"].as_string() == "user",
+        link["task_id"].as_string() == task_id,
+        link["generation"].as_integer() == generation,
+    ).order_by(
+        TaskRow.payload["session_context"]["through_event"].as_integer(), TaskRow.id
+    ).limit(1)
 
 
 class WorkResolution(Model):
@@ -105,7 +145,7 @@ def resolve(store, session, question, disposition):
     from grammosaic.app.research.user_messages import bound_user_message
     from grammosaic.assistant.tasks.session import preserve_user_request
     from grammosaic.research import background_work
-    from grammosaic.research.delegations import put
+    from grammosaic.research.delegations import complete_reply, find, put, revised_request
     from grammosaic.research.workspace import now
 
     link = question.payload.get("interrupted_work")
@@ -115,6 +155,19 @@ def resolve(store, session, question, disposition):
     if original is None:
         return
     waiting_on_background = original.status == "succeeded"
+    result = question.payload.get("result") or {}
+    if (
+        disposition == "continue"
+        and result.get("delivery_change")
+        and original.payload.get("delegation_id")
+    ):
+        research = session.get(ResearchRecord, question.research_id)
+        value = find(research, original.payload["delegation_id"])
+        if value["task_id"] != original.id or value["status"] in {"completed", "stopped"}:
+            return
+        updated, _ = revised_request(session, value, question, result)
+        if updated is not value:
+            put(research, {**updated, "feedback": "已按最新要求调整交付内容，原工作继续。"})
     if disposition in {None, "continue"}:
         if waiting_on_background:
             _remember_reply(session, original, question)
@@ -147,12 +200,17 @@ def resolve(store, session, question, disposition):
             )
         ):
             continue
-        if fulfilled and delegation["task_id"] != original.id:
+        if delegation["task_id"] != original.id:
             continue
         if fulfilled:
-            # This turn has an answer. The wider mandate follows its own closure workflow.
-            put(research, {**delegation, "status": "active",
-                           "feedback": "本轮已在追问中交付，研究委托仍有效。"})
+            updated, narrowed = revised_request(session, delegation, question, result)
+            if not complete_reply(
+                session, store.service, research, updated, question, narrowed=narrowed,
+            ):
+                # No valid settlement. Keep the predecessor eligible to finish the rest.
+                if updated is not delegation:
+                    put(research, updated)
+                return
             continue
         put(
             research,

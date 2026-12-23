@@ -1011,6 +1011,95 @@ def test_recover_only_confirmed_saved_work_on_original_request(continuation, del
     assert not submitted
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_continue_after_crash_inside_execute_only_inspects_that_attempt(continuation, background):
+    """A worker can start before the assistant has returned a background wait receipt."""
+    from grammosaic.assistant.tasks.code_continuation import recover_notices
+    from grammosaic.assistant.tasks.store import TaskCommand
+    from grammosaic.research import code
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    status("running")
+    identity = run("running")
+    with service.database.session() as session:
+        running = session.get(CodeRunRow, identity)
+        running.payload = {
+            **running.payload, "background": background, "queued_at": now(), "started_at": now(),
+        }
+        session.commit()
+    code.recover(service)
+    recover_notices(runtime)
+    store = runtime.store
+    assert store.recover() == []
+    task = store.get(owner, rid, source["id"])
+    assert task["status"] == "interrupted"
+    observed = []
+
+    class Reader:
+        client = None
+
+        async def respond(self, **kwargs):
+            observed.append((current_frame(kwargs["input"]), {t["name"] for t in kwargs["tools"]}))
+            if len(observed) == 1:
+                step = {"kind": "tools", "names": ["code.execute"]}
+            else:
+                step = {"kind": "finish", "disposition": "answer", "text": "计算完成情况未确认。"}
+            return response({"step": step}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = Reader
+    resume = store.command(
+        owner, rid, "continue",
+        TaskCommand(operation_id=uuid4().hex, expected_version=task["version"]), task["id"],
+    )
+    runtime._execute(owner, rid, resume)
+    pool.drain()
+    assert observed[0][0].get("completed_code_runs") == [{
+        "run_id": identity, "status": "stopped", "requires_confirmation": True,
+        "read": {"tool": "code.read", "arguments": {"run_id": identity}},
+    }]
+    assert all("code__execute" not in keys for _, keys in observed)
+    assert "未能确认" in task["error"] and "继续" in task["error"]
+    assert len(observed) == 2 and not submitted
+    assert store.get(owner, rid, source["id"])["status"] == "succeeded"
+
+
+def test_only_bare_continue_inherits_unconfirmed_runs_for_the_same_message(continuation):
+    from grammosaic.assistant.tasks.code_continuation import recovery_reads
+    from grammosaic.assistant.tasks.store import TaskCommand
+
+    runtime, service, owner, research, source, _, _, _, status, run = continuation
+    rid, tid, store = research["id"], source["id"], runtime.store
+    status("running")
+    identity = run("stopped")
+    with service.database.session() as session:
+        stopped = session.get(CodeRunRow, identity)
+        stopped.payload = {**stopped.payload, "interrupted_at": now()}
+        session.commit()
+
+    def resume(reply):
+        assert store.recover() == []
+        interrupted = store.get(owner, rid, tid)
+        assert interrupted["status"] == "interrupted"
+        fresh = store.command(
+            owner, rid, "continue", TaskCommand(
+                operation_id=uuid4().hex, expected_version=interrupted["version"], reply=reply,
+            ), tid,
+        )
+        assert store.write(tid, fresh["generation"], "started", {}, status="running")
+        with service.database.session() as session:
+            task = session.get(TaskRow, tid)
+            return [item["run_id"] for item in recovery_reads(session, task)]
+
+    assert resume("") == [identity]
+    assert resume("") == [identity]
+    assert resume("改成新的分组，重新计算一次。") == []
+    assert resume("") == []
+
+
 def test_late_or_misdirected_code_callback_never_replaces_a_saved_result(continuation):
     from grammosaic.research import code
 

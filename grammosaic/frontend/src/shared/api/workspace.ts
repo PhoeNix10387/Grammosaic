@@ -31,6 +31,7 @@ export type HistoryQuery = {
   limit?: number;
 };
 export type ReportDelivery = S["ReportDelivery"];
+export type ResearchDelivery = ReportDelivery | S["ReplyDelivery"];
 export type PathTarget = S["PathTarget"];
 export type PathNode = S["PathNode"];
 export type PathEdge = S["PathEdge"];
@@ -75,7 +76,7 @@ export const workspaceApi = {
       { signal },
     ),
   delivery: (research: string, signal?: AbortSignal) =>
-    request<ReportDelivery | null>(`${root(research)}/delivery`, { signal }),
+    request<ResearchDelivery | null>(`${root(research)}/delivery`, { signal }),
   analyses: (research: string, signal?: AbortSignal) =>
     request<ResearchAnalysis[]>(`${root(research)}/analyses`, { signal }),
   saveAnalysis: (research: string, body: S["SaveAnalysis"], id?: string) =>

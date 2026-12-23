@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   categoryColor,
+  categoryScale,
   sequentialColor,
   predictiveColors,
 } from "./scientificVisuals";
@@ -72,4 +73,17 @@ it("uses the same observed diamond and predicted point roles in the ECharts PPC"
       }),
     ]),
   );
+});
+
+it("matches the report palette across reordered series and aliased identities", () => {
+  const groups = ["原有记录", "只用政治层级", "政治层级加三项资料"];
+  const expected = ["#263b79", "#a25f90", "#c3a019"];
+  expect(groups.map(categoryScale(groups))).toEqual(expected);
+  expect(groups.map(categoryScale([...groups].reverse()))).toEqual(expected);
+  const aliases = { 观察: groups[0], 层级: groups[1], 同一方法: groups[1] };
+  const scale = categoryScale([...Object.keys(aliases), groups[2]], "", aliases);
+  expect(Object.keys(aliases).map(scale)).toEqual([expected[0], expected[1], expected[1]]);
+  const labels = Array.from({ length: 12 }, (_, n) => String(n));
+  expect(new Set(labels.map(categoryScale(labels))).size).toBe(12);
+  expect(["1", "2"].map(categoryScale(["1", "2"], "EA066"))).toEqual(["#c15d24", "#7660a8"]);
 });

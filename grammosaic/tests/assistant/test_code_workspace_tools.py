@@ -45,11 +45,42 @@ def test_workspace_tool_lists_edits_reads_and_forks_owned_revisions(tools):
         action="fork", name="original.py",
         from_name="calc.py", from_revision=first,
     )["data"]["value"]
-    assert workspace(**fork["read"]["arguments"])["data"]["value"]["text"] == "x = 1\nprint(x)\n"
+    assert fork["start_line"] == 1
+    assert (
+        fork["text"]
+        == workspace(**fork["read"]["arguments"])["data"]["value"]["text"]
+        == "x = 1\nprint(x)\n"
+    )
+    assert fork["execute"]["arguments"]["workspace_snapshot"]["files"] == [
+        {"name": "original.py", "revision": fork["revision"]},
+    ]
+    long_text = "x = 1  #" + "n" * 9000
+    workspace(action="create", name="large.py", text=long_text)
+    large = workspace(action="fork", name="copy.py", from_name="large.py")["data"]["value"]
+    assert "text" not in large
+    assert workspace(**large["read"]["arguments"])["data"]["value"]["text"] == long_text
     other_study = begin(tools)
     assert tools.call(other_study, "code.workspace", {
         "action": "read", "name": "calc.py", "revision": first,
     }).status == "error"
+
+
+def test_readers_for_success_dont_auto_open_the_script_editor_or_every_optional_binding():
+    allowed = {"code.artifact", "code.read", "code.workspace", "workspace.read"}
+    value = {
+        "status": "succeeded",
+        "workspace_import": {"tool": "code.workspace", "arguments": {"action": "fork"}},
+        "saved_tables": [{"basis_read": {"tool": "workspace.read", "arguments": {}}}],
+    }
+    result = {
+        "tool": "code.execute", "projection": "code_execution_receipt", "data": {"value": value},
+        "run_read": {"tool": "code.read", "arguments": {"run_id": "saved"}},
+        "read": {"tool": "code.artifact", "arguments": {"name": "out.csv"}},
+    }
+    assert direct_readers(allowed, result) == ["code.artifact","code.read"]
+    assert direct_readers(allowed, value) == ["code.workspace","workspace.read"]
+    value["status"] = "failed"
+    assert set(direct_readers(allowed, result)) == allowed
 
 
 def _script_call(tools, ctx, tool, **arguments):
@@ -71,7 +102,10 @@ def test_code_edit_uses_own_source_receipt_and_saves_an_atomic_revision(tools):
         text="x = 1\nprint(x)\n",
     ).data["value"]
     assert created["execute"]["arguments"] == {
-        "workspace_entry": "calc.py", "title": "calc.py", "language": "python",
+        "title": "calc.py", "language": "python",
+        "workspace_snapshot": {"entry": "calc.py", "files": [
+            {"name": "calc.py", "revision": created["revision"]},
+        ]},
     }
     first = {"old_text": "x = 1", "new_text": "x = 2"}
     edit = {"name": "calc.py", "edits": [
@@ -401,3 +435,31 @@ print('unrelated stdout')
     assert small["columns"] == ["name", "value"] and small["rows"] == [["A,B", "0"], ["Missing", ""]]
     assert small["sha256"] == next(a["sha256"] for a in value["artifacts"] if a["name"] == "rows.csv")
     assert {r["arguments"]["name"] for r in receipt["artifact_reads"]} == {"rows.csv", "many.csv", "long.csv"}
+
+
+def test_small_results_keep_scalar_values_and_link_their_embedded_detail_cells(tools):
+    import json
+
+    ctx = begin(tools)
+    code = r"""import csv, json
+from pathlib import Path
+for i in range(2):
+    with (Path('/work/outputs') / f'{i}.csv').open('w') as f:
+        writer = csv.writer(f)
+        writer.writerow(['group', 'total', 'interval', 'details'])
+        writer.writerow(['G', 950, '[1, 2]', json.dumps(list(range(i, 950+i)))])
+"""
+    result = _script_call(tools, ctx, "code.execute", title="Groups", language="python", code=code)
+    rendered = compact(result.model_dump())["data"]["value"]["saved_tables"]
+    assert {t["name"] for t in rendered} == {"0.csv", "1.csv"}
+    for table in rendered:
+        idx = int(table["name"][0])
+        row, = table["rows"]
+        assert row[:3] == ["G", "950", "[1, 2]"]
+        assert row[3]["json_array_items"] == 950
+        reader = row[3]["original_read"]
+        original = json.dumps(list(range(idx, 950 + idx)))
+        assert original not in str(rendered)
+        saved = _script_call(tools, ctx, reader["tool"], **reader["arguments"])
+        assert saved.data["value"] == original
+        assert compact(saved.model_dump())["data"]["value"] == original

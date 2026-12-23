@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from research_literature.errors import SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE
 from research_literature.search.qwen import QwenEncoder
 
@@ -82,6 +83,22 @@ def test_empty_input_does_not_call_model():
     encoder, batches = fake_encoder()
     assert encoder.score("q", []) == []
     assert batches == []
+
+
+@pytest.mark.parametrize("bad_score", [np.nan, np.inf])
+def test_reranker_rejects_the_whole_batch_when_one_score_is_invalid(bad_score):
+    encoder, _ = fake_encoder()
+    encoder.torch.OutOfMemoryError = MemoryError
+    run = encoder.model
+
+    def model(**kwargs):
+        output = run(**kwargs)
+        output.logits[0, 0, 0] = bad_score
+        return output
+
+    encoder.model = model
+    with pytest.raises(SemanticRetrievalUnavailable, match="non-finite score"):
+        encoder.score("q", ["first", "second"])
 
 
 def test_overlong_input_is_rejected_without_truncation(monkeypatch):

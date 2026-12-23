@@ -9,7 +9,7 @@ import time
 from concurrent.futures import CancelledError
 from pathlib import Path
 
-from research_literature.errors import SemanticRetrievalUnavailable
+from research_literature.errors import RetrievalDeviceError, SemanticRetrievalUnavailable
 from research_literature.search.profile import PROFILE as LITERATURE_PROFILE
 
 from grammosaic.assistant.retrieval_metrics import stage
@@ -27,7 +27,9 @@ def _literature_encoder_slot():
     ignored = {"id", "instruction", "reranker"}
     def settings(profile):
         return {k: v for k, v in profile.items() if k not in ignored}
-    return "_encoder" if settings(LITERATURE_PROFILE) == settings(VARIABLE_PROFILE) else "_literature_encoder"
+    if settings(LITERATURE_PROFILE) == settings(VARIABLE_PROFILE):
+        return "_encoder"
+    return "_literature_encoder"
 
 
 class Retrieval:
@@ -48,6 +50,7 @@ class Retrieval:
         self._error = None
         self._keyword_state = self._semantic_state = "not_checked"
         self._unavailable_encoders = set()
+        self._device_unreliable = False
 
     def status(self):
         with self._status_lock:
@@ -72,17 +75,22 @@ class Retrieval:
 
     def known_unavailable(self):
         """Report established operational facts without initializing an index or encoder."""
-        if self.lexical_only:
+        if self.lexical_only or self._device_unreliable:
+            reason = (
+                "GPU transfer mismatch" if self._device_unreliable else "No CUDA device exposed"
+            )
             return {
-                name: f"No CUDA device exposed. Use {fallback}."
+                name: f"{reason}. Use {fallback}."
                 for name, fallback in (("variables.semantic", "variables.keyword"),
                                        ("literature.hybrid", "literature.keyword"))
             }
         with self._status_lock:
             unavailable = {}
-            if self._semantic_state in {"unavailable", "failed"} or self._unavailable_encoders & {"_encoder", "_reranker"}:
+            if self._semantic_state in {"unavailable", "failed"} or self._unavailable_encoders & {
+                "_encoder", "_reranker"
+            }:
                 unavailable["variables.semantic"] = "Variable semantic retrieval unavailable."
-            if self._unavailable_encoders and _literature_encoder_slot() in self._unavailable_encoders:
+            if _literature_encoder_slot() in self._unavailable_encoders:
                 unavailable["literature.hybrid"] = "Literature embedding service unavailable."
             return unavailable
 
@@ -177,7 +185,8 @@ class Retrieval:
                 with self._status_lock:
                     self._state = "ready"
                     self._semantic_state = "unavailable"
-                    self._stage = "关键词检索已就绪；语义检索环境未就绪"
+                    if not self._device_unreliable:
+                        self._stage = "关键词检索已就绪；语义检索环境未就绪"
                     self._finished = time.monotonic()
                 return
             except Exception:
@@ -269,13 +278,18 @@ class Retrieval:
         path = self._foundation_lexical()
         return VariableSearch(path).lexical(query, limit, scope=scope)
 
+    def _cached_encoder(self, attribute):
+        if self._device_unreliable:
+            raise RetrievalDeviceError("GPU transfer mismatch. Semantic retrieval is unavailable.")
+        return getattr(self, attribute)
+
     def _load_encoder(self, attribute, profile, *, reranker=False):
         from research_literature.search.qwen import QwenEncoder
 
-        if (model := getattr(self, attribute)) is not None:
+        if (model := self._cached_encoder(attribute)) is not None:
             return model
         with stage("load_encoder", device=True), self._load_lock:
-            model = getattr(self, attribute)
+            model = self._cached_encoder(attribute)
             if model is None:
                 label = "重排模型" if reranker else "语义模型"
                 try:
@@ -285,6 +299,15 @@ class Retrieval:
                         profile=profile,
                         on_stage=lambda stage: self._report(f"{label}：{stage}"),
                     )
+                except RetrievalDeviceError:
+                    # Both indices use this device. A retry on the same process cannot
+                    # establish that previously transferred weights are trustworthy.
+                    with self._status_lock:
+                        self._device_unreliable = True
+                        self._semantic_state = "unavailable"
+                        self._stage = "显卡传输校验失败，已停用语义检索，可用关键词查找"
+                    logger.error("GPU transfer mismatch, disabling semantic retrieval")
+                    raise
                 except SemanticRetrievalUnavailable:
                     with self._status_lock:
                         self._unavailable_encoders.add(attribute)

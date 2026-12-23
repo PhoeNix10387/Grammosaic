@@ -20,14 +20,6 @@ class ObservationEvidence(Model):
     measurement_ref: ContentReference | None = None
 
 
-def published_work_keys(source, raw):
-    """Bibliographic keys within one CLDF source, independent of page locators."""
-    if source not in {"wals", "grambank", "dplace"} or not raw or "source" not in raw:
-        return None
-    keys = {part.partition("[")[0].strip() for part in (raw["source"] or "").split(";")}
-    return sorted(keys - {""})
-
-
 def observation_identity(row):
     return (
         row.variable_id,
@@ -62,6 +54,8 @@ def _evidence(row, bindings, execution_ref, measurement_ref=None):
                     "artifact_name",
                     "sha256",
                     "ordinal",
+                    "record_id",
+                    "pointer",
                     "sheet",
                     "worksheet_row",
                 )

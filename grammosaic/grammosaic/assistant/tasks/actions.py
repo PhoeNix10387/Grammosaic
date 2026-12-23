@@ -130,11 +130,28 @@ def recover_actions(tools, ctx, row):
         )
 
 
-def read_discussion(tools, ctx):
-    """Deliver every captured attachment without changing its original meaning."""
+def register_reference(ctx, reference):
+    """Address a captured attachment or a passive selection without changing its role."""
     from grammosaic.app.evidence.references import snapshot_location
     from grammosaic.assistant.tools.contracts import ToolResult
 
+    data = {"value": reference}
+    ref = "result:" + digest([ctx.research_id, data])
+    result = ToolResult(
+        input={} if reference["kind"] == "screen" else {"reference": reference["request"]},
+        tool="workspace.reference",
+        research_id=ctx.research_id,
+        status="ok",
+        result_ref=ref,
+        object_ref=snapshot_location(ref, data),
+        data=data,
+    ).model_dump(mode="json")
+    ctx.results[ref] = result
+    return result
+
+
+def read_discussion(tools, ctx):
+    """Deliver every captured attachment without changing its original meaning."""
     results = []
     for reference in ctx.references:
         if (
@@ -145,17 +162,5 @@ def read_discussion(tools, ctx):
             from grammosaic.assistant.tasks.context import reader_report
 
             reference = {**reference, "value": reader_report(reference["value"])}
-        data = {"value": reference}
-        ref = "result:" + digest([ctx.research_id, data])
-        result = ToolResult(
-            input={"reference": reference["request"]},
-            tool="workspace.reference",
-            research_id=ctx.research_id,
-            status="ok",
-            result_ref=ref,
-            object_ref=snapshot_location(ref, data),
-            data=data,
-        ).model_dump(mode="json")
-        ctx.results[result["result_ref"]] = result
-        results.append(result)
+        results.append(register_reference(ctx, reference))
     return results

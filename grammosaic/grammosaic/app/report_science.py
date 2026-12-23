@@ -10,6 +10,7 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research.bibliography import web_source
 from grammosaic.research.code_results import SUFFIX, ReadingIssue, ScientificItem, read_results
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.knowledge.report import EditionUse, freeze
 
 
 class ReportedItem(Model):
@@ -34,6 +35,7 @@ class ReportCalculation(Model):
 class ReportScience(Model):
     results: list[ReportedItem]
     calculations: list[ReportCalculation]
+    editions: list[EditionUse] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 def _calculation(ctx, identity, cited):
@@ -77,10 +79,12 @@ def collect(service, owner, study, draft, materials):
     records = {r.id: r for r in materials.records}
     uses = defaultdict(lambda: defaultdict(list))
     runs = defaultdict(set)
+    editions = defaultdict(list)
     for path, part in draft.located_parts():
         refs = [
             *part.result_refs,
             *getattr(part, "evidence_refs", ()),
+            *getattr(part, "source_refs", ()),
         ]
         targets = []
         for ref in dict.fromkeys(refs):
@@ -95,6 +99,8 @@ def collect(service, owner, study, draft, materials):
             if record := records.get(use.record_id):
                 targets.extend(record.evidence_objects)
         for target in targets:
+            if target.kind == "knowledge":
+                editions[target.id].append(path)
             if target.kind != "code":
                 continue
             runs[target.id].add(target.artifact_name)
@@ -131,7 +137,9 @@ def collect(service, owner, study, draft, materials):
         entry = _calculation(ctx, run, names)
         entry.unassigned = cautions[run]
         calculations.append(entry)
-    return ReportScience(results=results, calculations=calculations)
+    return ReportScience(
+        results=results, calculations=calculations, editions=freeze(*ctx, editions)
+    )
 
 
 def _item(target):
@@ -332,6 +340,7 @@ def cited_values(claim, evidence, records, link, linked):
             "plotted_value": "对应图中选区",
             "sample_rate": "交叉表原格",
             "table_cell": "原表单元格",
+            "coding_contrast": "编码与样本比较",
         }[q.kind]
         address = target.model_dump_json(exclude_none=True)
         notes[address, text] = (

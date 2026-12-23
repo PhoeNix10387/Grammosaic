@@ -175,3 +175,104 @@ def test_large_finite_spaces_remain_exact_in_json_without_unbounded_digit_string
     assert summary["optimization_gap"] == 0
     assert summary["conditional_lower_exact"] == "1"
     assert threshold_options(np.float32(0.25), np.float32(0.5), F(1, 2)) == ("below", "equal")
+
+
+def test_disjoint_ratios_condition_and_fixed_denominators_match_joint_enumeration():
+    from research_methods.identification import ratio_difference
+    from research_methods.verification import Check, Finding, Verification
+
+    opts = (None, 0, 1)
+    facts = [Unknown(k, "eligibility", opts, [i]) for i, k in enumerate("abcd")]
+
+    def local(k, v):
+        return ((v or 0), int(v is not None))
+
+    def arm(items, known):
+        return ratio_bounds(items, local, offset=known, **RATIONALE)
+
+    def difference(a, b):
+        return ratio_difference(reference=a, comparison=b, **RATIONALE)
+
+    for event, recorded in [(0, 0), (0, 1), (1, 1)]:
+        reference = arm(facts[:2], (event, recorded))
+        comparison = arm(facts[2:], (2, 3))
+        result = difference(reference, comparison)
+
+        def compute(d, *, event=event, recorded=recorded):
+            x = [v for k, v in d.items() if k in "ab" and v is not None]
+            y = [v for k, v in d.items() if k in "cd" and v is not None]
+            if not recorded + len(x):
+                return None
+            return F(2 + sum(y), 3 + len(y)) - F(event + sum(x), recorded + len(x))
+
+        exhaustive = configurations(facts, compute, **RATIONALE)
+        assert result.undefined == exhaustive.undefined
+        assert result.status == exhaustive.status
+        for reported, expected in [
+            (result.minimum, exhaustive.minimum),
+            (result.maximum, exhaustive.maximum),
+        ]:
+            assert reported.value == expected.value == compute(reported.assignment)
+            sides = reported.sides
+            values = [F(p["numerator"]) / F(p["denominator"]) for p in sides.values()]
+            assert values[1] - values[0] == expected.value
+        checks = (Check("one", ("a",)), Check("two", ("a", "b")))
+        v = Verification(result)
+        proposed = v.revise(Finding("unavailable", "unavailable", "no readable page"))
+        disputed = proposed.revise(
+            Finding("conflict", "conflict", "different wording", {"a": None})
+        )
+        assert disputed.assess(*checks)["before"] == v.assess(*checks)["before"]
+        a = disputed.revise(Finding("one", "adopted", "identified", {"a": 1}))
+        b = Verification(exhaustive).revise(Finding("one", "adopted", "identified", {"a": 1}))
+        for purpose in [
+            "before",
+            "outcomes",
+            "guaranteed_gain",
+            "fixed_keys",
+            "repeated_keys",
+            "newly_decisive",
+        ]:
+            assert a.assess(*checks)[purpose] == b.assess(*checks)[purpose]
+        with pytest.raises(ValueError, match="Conflicting"):
+            a.revise(Finding("another", "adopted", "new copy", {"a": 0}))
+        with pytest.raises(ValueError, match="Shared"):
+            difference(reference, reference)
+        with pytest.raises(ValueError, match="Outside"):
+            result.conditioned({"b": True})
+        with pytest.raises(ValueError, match="enumerat"):
+            v.assess(*checks, model="uniform", weight=lambda d: 1)
+
+
+def test_large_binary_frame_keeps_real_zero_separate_from_unknown_applicability():
+    from research_methods.completion import Population
+    from research_methods.identification import ratio_difference
+    from research_methods.verification import Check, Verification
+
+    rows = [
+        dict(unit_id=str(i), target=v)
+        for i, v in enumerate(["outside", "no", "yes", None, None, *(None for _ in range(100))])
+    ]
+    pop = Population.from_rows(rows, kind="categorical", levels=("outside", "no", "yes"))
+    settings = dict(event=["yes"], inapplicable=["outside"], **RATIONALE)
+    reference = pop.event_bounds(**settings, members=["0", "1", "3"], missing_applicability={"3"})
+    comparison = pop.event_bounds(
+        **settings, members=["2", *map(str, range(4, 105))], missing_applicability="known"
+    )
+    result = ratio_difference(**RATIONALE, reference=reference, comparison=comparison)
+    assert result.bounds == (F(1, 102) - F(1, 2), 1)
+    assert result.summary()["frame_counts"]["reference"]["inapplicable"] == 1
+    assert result.conditioned({"3": None}).bounds == (F(1, 102), 1)
+    assert result.summary()["configurations"] == "2^101 × 3^1"
+    check = Verification(result).assess(Check("period", ("3",)))
+    assert len(check["outcomes"]) == 3
+    assert check["newly_decisive"] == 2
+    assert check["outcomes"][0]["lower"] == F(1, 102)
+    assert check["before"]["cases"] == "2^101 × 3^1"
+    with pytest.raises(ValueError):
+        pop.event_bounds(**settings, members=["2"], missing_applicability=["2"])
+    with pytest.raises(ValueError):
+        pop.event_bounds(**settings, members=["2", "2"], missing_applicability="unknown")
+    with pytest.raises(ValueError):
+        pop.event_bounds(**dict(settings, inapplicable=["yes"]), missing_applicability="unknown")
+    assert pop.values["0"] == "outside" and pop.values["3"] is None

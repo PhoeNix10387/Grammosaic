@@ -65,6 +65,7 @@ def checked_units(comparison, columns, rows):
     needed = set(source.keys) | {
         term.column for term in (source.event, source.focal, source.reference) if term
     }
+    needed.update(condition.column for condition in source.where)
     needed.update(c for c in (source.assignment_column, source.weight_column) if c)
     missing = needed.difference(columns)
     if missing or len(source.keys) != len(set(source.keys)):
@@ -73,10 +74,24 @@ def checked_units(comparison, columns, rows):
             f"Columns of {source.artifact_name}: {list(columns)}."
         )
 
+    filters = [(columns[t.column], t.value) for t in source.where]
     units = {}
     for index, row in rows.items():
         if len(row) != len(columns):
             raise InvalidInputError(f"Member row {index} is not rectangular.")
+        if any(row[column] != value for column, value in filters):
+            continue
+        focal = source.focal is None or row[columns[source.focal.column]] == source.focal.value
+        reference = source.reference is not None and (
+            row[columns[source.reference.column]] == source.reference.value
+        )
+        # A selected two-group contrast can share a file with other populations.
+        # A baseline shift instead keeps every eligible row in the overall rate.
+        if source.reference:
+            if focal and reference:
+                raise InvalidInputError(f"Member row {index} belongs to both comparison groups.")
+            if not focal and not reference:
+                continue
         key = tuple(row[columns[k]] for k in source.keys)
         if key in units or any(not k.strip() for k in key):
             raise InvalidInputError(
@@ -101,14 +116,6 @@ def checked_units(comparison, columns, rows):
             raise InvalidInputError(
                 f"Expected a finite nonnegative weight at row {index}."
             ) from error
-        focal = source.focal is None or row[columns[source.focal.column]] == source.focal.value
-        reference = source.reference is not None and (
-            row[columns[source.reference.column]] == source.reference.value
-        )
-        if source.reference and focal == reference:
-            raise InvalidInputError(
-                f"Member row {index} must belong to exactly one of the two groups."
-            )
         units[key] = UnitReading(
             index=index,
             value=value,

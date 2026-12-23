@@ -1,8 +1,12 @@
 """A named analysis with a stored, immutable script and a separately editable label."""
 
+import time
 from uuid import uuid4
 
+import pytest
+
 from grammosaic.app.storage import CodeRunRow
+from grammosaic.research import code
 from grammosaic.research.code import CodeRun
 from grammosaic.research.workspace import now
 from tests.fixtures.workspace import op
@@ -38,3 +42,13 @@ def executed(client, root, title="冻结的计算", *, analysis=None, status="su
     )
     assert response.status_code == 200, response.text
     return response.json(), run
+
+
+def wait_for_code(state, run):
+    end = time.monotonic() + 12
+    while time.monotonic() < end:
+        run = code.read_run(*state, run.id)
+        if run.status not in {"queued", "running"}:
+            return run
+        time.sleep(0.02)
+    pytest.fail(f"stuck in {run.status} ({run.error})")

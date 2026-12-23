@@ -1,6 +1,6 @@
 import { filesApi, type UploadPurpose } from "../../shared/api/files";
 
-export const acceptedUploads = ".csv,.tsv,.xlsx,.json,.txt,.md,.pdf,.docx,.zip";
+export const acceptedUploads = ".csv,.tsv,.tab,.xlsx,.json,.txt,.md,.pdf,.docx,.zip";
 
 export function uploadProblem(file: File) {
   if (file.size > 50 * 1024 ** 2) return "文件超过 50 MiB，请选择较小的文件。";

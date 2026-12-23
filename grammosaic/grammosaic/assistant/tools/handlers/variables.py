@@ -1,6 +1,7 @@
 """Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
 
 from pydantic import model_validator
+from research_data.source_catalog import MEASUREMENT_SOURCES
 
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.types import ToolFailure
@@ -93,15 +94,28 @@ class VariablesTools:
             ]
         }
 
+    def _catalogue_ids(self, requested):
+        ids = list(dict.fromkeys(requested))
+        cards = self.evidence.cards
+        unknown = [i for i in ids if i not in cards]
+        if not unknown:
+            return ids
+        # A source abbreviation may name a dataset within a database. Offer
+        # only exact public codes, without substituting a different measurement.
+        codes = dict.fromkeys(i.partition(":")[2] if ":" in i else i for i in unknown)
+        candidates = [
+            key for code in codes for source in MEASUREMENT_SOURCES
+            if (key := f"{source}:{code}") in cards
+        ]
+        hint = (
+            f"Same feature code in the public catalogue: {', '.join(candidates)}. "
+            "Check the source before retrying."
+            if candidates else "Search the public catalogue for the measurement."
+        )
+        raise ToolFailure("invalid_reference", f"Use exact database:feature IDs. {hint}")
+
     def read_variables(self, ctx, a: VariableRead):
-        ids = list(dict.fromkeys(a.ids))
-        unknown = [i for i in ids if i not in self.evidence.cards]
-        if unknown:
-            raise ToolFailure(
-                "invalid_reference",
-                "Use exact database:feature IDs present in the public catalogue; "
-                "search can locate them. Names are not identities.",
-            )
+        ids = self._catalogue_ids(a.ids)
         result = {
             "items": [
                 self.card(
@@ -155,14 +169,8 @@ class VariablesTools:
     def read_variable_sources(self, ctx, a: VariableSourceRead):
         """List source locations, or read one explicitly selected original body."""
         items = []
-        for identity in dict.fromkeys(a.ids):
-            reference = self.evidence.cards.get(identity)
-            if reference is None:
-                raise ToolFailure(
-                    "invalid_reference",
-                    "Use an exact database:feature ID present in the public catalogue; "
-                    "search can locate it.",
-                )
+        for identity in self._catalogue_ids(a.ids):
+            reference = self.evidence.cards[identity]
             items.append(
                 {
                     "measurement": {key: reference[key] for key in ("id", "sha256")},

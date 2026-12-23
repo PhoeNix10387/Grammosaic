@@ -27,7 +27,7 @@ import { LanguageContributions } from "./LanguageContributions";
 import { FigureTitle, FigureTools } from "./FigureTools";
 import { ActionHint } from "../../shared/ActionHint";
 import { Icon } from "../../shared/Icon";
-import { categoryColor, plotColors } from "../../shared/scientificVisuals";
+import { categoryScale, plotColors } from "../../shared/scientificVisuals";
 
 type PlotPoint = { x: number; y: number };
 type PlotBox = { left: number; right: number; top: number; bottom: number };
@@ -425,6 +425,17 @@ export function NativeCodeView({
     : undefined;
   const selectedReference = selected.length && !invalid
     ? (!held && focused) || referenceFor(selected) : null;
+  const describeSelection = (caption: string) => {
+    if (!selectedReference?.member_focus || !member) return caption;
+    const { role, row_indices: rows, reference_rows: base } = selectedReference.member_focus;
+    if (base && (role === "numerator" || role === "remainder")) {
+      const fraction = `${role === "numerator" ? rows.length : base.length - rows.length}/${base.length}`;
+      if (!caption.includes(`（${fraction}）`) && !caption.includes(`(${fraction})`))
+        return `${caption}，${scope.label} ${rows.length}/${base.length} 条记录`;
+      if (role === "numerator") return `${caption}，已选分子`;
+    }
+    return `${caption}，${scope.label} ${rows.length} 条记录`;
+  };
   // A local gesture changes the saved reading. Loading, following a linked view
   // and restoring a cited position only publish the currently visible reference.
   const userSelected = useRef(false);
@@ -452,8 +463,7 @@ export function NativeCodeView({
       selection_ids: selected.length ? selected : null,
     } : null;
     const caption = activeReader && selected.length === 1 && plottedCaption;
-    if (ref && caption) onReference?.(ref, { label: focused && !held
-      ? caption + "，" + scope.label + " " + scope.rows.length : caption });
+    if (ref && caption) onReference?.(ref, { label: describeSelection(caption) });
     else onReference?.(ref);
   }, [referenceKey, value, distribution, tableOpen, activeReader]);
   const choose = (ids: string[]) => {
@@ -613,7 +623,16 @@ export function NativeCodeView({
   const showReadouts = showFractions || (readoutWidth > 0 &&
     space >= Math.max(140 + readoutWidth, (guide ? 2.15 : 3) * valueWidth));
   const right = plotSize.width - Math.max(rightMargin, 8 + longestXTick / 2, showReadouts ? readoutWidth : 0);
-  const x = axisScale(xDomain, left, right);
+  // Keep an observation in its original category. Only the display wraps:
+  // each strip uses the same vertical scale and the same category spacing.
+  const slotWidth = categoryScatter
+    ? Math.min(116, xTicks.reduce((w, tick) => Math.max(w, labelWidth(tick.label) + 16), 56))
+    : 0;
+  const capacity = categoryScatter ? Math.max(1, Math.floor((right - left) / slotWidth)) : 1;
+  const panelCount = categoryScatter ? Math.max(1, Math.ceil(categories.length / capacity)) : 1;
+  const wrapped = panelCount > 1;
+  const slots = Math.max(1, Math.ceil(categories.length / panelCount));
+  const x = axisScale(wrapped ? [-.5, slots - .5] : xDomain, left, right);
   if (longestXTick > (right - left) / 4) xTicks = axisTicks(xDomain, 2).ticks;
   const referenceValue = equality ?? 0;
   if ((bar || equality != null) && !xTicks.some((tick) => tick.value === referenceValue)) {
@@ -627,7 +646,7 @@ export function NativeCodeView({
     ].sort((a, b) => a.value - b.value);
   }
   const tickLines = xTicks.map(({label}) => categoryScatter
-    ? labelLines(label, Math.max(10, (right - left) / categories.length - 4))
+    ? labelLines(label, Math.max(10, (right - left) / slots - 12))
     : [label]);
   const headingLines = labelLines(
     categorical ? (chart.x_label ?? chart.x) : measureTitle,
@@ -667,7 +686,7 @@ export function NativeCodeView({
       : headingLines.length * 18 + 8);
   const tickDepth = (Math.max(1, ...tickLines.map(lines => lines.length)) - 1) * 16;
   const belowPlot = 46 + tickDepth + xLabelLines.length * 18 + 12 + (showLegend ? 22 + legendHeight : 0);
-  const continuousHeight = plotSize.available === undefined ? 290 : Math.max(
+  const continuousHeight = wrapped ? 264 : plotSize.available === undefined ? 290 : Math.max(
     128, Math.min(560, Math.round(plotSize.width * 0.58), plotSize.available - top - belowPlot),
   );
   let bottom = categorical ? top : top + continuousHeight;
@@ -696,7 +715,22 @@ export function NativeCodeView({
         };
       })
     : [];
+  const panelStep = continuousHeight + tickDepth + 60;
+  const lastBottom = bottom + (panelCount - 1) * panelStep;
+  const panels = Array.from({ length: panelCount }, (_, panel) => {
+    const start = panel * slots;
+    const items = wrapped ? xTicks.slice(start, start + slots) : xTicks;
+    return {
+      offset: panel * panelStep,
+      edge: wrapped ? x(items.length - .5) : right,
+      ticks: items.map(({ value }, i) => ({ value: value - start, lines: tickLines[start + i] })),
+    };
+  });
   const y = axisScale(yDomain, bottom, top);
+  const stripFor = (point: (typeof points)[number]) =>
+    wrapped ? Math.floor(centers.get(point.row[xi])! / slots) : 0;
+  const ordinate = (point: (typeof points)[number], amount: number) =>
+    y(amount) + panels[stripFor(point)].offset;
   const marks = categorical
     ? categoryBlocks.flatMap(({ members, center, height }) =>
         members.map((point, lane) => ({
@@ -707,12 +741,16 @@ export function NativeCodeView({
           hitStart: members.length === 1 ? 0 : left,
         })),
       )
-    : points.map((point) => ({ point, cx: x(point.x!), cy: y(point.y), band: 0, hitStart: 0 }));
+    : points.map((point) => {
+        const cx = x(point.x! - stripFor(point) * slots);
+        const cy = ordinate(point, point.y);
+        return { point, cx, cy, band: 0, hitStart: 0 };
+      });
   const zeroReference =
     categorical && (bar || equality != null || (xDomain[0] <= 0 && xDomain[1] >= 0));
   const xLabelY = categorical
     ? headingY
-    : bottom + 46 + tickDepth;
+    : lastBottom + 46 + tickDepth;
   const plotHeight = categorical
     ? bottom + 16
     : xLabelY + xLabelLines.length * 18 + 12;
@@ -720,14 +758,9 @@ export function NativeCodeView({
   const composition = !draft ? compositionLayout(value, plotSize.width, barChoice) : undefined;
   const chartHeight = composition?.height ??
     (!categorical && showLegend ? legendY + legendHeight + 4 : plotHeight);
-  const color = (group: string) => {
-    if (gi < 0) return plotColors.estimate;
-    const keys = chart.group_keys ?? {};
-    return categoryColor(
-      Object.hasOwn(keys, group) ? keys[group] : group,
-      chart.color_namespace,
-    );
-  };
+  const color = gi < 0
+    ? () => plotColors.estimate
+    : categoryScale(groups, chart.color_namespace, chart.group_keys);
   const selectedItems = (value.selections ?? []).filter((s) =>
     selected.includes(s.id),
   );
@@ -772,12 +805,19 @@ export function NativeCodeView({
     legendPreview !== undefined && legendPreview !== group ? true : undefined;
   const generatedSelectionIds = new Set(value.generated_selection_ids);
   const markIds = (p: typeof points[number]) => [...(selectionByRow.get(value.row_indices[p.index]) ?? [])];
+  const namesFor = (ids: string[]) => [...new Set(ids
+    .filter(id => !generatedSelectionIds.has(id))
+    .map(id => selectionLabels.get(id))
+    .filter((label): label is string => !!label))];
   const markDescription = (p: typeof points[number]) => {
     const category = categorical || categoryScatter ? categoryLabel(p.row[xi]) : formatNumericText(p.row[xi]);
     const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
     const fraction = fractions?.[p.index];
-    const subject = !categorical && (pointKey >= 0 ? p.row[pointKey] :
-      markIds(p).filter(id => !generatedSelectionIds.has(id)).map(id => selectionLabels.get(id)).join("、"));
+    const names = categorical ? [] : namesFor(markIds(p));
+    // The author may have named this point and described the observation.
+    // The stable key remains on the mark and in its source record.
+    if (categoryScatter && names.length) return [...names, category, group].filter(Boolean).join("，");
+    const subject = pointKey >= 0 ? p.row[pointKey] : names.join("、");
     const measure = (guide?.rows[p.index]?.estimate ?? markValue(p.y)) +
       (percentUnit === "百分点" ? " 个百分点" : "") + countSuffix(fraction, category, group);
     return [subject, category, group].filter(Boolean).join("，") + "　" + measure;
@@ -793,8 +833,7 @@ export function NativeCodeView({
     ? selectedPoints.length === 1 ? markDescription(selectedPoints[0])
       : selectedItems[0].label + "（" + selectedItems[0].unit + "）"
     : `已选 ${selectedItems.length} 个对象`;
-  const selectedCaption = selectedReference?.member_focus && member
-    ? selectedName + "，" + scope.label + " " + scope.rows.length : selectedName;
+  const selectedCaption = describeSelection(selectedName);
   if (!draft) plottedCaption = selectedName;
   const locate = (event: PointerEvent<SVGSVGElement>) => {
     const matrix = event.currentTarget.getScreenCTM?.();
@@ -814,7 +853,11 @@ export function NativeCodeView({
     const extend = event.shiftKey || event.ctrlKey || event.metaKey;
     if (!extend && (event.target as Element).closest('[aria-pressed="true"]')) return;
     const start = locate(event);
-    const limits = composition ?? { left, right, top, bottom };
+    const limits = composition ?? { left, right, top, bottom: lastBottom };
+    if (wrapped) {
+      const strip = panels[Math.floor((start.y - top) / panelStep)];
+      if (!strip || start.y > bottom + strip.offset || start.x > strip.edge) return;
+    }
     if (start.x < limits.left || start.x > limits.right || start.y < limits.top || start.y > limits.bottom) return;
     gesture.current = {
       pointer: event.pointerId,
@@ -852,7 +895,10 @@ export function NativeCodeView({
         : interval && categorical
           ? plotBox({ x: x(point.lower!), y: cy - 4 }, { x: x(point.upper!), y: cy + 4 })
           : interval
-            ? plotBox({ x: cx - 5, y: y(point.lower!) }, { x: cx + 5, y: y(point.upper!) })
+            ? plotBox(
+                { x: cx - 5, y: ordinate(point, point.lower!) },
+                { x: cx + 5, y: ordinate(point, point.upper!) },
+              )
             : { left: cx, right: cx, top: cy, bottom: cy };
       if (
         mark.right >= bounds.left && mark.left <= bounds.right &&
@@ -1117,7 +1163,7 @@ export function NativeCodeView({
         </NativeSourceTable>
       </div>}
       <figure className="native-code-figure" hidden={editing || (tableOpen && !pairedTable)}>
-      <FigureCaption view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
+      <FigureCaption research={run.research_id} view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
         showCalculation={pairedTable} composition={composition ? (composition.group ? "aligned" : "full") : undefined} />
       <div className="native-code-chart" onMouseDownCapture={(event) => {
         // Keep pointer focus on the mark without letting the browser reveal
@@ -1132,7 +1178,7 @@ export function NativeCodeView({
         {/* Pin the measured height while a dock resizes. An intrinsic aspect
             ratio would briefly shrink the plot and clamp a long reader's scroll. */}
         <svg
-          data-categorical={categorical || undefined}
+          data-categorical={categorical || wrapped || undefined}
           ref={svg}
           xmlns="http://www.w3.org/2000/svg"
           width="100%"
@@ -1206,61 +1252,70 @@ export function NativeCodeView({
                 </g>
               ),
             )}
-            {yTicks.map(({ value, label }) => (
-              <g key={value}>
-                <line
-                  x1={left}
-                  x2={right}
-                  y1={y(value)}
-                  y2={y(value)}
-                  stroke={plotColors.grid}
+            {panels.map(({ offset, ticks, edge }, panel) => (
+              <g key={panel} transform={offset ? `translate(0 ${offset})` : undefined}
+                data-role={wrapped ? "category-panel" : undefined}>
+                {wrapped && ticks.slice(1).map(({ value }) => (
+                  <path key={value} d={`M${x(value - .5)} ${top}V${bottom}`}
+                    stroke={plotColors.grid} strokeDasharray="3 4" />
+                ))}
+                {yTicks.map(({ value, label }) => (
+                  <g key={value}>
+                    <line
+                      x1={left}
+                      x2={edge}
+                      y1={y(value)}
+                      y2={y(value)}
+                      stroke={plotColors.grid}
+                    />
+                    <text
+                      x={left - 8}
+                      y={y(value) + 4}
+                      textAnchor="end"
+                      fontSize="12"
+                      fill={plotColors.muted}
+                      data-role="y-tick"
+                    >
+                      {label}
+                    </text>
+                  </g>
+                ))}
+                {ticks.map(({ value, lines }) => (
+                  <g key={value}>
+                    {categorical && (
+                      <line
+                        x1={x(value)}
+                        x2={x(value)}
+                        y1={top}
+                        y2={bottom}
+                        stroke={plotColors.grid}
+                      />
+                    )}
+                    <text
+                      x={x(value)}
+                      y={categorical ? top - 8 : bottom + 21}
+                      textAnchor="middle"
+                      fontSize={tickSize}
+                      fill={plotColors.muted}
+                      data-role="x-tick"
+                    >
+                      {lines.map((line, at) => (
+                        <tspan key={at} x={x(value)} dy={at ? 16 : 0}>{line}</tspan>
+                      ))}
+                    </text>
+                  </g>
+                ))}
+                <path
+                  d={
+                    categorical
+                      ? `M${left} ${top}H${edge}`
+                      : `M${left} ${top}V${bottom}H${edge}`
+                  }
+                  fill="none"
+                  stroke={plotColors.axis}
                 />
-                <text
-                  x={left - 8}
-                  y={y(value) + 4}
-                  textAnchor="end"
-                  fontSize="12"
-                  fill={plotColors.muted}
-                  data-role="y-tick"
-                >
-                  {label}
-                </text>
               </g>
             ))}
-            {xTicks.map(({ value }, index) => (
-              <g key={value}>
-                {categorical && (
-                  <line
-                    x1={x(value)}
-                    x2={x(value)}
-                    y1={top}
-                    y2={bottom}
-                    stroke={plotColors.grid}
-                  />
-                )}
-                <text
-                  x={x(value)}
-                  y={categorical ? top - 8 : bottom + 21}
-                  textAnchor="middle"
-                  fontSize={tickSize}
-                  fill={plotColors.muted}
-                  data-role="x-tick"
-                >
-                  {tickLines[index].map((line, at) => (
-                    <tspan key={at} x={x(value)} dy={at ? 16 : 0}>{line}</tspan>
-                  ))}
-                </text>
-              </g>
-            ))}
-            <path
-              d={
-                categorical
-                  ? `M${left} ${top}H${right}`
-                  : `M${left} ${top}V${bottom}H${right}`
-              }
-              fill="none"
-              stroke={plotColors.axis}
-            />
             {zeroReference && (
               <line
                 x1={x(referenceValue)}
@@ -1293,13 +1348,13 @@ export function NativeCodeView({
                 </g>
               ))}
             {marks.map(({ point: p, cx, cy, band, hitStart }) => {
-              const ids = [...(selectionByRow.get(value.row_indices[p.index]) ?? [])];
+              const ids = markIds(p);
               const active = ids.some((id) => visibleSelection.has(id));
               const emphasized = ids.some(id => emphasis.has(id));
               const fill = color(p.group);
               const category = categorical || categoryScatter ? categoryLabel(p.row[xi]) : p.row[xi];
               const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
-              const subjects = [...new Set(ids.filter(id => !generatedSelectionIds.has(id)).map(id => selectionLabels.get(id)).filter(Boolean))];
+              const subjects = namesFor(ids);
               if (pointKey >= 0 && !subjects.length) subjects.push(p.row[pointKey]);
               const reading = guide?.rows[p.index];
               const fraction = fractions && fractions[p.index];
@@ -1399,7 +1454,7 @@ export function NativeCodeView({
                           d={
                             categorical
                               ? `M${x(p.lower)} ${cy}H${x(p.upper)}M${x(p.lower)} ${cy - 4}V${cy + 4}M${x(p.upper)} ${cy - 4}V${cy + 4}`
-                              : `M${cx} ${y(p.lower)}V${y(p.upper)}M${cx - 5} ${y(p.lower)}H${cx + 5}M${cx - 5} ${y(p.upper)}H${cx + 5}`
+                              : `M${cx} ${ordinate(p, p.lower)}V${ordinate(p, p.upper)}M${cx - 5} ${ordinate(p, p.lower)}H${cx + 5}M${cx - 5} ${ordinate(p, p.upper)}H${cx + 5}`
                           }
                           fill="none"
                           stroke={fill}

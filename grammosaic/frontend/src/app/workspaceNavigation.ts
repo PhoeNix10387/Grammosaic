@@ -12,7 +12,7 @@ export type WorkspaceSource = {
 
 export type WorkspaceDestination =
   | { kind: "reading"; position: ReadingPosition }
-  | { kind: "evidence"; target: Location }
+  | { kind: "evidence"; target: Location | {kind: "personal_note"; id: string} | {kind: "script_revision"; id: string; from_revision?: string} }
   | { kind: "common_sample"; id: string; scenario_ref?: string; design_ref?: string; sample_reading?: Location["sample_reading"] }
   | { kind: "task"; id: string; questionId?: string }
   | { kind: "source"; source: WorkspaceSource }
@@ -20,6 +20,13 @@ export type WorkspaceDestination =
 
 export function pathDestination(target: PathTarget): WorkspaceDestination {
   switch (target.kind) {
+    case "script_revision":
+      return {kind: "evidence", target: {
+        kind: target.kind, id: target.id,
+        ...(target.from_revision && {from_revision: target.from_revision}),
+      }};
+    case "personal_note":
+      return {kind:"evidence", target:{kind:target.kind, id:target.id}};
     case "evidence":
       if (!target.location) throw new Error("没有找到原件位置。");
       return { kind: "evidence", target: target.location };

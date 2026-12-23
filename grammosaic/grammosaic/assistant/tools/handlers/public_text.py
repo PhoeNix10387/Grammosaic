@@ -3,11 +3,12 @@
 import asyncio
 import hashlib
 import ipaddress
+import json
 import os
 import socket
 import threading
-from contextlib import suppress
-from urllib.parse import urldefrag
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpcore
 import httpx
@@ -17,9 +18,11 @@ from grammosaic.assistant.retrieval_metrics import stage
 from grammosaic.assistant.tools.handlers.public_proxy import (
     PublicProxyTransport,
     PublicSiteTLSFailure,
+    handshake_failure,
 )
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.platform.contracts import Model
+from grammosaic.research.passages import verification_only, verification_title
 
 _MAX_BYTES = 50 * 1024**2
 _REQUEST_SECONDS = 45
@@ -72,19 +75,23 @@ def _endpoint(url):
     return url.copy_with(host=str(min(addresses, key=lambda ip: ip.version)))
 
 
-def download(address, *, cancelled=None):
+def download(address, *, cancelled=None, require_https=False):
     """Called off the decision loop. Close an idle HTTP stream when its owner stops."""
     try:
-        return asyncio.run(_download(address, cancelled))
+        return asyncio.run(_download(address, cancelled, require_https=require_https))
     except (TimeoutError, httpx.TimeoutException, httpcore.TimeoutException) as exc:
         raise PageUnavailable(
             "timeout",
             "Source timed out. No text saved. Try a library copy or another public edition."
         ) from exc
-    except PublicSiteTLSFailure:
+    except PublicSiteTLSFailure as exc:
+        if handshake_failure(exc.__cause__) == "certificate":
+            raise PageUnavailable(
+                "site_certificate", "Site certificate verification failed. No content saved."
+            ) from None
         raise PageUnavailable(
             "site_tls", "The site TLS connection failed after opening the proxy tunnel. "
-            "No text saved. Try the library or a different public edition."
+            "No content saved. Try the library or a different public edition."
         ) from None
     except httpx.ProxyError:
         raise PageUnavailable(
@@ -100,9 +107,11 @@ def download(address, *, cancelled=None):
         ) from exc
 
 
-async def _download(address, cancelled):
+async def _download(address, cancelled, *, require_https=False):
     async with asyncio.timeout(_REQUEST_SECONDS) as deadline:
-        transfer = asyncio.create_task(_transfer(address, cancelled, deadline))
+        transfer = asyncio.create_task(
+            _transfer(address, cancelled, deadline, require_https=require_https)
+        )
         try:
             while not transfer.done():
                 if cancelled is not None and cancelled.is_set():
@@ -115,25 +124,64 @@ async def _download(address, cancelled):
                 await asyncio.gather(transfer, return_exceptions=True)
 
 
-async def _transfer(address, cancelled, deadline):
-    proxy = os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()
-    url = httpx.URL(urldefrag(address).url)
-    for _ in range(6):
-        with stage("web_address"):
-            endpoint = await asyncio.to_thread(_endpoint, url)
-        if cancelled is not None and cancelled.is_set():
-            raise ToolFailure("cancelled", "Stopped before connecting to the page")
-        # Domains sharing an IP must not share TLS sessions or cookies across redirects.
-        transport = PublicProxyTransport(proxy) if proxy else None
-        async with (
-            httpx.AsyncClient(transport=transport, trust_env=False, timeout=15) as client,
-            client.stream(
+@asynccontextmanager
+async def _response(url, endpoint, cancelled):
+    # A new client per hop isolates cookies and TLS sessions, even on shared IPs.
+    # Only CONNECT has been sent when the site's handshake fails inside the tunnel.
+    async with AsyncExitStack() as stack:
+        async def open_stream(transport):
+            client = await stack.enter_async_context(
+                httpx.AsyncClient(transport=transport, trust_env=False, timeout=15)
+            )
+            return await stack.enter_async_context(client.stream(
                 "GET",
                 endpoint,
                 headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
                 extensions={"sni_hostname": url.raw_host.decode("ascii")},
-            ) as response,
-        ):
+            ))
+
+        proxy = os.environ.get("GRAMMOSAIC_CODEX_PROXY_URL", "").strip()
+        try:
+            response = await open_stream(PublicProxyTransport(proxy) if proxy else None)
+        except PublicSiteTLSFailure as exc:
+            if not (
+                proxy and url.scheme == "https" and exc.interrupted
+                and os.environ.get("GRAMMOSAIC_WEB_TLS_RETRY") == "direct"
+            ):
+                raise
+            await stack.aclose()
+            if cancelled is not None and cancelled.is_set():
+                raise ToolFailure("cancelled", "Stopped before reconnecting") from None
+            # Reuse the exact pinned address and TLS name, inside the original deadline.
+            try:
+                with stage("web_direct_retry"):
+                    response = await open_stream(None)
+            except httpx.ConnectError as failure:
+                reason = handshake_failure(failure)
+                if reason == "certificate":
+                    raise PageUnavailable(
+                        "site_certificate",
+                        "Site certificate verification failed. No content saved.",
+                    ) from None
+                if reason:
+                    raise PageUnavailable(
+                        "site_tls", "Site TLS failed both via the proxy and directly. "
+                        "No content saved. Try another public edition."
+                    ) from None
+                raise
+        yield response
+
+
+async def _transfer(address, cancelled, deadline, *, require_https=False):
+    url = httpx.URL(urldefrag(address).url)
+    for _ in range(6):
+        if require_https and url.scheme != "https":
+            raise ToolFailure("invalid_input", "Dataset downloads require HTTPS on every hop.")
+        with stage("web_address"):
+            endpoint = await asyncio.to_thread(_endpoint, url)
+        if cancelled is not None and cancelled.is_set():
+            raise ToolFailure("cancelled", "Stopped before connecting to the page")
+        async with _response(url, endpoint, cancelled) as response:
             if response.has_redirect_location:
                 url = url.join(response.headers["location"])
                 continue
@@ -210,7 +258,86 @@ def _pdf(body):
         ) from exc
 
 
-def _html(body, content_type):
+def _verification_error():
+    return PageUnavailable(
+        "browser_challenge",
+        "The site returned a browser verification page. No source text saved. "
+        "Check the library or another public edition.",
+    )
+
+
+def _link(address, href):
+    """Resolve an untrusted hint only. The downloader checks every actual destination."""
+    if isinstance(href, dict):
+        href = href.get("href")
+    if isinstance(href, str) and href.strip():
+        with suppress(ValueError):
+            resolved = urljoin(address, href)
+            location = urlsplit(resolved)
+            if (
+                location.scheme == "https" and location.hostname
+                and location.username is None and location.password is None
+                and location.port in (None, 443) and len(resolved) <= 8192
+            ):
+                return resolved
+    return None
+
+
+def _file_index(body, address):
+    """Read file metadata from JSON:API and flat repository listings, not the files."""
+    # Larger JSON inputs belong in the file store rather than a text receipt.
+    if len(body) > 1024**2:
+        return None
+    try:
+        text = body.decode("utf-8-sig")
+        document = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    rows = document.get("data", document.get("files")) if isinstance(document, dict) else document
+    if isinstance(rows, dict):
+        # JSON:API represents a project linked to a file collection as a
+        # single resource, and the collection itself as a list of resources.
+        rows = [rows]
+    if not isinstance(rows, list):
+        return None
+    entries = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fields = row.get("attributes", row)
+        if not isinstance(fields, dict):
+            continue
+        name = fields.get("name") or fields.get("title")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        links = row.get("links")
+        download = _link(address, row.get("download_url") or (
+            links.get("download") if isinstance(links, dict) else None
+        ))
+        folder = row
+        for key in ("relationships", "files", "links", "related"):
+            folder = folder.get(key) if isinstance(folder, dict) else None
+        children = _link(address, folder)
+        if not children and row.get("type") == "dir":
+            children = _link(address, row.get("url"))
+        if children or download:
+            entries.append({
+                "name": name,
+                **({"download": download} if download else {}),
+                **({"listing": children} if children else {}),
+            })
+    if not entries:
+        return None
+    links = document.get("links") if isinstance(document, dict) else None
+    next_page = _link(address, links.get("next")) if isinstance(links, dict) else None
+    return {
+        "format": "json", "title": "Repository file index", "metadata": text,
+        "passages": [], "locations": [], "data_links": entries,
+        **({"next_page": next_page} if next_page else {}),
+    }
+
+
+def _html(body, content_type, address=""):
     from email.message import Message
 
     from bs4 import BeautifulSoup
@@ -226,8 +353,15 @@ def _html(body, content_type):
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     abstract = soup.find("meta", attrs={"name": "citation_abstract"})
     abstract_text = (abstract.get("content") or "").strip() if abstract else ""
+    # HTTP 200 can contain only a browser verification shell. A title or brief
+    # passage alone is insufficient to distinguish this from a real document.
+    challenge = verification_title(title) and soup.find("script") is not None
     for node in soup.select("script,style,noscript,template,head,svg,title"):
         node.decompose()
+    if challenge and (notice := soup.find(id="loading-error")) is not None:
+        notice.decompose()
+        if not abstract_text and not soup.get_text(strip=True):
+            raise _verification_error()
     passages, locations, headings, buffer = [], [], [], []
     in_abstract = False
 
@@ -308,13 +442,28 @@ def _html(body, content_type):
     tables = []
     visit(soup.body or soup)
     flush()
+    page = {"format": "html", "title": title, "passages": passages, "locations": locations}
+    links = {}
+    for tag in soup.select("a[href]"):
+        href = _link(address, tag.get("href"))
+        if href and (tag.has_attr("download") or urlsplit(href).path.lower().endswith(
+            (".csv", ".tsv", ".tab", ".json", ".zip")
+        )):
+            links.setdefault(href, tag.get_text(" ", strip=True))
+    if links:
+        page["data_links"] = [{"name": label, "download": url} for url, label in links.items()]
+    if verification_only(page):
+        if not abstract_text:
+            raise _verification_error()
+        passages.clear()
+        locations.clear()
     if abstract_text and not any(
         not place.get("heading") and text.strip() != title
         for text, place in zip(passages, locations, strict=True)
     ):
         passages.append(abstract_text)
         locations.append({"part": "abstract", "metadata": "citation_abstract"})
-    return {"format": "html", "title": title, "passages": passages, "locations": locations}
+    return page
 
 
 def acquire(address, *, cancelled=None):
@@ -332,13 +481,17 @@ def acquire(address, *, cancelled=None):
                 page = _pdf(body)
     elif kind in {"text/html", "application/xhtml+xml"}:
         with stage("web_parse"):
-            page = _html(body, mime)
+            page = _html(body, mime, final)
+    elif (kind == "application/json" or kind.endswith("+json")) and (
+        index := _file_index(body, final)
+    ):
+        page = index
     else:
         raise PageUnavailable(
-            "content_type", "Unsupported format. Choose a public HTML page or a PDF with "
-            "embedded text. A dataset or download link is not source wording."
+            "content_type", "No readable page. Use web.import_data for public CSV, TSV, JSON "
+            "or ZIP datasets. For wording use a public HTML page or text PDF."
         )
-    if not page["passages"]:
+    if not page["passages"] and page["format"] != "json":
         raise ToolFailure(
             "not_found", "No readable source text. Image-only pages were not transcribed."
         )
@@ -348,7 +501,9 @@ def acquire(address, *, cancelled=None):
         if not location.get("heading") and text.strip() != page["title"].strip()
     ]
     scope = "returned_page_text"
-    if not body_parts:
+    if page["format"] == "json":
+        scope = "repository_metadata"
+    elif not body_parts:
         scope = "title_only"
     elif all(part == "abstract" for part in body_parts):
         scope = "abstract_only"

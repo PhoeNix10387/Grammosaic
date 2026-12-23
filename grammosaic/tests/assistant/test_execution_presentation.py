@@ -216,8 +216,11 @@ def test_execution_receipt_leaves_full_data_readable_without_replaying_it():
 
 
 @pytest.mark.parametrize("tool", ["code.execute", "code.read"])
-@pytest.mark.parametrize("stdout", ['{"count":2}', "columns: " + "x" * 3_725_000, "row\n" * 81])
-def test_requested_stdout_is_inline_only_when_complete_and_small(tool, stdout):
+@pytest.mark.parametrize(("stdout", "inline"), [
+    ('{"count":2}', True), ("row\n" * 81, True), ("多行\n" * 2316, True),
+    ("row\n" * 2000, True), ("1" * 8001, False), ("columns: " + "x" * 3_725_000, False),
+])
+def test_requested_stdout_is_inline_only_when_complete_and_small(tool, stdout, inline):
     ref = "result:run"
     original = {
         "tool": tool, "status": "ok", "result_ref": ref, "input": {"return_stdout": True},
@@ -225,12 +228,30 @@ def test_requested_stdout_is_inline_only_when_complete_and_small(tool, stdout):
     }
     receipt = compact(original)
     detail = receipt["detail_reads"]["stdout"]
-    inline = stdout == '{"count":2}'
     assert detail["inline"] == inline
+    assert (detail["characters"], detail["lines"]) == (len(stdout), len(stdout.splitlines()))
     assert receipt["data"]["value"].get("stdout") == (stdout if inline else None)
     locator = detail["arguments"]["result_ref"]
     assert resolve({ref: original}, locator) == stdout
     assert _parent_read({ref: original}, original, "/data/value/stdout")["data"]["value"] == stdout
+
+
+@pytest.mark.parametrize("tool", ["code.read", "code.execute"])
+def test_table_delivery_separates_download_from_evidence_without_duplicating_urls(tool):
+    base = "/api/researches/study/code-runs/test/files/"
+    artifacts = [
+        {"name": name, "media_type": "text/csv", "size": 174, "url": base + name}
+        for name in ("export/a.csv", "internal/b.csv", ".hidden/c.csv")
+    ]
+    ref = "result:export"
+    original = {"tool": tool, "status": "ok", "result_ref": ref, "data": {"value": {
+        "status": "succeeded", "id": "test", "artifacts": artifacts,
+    }}}
+    shown, internal, hidden = compact(original)["data"]["value"]["artifacts"]
+    assert shown["download_url"] == base + "export/a.csv#download"
+    assert "url" not in shown
+    assert resolve({ref: original}, shown["attach_ref"])["url"] == base + "export/a.csv"
+    assert "download_url" not in internal and "download_url" not in hidden
 
 
 @pytest.mark.parametrize("name", ["code.read", "code.execute"])
@@ -251,9 +272,12 @@ def test_saved_input_manifest_is_readable_without_repeating_its_object_keys(name
         "arguments": {"run_id": "original", "name": "coverage.pairing.csv"},
     }]
     assert view["input_names"] == ["values"] and "input_manifest" not in view
-    assert (view["id"], view["artifacts"], view["science_choices"]) == (
-        run["id"], run["artifacts"], run["science_choices"]
-    )
+    assert (view["id"], view["science_choices"]) == (run["id"], run["science_choices"])
+    assert view["artifacts"] == [
+        {**run["artifacts"][0], "attach_ref": ref + "#/data/value/artifacts/0"}
+    ]
+    assert resolve({ref: original}, view["artifacts"][0]["attach_ref"]) == run["artifacts"][0]
+    assert "attach_ref" not in run["artifacts"][0]
     for pointer in ["/data/value", "/data/value/input_manifest"]:
         loc = ref + "#" + pointer
         raw = resolve({ref: original}, loc)
@@ -459,3 +483,23 @@ def test_saved_table_rows_reference_belongs_to_the_output_that_displayed_them():
     for table, saved in zip(rendered, original["data"]["value"]["saved_tables"], strict=True):
         assert resolve({"result:run": original}, table["rows_ref"]) == saved["rows"]
         assert "rows_ref" not in saved
+
+
+def test_only_complete_embedded_arrays_can_be_presented_by_reference():
+    import json
+
+    full = json.dumps(list(range(300)))
+    cells = [full[:-1], "[[[[" + "," * 60, json.dumps({"values": list(range(50))}), full]
+    source = {"name": "data.csv", "rows": [cells]}
+    record = {
+        "result_ref": "result:run", "tool": "code.read", "status": "ok",
+        "data": {"value": {"id": "run", "status": "succeeded", "saved_tables": [source]}},
+    }
+    before = deepcopy(record)
+    view = compact(record)["data"]["value"]["saved_tables"][0]
+    actual = view["rows"][0]
+    assert actual[:-1] == cells[:-1]
+    assert actual[-1]["json_array_items"] == 300
+    ref = actual[-1]["original_read"]["arguments"]["result_ref"]
+    assert resolve({"result:run": record}, ref) == full
+    assert record == before

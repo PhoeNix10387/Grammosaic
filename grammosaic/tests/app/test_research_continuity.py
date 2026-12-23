@@ -12,10 +12,15 @@ from grammosaic.app.accounts.records import UserRecord
 from grammosaic.app.evidence.navigation import NavigationService
 from grammosaic.app.evidence.navigation_contracts import NavigationRequest
 from grammosaic.app.research.continuity import ContinuityService, preserve_view_continuity
-from grammosaic.app.research.contracts.continuity import ResearchContinuity, SaveContinuity
+from grammosaic.app.research.contracts.continuity import (
+    ResearchContinuity,
+    SaveContinuity,
+    SourcePosition,
+)
 from grammosaic.app.storage import (
     TABLES,
     ArtifactRow,
+    EventRow,
     ResearchRecord,
     RevisionRecord,
     TaskRow,
@@ -213,6 +218,90 @@ def test_alias_unknown_and_ownership_precedes_reference(owned):
         navigation.resolve("owner", "study", NavigationRequest(task_id="absent", reference="E1"))
 
 
+def _citing_task(database, *, root="original", generation=1):
+    with database.session() as session:
+        session.add(TaskRow(
+            id="follow", research_id="study", kind="assistant", status="succeeded",
+            version=2, generation=2, payload={"input": {"id": "study"}},
+        ))
+        session.flush()
+        session.add(EventRow(
+            task_id="follow", generation=generation,
+            payload={"kind": "evidence_inherited", "data": {
+                "from_task": "task", "result_refs": [root],
+            }},
+        ))
+        session.commit()
+
+
+def test_cited_receipt_keeps_the_current_discussion_and_exact_original(owned):
+    database, continuity, navigation, focus = owned
+    _citing_task(database, generation=2)
+    command = NavigationRequest(task_id="follow", reference=focus["reference"])
+    answer = navigation.resolve("owner", "study", command)
+    assert answer["value"] == 3
+    assert answer["task_id"] == answer["target"]["task_id"] == "follow"
+    assert answer["target"]["reference"] == command.reference
+    saved = save(continuity, reading(answer["target"]))
+    assert saved["value"]["reading"]["task_id"] == "follow"
+    with database.session() as session:
+        assert session.get(ArtifactRow, ("follow", "original")) is None
+    with pytest.raises(NotFoundError):
+        navigation.resolve("other", "study", command)
+    with pytest.raises(ConflictError):
+        navigation.resolve("owner", "study", command.model_copy(
+            update={"reference": "original#/data/wrong_path"}
+        ))
+
+
+@pytest.mark.parametrize("invalid", ["old_generation", "other_study", "withdrawn", "other_ref"])
+def test_receipts_cannot_be_chosen_from_unrelated_or_retracted_work(owned, invalid):
+    database, _, navigation, focus = owned
+    _citing_task(database, generation=1 if invalid == "old_generation" else 2)
+    with database.session() as session:
+        original = session.get(TaskRow, "task")
+        if invalid == "other_study":
+            session.add(ResearchRecord(
+                id="another", owner_id="owner", version=1, view_version=1,
+                payload={}, view={}, updated_at="test",
+            ))
+            session.flush()
+            original.research_id = "another"
+        elif invalid == "withdrawn":
+            original.payload = {**original.payload, "withdrawn": True}
+        elif invalid == "other_ref":
+            artifact = session.get(ArtifactRow, ("task", "original"))
+            artifact.ref = "different"
+            artifact.payload = {**artifact.payload, "result_ref": "different"}
+        session.commit()
+    reference = "different" if invalid == "other_ref" else focus["reference"]
+    with pytest.raises(NotFoundError):
+        navigation.resolve(
+            "owner", "study", NavigationRequest(task_id="follow", reference=reference)
+        )
+
+
+@pytest.mark.parametrize("task_id", ["task", "follow"])
+def test_inherited_link_is_invalidated_by_change_at_either_end(owned, monkeypatch, task_id):
+    database, _, navigation, focus = owned
+    _citing_task(database, generation=2)
+    original = navigation._target
+
+    def withdraw(*args):
+        target = original(*args)
+        with database.session() as session:
+            row = session.get(TaskRow, task_id)
+            row.payload = {**row.payload, "withdrawn": True}
+            session.commit()
+        return target
+
+    monkeypatch.setattr(navigation, "_target", withdraw)
+    with pytest.raises(ConflictError):
+        navigation.resolve(
+            "owner", "study", NavigationRequest(task_id="follow", reference=focus["reference"])
+        )
+
+
 def test_task_generation_change_during_resolution_is_rejected(owned, monkeypatch):
     database, _, navigation, _ = owned
     original = navigation._target
@@ -273,6 +362,17 @@ def test_source_locator_requires_original_saved_source_and_exact_identity(owned,
     )
     assert result["target"]["document_id"] == "doc"
     assert result["target"]["page"] == 2
+    _citing_task(database, root="source-read", generation=2)
+    cited = navigation.resolve(
+        "owner", "study", NavigationRequest(task_id="follow", reference="source-read")
+    )
+    assert cited["target"] == {
+        **result["target"], "reference": "source-read", "task_id": "follow",
+    }
+    with database.session() as session:
+        navigation.validate_position(
+            session, "owner", "study", SourcePosition.model_validate(cited["target"])
+        )
     reading = {**result["target"], "reference": reference, "page": 3, "zoom": 1.5, "scroll": 41}
     state = save(continuity, ResearchContinuity.model_validate({"reading": reading}))
     assert state["value"]["reading"]["page"] == 3
@@ -288,8 +388,6 @@ def test_source_locator_requires_original_saved_source_and_exact_identity(owned,
 def test_source_page_bound_checked_by_host(owned, monkeypatch):
     _, _, navigation, _ = owned
     from research_literature.search import knowledge_base
-
-    from grammosaic.app.research.contracts.continuity import SourcePosition
 
     class Library:
         def __init__(self, *_args):

@@ -62,6 +62,38 @@ def _measurements(data, target, predictors):
     }
 
 
+def _holdout_links(service, owner, study, pop, rows, current, trials):
+    """Union only validation links. Unknown coverage on any arm stays unresolved."""
+    fields = ("linked_languages", "source_works")
+    units = {r["unit_id"]: r for r in rows}
+    common = {k: {f: set(r[f] or []) for f in fields} for k, r in units.items()}
+    for ref in [None, *trials]:
+        if ref == current:
+            continue
+        arm = read_imputation_population(
+            service,
+            owner,
+            study,
+            sample_ref=pop.sample_ref,
+            scenario_ref=ref,
+            target_column=pop.target,
+            predictor_columns=pop.predictors,
+        )
+        if len(arm.rows) != len(units):
+            raise InvalidInputError("Pairing trials must use the same original target population.")
+        for other in arm.rows:
+            k = other["unit_id"]
+            if k not in units or units[k]["target"] != other["target"]:
+                raise InvalidInputError("Pairing trials must use the same original measurements.")
+            for field in fields:
+                if not other[field]:
+                    common[k][field].clear()
+                elif common[k][field]:
+                    common[k][field].update(other[field])
+    for k, observation in units.items():
+        observation["holdout_links"] = {f: sorted(ids) for f, ids in common[k].items()}
+
+
 def prediction_frame(service, owner, study, request):
     """A workbench file. Its expanded provenance stays on the host during masked runs."""
     sample_ref = request.sample_ref
@@ -73,19 +105,32 @@ def prediction_frame(service, owner, study, request):
             sample_ref=sample_ref,
             target_column=request.target_column,
             predictor_columns=request.predictor_columns,
+            scenario_ref=request.scenario_ref,
         )
+        sample_ref = pop.sample_ref
         rows = list(eligibility_rows(pop))
+        if request.isolate_with:
+            trials = sorted(
+                set(request.isolate_with)
+                | ({request.scenario_ref} if request.scenario_ref else set())
+            )
+            _holdout_links(service, owner, study, pop, rows, request.scenario_ref, trials)
         data, target, predictors = pop, pop.target, pop.predictors
         audit = dict(
             summary=pop.summary,
             exclusions=[
-                {k: x.get(k) for k in ("unit_id", "object_key", "status", "reasons")}
+                {
+                    k: x.get(k)
+                    for k in ("unit_id", "object_key", "status", "reasons", "applicability")
+                }
                 for x in pop.details["excluded_targets"]
             ],
             statuses=[
                 dict(
                     unit_id=u["unit_id"],
                     target=u["status"],
+                    applicability=u["applicability"],
+                    reasons=u["reasons"],
                     predictors={k: a["status"] for k, a in u["auxiliary"].items()},
                 )
                 for u in pop.details["units"]
@@ -142,6 +187,12 @@ def prediction_frame(service, owner, study, request):
         target_key="target",
         unit_key="unit_id",
     )
+    if request.isolate_with:
+        provenance["isolate_with"] = trials
+        audit["shared_holdout_support"] = {
+            key: sum(r["target"] is not None and bool(r["holdout_links"][key]) for r in rows)
+            for key in ("linked_languages", "source_works")
+        }
     return dict(
         **provenance, rows=rows, measurements=_measurements(data, target, predictors), audit=audit
     ), provenance

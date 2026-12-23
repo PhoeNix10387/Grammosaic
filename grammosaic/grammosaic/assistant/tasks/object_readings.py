@@ -2,7 +2,12 @@
 
 import json
 
-from grammosaic.assistant.workflows.object_facts import fields
+from grammosaic.assistant.workflows.object_facts import (
+    artifact_access,
+    compact_table,
+    fields,
+    upload_access,
+)
 from grammosaic.assistant.workflows.tabular_feedback import (
     COMPLETE_TABLE_CHARACTERS,
     COMPLETE_TABLE_ROWS,
@@ -27,8 +32,11 @@ def code_chart(service, ctx, ref, captured):
     run_id, name = ref["run_id"], ref["artifact_name"]
     if ref.get("selection_ids"):
         from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
+        from grammosaic.research.objects import ChartMemberFocus
 
         saved = read_visual_selection(service, ctx.owner, ctx.research_id, run_id, name, ref["selection_ids"])
+        if focus := ref.get("member_focus"):
+            saved.verify_focus(ChartMemberFocus.model_validate(focus))
         return {
             "run_id": run_id, "artifact_name": name,
             "selected_marks": chart_selection_reading(saved.model_dump(mode="json"), run_id=run_id,
@@ -177,6 +185,24 @@ def literature_selection(service, ctx, source_ref):
     return reading
 
 
+def bind_screen_selection(ctx, screen, readings):
+    """Address only the send-time row locations. A passive page is never an attachment."""
+    from grammosaic.assistant.tasks.actions import register_reference
+    from grammosaic.assistant.workflows.analysis_evidence import evidence_read
+
+    if not screen or screen.get("kind") != "code" or ctx.references or len(readings) != 1:
+        return None
+    reading = readings[0]
+    if reading.get("source") != "screen" or reading.get("status") == "unavailable":
+        return None
+    focus = screen.get("member_focus") or screen
+    if all(compact_table(focus.get(key) or []) for key in ("row_indices", "reference_rows")):
+        return None
+    observed = register_reference(ctx, {"kind": "screen", "request": screen})
+    reading["request_read"] = evidence_read(observed["result_ref"] + "#/data/value/request")
+    return observed
+
+
 def object_readings(service, ctx, screen):
     """Attachments take precedence. A passive page remains a location, never an instruction."""
     subjects = [(item["request"], item.get("value"), "attachment") for item in ctx.references]
@@ -219,15 +245,7 @@ def object_readings(service, ctx, screen):
                 else:
                     reading = {
                         **fields(item, "filename", "purpose", "archive"),
-                        "read": {
-                            "tool": "research.files",
-                            "arguments": fields(ref, "file_id", "sheet"),
-                        },
-                        "code_file": {
-                            "kind": "upload",
-                            "file_id": item["id"],
-                            "name": f"source{len(readings) + 1}",
-                        },
+                        **upload_access(item, ref),
                     }
             elif ref["kind"] == "material":
                 material_id = ref["material_id"]
@@ -240,6 +258,16 @@ def object_readings(service, ctx, screen):
                 if captured and captured.get("scope") == "selection":
                     continue  # Frozen marks, axes and source rows are in requested_reads.
                 reading = code_chart(service, ctx, ref, captured)
+            elif ref["kind"] == "code" and (ref.get("artifact_name") or "").lower().endswith(
+                (".csv", ".tsv", ".xlsx")
+            ):
+                if captured:
+                    continue  # A cited table already has its frozen requested_read.
+                # The workbench checked this location at send time. Do not load a
+                # potentially large result or pick a replacement by its display name.
+                reading = artifact_access(
+                    ref["run_id"], ref["artifact_name"], ref.get("row_indices")
+                )
             elif ref["kind"] == "visualization" and captured is None:
                 from grammosaic.research.visualizations import saved_reading
 

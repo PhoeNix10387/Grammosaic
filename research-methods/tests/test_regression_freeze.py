@@ -199,3 +199,28 @@ def test_threshold_only_and_language_coordinates(tmp_path):
     with pytest.raises(ValueError, match="Undeclared source code"):
         br.freeze_regression_input(tmp_path / "invalid.json", **common)
     assert not (tmp_path / "invalid.json").exists()
+
+
+def test_compare_freezes_tracks_outcomes_membership_and_prior_changes(tmp_path):
+    def raw(name, outcomes, sd):
+        path = tmp_path / name
+        br.freeze_regression_input(
+            path,
+            outcome=br.BernoulliLogit(variable_id="z", codes={"a": 1, "b": 0}),
+            outcomes=outcomes,
+            rows=[dict(language_object_key=k, values={}) for k in reversed(outcomes)],
+            terms=[],
+            intercept_prior=br.GaussianPrior(center=0, sd=sd),
+        )
+        return json.loads(path.read_text())
+
+    a = raw("a", dict(x="a", y="b", z="a"), 1)
+    b = raw("b", dict(x="b", y="b", z=None, w="a"), 2)
+    fields = br.compare_regression_inputs(a, b)
+    assert fields["outcomes"] == dict(removed=["z"], added=["w"], changed=["x"])
+    assert fields["contributions"] == dict(removed=[("z", None)], added=[("w", None)], changed=[])
+    assert fields["settings_changed"] == ["coefficient_covariance"]
+    assert not fields["changed_design_rows"]
+    a["design"]["language_keys"].reverse()
+    with pytest.raises(ValueError, match="Align"):
+        br.compare_regression_inputs(a, b)

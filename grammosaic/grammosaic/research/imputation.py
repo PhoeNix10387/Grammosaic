@@ -141,6 +141,15 @@ def imputation(service, owner, study, args):
         "population": pop.summary,
         "details": details,
     }
+    public_ids = list(
+        dict.fromkeys(
+            source["id"]
+            for col in (pop.target, *pop.predictors)
+            if (source := pop.columns[col].get("source_measurement")) and source.get("id")
+        )
+    )
+    if public_ids:
+        result["definition_ids"] = public_ids
     if pop.predictors:
         from .prediction_frames import support_for
 
@@ -177,6 +186,10 @@ def imputation(service, owner, study, args):
             code_key(r["target"]): r["target"] for r in pop.rows if r["target"] is not None
         }
         event_key = code_key(query.event)
+        if event_key in {code_key(v) for v in pop.summary.get("source_missing_markers", ())}:
+            raise InvalidInputError(
+                "Choose an outcome code, not a source marker for unavailable data."
+            )
         if query.event is None or (
             event_key not in observed_codes
             and (

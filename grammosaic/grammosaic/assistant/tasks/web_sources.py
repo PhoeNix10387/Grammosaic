@@ -6,6 +6,10 @@ import json
 from grammosaic.app.evidence.references import web_reading_metadata, web_reading_purpose
 from grammosaic.research.bibliography import web_source
 
+# A search observation is durable when first delivered, which can be before
+# the end of a CLI turn. Both event types publish the same receipt identity.
+WEB_SOURCE_EVENTS = frozenset({"model_completed", "native_request"})
+
 
 def _hash(value):
     return hashlib.sha256(
@@ -22,22 +26,25 @@ def web_artifacts(response, *, research_id, resources=None):
         kind = event["action"]
         action = {k: event[k] for k in ("query", "queries", "url", "pattern") if event.get(k)}
         call = {"id": event["id"], "status": "completed", "action": {"type": kind, **action}}
+        # The same observed action reaches the journal and the dispatcher
+        # in different envelopes. Sibling tool arguments are not its source.
+        observation_id = _hash(event)
         for source in event["sources"]:
             scope = "search_snippet" if kind == "search" else "citation_only"
-            observations.append((call, source, scope))
+            observations.append((call, source, scope, observation_id))
     for call in response.get("output", []):
         if call.get("type") != "web_search_call" or call.get("status") != "completed":
             continue
         action = call.get("action") or {}
         if action.get("type") == "search":
             for source in action.get("sources", []):
-                observations.append((call, source, "search_snippet"))
+                observations.append((call, source, "search_snippet", None))
         elif action.get("type") in {"open_page", "open", "read"}:
             page = call.get("page") or {}
             observations.append(
-                (call, {**page, "url": page.get("url") or action.get("url")}, "page_read")
+                (call, {**page, "url": page.get("url") or action.get("url")}, "page_read", None)
             )
-    seen = {source.get("url") for _, source, _ in observations}
+    seen = {source.get("url") for _, source, _, _ in observations}
     for item in response.get("output", []):
         if item.get("type") != "message":
             continue
@@ -46,11 +53,13 @@ def web_artifacts(response, *, research_id, resources=None):
             annotations.extend(part.get("annotations") or [])
         for citation in annotations:
             if citation.get("type") == "url_citation" and citation.get("url") not in seen:
-                observations.append((None, citation, "citation_only"))
+                observations.append((None, citation, "citation_only", None))
                 seen.add(citation.get("url"))
     results = []
-    response_identity = response.get("id") or _hash(response)
-    for call, source, scope in observations:
+    response_identity = response.get("id")
+    for call, source, scope, observation_id in observations:
+        if observation_id is None and not response_identity:
+            response_identity = _hash(response)
         url = source.get("url")
         address = web_source(url, source.get("title"))
         if not address:
@@ -78,7 +87,7 @@ def web_artifacts(response, *, research_id, resources=None):
                 for key in content
             }
         identity = {
-            "response_id": response_identity,
+            "response_id": observation_id or response_identity,
             "call_id": reading["call_id"],
             "url": url,
             "reading": reading,

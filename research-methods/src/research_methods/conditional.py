@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .completion import Draw, Scenario
+from .completion import Draw, Scenario, _paired_sensitivity
 from .completion_design import design
 from .completion_draws import Nominal, Normal, Ordinal, categorical_draws
 from .measurement_values import _category, _finite
@@ -159,4 +159,4 @@ def conditional_draws(
                 references=refs + extra,
             )
         )
-    return output
+    return _paired_sensitivity(output)

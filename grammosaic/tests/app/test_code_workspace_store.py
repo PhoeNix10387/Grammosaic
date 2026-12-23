@@ -182,3 +182,52 @@ def test_workspace_requires_scoped_safe_script_names(study, name):
         workspace.save_file(service, owner, research, name, text="")
     with pytest.raises(ValidationError):
         workspace.WorkspaceSnapshot(entry=name, files={name: "saved"})
+
+
+def test_script_link_opens_exact_owned_active_revision_not_current_head(study, clients):
+    a, b, _ = clients
+    service, owner, research, _, other_research = study
+    scope = service, owner, research
+    original = workspace.save_file(*scope, "checks/main.py", text="print('old')\n")
+    revised = workspace.save_file(
+        *scope, "checks/main.py", base_revision=original["revision"], old_text="old", new_text="new"
+    )
+    same_account = create(a)["id"]
+
+    def url(item, rid=research):
+        return f"/api/researches/{rid}/script-revisions/{item['revision']}"
+
+    assert a.get(url(original)).json() == {
+        "name": "checks/main.py", "generation": 1, "text": "print('old')\n",
+    }
+    assert a.get(url(revised)).json() == {
+        "name": "checks/main.py", "generation": 2, "text": "print('new')\n",
+    }
+    compare = url(revised) + "?from_revision=" + original["revision"]
+    opposite = url(original) + "?from_revision=" + revised["revision"]
+    other = workspace.save_file(service, owner, same_account, "main.py", text="elsewhere")
+    assert a.get(url(revised), params={"from_revision": other["revision"]}).status_code == 404
+    assert b.get(compare).status_code == 404
+    issued = workspace.diff_file(*scope, "checks/main.py")
+    third = workspace.save_file(
+        *scope, "checks/main.py", base_revision=revised["revision"], old_text="new", new_text="last"
+    )
+    assert third["generation"] == 3
+    assert a.get(compare).json() == {
+        "name": "checks/main.py", "generation": 2, "from_name": "checks/main.py",
+        "from_generation": 1, "diff": issued["diff"],
+    }
+    assert "+print('old')" in a.get(opposite).json()["diff"]
+    assert a.get(url(revised), params={"from_revision": revised["revision"]}).json()["diff"] == ""
+    assert b.get(url(original)).status_code == 404
+    assert b.get(url(original, other_research)).status_code == 404
+    assert a.get(url(original, same_account)).status_code == 404
+    with service.database.session() as session:
+        session.get(CodeFileRevisionRow, revised["revision"]).withdrawn = True
+        session.commit()
+    assert a.get(url(revised)).status_code == 404
+    assert a.get(compare).status_code == a.get(opposite).status_code == 404
+    assert a.get(url(original)).json()["text"] == "print('old')\n"
+    # The archival read path for a run's immutable working copy remains distinct.
+    archived = workspace.read_file(*scope, "checks/main.py", revised["revision"])
+    assert archived["text"] == "print('new')\n"

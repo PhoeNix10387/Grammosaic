@@ -579,7 +579,10 @@ def test_graph_correction_continues_original_research_and_can_deliver_report(vis
     monkeypatch.setattr(runtime, "submit", lambda *args: None)
     root = f"/api/researches/{research['id']}"
     response = client.post(
-        root + "/delegations", json=op(request="Inspect these records and report.")
+        root + "/delegations",
+        json=op(
+            request="Inspect these records and write a report.", requested_outputs=["report"],
+        ),
     )
     assert response.status_code == 200, response.text
     delegation = response.json()["delegations"][0]

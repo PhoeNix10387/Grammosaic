@@ -1,0 +1,386 @@
+.knowledge-list {
+  display: flex;
+  flex-flow: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 6px 4px;
+}
+.knowledge-list > *,
+.knowledge-entry > * {
+  flex: none;
+}
+.knowledge-list input,
+.knowledge-entry textarea {
+  background: transparent;
+  border: 1px solid var(--color-border, #d6dbd9);
+  border-radius: var(--radius-control);
+  color: inherit;
+  font: inherit;
+  padding: 8px;
+  width: 100%;
+}
+.knowledge-entry {
+  display: grid;
+  gap: 6px;
+}
+.knowledge-entry textarea {
+  resize: vertical;
+}
+.knowledge-list .text-button {
+  align-self: flex-start;
+}
+.knowledge-item {
+  display: grid;
+  text-align: left;
+  gap: 4px;
+  border: 0;
+  border-left: 2px solid var(--color-primary);
+  background: transparent;
+  padding: 5px 10px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.knowledge-item:hover,
+.knowledge-item:focus-visible {
+  background: var(--color-selected-surface);
+}
+.knowledge-empty,
+.knowledge-list small,
+.knowledge-text small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+  line-height: 1.65;
+}
+.knowledge-inline {
+  margin: 8px 0;
+}
+.knowledge-inline summary,
+.knowledge-text summary {
+  color: var(--color-primary);
+  cursor: pointer;
+  font-size: var(--text-control);
+}
+.knowledge-text {
+  overflow-wrap: anywhere;
+}
+.knowledge-text .edition-meta {
+  display:flex;
+  gap:4px 16px;
+  flex-wrap:wrap;
+  margin:0 0 10px;
+}
+.knowledge-text > p {
+  line-height:1.75;
+  margin:6px 0;
+}
+.knowledge-controls > button {
+  max-width:100%;
+  white-space:normal;
+}
+.knowledge-text details {
+  margin: 8px 0;
+}
+.knowledge-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.knowledge-grid dl > div {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 8px;
+}
+.knowledge-grid dd {
+  margin: 0;
+}
+.knowledge-grid table {
+  font-size: var(--text-control);
+  border-collapse: collapse;
+}
+.knowledge-grid th,
+.knowledge-grid td {
+  border-bottom: 1px solid var(--color-border, #d6dbd9);
+}
+.knowledge-grid td[data-highlighted] {
+  background: var(--color-selected-surface);
+}
+.knowledge-grid .text-button {
+  min-width: 0;
+  width: auto;
+  padding: 1px 3px;
+}
+.knowledge-filter {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.knowledge-filter select,
+.knowledge-filter input {
+  min-width: 0;
+  flex: 1 1 96px;
+  font: inherit;
+  background: transparent;
+  padding: 6px;
+  border: 1px solid var(--color-border, #d6dbd9);
+  border-radius: var(--radius-control);
+}
+.knowledge-text .knowledge-controls {
+  margin-block: 6px;
+}
+.knowledge-text .knowledge-entry fieldset button[type="submit"] {
+  justify-self: start;
+  border: 1px solid var(--color-border, #d6dbd9);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-primary);
+  padding: 6px 12px;
+}
+.knowledge-text p,
+.knowledge-text blockquote {
+  white-space: pre-wrap;
+  line-height: 1.75;
+}
+.knowledge-source {
+  margin-block: 12px;
+}
+.knowledge-source blockquote {
+  border-inline-start: 2px solid var(--color-primary);
+  padding-left: 12px;
+  margin: 8px 0;
+}
+.knowledge-controls {
+  display: flex;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.knowledge-controls button[aria-pressed] {
+  color: var(--color-text-secondary);
+  border-bottom: 2px solid transparent;
+}
+.knowledge-controls button[aria-pressed="true"] {
+  color: var(--color-primary);
+  border-color: currentColor;
+}
+.knowledge-entry fieldset {
+  border: none;
+  margin: 0;
+  padding: 8px 0 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.knowledge-entry label {
+  display: block;
+  font-size: var(--text-control);
+}
+.knowledge-entry input:not([type="checkbox"]),
+.knowledge-entry select,
+.knowledge-entry textarea {
+  width: 100%;
+  display: block;
+  margin-block: 4px;
+  border: 1px solid var(--color-border, #d6dbd9);
+  padding: 7px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface, white);
+  color: inherit;
+  font: inherit;
+}
+.knowledge-entry input[type="checkbox"] {
+  width: auto;
+  vertical-align: middle;
+}
+.knowledge-entry [role="alert"] {
+  color: var(--color-danger);
+}
+.knowledge-cells {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.knowledge-cells :is(th, td) {
+  padding: 5px;
+  white-space: pre;
+  text-align: left;
+}
+
+.knowledge-entry,
+.knowledge-text,
+.edition-pair > * {
+  min-width: 0;
+}
+.knowledge-entry :is(select, input, textarea) {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.knowledge-text {
+  container: knowledge / inline-size;
+}
+.knowledge-entry {
+  grid-template-columns: minmax(0, 1fr);
+}
+.knowledge-source small {
+  display: block;
+}
+.edition-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.edition-pair > section {
+  border-top: 1px solid var(--color-border, #d6dbd9);
+  padding-top: 6px;
+}
+.edition-pair > section > small {
+  display: block;
+}
+.edition-pair p,
+.knowledge-contrast p {
+  margin: 4px 0;
+}
+.edition-pair legend {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.field-diff {
+  display: grid;
+  gap: 3px;
+  padding-block: 4px;
+}
+.field-diff strong {
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.field-diff > div,
+.contrast-bar > span:nth-child(2) {
+  background: var(--color-border, #dbe2de);
+  border-radius: 2px;
+  height: 6px;
+}
+.field-diff i,
+.contrast-bar i {
+  display: block;
+  height: 100%;
+  background: var(--color-primary, #126860);
+  border-radius: 2px;
+}
+.knowledge-contrast {
+  display: grid;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  margin-block: 18px 12px;
+}
+.contrast-intro > strong {
+  display: block;
+  font-size: 1.16em;
+  line-height: 1.45;
+  font-weight: 600;
+}
+.contrast-intro p {
+  color: var(--color-text-secondary, #546661);
+}
+.contrast-step {
+  border-top: 1px solid var(--color-border, #d6dbd9);
+  padding: 12px 2px 2px;
+}
+.contrast-step[data-current] {
+  background: var(--color-selected-surface);
+}
+.contrast-heading {
+  display: flex;
+  gap: 2px 14px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin-block-end: 6px;
+}
+.contrast-heading > strong {
+  color: var(--color-primary);
+  font-weight: 600;
+  margin-inline-start: auto;
+}
+.contrast-heading > b {
+  font-weight: 600;
+}
+.contrast-heading > small {
+  color: var(--color-text-secondary, #546661);
+}
+.contrast-bar {
+  display: grid;
+  grid-template-columns: minmax(64px, 1fr) minmax(48px, 3fr) 10ch 13ch;
+  gap: 8px;
+  align-items: center;
+  font-size: var(--text-control);
+}
+.contrast-bar > span:first-child {
+  overflow-wrap: anywhere;
+}
+.knowledge-contrast .knowledge-controls {
+  gap: 6px 20px;
+}
+.knowledge-contrast
+  :is(.knowledge-controls, .contrast-bar)
+  button[aria-expanded="true"] {
+  color: var(--color-primary);
+  background: var(--color-selected-surface);
+  box-shadow: 0 0 0 2px var(--color-selected-surface);
+  border-radius: 4px;
+}
+.contrast-bar i[data-side="reference"] {
+  background: #775f88;
+}
+.contrast-bar > span:nth-child(3),
+.contrast-bar > span:last-child {
+  text-align: right;
+  min-width: 7ch;
+  white-space: nowrap;
+}
+.contrast-bar button {
+  padding: 5px 2px;
+  min-width: 2.4ch;
+  font: inherit;
+  color: var(--color-primary);
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.contrast-bar button:hover,
+.contrast-bar button[aria-expanded="true"] {
+  background: var(--color-selected-surface);
+}
+.contrast-members {
+  padding: 8px;
+  background: var(--color-surface, white);
+  border-left: 2px solid var(--color-primary);
+}
+.knowledge-grid table {
+  width: 100%;
+  text-align: start;
+}
+.knowledge-grid :is(th, td) {
+  padding: 4px;
+  text-align: start;
+}
+.knowledge-grid table .text-button {
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+@container knowledge (max-width:365px) {
+  .edition-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .contrast-bar {
+    grid-template-columns: minmax(3ch, 1fr) auto auto;
+    gap: 4px;
+  }
+  .contrast-bar > span:nth-child(2) {
+    grid-column: 1/-1;
+    grid-row: 2;
+    margin-bottom: 6px;
+  }
+}

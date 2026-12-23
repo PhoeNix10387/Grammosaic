@@ -303,3 +303,48 @@ run_worker(fit,predict)
     assert item["key"] == "new language"
     assert item["values"]["supported"] == 731 and item["values"]["point"] == 0
     assert item["values"]["shared_0"] == 0
+
+
+def test_fixed_comparison_separates_coverage_and_stratum_aggregation(tools):
+    ctx = begin(tools)
+    x, y = "wals:63A", "wals:64A"
+    ref = _coverage(tools, ctx, x, y)
+    args = dict(
+        question="换成同语系同地区的比较，差别主要在哪里？",
+        baseline=dict(label="语言/原表", sample_ref=ref),
+        target_column=y,
+        category="64A-1",
+        contrast=dict(column=x, reference="63A-1", comparison="63A-2"),
+        within=dict(by=["family_root", "language_area"]),
+    )
+    response = call(tools, ctx, "exploration.sensitivity", **args)
+    full = response.data["value"]
+    view = compact(response.model_dump())["data"]["value"]
+    result = view["within"]["estimates"]["语言/原表"]
+    assert "details" not in view
+    assert full["baseline"]["estimate"] == pytest.approx(11 / 30 - 42 / 61)
+    assert result["counts"]["all"] == 91 and result["counts"]["retained"] == 18
+    assert result["counts"]["supported_strata"] == 5
+    assert result["all_pooled"] == pytest.approx(11 / 30 - 42 / 61)
+    assert result["retained_pooled"] == pytest.approx(-0.475)
+    assert result["within_supported"] == pytest.approx(-0.48)
+    assert result["within_baseline_strata"] == pytest.approx(-0.48)
+    assert result["observed_path"]["aggregation_at_original_weights"] == pytest.approx(-0.005)
+    assert sum(result["observed_path"].values()) == pytest.approx(-0.48 - result["all_pooled"])
+    detail = full["details"]["语言/原表"]["within"]
+    assert len(detail["retained"]) == 18 and len(detail["observations"]) == 91
+    assert result["strata_ref"].endswith("/details/语言~1原表/within/strata")
+    groups = call(tools, ctx, "evidence.result", result_ref=result["strata_ref"])
+    index = compact(groups.model_dump(), result_lookup=ctx.results.get)["data"]["value"]
+    assert len(index["supported"]) == 5
+    group = call(
+        tools, ctx, "evidence.result", result_ref=index["supported"][0]["result_ref"]
+    ).data["value"]
+    assert sum(len(side["rows"]) for side in group["groups"]) == len(group["rows"])
+    for side in group["groups"]:
+        assert all(detail["observations"][i]["arm"] == side["group"] for i in side["rows"])
+    args["within"]["minimum"] = 2
+    second = call(tools, ctx, "exploration.sensitivity", **args).data["value"]["within"][
+        "estimates"
+    ]["语言/原表"]
+    assert second["counts"]["retained"] == 7 and second["within_supported"] == pytest.approx(-0.4)

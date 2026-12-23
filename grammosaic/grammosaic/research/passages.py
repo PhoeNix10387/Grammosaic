@@ -14,6 +14,29 @@ HEADING = re.compile(
 )
 
 
+def verification_title(title):
+    return isinstance(title, str) and title.strip().casefold() == "client challenge"
+
+
+def verification_only(page):
+    """An HTML reader may get the site's verification notice with no DOM markers left."""
+    if not isinstance(page, dict) or not verification_title(page.get("title")):
+        return False
+    if page.get("format") != "html" or page.get("reading_scope") == "abstract_only":
+        return False
+    blocks = page.get("passages") or []
+    if len(blocks) != 1 or not isinstance(blocks[0], str):
+        return False
+    if any(place.get("part") == "abstract" for place in page.get("locations") or []):
+        return False
+    text = " ".join(blocks[0].casefold().split())
+    return (
+        text.startswith("a required part of this site ")
+        and "browser extension" in text
+        and text.endswith("try using a different browser.")
+    )
+
+
 def split_span(path):
     match = SLICE.search(path)
     if match:
@@ -79,7 +102,7 @@ def source_units(artifact):
                 )
         return units or None
     if name == "web.fetch" and isinstance(v.get("passages"), list):
-        if v.get("reading_scope") == "title_only":
+        if v.get("reading_scope") == "title_only" or verification_only(v):
             return None
         places = v.get("locations") or []
         return [

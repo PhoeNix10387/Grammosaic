@@ -2,8 +2,8 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from math import expm1, isfinite, log1p
+from dataclasses import dataclass, replace
+from math import expm1, fsum, isfinite, log1p
 from random import Random
 
 from .method_references import method_references
@@ -274,3 +274,76 @@ def stratified_draws(
         never_in_accepted=sum(c["accepted"] == 0 for c in chances),
     )
     return SamplingSeries(design, chances, draws, summary)
+
+
+def paired_draws(frame, *, estimators, baseline, target, **design):
+    """One proposal and one rejection decision per attempt for all estimates.
+
+    Callbacks use the same row positions. A missing estimate retains the
+    accepted draw for the other methods. Deltas use only common successes.
+    """
+    if (
+        not isinstance(target, str)
+        or not target.strip()
+        or baseline not in estimators
+        or len(estimators) < 2
+        or any(
+            not isinstance(k, str) or not k.strip() or not callable(v)
+            for k, v in estimators.items()
+        )
+    ):
+        raise ValueError("Declare a shared target, baseline and named estimators")
+    first = stratified_draws(frame, estimate=estimators[baseline], **design)
+    series, comparisons = {baseline: first}, {}
+    for label, estimator in estimators.items():
+        if label == baseline:
+            continue
+        draws, deltas = [], []
+        for before in first.draws:
+            if before.state not in {"estimated", "not_estimable"}:
+                draws.append(before)
+                continue
+            value = estimator(before.rows)
+            if value is None or isinstance(value, str):
+                after = replace(
+                    before,
+                    state="not_estimable",
+                    estimate=None,
+                    reason=(value or "").strip() or "not_estimable",
+                )
+            elif isinstance(value, bool) or not isfinite(value):
+                raise ValueError("Return a finite estimate or a reason for non-estimability")
+            else:
+                after = replace(before, state="estimated", estimate=float(value), reason=None)
+            draws.append(after)
+            delta = (
+                after.estimate - before.estimate
+                if after.estimate is not None and before.estimate is not None
+                else None
+            )
+            if delta is not None and not isfinite(delta):
+                raise ValueError("Use a common finite scale for paired differences")
+            deltas.append(
+                dict(
+                    repeat=before.repeat,
+                    attempt=before.attempt,
+                    delta=delta,
+                    baseline_reason=before.reason,
+                    alternative_reason=after.reason,
+                )
+            )
+        success = sum(d.state == "estimated" for d in draws)
+        series[label] = replace(
+            first,
+            draws=draws,
+            summary=dict(first.summary, estimated=success, not_estimable=len(deltas) - success),
+        )
+        shared = [d["delta"] for d in deltas if d["delta"] is not None]
+        comparisons[label] = dict(
+            attempted=first.summary["attempts"],
+            accepted=len(deltas),
+            estimated_together=len(shared),
+            mean_delta=fsum(x / len(shared) for x in shared) if shared else None,
+            paired=deltas,
+        )
+    return dict(baseline=baseline, target=target, series=series, comparisons=comparisons)

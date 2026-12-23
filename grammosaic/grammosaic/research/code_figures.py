@@ -5,13 +5,13 @@ from sys import float_info
 
 from grammosaic.research.chart_reading import interval_guide, value_axis
 from grammosaic.research.code_views import ResolvedCodeView, ViewChart
-from grammosaic.research.visual_style import PLOT, category_color
+from grammosaic.research.visual_style import PLOT, category_scale
 
 
-def _group_color(chart: ViewChart, group: str):
+def _group_colors(chart: ViewChart, groups):
     if not chart.group:
-        return PLOT["estimate"]
-    return category_color(chart.group_keys.get(group, group), chart.color_namespace)
+        return {"": PLOT["estimate"]}
+    return category_scale(groups, chart.color_namespace, chart.group_keys)
 
 
 def _legend_mark(x, y, kind, color):
@@ -26,17 +26,18 @@ def _legend_mark(x, y, kind, color):
     return f'<g transform="translate({x:g} {y - 10:g})" data-role="legend-mark">{mark}</g>'
 
 
+def _label_width(value):
+    return sum(4 if char.isspace() else 13 if ord(char) > 255 else 7 for char in value)
+
+
 def _label_lines(label, width):
     """Wrap full labels, including CJK and words wider than their column."""
     import re
 
-    def size(value):
-        return sum(4 if char.isspace() else 13 if ord(char) > 255 else 7 for char in value)
-
     lines, line = [], ""
     for token in re.findall(r"[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*|\s+|.", label):
-        for part in token if size(token) > width else [token]:
-            if line and size(line) + size(part) > width:
+        for part in token if _label_width(token) > width else [token]:
+            if line and _label_width(line) + _label_width(part) > width:
                 lines.append(line.rstrip())
                 line = ""
             if not line and not part.strip():
@@ -136,7 +137,7 @@ def _finish_figure(view, bits, cursor, description):
     )
 
 
-def _render_composition(view, bits, heading_y, categories, groups):
+def _render_composition(view, bits, heading_y, categories, groups, colors):
     from html import escape
 
     c, partition = view.chart, view.group_rates
@@ -165,7 +166,7 @@ def _render_composition(view, bits, heading_y, categories, groups):
             count = partition.cells[i].count
             start = left + width * offset / total
             span = width * count / total
-            color = _group_color(c, group)
+            color = colors[group]
             name = c.group_labels.get(group, group)
             tooltip = f"{c.category_labels.get(category, category)}，{name}，{count}/{total}"
             bits.append(
@@ -213,6 +214,7 @@ def _render_categorical_svg(view):
         if c.group
         else [""]
     )
+    colors = _group_colors(c, groups)
     fields = (c.y,) if c.kind == "bar" else (c.y, c.lower, c.upper)
     values = [float(row[col[field]]) for row in view.rows for field in fields]
     guide = view.interval_guide or interval_guide(c, view.columns, view.rows)
@@ -263,12 +265,12 @@ def _render_categorical_svg(view):
             wrapped = [_label_lines(c.group_labels.get(group, group), 400) for group in entries]
             for column, (group, lines) in enumerate(zip(entries, wrapped, strict=True)):
                 legend_x = 35 + column * 455
-                color = _group_color(c, group)
+                color = colors[group]
                 bits.append(_legend_mark(legend_x - 9, heading_y, c.kind, color))
                 bits.append(_svg_text(legend_x + 12, heading_y, lines, role="legend"))
             heading_y += max(map(len, wrapped)) * 18 + 10
     if rates and rates.partition:
-        return _render_composition(view, bits, heading_y, categories, groups)
+        return _render_composition(view, bits, heading_y, categories, groups, colors)
     category_axis_lines = _label_lines(c.x_label or c.x, 250)
     metric_lines = _label_lines(value_axis(c), right - left)
     if axis_span:
@@ -309,7 +311,7 @@ def _render_categorical_svg(view):
         for lane, (source_index, row) in enumerate(members):
             y = center + (lane - (len(members) - 1) / 2) * step - (9 if guide else 0)
             group = row[col[c.group]] if c.group else ""
-            color = _group_color(c, group)
+            color = colors[group]
             estimate = float(row[col[c.y]])
             tooltip = f"{c.category_labels.get(category, category)}"
             if c.group:
@@ -447,8 +449,17 @@ def render_view_svg(view: ResolvedCodeView):
     width = right - left
     if longest_x_tick > width / 4:
         x_ticks, _ = _axis_ticks(x_domain, divisions=2)
+    # Wrap categorical scatter axes without changing the order, jitter or
+    # vertical scale of the original observations. Match the desktop layout.
+    panel_count = 1
+    slots = len(categories)
+    if categories:
+        slot_width = min(116, max(56, max(_label_width(label) + 16 for _, label in x_ticks)))
+        panel_count = ceil(len(categories) / max(1, floor(width / slot_width)))
+        slots = ceil(len(categories) / panel_count)
+        x_domain = (-0.5, slots - 0.5)
     tick_lines = [
-        _label_lines(label, max(10, width / len(categories) - 4)) if categories else [label]
+        _label_lines(label, max(10, width / slots - 12)) if categories else [label]
         for _, label in x_ticks
     ]
     title_lines = _label_lines(view.title, 650 * 13 / 17)
@@ -457,7 +468,9 @@ def render_view_svg(view: ResolvedCodeView):
         ylabel_lines.append(y_axis_span)
     ylabel_y = 25 + len(title_lines) * 18 + 8
     top = ylabel_y + len(ylabel_lines) * 18
-    bottom = top + 285
+    bottom = top + (264 if panel_count > 1 else 285)
+    tick_depth = (max(map(len, tick_lines)) - 1) * 18
+    step = bottom - top + tick_depth + 60
     sx = _axis_scale(x_domain, left, right)
     sy = _axis_scale(y_domain, bottom, top)
 
@@ -466,7 +479,8 @@ def render_view_svg(view: ResolvedCodeView):
         if c.group
         else [""]
     )
-    xlabel_y = bottom + 46 + (max(map(len, tick_lines)) - 1) * 18
+    colors = _group_colors(c, groups)
+    xlabel_y = bottom + (panel_count - 1) * step + 46 + tick_depth
     xlabel_lines = _label_lines(c.x_label or c.x, width)
     if x_axis_span:
         xlabel_lines.append(x_axis_span)
@@ -487,20 +501,36 @@ def render_view_svg(view: ResolvedCodeView):
         _svg_text(30, 25, title_lines, size=17),
         _svg_text(left, ylabel_y, ylabel_lines, role="y-axis"),
     ]
-    for tick, label in y_ticks:
-        y = sy(tick)
-        bits.append(f'<path d="M{left} {y:.2f}H{right}" fill="none" stroke="{PLOT["grid"]}"/>')
-        bits.append(
-            _svg_text(
-                left - 8, y + 4, [label], anchor="end", size=11, color=PLOT["muted"], role="y-tick"
+    for panel in range(panel_count):
+        edge = right
+        if panel_count > 1:
+            count = min(slots, len(categories) - panel * slots)
+            edge = sx(count - 0.5)
+            bits.append(f'<g data-role="category-panel" transform="translate(0 {panel * step})">')
+            for col_index in range(1, count):
+                bits.append(
+                    f'<path d="M{sx(col_index - 0.5):.2f} {top}V{bottom}" '
+                    f'stroke="{PLOT["grid"]}" stroke-dasharray="3 4"/>'
+                )
+        for tick, label in y_ticks:
+            y = sy(tick)
+            bits.append(f'<path d="M{left} {y:.2f}H{edge}" fill="none" stroke="{PLOT["grid"]}"/>')
+            bits.append(
+                _svg_text(
+                    left - 8, y + 4, [label], anchor="end", size=11,
+                    color=PLOT["muted"], role="y-tick",
+                )
             )
+        bits.append(
+            f'<path d="M{left} {top}V{bottom}H{edge}" fill="none" stroke="{PLOT["axis"]}"/>'
         )
-    bits.append(f'<path d="M{left} {top}V{bottom}H{right}" fill="none" stroke="{PLOT["axis"]}"/>')
+        if panel_count > 1:
+            bits.append("</g>")
     for gi, group in enumerate(groups):
         members = [
             (i, row) for i, row in enumerate(rows) if not c.group or row[col[c.group]] == group
         ]
-        color = _group_color(c, group)
+        color = colors[group]
         if c.kind == "line" and members:
             members.sort(key=lambda item: number(item[1], c.x))
             points = " ".join(
@@ -510,7 +540,10 @@ def render_view_svg(view: ResolvedCodeView):
                 f'<polyline points="{points}" fill="none" stroke="{color}" stroke-width="2"/>'
             )
         for source_index, row in members:
-            x, y = sx(positions[source_index]), sy(number(row, c.y))
+            panel = categories[row[col[c.x]]] // slots if categories else 0
+            offset = panel * step
+            x = sx(positions[source_index] - panel * slots)
+            y = sy(number(row, c.y)) + offset
             tooltip = "\n".join(
                 f"{name}: {cell}" for name, cell in zip(view.columns, row, strict=True)
             )
@@ -524,7 +557,8 @@ def render_view_svg(view: ResolvedCodeView):
                 f"<title>{escape(tooltip)}</title>"
             )
             if c.lower and c.upper:
-                low, high = sy(number(row, c.lower)), sy(number(row, c.upper))
+                low = sy(number(row, c.lower)) + offset
+                high = sy(number(row, c.upper)) + offset
                 bits.append(
                     f'<path d="M{x:.2f} {low:.2f}V{high:.2f}'
                     f'M{x - 5:.2f} {low:.2f}H{x + 5:.2f}M{x - 5:.2f} {high:.2f}H{x + 5:.2f}" '
@@ -536,10 +570,11 @@ def render_view_svg(view: ResolvedCodeView):
             bits.append(_svg_text(98, legend_y, legend_lines[gi], size=12, role="legend"))
             legend_y += len(legend_lines[gi]) * 18 + 8
     for (tick, _), labels in zip(x_ticks, tick_lines, strict=True):
+        panel, column = divmod(tick, slots) if categories else (0, tick)
         bits.append(
             _svg_text(
-                sx(tick),
-                bottom + 21,
+                sx(column),
+                bottom + 21 + panel * step,
                 labels,
                 anchor="middle",
                 size=11,

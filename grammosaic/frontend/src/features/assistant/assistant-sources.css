@@ -51,7 +51,21 @@
   list-style: none;
 }
 
-.assistant-source-pages button {
+.assistant-source-pages > li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.assistant-source-pages .research-element-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.assistant-source-pages > li button {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
   font-size: var(--text-small);
 }
 

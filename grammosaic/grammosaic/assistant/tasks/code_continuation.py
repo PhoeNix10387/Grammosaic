@@ -36,6 +36,15 @@ def install(runtime):
     service.code_stopped = stopped
 
 
+def _run_read(run_id, status, interrupted):
+    return {
+        "run_id": run_id,
+        "status": status,
+        **({"requires_confirmation": True} if interrupted else {}),
+        "read": {"tool": "code.read", "arguments": {"run_id": run_id}},
+    }
+
+
 def completed_run_reads(session, research_id, continuation_id):
     """Return the exact runs that caused this continuation, including earlier saved turns."""
     runs = session.execute(
@@ -50,15 +59,35 @@ def completed_run_reads(session, research_id, continuation_id):
         )
         .order_by(CodeRunRow.payload["created_at"].as_string(), CodeRunRow.id)
     )
-    return [
-        {
-            "run_id": run_id,
-            "status": status,
-            **({"requires_confirmation": True} if interrupted else {}),
-            "read": {"tool": "code.read", "arguments": {"run_id": run_id}},
-        }
-        for run_id, status, interrupted in runs
-    ]
+    return [_run_read(*run) for run in runs]
+
+
+def recovery_reads(session, task):
+    """Keep the original runs reachable across a bare Continue, regardless of transfer timing."""
+    payload = task.payload
+    link = (payload.get("session_context") or {}).get("continuation_from") or {}
+    reads = (
+        completed_run_reads(session, task.research_id, task.id)
+        if link.get("reason") == "background_work" else []
+    )
+    # A service loss inside execute can precede both the tool receipt and the
+    # wait handover. The run is then owned directly by this task. Bound the
+    # lookup to this user input, even across repeated interruptions of Continue.
+    request = payload.get("delegated_request") or {}
+    floor = (
+        task.generation if payload.get("user_message_event_id")
+        else request["generation"] if request.get("task_id") == task.id else 1
+    )
+    run = CodeRunRow.payload
+    direct = session.scalars(select(CodeRunRow.id).where(
+        CodeRunRow.research_id == task.research_id,
+        run["task_context"]["task_id"].as_string() == task.id,
+        run["task_context"]["generation"].as_integer().between(floor, task.generation),
+        run["status"].as_string() == "stopped",
+        run["interrupted_at"].as_string().is_not(None),
+    ).order_by(run["created_at"].as_string(), CodeRunRow.id))
+    reads.extend(_run_read(identity, "stopped", True) for identity in direct)
+    return reads
 
 
 def can_resume_delivery(session, task):

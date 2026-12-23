@@ -244,6 +244,12 @@ def freeze_invocation(root, run, scripts, serialized):
         "cases": {item.key: _digest(_json(item.model_dump())) for item in run.cases},
         "case_order": [item.key for item in run.cases],
     }
+    # input.json contains only bindings for private references. The worker
+    # checks each actual value against its original digest before mounting.
+    for ref in run.source_refs:
+        if borrowed := ref.get("borrowed"):
+            invoked["input_json_mode"] = "bindings"
+            invoked["values"][ref["name"]] = borrowed["sha256"]
     (root / "invocation.json").write_bytes(_json(invoked))
     return {"invocation_sha256": _digest(_json(invoked))}
 

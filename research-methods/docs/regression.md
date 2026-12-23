@@ -20,6 +20,14 @@ For ordinal outcomes the cutpoints set the location. The fixed-design rank and c
 
 Supplying `family_roots` labels the language rows and supports a requested within/between decomposition of a fixed predictor. The common `fit_regression_input` includes the fixed design and only declared additional components. To estimate independent varying intercepts and/or a varying term, pass `family_effects=FamilyEffects(intercept=DeviationScale(sigma=1,tail=.05), slope_variable="X", slope=DeviationScale(sigma=.5))` and aligned roots at freeze time. With a tail probability, the PC prior places this probability above the given SD. Omitting the tail fixes that SD. The slope scale is the SD per resolved continuous increment or of a category pair difference under an orthonormal centered basis. For a decomposed focal term, the slope applies to its within-family component. Inspect within-family support and heterogeneity information before interpreting variation. A proper prior can yield finite predictions in groups with no empirical slope contrast.
 
+### 比较依赖假设和拟合状态
+
+对两份实际冻结文件解析后的字典调用 `compare_regression_inputs(before, after)`，可查各自增加、退出或编码改变的结局，贡献身份与权重变化，及模型设置差异。设计列不同时不按位置比较设计行。相同的输入也能计算不同的事件、参照和标准化目标，解释前须另核对这些条件。
+
+同一问题比较不同相关结构时，先固定观察对象、预测项、参照、事件编码和平均预测所覆盖的对象。若只有部分对象有直接树叶，先在这部分对象上比较，补枝或借用其他参照后扩大的样本单列。可用[结构重合诊断](dependence.md#谱系和空间结构重合时)描述给定空间尺度下的协方差几何。
+
+`fit_regression_input` 和 `regression_joint_draws` 的 `numerics` 保留 INLA 的 `solver_ok`、`mode_status` 和 `warnings`。状态码取自求解器给出的 `mode.status`，缺报或两处相互矛盾时按未知处理。数值成功也需要报告哪些观测支撑结论、近似方法和有限抽取误差。区间端点接近零时，检查增大抽取数或改变合理先验后的结果。失败的模型保留失败原因。
+
 ## Multiple contributions to one outcome
 
 Use `research_methods.contributions.Contributions.align(keys, weights=...)`, with a sequence of unique (unit, source) pairs and optional relative weight mapping. The matrix of predictors supplied to `expectations` and `log_likelihood` has one row per draw and one column per source pair. Returned columns follow `axis.units`. Observed outcomes for scoring are keyed by unit. Supported families are `bernoulli`, `gaussian` and `ordinal`. Gaussian density needs `sigma`. Ordered expectations need `thresholds` and ordered likelihoods also need the sequence of `levels`.
@@ -29,6 +37,12 @@ Use `research_methods.contributions.Contributions.align(keys, weights=...)`, wit
 - Equal likelihood weights for candidate links require substantive justification. These computations assume weights given externally. Where several language assignments are constrained together, express the uncertainty over joint assignments. Marginal weights alone cannot reconstruct a joint mapping.
 
 For independent use, `within_between(values, groups, weights=...)` returns the centered group means, deviations, grand mean and group means of the supplied units. It decomposes the actual unit rows. Project multi-source predictors to language units first if the comparison concerns languages.
+
+### 来源观测和计数的分离
+
+等分同一语言的几行只规定描述性计数。把多处社会暴露同时纳入模型，需要独立说明共同归属和组合尺度的依据，可参考 [Tranmer 等（2014）](https://doi.org/10.1111/rssa.12021)。例如两处线性预测值为 −1 和 3 时，先取均值再作逻辑变换得到 0.731。若恰有一处为真且两者各有一半机会，先分别作变换再取均值得到 0.611。第二种解释还改变拟合的似然。相关候选的联合不确定性应从完整配法传递至估计，参见 [Sadinle（2018）](https://doi.org/10.1214/18-AOAS1178)。二者都不能从行权重推出。回归冻结输入记录实际进入的预测行与语言观测数、组合尺度及可选的 `exposure_basis`。缺少依据时，该模型只描述假设下的计算。
+
+有原始材料支持的社群、变体或时期使用 `ScopedObservation(origin, language, scope, works)`。每项原始观测只占一行。相同范围的记载先核对是否重复。把连续量或分类指示列按相同顺序交给 `scoped_components(records, values, comparability=..., weights=...)`。未确认测量可比时只返回重复群体和共同文献。可比时返回组内偏差、相对总均值的组间差异以及两层是否实际有变异，参见 [van de Pol 与 Wright（2009）](https://doi.org/10.1016/j.anbehav.2008.11.006)。权重作用在原始观测上，默认各计一次。只有一个语言组时无语言间对照。共用来源可能造成的依赖仍须在估计或不确定性分析中处理。
 
 ## Joint draws and response profiles
 

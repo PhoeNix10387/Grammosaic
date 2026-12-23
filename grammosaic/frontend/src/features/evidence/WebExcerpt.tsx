@@ -9,6 +9,10 @@ import "./web-reading.css";
 type Trace = components["schemas"]["EvidenceTrace"];
 
 type Excerpt = {
+  collection?: boolean;
+  first_heading?: number;
+  format?: string;
+  scope?: string;
   more_on_page?: boolean;
   url: string;
   before?: string;
@@ -75,16 +79,22 @@ export function WebExcerpt({
     { reuseCompleted: true },
   );
   const longer = page.value?.original?.web_excerpt as Excerpt | undefined;
-  const { url, location, before, after } = longer ?? saved;
+  const { url, location, after } = longer ?? saved;
   const id = useId();
   const wording = useRef<HTMLDivElement>(null);
-  const text = String(original.text);
+  // Open at the first heading while keeping site navigation above it searchable.
+  const blocks = saved.collection && Array.isArray(original.value)
+    ? original.value.map((block: string) => block.replace(/\r?\n$/, ""))
+    : null;
+  const start = saved.first_heading ?? 0;
+  const before = blocks ? blocks.slice(0, start).join("\n") : (longer ?? saved).before;
+  const text = blocks ? blocks.slice(start).join("\n\n") : String(original.text);
   const external = readingUrl({ origin: "web", url, location });
   const [term, setTerm] = useState("");
   const query = term.trim();
   const matches = (ignoreSpaces: boolean) =>
     [before ?? "", text, after ?? ""].map((part, index) =>
-      longer || index === 1 ? locate(part, query, ignoreSpaces) : [part],
+      longer || blocks || index === 1 ? locate(part, query, ignoreSpaces) : [part],
     );
   const exact = matches(false);
   const fallback = location.page && query && exact.every((v) => v.length === 1);
@@ -96,6 +106,15 @@ export function WebExcerpt({
     const area = wording.current;
     if (!area) return;
     const match = query ? area.querySelector("mark") : null;
+    if (saved.collection) {
+      const focus = match ?? area.querySelector("article");
+      if (focus) {
+        const rect = focus.getBoundingClientRect();
+        area.scrollTop += rect.top - area.getBoundingClientRect().top -
+          (match ? Math.max(0, (area.clientHeight - rect.height) / 2) : 0);
+      }
+      return;
+    }
     if (!longer) {
       area.scrollTop = 0;
       match?.scrollIntoView?.({ block: "nearest" });
@@ -108,9 +127,11 @@ export function WebExcerpt({
       rect.top -
       area.getBoundingClientRect().top -
       Math.max(0, (area.clientHeight - rect.height) / 2);
-  }, [query, longer]);
-  const searchLabel = longer ? "在本页文字中查找" : "在这段原文中查找";
+  }, [query, longer, saved.collection]);
+  const searchLabel = saved.collection ? "在已保存的文字中查找"
+    : longer ? "在本页文字中查找" : "在这段原文中查找";
   const position = [
+    saved.scope === "abstract_only" && "保存的摘要",
     location.section_path?.at(-1),
     location.page && "文件第 " + location.page + " 页",
     location.line_start &&
@@ -174,16 +195,16 @@ export function WebExcerpt({
         id={id}
         ref={wording}
         className="web-wording"
-        data-page={longer ? "full" : undefined}
+        data-page={longer || saved.collection ? "full" : undefined}
       >
         {before && <p>{render(0)}</p>}
-        <blockquote>{render(1)}</blockquote>
+        {saved.collection ? <article lang="und">{render(1)}</article> : <blockquote>{render(1)}</blockquote>}
         {after && <p>{render(2)}</p>}
       </div>
       <small>
-        高亮区域来自保存时的原文。
-        {(before || after) && "灰色文字为相邻上下文。"}
-        {location.page
+        {!saved.collection && "高亮区域来自保存时的原文。"}
+        {!saved.collection && (before || after) && "灰色文字为相邻上下文。"}
+        {location.page || saved.format === "pdf"
           ? "文字取自 PDF，字形和排版请对照原页。"
           : "原网站无法访问时仍可在这里阅读。"}
       </small>

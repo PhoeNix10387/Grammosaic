@@ -432,3 +432,64 @@ def test_incomplete_composite_groups_preserve_points_but_cannot_support_interval
             assert fit.summary["estimate"] == pytest.approx(1 / 3)
             assert fit.summary["interval"] is None and fit.cluster_counts == ()
             assert fit.sets[0].problem.startswith("missing")
+
+
+def test_each_set_recomputes_eligibility_before_a_group_contrast_or_weighting():
+    from research_methods.completion_analysis import attainable
+
+    p=Population.from_rows(
+        [dict(unit_id=k,side="A" if k in "abcd" else "B",target=v)
+         for k,v in zip("abcdefg", [0,1,2,None,3,2,None], strict=True)],
+        kind="categorical",levels=(0,1,2,3,4))
+    # Code 0 = recorded inapplicable. Codes 1 and 3 belong to a single event.
+    kwargs=dict(estimand="same target",event=[3,1],inapplicable=[0],difference=("side","A","B"))
+    scenario=p.completions([dict(d=1,g=0),dict(d=0,g=2)],details={})
+    a=analyze(scenario,**kwargs)
+    assert a.denominator_keys(0)==tuple("bcdef") and a.denominator_keys(1)==tuple("bcefg")
+    m,n=a.sets
+    assert [v["denominator"] for v in m.counts]==[3,2]
+    assert [v["denominator"] for v in n.counts]==[2,3]
+    assert [m.point,n.point]==pytest.approx([2/3-1/2,1/2-1/3])
+    assert a.summary["estimate"]==pytest.approx(1/6)
+    b=analyze(p.weighted(by=["side"]),**kwargs)
+    assert b.denominator_keys()==tuple("bcef")
+    assert [v["weighted_denominator"] for v in b.sets[0].counts]==pytest.approx([8/3,3])
+    assert b.sets[0].point == 0
+    with pytest.raises(ValueError,match="event_bounds"):
+        attainable(a,assumptions="variable denominator")
+    with pytest.raises(ValueError,match="distinct"):
+        analyze(scenario,**dict(kwargs,inapplicable=[3]))
+    impossible=p.completions([dict(d=3,g=2),dict(d=0,g=0)],details={})
+    result=analyze(impossible,estimand="one alternative",event=[3,1],inapplicable=[0,2])
+    assert [len(result.denominator_keys(i)) for i in range(2)]==[3,2]
+    assert result.summary["status"]=="point_only"
+    # If all applicable records disappear, the failing draw may not be silently dropped.
+    empty=Population.from_rows([dict(unit_id="x",target=None)],kind="categorical",levels=(0,1,2))
+    bad=analyze(empty.completions([dict(x=0),dict(x=1)],details={}),estimand="share",event=1,inapplicable=[0])
+    assert bad.summary["failed"]==1 and bad.summary["estimate"] is None
+    with pytest.raises(ValueError,match="No applicable"):
+        bad.denominator_keys(0)
+
+
+def test_paired_departure_ledger_is_on_originals_before_expansion():
+    p=Population.from_rows(
+        [dict(unit_id=str(i),target=None if i>=20 else int(i<11),constant="z") for i in range(28)],
+        kind="binary",levels=[0,1])
+    cfg=dict(seed=129,imputations=24,event=1,sensitivity_log_odds=-2)
+    for base,moved in (p.conditional({},**cfg),p.donors({"constant":"categorical"},**cfg)):
+        expected = {
+            k: sum(
+                x.values[k] != y.values[k]
+                for x, y in zip(base.repetitions, moved.repetitions, strict=True)
+            )
+            for k in p.missing
+        }
+        assert moved.details["changed_draws"]["by_unit"]=={k:v for k,v in expected.items() if v}
+        assert sum(expected.values())>0
+        members=[dict(unit_id=k,member_id=k+"."+str(j),sub=j) for k in p.values for j in range(3)]
+        result=analyze(moved,estimand="rate with repeated originals",event=1,members=members)
+        assert all(len(result.denominator_keys(i))==28 for i in range(24))
+        for i,c in enumerate(result.sets):
+            assert c.counts[0]["units"]==28
+            assert c.counts[0]["denominator"]==84
+            assert c.counts[0]["numerator"]==3*sum(moved.original_values(i).values())

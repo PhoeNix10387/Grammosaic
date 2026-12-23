@@ -9,6 +9,45 @@ def fields(value, *names):
     return {name: value[name] for name in names if value.get(name) is not None}
 
 
+def upload_access(item, request):
+    """Locate the captured view and its entire original separately, regardless of filename."""
+    from grammosaic.research.code_inputs import upload_location, upload_mount
+
+    if request.get("row_indices"):
+        from grammosaic.research.cited_objects import original_reader
+
+        read = original_reader({
+            **upload_location(item), **fields(request, "row_indices", "column"),
+        })
+    else:
+        read = {"tool": "research.files", "arguments": fields(request, "file_id", "sheet")}
+    return {"read": read, "complete_file": upload_mount(item)}
+
+
+def workspace_import(run_id):
+    return {
+        "tool": "code.workspace",
+        "arguments": {"action": "fork", "from_run_id": run_id},
+        "required": "name",
+    }
+
+
+def artifact_access(run_id, name, row_indices=None):
+    """Carry the original coordinates through screen, citation and retained readings."""
+    from grammosaic.research.cited_objects import original_reader
+    from grammosaic.research.code_inputs import artifact_bindings
+
+    target = {"kind": "code", "id": run_id, "artifact_name": name}
+    if row_indices:
+        target["row_indices"] = row_indices
+    return {
+        **artifact_bindings(run_id, name, row_indices),
+        "read": original_reader(target),
+        "run_read": {"tool": "code.read", "arguments": {"run_id": run_id}},
+        "workspace_import": workspace_import(run_id),
+    }
+
+
 def compact_table(rows):
     return (
         len(rows) <= COMPLETE_TABLE_ROWS
@@ -102,7 +141,13 @@ def common_sample_locator(tool, value):
             result.setdefault("column_conditions", {})[key] = conditions
     result.update(
         fields(
-            sample, "match_filter", "weighting", "total_weight", "selected_cell", "sample_reading"
+            sample,
+            "match_filter",
+            "weighting",
+            "total_weight",
+            "selected_cell",
+            "sample_reading",
+            "comparison",
         )
     )
     if sample.get("diagnosis"):
@@ -145,6 +190,7 @@ def cell_actions(sample, reference):
     args = {
         "sample_ref": sample["sample_ref"],
         "weighting": focus["weighting"],
+        **fields(focus, "design"),
         "column_ids": focus["axes"],
         "cell": focus["cell"],
     }
@@ -238,7 +284,7 @@ def connection_facts(value):
 def pairing_locator(tool, value):
     if tool in {"exploration.pairing", "exploration.pairing_compare"} and value.get("scenario_ref"):
         return {
-            **fields(value, "scenario_ref", "sample_ref", "kind", "exact_only"),
+            **fields(value, "scenario_ref", "sample_ref", "kind", "exact_only", "mount"),
             "read": {"tool": "exploration.pairing", "arguments": {
                 "scenario_ref": value["scenario_ref"], "view": "overview"
             }},
@@ -246,11 +292,62 @@ def pairing_locator(tool, value):
     return None
 
 
+def saved_code_facts(receipt):
+    """Keep usable locations and scope when a printed or selected body retires."""
+    tool = receipt.get("tool")
+    value = (receipt.get("data") or {}).get("value")
+    if not isinstance(value, dict):
+        return {}
+    if tool == "workspace.reference" and value.get("kind") != "code":
+        return {}
+    if tool in {"code.artifact", "workspace.reference"}:
+        facts = fields(value, "run_id", "name", "selected_file", "complete_file", "read",
+                       "adopted_read", "superseded_by")
+        if chart := value.get("visual_selection"):
+            facts["selected_marks"] = fields(
+                chart,
+                "title",
+                "encoding",
+                "member_input",
+                "focus",
+                "marks_without_declared_members",
+            )
+        return facts
+    if tool in {"code.read", "code.execute"}:
+        facts = fields(receipt, "run_read", "table_mounts")
+        if bindings := [
+            f["mount_again"] for f in value.get("resolved_files") or [] if f.get("mount_again")
+        ]:
+            facts["frozen_inputs"] = bindings
+        if value.get("mount_again"):
+            facts.update(fields(value, "input_file", "format", "mount_again", "borrowed"))
+        return facts
+    if tool in {"code.edit", "code.workspace"} and value.get("revision"):
+        return fields(
+            value, "name", "revision", "read", "execute", "working_runs", "source_run_read"
+        )
+    return {}
+
+
 def scientific_facts(receipt):
     """Only recognized producer shapes contribute facts. Reopening a locator need not copy them."""
     tool = receipt.get("tool")
     data = receipt.get("data") or {}
     value = data.get("value") or {}
+    if code := saved_code_facts(receipt):
+        return {"saved_code": code}
+    if tool == "variables.source":
+        sources = []
+        for item in data.get("items", []):
+            details = item.get("source_details") or {}
+            if details.get("text_read"):
+                sources.append({
+                    **fields(item, "measurement", "source_ref"),
+                    **fields(details, "bibliography", "text_read"),
+                    **fields(details.get("section") or {}, "heading_path", "content_role"),
+                })
+        if sources:
+            return {"published_sources": sources}
     if tool == "data.connections":
         if sample := common_sample_locator(tool, value):
             return {"common_sample": sample}
@@ -272,7 +369,7 @@ def scientific_facts(receipt):
         source = value.get("source") or {}
         return {"uploaded_source": {**fields(value["file"], "id", "filename", "purpose"),
                 **fields(source, "sha256", "passage_id", "page_start", "page_end"),
-                **fields(value, "view", "sheet", "page")}}
+                **fields(value, "view", "sheet", "page", "complete_file")}}
     if tool == "evidence.result" and receipt.get("projection") == "selected_measurement_definition":
         return {"measurement": measurement_meaning(value, include_codes=True)}
     if tool == "variables.read":
@@ -289,6 +386,10 @@ def scientific_facts(receipt):
         return {
             "sample_design": {
                 **fields(value, "design_ref", "target_population"),
+                "uses": [
+                    fields(use, "label", "selection", "target", "weighting")
+                    for use in value.get("uses", [])
+                ],
                 "joint": fields(
                     value["joint"],
                     "sample_ref",

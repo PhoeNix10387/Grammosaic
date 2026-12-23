@@ -123,7 +123,8 @@ def test_resume_does_not_replace_delivery_waiting_for_user_answer(outstanding):
     "disposition,expected",
     [
         ("wait_background", "waiting"),
-        ("blocked", "needs_input"),
+        ("blocked", "blocked"),
+        ("wait_researcher", "needs_input"),
         ("answer", "active"),
         ("deliver", "active"),
     ],
@@ -136,7 +137,7 @@ def test_research_turn_disposition_does_not_complete_the_mandate(
         record = session.get(ResearchRecord, f.research["id"])
         d.put(
             record,
-            {**value, "deliverable": "research", "status": "delivering", "task_id": "current"},
+            {**value, "status": "delivering", "task_id": "current"},
         )
         row = SimpleNamespace(
             id="current",
@@ -149,5 +150,5 @@ def test_research_turn_disposition_does_not_complete_the_mandate(
         d.update_from_task(session, actions.research, row, "succeeded")
         session.commit()
     assert saved(outstanding)["status"] == expected
-    if disposition == "blocked":
+    if disposition in {"blocked", "wait_researcher"}:
         assert saved(outstanding)["feedback"] == "Actual current answer or obstacle"

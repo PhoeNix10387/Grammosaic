@@ -21,7 +21,12 @@ _METHOD = {
     "external": "另行生成的补值情景",
 }
 _LABELS = {
-    "eligible": "合格社会",
+    "eligible": "进入原始范围的社会",
+    "known_inapplicable": "原记录中明确不适用",
+    "minimum_applicable": "一份估计中最少有多少个社会适用",
+    "maximum_applicable": "一份估计中最多有多少个社会适用",
+    "changed_units": "改变假设后至少一次取值改变的社会",
+    "changed_repetitions": "改变假设后取值不同的份数",
     "observed": "有记录",
     "missing": "原本缺值",
     "excluded": "范围外或不适用",
@@ -77,6 +82,10 @@ def society_frame(record, *, kind, levels=()):
     if record["unit"] != SOCIETY or record["population"] != "eligible":
         raise ValueError("Use an eligible society target. Keep language outcomes observation-only.")
     key, target = record["unit_key"], record["target_key"]
+    levels = tuple(levels)
+    markers = record["audit"].get("summary", {}).get("source_missing_markers", ())
+    if any(type(v) is type(marker) and marker == v for marker in markers for v in levels):
+        raise ValueError("Exclude source_missing_markers from the substantive outcome levels.")
     rows = []
     statuses = {r["unit_id"]: r for r in record["audit"]["statuses"]}
     for value in record["rows"]:
@@ -86,6 +95,8 @@ def society_frame(record, *, kind, levels=()):
                 **value,
                 "status": "observed" if value[target] is not None else "missing",
                 "target_status": status["target"],
+                "source_applicability": status.get("applicability"),
+                "exclusion_reasons": status.get("reasons", []),
                 **{f"status.{k}": v for k, v in status["predictors"].items()},
             }
         )
@@ -94,8 +105,13 @@ def society_frame(record, *, kind, levels=()):
             {
                 key: entry.get("unit_id") or f"excluded.{i}",
                 "object_key": entry.get("object_key"),
-                "status": "excluded",
+                "status": {
+                    "not_applicable": "inapplicable",
+                    "multiple_observations": "unresolved",
+                    "category_eligibility_unknown": "unresolved",
+                }.get(entry.get("status"), "excluded"),
                 "target_status": entry.get("status"),
+                "source_applicability": entry.get("applicability"),
                 "exclusion_reasons": entry.get("reasons"),
             }
         )
@@ -122,6 +138,9 @@ def _contributions(analysis):
             label=frame.row(key).get("label"),
             observed=frame.values[key],
             included=i in included,
+            observed_applicable=analysis.is_applicable(frame.values[key])
+            if frame.values[key] is not None
+            else None,
             base_weight=weight,
             observation_probability=p,
             weight=(weight / p if p else weight) if i in included else None,
@@ -146,6 +165,7 @@ def _repetitions(analysis):
                 unit_id=k,
                 label=s.population.row(k).get("label"),
                 imputed_value=value,
+                applicable=analysis.is_applicable(value),
                 donor_unit=donor,
                 donor_original_row=s.population.positions.get(donor),
             )
@@ -244,19 +264,23 @@ def _numbers(a):
             if not isinstance(a.sets[0], str)
             else None
         )
+    if a.design["inapplicable"]:
+        row["known_inapplicable"] = sum(not a.is_applicable(f.values[k]) for k in f.observed)
+        if a.sets and not result["failed"]:
+            n = len(a.included_keys)
+            actual = [n - len(item.inapplicable_keys) for item in a.sets]
+            row.update(minimum_applicable=min(actual), maximum_applicable=max(actual))
     if a.design["event"] is not None:
-        event = a.design["event"]
-
-        def matches(v):
-            return type(v) is type(event) and v == event
-
-        row["observed_events"] = sum(matches(v) for v in f.values.values())
+        row["observed_events"] = sum(a.is_event(v) for v in f.values.values())
         if s.repetitions and not any(d.error for d in s.repetitions):
             row["imputed_events"] = mean(
-                sum(matches(v) for v in d.values.values()) for d in s.repetitions
+                sum(a.is_event(v) for v in d.values.values()) for d in s.repetitions
             )
     if s.details.get("shift") or s.details.get("log_odds"):
         row["adjustable"] = s.details["adjustable"]
+    if delta := s.details.get("changed_draws"):
+        row["changed_units"] = len(delta["by_unit"])
+        row["changed_repetitions"] = delta["repetitions"]
     if "extrapolation" in s.details:
         row["extrapolated"] = len(s.details["extrapolation"])
     if "effective_proposals" in (info := s.details.get("numerics", {})):
@@ -285,6 +309,11 @@ def _warnings(a):
                 if a.design["allow_partial"]
                 else "有社会缺少支持，未估计完整总体。"
             ),
+        )
+    if a.design["inapplicable"]:
+        yield (
+            "membership",
+            "按每份取值重新判断哪些社会适用。原始范围和进入比例分母的社会数分别记录。",
         )
     if s.details.get("omitted_support"):
         yield "membership", "筛选舍弃了对部分社会缺少支持的变量。请核对是否可以放宽这些比较条件。"
@@ -357,7 +386,8 @@ def write_completions(
     # Outcome coding and the contribution axis define the comparison. Changing
     # matching rules or variance clusters does not change the estimand.
     identity = (
-        "event",
+        "event_codes",
+        "inapplicable_codes",
         "difference",
         "strata",
         "standard",

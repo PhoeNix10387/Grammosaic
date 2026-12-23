@@ -19,6 +19,10 @@ from tests.fixtures.assistant.tools import begin, call, tools  # noqa: F401
 
 URL = "https://example.org/doc"
 ROOT = "result:doc"
+NOTICE = (
+    "A required part of this site did not load. Check your browser extension "
+    "or try using a different browser."
+)
 
 
 def saved(**kwargs):
@@ -203,9 +207,114 @@ def test_pdf_location_follows_block_not_preceding_bookmark(monkeypatch):
 
 
 def test_title_is_not_a_source_passage(monkeypatch):
-    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "text/html", b"<h1>Title</h1>"))
+    monkeypatch.setattr(
+        public_text, "download", lambda url, **kw: (url, "text/html", b"<h1>Title</h1>")
+    )
     doc = saved(**public_text.acquire(URL)["value"])
     assert public_document_reading(doc, "")["reading"]["scope"] == "title_only"
+
+
+def test_browser_verification_page_is_not_a_saved_reading(tools, monkeypatch):  # noqa: F811
+    pages = iter([
+        b'<title>Client Challenge</title><div id="loading-error">Enable scripts</div>'
+        b'<script>verify()</script>',
+        b'<title>Client Challenge</title><p>Short article.</p><script>index()</script>',
+    ])
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "text/html", next(pages)))
+    host = ResearchTools(tools.service, tools.config.model_copy(update={"web_provider": "codex"}))
+    try:
+        ctx = begin(host)
+        failure = host.call(ctx, "web.fetch", {"url": URL})
+        assert failure.status == "error" and failure.error.code == "page_unavailable"
+        assert failure.result_ref is None and not host.saved_read(ctx, "web.fetch", {"url": URL})
+        page = call(host, ctx, "web.fetch", url=URL)
+        assert page.data["value"]["passages"] == ["Short article.\n"]
+    finally:
+        host.close()
+
+
+def test_verification_notice_does_not_hide_a_real_abstract(monkeypatch):
+    page = (
+        b'<title>Client Challenge</title><meta name="citation_abstract" content="Actual abstract.">'
+        b'<div id="loading-error">Check your browser.</div><script>verify()</script>'
+    )
+    monkeypatch.setattr(public_text, "download", lambda url, **kw: (url, "text/html", page))
+    reading = public_text.acquire(URL)["value"]
+    assert reading["reading_scope"] == "abstract_only"
+    assert reading["passages"] == ["Actual abstract."]
+
+
+def test_plain_verification_notice_is_not_a_page_even_if_scripts_are_missing(monkeypatch):
+    html = f"<title>Client Challenge</title><p>{NOTICE}</p>"
+    monkeypatch.setattr(
+        public_text, "download", lambda url, **kw: (url, "text/html", html.encode())
+    )
+    with pytest.raises(public_text.PageUnavailable) as exc:
+        public_text.acquire(URL)
+    assert exc.value.reason == "browser_challenge"
+    html += '<meta name="citation_abstract" content="An independently readable abstract.">'
+    abstract = public_text.acquire(URL)["value"]
+    assert abstract["reading_scope"] == "abstract_only"
+    assert abstract["passages"] == ["An independently readable abstract."]
+    html += "<p>Actual source text.</p>"
+    assert public_text.acquire(URL)["value"]["passages"][-1].strip() == "Actual source text."
+
+
+def test_saved_verification_can_be_audited_but_not_reused(tools, monkeypatch):  # noqa: F811
+    from sqlalchemy import select
+
+    from grammosaic.app.evidence.references import read_saved_evidence
+    from grammosaic.app.storage import EventRow
+    from grammosaic.assistant.tasks.source_history import project_access
+    from grammosaic.assistant.tasks.store import TaskStore
+    from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.research.web_readings import web_excerpt
+    from tests.fixtures.assistant.source_receipts import source, task
+
+    calls = []
+
+    def download(url, **kw):
+        calls.append(url)
+        return url, "text/html", b"<title>Client Challenge</title><p>Actual source text.</p>"
+
+    monkeypatch.setattr(public_text, "download", download)
+    config = tools.config.model_copy(update={"web_provider": "codex"})
+    host = ResearchTools(tools.service, config)
+    try:
+        store = TaskStore(host.service, config)
+        ctx = begin(host)
+        task(host, ctx, store)
+        page = dict(
+            url=URL, title="Client Challenge", format="html",
+            passages=[NOTICE], reading_scope="returned_page_text",
+        )
+        ref = source(ctx, store, "web.fetch", page, input={"url": URL, "refresh": False})
+        original = ctx.results[ref]
+        assert not source_entries({ref: original})
+        assert compact(original)["data"]["value"]["reading_scope"] == "browser_challenge"
+        assert web_excerpt(original, "/data/value/passages/0") is None
+        assert public_document_reading(original, "") is None
+        with pytest.raises(ValueError):
+            find(original, text="browser", limit=1)
+        assert host.saved_read(ctx, "web.fetch", {"url": URL}) is None
+        assert store.write(
+            ctx.task_id, ctx.task_generation, "result", {"text": "Not read."}, status="succeeded"
+        )
+        with host.service.database.session() as session:
+            events = session.scalars(select(EventRow).where(EventRow.task_id == ctx.task_id)).all()
+            history, _ = project_access(session, events)
+        assert history["web_pages"] == [{"url": URL, "last_access": "browser_challenge"}]
+        child = host.begin(ctx.owner, ctx.research_id)
+        task(host, child, store, ctx.task_id)
+        fresh = call(host, child, "web.fetch", url=URL)
+        assert fresh.result_ref != ref
+        assert fresh.data["value"]["passages"] == ["Actual source text.\n"]
+        assert call(host, child, "web.fetch", url=URL).result_ref == fresh.result_ref
+        assert calls == [URL]
+        saved_page = read_saved_evidence(host.service, ctx.owner, ctx.research_id, ref)
+        assert saved_page["data"]["value"] == page
+    finally:
+        host.close()
 
 
 @pytest.mark.parametrize("source", [

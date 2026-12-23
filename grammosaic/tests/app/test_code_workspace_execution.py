@@ -196,6 +196,62 @@ def test_named_working_copy_runs_with_original_helpers_and_overlay(clients):  # 
         }
         assert value["inherit_inputs_from_run_id"] == original["id"]
         assert client.get(f"{url}/{original['id']}").json()["stdout"].strip() == "6"
+        # The working file can change after a read. Executing the offered address
+        # must keep the entry, helper and local overlay that the assistant inspected.
+        listed = tools.call(ctx, "code.workspace", {"action": "list"}).data["value"]["files"]
+        link = next(f["read"] for f in listed if f["name"] == "after.py")
+        saved = tools.call(ctx, link["tool"], link["arguments"]).data["value"]
+        launch = saved["execute"]
+        assert launch["arguments"]["inherit_inputs_from_run_id"] == value["id"]
+        save_file(*scope, "after.py", base_revision=copy["revision"],
+                  old_text="offset + sum", new_text="200 + sum")
+        pinned = tools.call(ctx, launch["tool"], launch["arguments"])
+        assert pinned.status == "ok", pinned
+        assert pinned.data["value"]["stdout"].strip() == "13"
+        assert pinned.data["value"]["workspace_snapshot"] == value["workspace_snapshot"]
+        assert tools.call(ctx, "code.workspace", {
+            "action": "read", "name": "after.py",
+        }).data["value"]["revision"] != copy["revision"]
+    finally:
+        tools.close()
+
+
+def test_shared_revision_exposes_each_analysis_with_its_own_frozen_inputs(clients):  # noqa: F811
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+
+    client, _, _ = clients
+    app = client.app.state
+    rid = create(client)["id"]
+    owner = client.get("/api/auth/me").json()["id"]
+    entry = save_file(app.research, owner, rid, "shared.py",
+                      text="import json\nprint(json.load(open('input.json'))['value'])")
+    runs = {}
+    for n in (7, 19):
+        response = client.post(f"/api/researches/{rid}/code-runs", json={
+            "operation_id": f"case-{n}", "title": "Same label", "language": "python",
+            "inputs": {"value": n},
+            "workspace_snapshot": {"entry": "shared.py", "files": {"shared.py": entry["revision"]}},
+        })
+        saved = response.json()
+        assert saved["status"] == "succeeded", saved
+        runs[saved["analysis_id"]] = saved
+    assert len(runs) == 2
+    tools = ResearchTools(app.research, app.assistant.config)
+    try:
+        ctx = tools.begin(owner, rid)
+        reading = tools.call(ctx, "code.workspace", {"action": "read", "name": entry["name"]}).data[
+            "value"
+        ]
+        assert "execute" not in reading
+        assert len(reading["working_runs"]) == len(runs)
+        for choice in reading["working_runs"]:
+            again = choice["execute"]
+            run = runs[choice["analysis_id"]]
+            assert again["arguments"]["inherit_inputs_from_run_id"] == run["id"]
+            assert again["arguments"]["analysis_id"] == run["analysis_id"]
+            result = tools.call(ctx, again["tool"], again["arguments"])
+            assert result.status == "ok", result
+            assert result.data["value"]["stdout"] == run["stdout"]
     finally:
         tools.close()
 

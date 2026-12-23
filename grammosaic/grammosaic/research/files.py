@@ -1,4 +1,4 @@
-"""Research-owned original uploads and explicit, paged content reads."""
+"""Research-owned originals, public imports and explicit, paged content reads."""
 
 import csv
 import hashlib
@@ -14,7 +14,15 @@ from pydantic import Field
 from pymupdf import FileDataError
 from sqlalchemy import text
 
-from grammosaic.data.sources.record_files import delimited_rows, read_record_json, text_encoding
+from grammosaic.data.sources.record_files import (
+    DELIMITED_FORMATS,
+    delimited_format,
+    delimited_rows,
+    delimited_start,
+    read_record_json,
+    text_encoding,
+)
+from grammosaic.data.sources.table_schemas import declared_tables
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.private_files import private_directory, writing
@@ -23,6 +31,7 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 MEDIA_TYPES = {
     ".csv": "text/csv",
     ".tsv": "text/tab-separated-values",
+    ".tab": "text/tab-separated-values",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".json": "application/json",
     ".txt": "text/plain",
@@ -49,6 +58,13 @@ class ArchiveMember(Model):
     skipped_count: int = 0
 
 
+class PublicSource(Model):
+    url: str
+    final_url: str
+    size: int
+    archive_file_id: str | None = None
+
+
 class ResearchFile(Model):
     id: str
     filename: str
@@ -60,6 +76,8 @@ class ResearchFile(Model):
     readable: bool
     read_error: str | None = None
     archive: ArchiveMember | None = None
+    public_source: PublicSource | None = Field(default=None, exclude_if=lambda value: value is None)
+    declared_tables: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SkippedFile(Model):
@@ -90,6 +108,9 @@ class FileContent(Model):
     page_count: int | None = None
     sheets: list[str] | None = None
     sheet: str | None = None
+    table_declarations: list[dict] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 def validate_upload(filename, purpose, operation_id, *, archive=False):
@@ -144,8 +165,23 @@ def skipped_members(service, owner, research_id, archive_id):
         return receipt.result["archive"]["skipped"]
 
 
-def original_file(service, owner, research_id, file_id):
-    item = read_file(service, owner, research_id, file_id)
+def original_file(service, owner, research_id, file_id, *, include_archive=False):
+    # The public ZIP is downloadable as a whole, but only inspected members are
+    # available to table readers and scripts. Lookup stays inside the active study.
+    items = list_files(service, owner, research_id)
+    item = next((row for row in items if row["id"] == file_id), None)
+    if item is None and include_archive and file_id:
+        for row in items:
+            source = row.get("public_source") or {}
+            if row.get("archive") and source.get("archive_file_id") == file_id:
+                item = {
+                    "id": source["archive_file_id"], "size": source["size"],
+                    "filename": row["archive"]["filename"], "sha256": row["archive"]["sha256"],
+                    "created_at": row["created_at"], "media_type": "application/zip",
+                }
+                break
+    if item is None:
+        raise NotFoundError
     # IDs come from the owned registry; user filenames never enter a host path.
     path = (
         private_directory(service.config.runtime_root, "uploads", research_id)
@@ -157,8 +193,10 @@ def original_file(service, owner, research_id, file_id):
     return item, path
 
 
-def verified_original(service, owner, research_id, file_id):
-    item, path = original_file(service, owner, research_id, file_id)
+def verified_original(service, owner, research_id, file_id, *, include_archive=False):
+    item, path = original_file(
+        service, owner, research_id, file_id, include_archive=include_archive
+    )
     try:
         with path.open("rb") as original:
             data = original.read(item["size"] + 1)
@@ -228,8 +266,9 @@ def _content(data, filename, offset, limit, page, sheet=None):
                 }
             finally:
                 book.close()
-    if suffix in {".csv", ".tsv"}:
-        iterator = delimited_rows(data, suffix[1:])
+    fmt = delimited_format(filename)
+    if fmt and not delimited_start(data, fmt)[1]:
+        iterator = delimited_rows(data, fmt)
         columns = next(iterator, [])
         rows = []
         count = 0
@@ -238,7 +277,7 @@ def _content(data, filename, offset, limit, page, sheet=None):
             if offset <= index < offset + limit:
                 rows.append(row)
         return {
-            "format": suffix[1:],
+            "format": fmt,
             "offset": offset,
             "columns": columns,
             "rows": rows,
@@ -262,8 +301,10 @@ def _content(data, filename, offset, limit, page, sheet=None):
             columns = ["value"]
             rows = [[_cell(value)]] if offset == 0 else []
         total = len(value) if isinstance(value, (dict, list)) else 1
+        schemas = declared_tables(value)
         return {
             "format": "json",
+            **({"table_declarations": schemas} if schemas else {}),
             "offset": offset,
             "columns": columns,
             "rows": rows,
@@ -291,9 +332,36 @@ def _content(data, filename, offset, limit, page, sheet=None):
     }
 
 
-def _compare_rows(data, filename, row_number, column, offset, limit):
+def selected_records(data, fmt, indices, column=None):
+    """Read original logical records in the requested order. Unnamed mounts keep their format."""
+    from grammosaic.research.objects import CodeTableSelection
+
+    if fmt not in {"csv", "tsv"}:
+        raise InvalidInputError("按行定位需要 CSV 或 TSV 上传原表。")
+    wanted = set(indices)
+    found = {}
+    try:
+        rows = delimited_rows(data, fmt)
+        header = next(rows, [])
+        if column and header.count(column) != 1:
+            raise InvalidInputError("原表中没有唯一对应的列。")
+        for index, row in enumerate(rows):
+            if index in wanted:
+                found[index] = row
+                if len(found) == len(wanted):
+                    break
+    except (UnicodeError, csv.Error) as exc:
+        raise InvalidInputError("无法解析所选的上传记录。") from exc
+    if wanted != found.keys():
+        raise ConflictError("所选记录超出上传原表范围。按第一条数据从 0 计，不计表头。")
+    if column and any(header.index(column) >= len(row) for row in found.values()):
+        raise InvalidInputError("所选记录中缺少这一个数据格。")
+    return CodeTableSelection(columns=header, row_indices=indices, rows=[found[i] for i in indices])
+
+
+def _compare_rows(data, item, row_number, column, offset, limit):
     """Read exact occurrences across CSV pages. Never infer an object key or merge rows."""
-    fmt = Path(filename).suffix[1:].lower()
+    fmt = delimited_format(item["filename"], item["media_type"])
     if fmt not in {"csv", "tsv"} or row_number is None or column is None:
         raise InvalidInputError("请在 CSV 或 TSV 原表中选择一格。")
     original = delimited_rows(data, fmt)
@@ -318,6 +386,12 @@ def _compare_rows(data, filename, row_number, column, offset, limit):
                 next_offset=offset + limit if offset + limit < count else None)
 
 
+def download_link(research_id, file_id, *, citation=False):
+    """The fragment selects a browser download instead of opening an evidence trace."""
+    path = f"/api/researches/{research_id}/files/{file_id}/download"
+    return path if citation else path + "#download"
+
+
 def read_content(service, owner, research_id, file_id, offset=0, limit=30, page=1, sheet=None,
                  *, match_row=None, match_column=None):
     if offset < 0 or not 1 <= limit <= 200 or page < 1:
@@ -325,7 +399,7 @@ def read_content(service, owner, research_id, file_id, offset=0, limit=30, page=
     item, data = verified_original(service, owner, research_id, file_id)
     try:
         if match_row is not None or match_column is not None:
-            value = _compare_rows(data, item["filename"], match_row, match_column, offset, limit)
+            value = _compare_rows(data, item, match_row, match_column, offset, limit)
         else:
             value = _content(data, item["filename"], offset, limit, page, sheet)
     except PREVIEW_ERRORS as error:
@@ -338,17 +412,21 @@ def read_content(service, owner, research_id, file_id, offset=0, limit=30, page=
         **({"archive": item["archive"]} if item.get("archive") else {}),
         "sha256": item["sha256"],
         "purpose": item["purpose"],
-        "source_type": "user_uploaded_file",
-        "url": f"/api/researches/{research_id}/files/{file_id}/download",
+        "source_type": "public_download" if item.get("public_source") else "user_uploaded_file",
+        **({"public_source": item["public_source"]} if item.get("public_source") else {}),
+        "url": download_link(research_id, file_id, citation=True),
+        "download_url": download_link(research_id, file_id),
     }
     if value.get("page") is not None:
         source.update(page_start=value["page"], page_end=value["page"])
     else:
-        count = (
-            len(value.get("rows", []))
-            if "rows" in value
-            else len(value.get("text", "").splitlines())
-        )
+        if value["format"] in {"text", "docx"}:
+            # A blank final line of a selected page still occupies one source line.
+            count = min(limit, max(0, value["total_rows"] - offset))
+        elif "rows" in value:
+            count = len(value["rows"])
+        else:
+            count = len(value.get("text", "").splitlines())
         source.update(offset=offset, count=count, sheet=value.get("sheet"))
         if "row_numbers" in value:
             source["row_citation"] = {
@@ -375,7 +453,15 @@ def read_content(service, owner, research_id, file_id, offset=0, limit=30, page=
     return {"file": item, "source": source, **value}
 
 
-def _register_original(root, name, data, purpose, archive, targets):
+def _save_bytes(root, identity, data, targets):
+    target = root / identity
+    target.mkdir()
+    targets.append(target)
+    (target / "original").write_bytes(data)
+    (target / "original").chmod(0o444)
+
+
+def _register_original(root, name, data, purpose, archive, targets, public_source=None):
     from grammosaic.research.workspace import now
 
     filename = Path(name).name
@@ -383,32 +469,36 @@ def _register_original(root, name, data, purpose, archive, targets):
     if purpose == "auto":
         purpose = "literature" if extension in {".docx", ".pdf"} else "data"
     error = None
+    table_count = None
+    media_type = "text/plain" if extension == ".bib" else MEDIA_TYPES[extension]
     try:
-        _content(data, filename, 0, 1, 1)
+        preview = _content(data, filename, 0, 1, 1)
+        if extension in DELIMITED_FORMATS and preview["format"] == "text":
+            media_type = "text/plain"
+        table_count = len(preview.get("table_declarations", [])) or None
     except PREVIEW_ERRORS as exc:
         error = "无法自动预览；原文件已保存，可下载或交给代码读取。" + str(exc)
     item = ResearchFile(
         id=uuid4().hex,
         filename=filename,
         purpose=purpose,
-        media_type=MEDIA_TYPES[extension],
+        media_type=media_type,
         size=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
         created_at=now(),
         readable=error is None,
         read_error=error,
+        declared_tables=table_count,
         archive=ArchiveMember(**archive, path=name) if archive else None,
+        public_source=public_source,
     )
-    target = root / item.id
-    target.mkdir()
-    targets.append(target)
-    (target / "original").write_bytes(data)
-    (target / "original").chmod(0o444)
+    _save_bytes(root, item.id, data, targets)
     return item.model_dump(mode="json")
 
 
 def save_upload(
-    service, owner, research_id, staged, filename, purpose, operation_id, *, archive=False
+    service, owner, research_id, staged, filename, purpose, operation_id, *, archive=False,
+    public_urls=None, task_context=None,
 ):
     """Commit all selected originals and one idempotent receipt in one research revision."""
     validate_upload(filename, purpose, operation_id, archive=archive)
@@ -417,11 +507,15 @@ def save_upload(
     staged.seek(0)
     with writing(service, research_id, "uploads", owner=owner):
         return _save_upload(
-            service, owner, research_id, staged, filename, purpose, operation_id, archive=archive
+            service, owner, research_id, staged, filename, purpose, operation_id, archive=archive,
+            public_urls=public_urls, task_context=task_context,
         )
 
 
-def _save_upload(service, owner, research_id, staged, filename, purpose, operation_id, *, archive):
+def _save_upload(
+    service, owner, research_id, staged, filename, purpose, operation_id, *, archive,
+    public_urls, task_context,
+):
     from grammosaic.app.storage import ReceiptRecord
     from grammosaic.research import archives
     from grammosaic.research.operation_receipts import read_receipt, request_digest
@@ -429,12 +523,22 @@ def _save_upload(service, owner, research_id, staged, filename, purpose, operati
 
     digest = hashlib.file_digest(staged, "sha256").hexdigest()
     staged.seek(0)
+    public_source = None
+    if public_urls:
+        if not task_context or purpose != "data":
+            raise InvalidInputError("公开数据导入需要有效的研究任务。")
+        public_source = PublicSource(
+            url=public_urls[0], final_url=public_urls[1], size=staged.seek(0, io.SEEK_END),
+            archive_file_id=uuid4().hex if archive else None,
+        )
+        staged.seek(0)
     key = "archive" if archive else "file"
     request_hash = request_digest(
         "upload_archive" if archive else "upload_file",
         research_id,
         None,
-        {"filename": filename, "purpose": purpose, "sha256": digest},
+        {"filename": filename, "purpose": purpose, "sha256": digest,
+         **({"url": public_source.url} if public_source else {})},
     )
     with service.database.session() as session:
         previous = read_receipt(session, owner, operation_id, request_hash)
@@ -445,29 +549,41 @@ def _save_upload(service, owner, research_id, staged, filename, purpose, operati
     targets, prepare, skipped = [], [], []
     # One owned operation registers exactly one batch. Member IDs remain server-generated.
     origin = {"id": operation_id, "filename": filename, "sha256": digest} if archive else None
+    # Keep the exact downloaded ZIP. Do not run remote scripts, start document
+    # preparation or interpret nested archives when importing a dataset.
+    formats = {*DELIMITED_FORMATS, ".json", ".txt", ".md", ".bib"} if public_source else MEDIA_TYPES
     incoming = (
-        archives.members(staged, MEDIA_TYPES, MAX_FILE_SIZE, skipped)
+        archives.members(staged, formats, MAX_FILE_SIZE, skipped)
         if archive
         else [(filename, staged.read())]
     )
     committed = False
     try:
         items = [
-            _register_original(root, name, data, purpose, origin, targets)
+            _register_original(root, name, data, purpose, origin, targets, public_source)
             for name, data in incoming
         ]
         if archive:
             for item in items:
                 item["archive"]["skipped_count"] = len(skipped)
+            if public_source:
+                staged.seek(0)
+                _save_bytes(root, public_source.archive_file_id, staged.read(), targets)
         value = {"files": items, "skipped": skipped} if archive else items[0]
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             record = service.owned(session, owner, research_id)
+            if public_source:
+                service.check_task(session, research_id, task_context)
+                if not service.config.web_available or not record.payload.get("web_search_enabled"):
+                    from grammosaic.errors import InvalidAuthorizationError
+
+                    raise InvalidAuthorizationError("本研究已关闭联网，未保存公开数据。")
             previous = read_receipt(session, owner, operation_id, request_hash)
             if previous is not None:
                 return previous[key]
             allowed = service.config.web_available and record.payload.get("web_search_enabled")
-            for item, target in zip(items, targets, strict=True):
+            for item, target in zip(items, targets[:len(items)], strict=True):
                 if item["purpose"] == "literature" and item["media_type"] == "application/pdf":
                     (target / "prepare").write_text("registry" if allowed else "local")
                     prepare.append(target)

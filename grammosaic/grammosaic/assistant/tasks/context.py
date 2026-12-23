@@ -49,8 +49,10 @@ def backend_research(research):
     return result
 
 
-def _upload_directory(files):
+def _upload_directory(files, research_id):
     """Show one reader per import. Only an actual member can be bound as a file."""
+    from grammosaic.research.files import download_link
+
     entries, imports = [], {}
     for item in files:
         origin = item.get("archive")
@@ -63,8 +65,16 @@ def _upload_directory(files):
                 "id": key, "kind": "zip_import", "filename": origin["filename"],
                 "count": 0, "read": {"tool": "research.files", "archive_id": key},
             }
+            if source := item.get("public_source"):
+                imports[key]["source_url"] = source["url"]
+                imports[key]["download_url"] = download_link(research_id, source["archive_file_id"])
             entries.append(imports[key])
         imports[key]["count"] += 1
+        if item.get("declared_tables"):
+            imports[key].setdefault("manifests", []).append({
+                "file_id": item["id"], "path": origin["path"],
+                "declared_tables": item["declared_tables"],
+            })
     return entries
 
 
@@ -75,7 +85,7 @@ def model_research_state(service, owner, research_id, research):
 
     overview = {
         **research_overview(service, owner, research_id, research),
-        "files": _upload_directory(research.get("files", [])),
+        "files": _upload_directory(research.get("files", []), research_id),
         "updated_at": research.get("updated_at"),
     }
     overview["measurement_readings"] = adopted_context(

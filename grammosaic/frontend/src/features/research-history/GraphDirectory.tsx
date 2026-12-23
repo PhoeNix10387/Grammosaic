@@ -175,6 +175,7 @@ export function GraphDirectory({
   onHistory,
   onResume,
   onDiscussion,
+  onDelivery,
 }: {
   directory: ReturnType<typeof graphDirectory>;
   drafts?: React.ReactNode;
@@ -190,6 +191,7 @@ export function GraphDirectory({
   onHistory: (place: HistorySelection) => void;
   onResume?: () => void;
   onDiscussion?: () => void;
+  onDelivery?: () => void;
 }) {
   const { available, counts, groups, other, workByActivity } = directory;
   const section = available.includes(place.section) ? place.section : available[0];
@@ -249,8 +251,14 @@ export function GraphDirectory({
             <span>{counts[key]}</span>
           </button>
         ))}
-        {(onResume || onDiscussion) && (
+        {(onResume || onDiscussion || onDelivery) && (
           <div className="directory-recent">
+            {onDelivery && (
+              <button type="button" onClick={onDelivery}>
+                <Icon name="chat" size={16} />
+                阅读委托答复
+              </button>
+            )}
             {onResume && (
               <button type="button" onClick={onResume}>
                 <Icon name="undock" size={16} />

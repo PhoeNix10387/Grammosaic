@@ -1,6 +1,5 @@
 """Uploads have a discoverable scoped reader and compact shared directory."""
 
-import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -24,20 +23,23 @@ from grammosaic.assistant.workflows.tool_feedback import (
     compact,
     evidence_reading,
 )
+from grammosaic.research.code_inputs import upload_mount
 from tests.fixtures.research_archives import packed, send
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create
 
 
 def test_upload_reader_passes_exact_scope_and_pagination(monkeypatch):
+    from grammosaic.research import files
+
     calls = []
-    backend = SimpleNamespace(
-        list_files=lambda *args: calls.append(("list", args)) or [],
-        read_content=lambda *args, **kwargs: (
-            calls.append(("read", args, kwargs)) or {"text": "selected page", "page": 3}
-        ),
-    )
-    monkeypatch.setitem(sys.modules, "grammosaic.research.files", backend)
+
+    def read_content(*args, **kwargs):
+        calls.append(("read", args, kwargs))
+        return {"text": "selected page", "page": 3}
+
+    monkeypatch.setattr(files, "list_files", lambda *args: calls.append(("list", args)) or [])
+    monkeypatch.setattr(files, "read_content", read_content)
     host = SimpleNamespace(service=object())
     ctx = SimpleNamespace(owner="alice", research_id="research-a")
     assert research_files(host, ctx, ResearchFilesRead()) == {"value": {"files": []}}
@@ -76,7 +78,8 @@ def test_dispatcher_lists_uploaded_files_then_reads_exact_preview_with_owned_sco
     original = uploaded.json()
     listed = host.call(ctx, "research.files", selectors)
     assert listed.status == "ok", listed
-    assert listed.data["value"] == {"files": [original]}
+    listed_item = {**original, "complete_file": upload_mount(original)}
+    assert listed.data["value"] == {"files": [listed_item]}
     preview = host.call(
         ctx, "research.files", {**selectors, "file_id": original["id"], "offset": 1, "limit": 1}
     )
@@ -84,6 +87,15 @@ def test_dispatcher_lists_uploaded_files_then_reads_exact_preview_with_owned_sco
     assert preview.data["value"]["file"] == original
     assert preview.data["value"]["columns"] == ["id", "value"]
     assert preview.data["value"]["rows"] == [["002", "second"]]
+    for source, pointer in ((listed, "files/0/complete_file"), (preview, "complete_file")):
+        received = host.call(ctx, "evidence.result", {
+            "result_ref": source.result_ref + "#/data/value/" + pointer
+        })
+        assert received.status == "ok"
+        assert received.data["value"] == upload_mount(original)
+    binding = compact(preview.model_dump(mode="json"))["data"]["value"]
+    assert binding["complete_file"] == preview.data["value"]["complete_file"]
+    assert binding["original"] == preview.data["value"]["original"]
     url = f"/api/researches/{research_id}/files/{original['id']}/download"
     assert preview.data["value"]["source"]["row_citation"] == {
         "header_row": 1, "first_row": 3, "last_row": 3, "url": url + "#row=3",
@@ -233,7 +245,7 @@ def test_reader_discovery_and_worker_review_boundaries():
     # arbitrary uploads across their independently bounded evidence selection.
     assert "research.files" not in stage_tools({"review": {"facts": {"nodes": {}}}}, allowed)
     assert review_saved_source_allowed({}, "research.files")
-    assert "complete file" in tool.description
+    assert "complete_file" in tool.description and "code.execute" in tool.description
 
 
 def test_saved_upload_passage_preserves_original_file_and_page_identity():
@@ -374,7 +386,8 @@ def test_zip_directory_is_one_reader_and_exact_member_is_a_script_input(clients)
     assert first["read"] == {"tool": "research.files", "archive_id": origin["id"]}
     query = {"archive_id": origin["id"], "limit": 1}
     page = host.call(ctx, "research.files", query).data["value"]
-    assert page["files"] == files[:1] and page["total"] == 2
+    assert page["files"] == [{**files[0], "complete_file": upload_mount(files[0])}]
+    assert page["total"] == 2
     query["offset"] = page["next_offset"]
     page = host.call(ctx, "research.files", query).data["value"]
     assert page["next_offset"] is None
@@ -426,11 +439,46 @@ def test_attachment_reads_only_the_selected_owned_version_of_a_named_file(client
     )
     snapshot = freeze_reference(service, owner, rid, ref)
     assert snapshot["value"]["filename"] == "例子.csv" and "rows" not in snapshot["value"]
+    assert snapshot["header"] == {
+        "format": "csv",
+        "columns": ["语言", "有无"],
+        "encoding": "utf-8-sig",
+    }
     ctx = host.begin(owner, rid)
     ctx.references = [snapshot]
     reading, = object_readings(service, ctx, None)
-    assert UploadInput.model_validate(reading["code_file"]).file_id == first["id"]
+    assert UploadInput.model_validate(reading["complete_file"]).file_id == first["id"]
+    from grammosaic.assistant.tasks.actions import read_discussion
+    from grammosaic.assistant.workflows.tool_feedback import compact
+
+    attachment, = read_discussion(host, ctx)
+    opening = compact(attachment, candidate_read=True)["data"]["value"]
+    assert opening["complete_file"] == reading["complete_file"]
+    assert opening["header"] == snapshot["header"]
+    assert opening["read"] == reading["read"]
     tool = reading["read"]
     rows = host.call(ctx, tool["tool"], tool["arguments"]).data["value"]
     assert rows["rows"] == [["甲", "无"], ["乙", ""]]
     assert rows["source"]["sha256"] == first["sha256"]
+    assert rows["complete_file"] == opening["complete_file"]
+    assert host.call(ctx, "research.files", {
+        "file_id": second["id"],
+    }).data["value"]["complete_file"]["name"] != opening["complete_file"]["name"]
+
+    # A suggestion can retain just the disputed cell with its row context.
+    cell = {**ref.model_dump(), "row_indices": [1], "column": "有无"}
+    assert other.post(path, json=cell).status_code == 404
+    assert client.post(path, json={**cell, "row_indices": [2]}).status_code == 409
+    assert client.post(path, json={**cell, "sha256": second["sha256"]}).status_code == 409
+    snapshot = client.post(path, json=cell).json()
+    assert snapshot["request"] == cell and "rows" not in snapshot["value"]
+    ctx.references = [snapshot]
+    reading, = object_readings(service, ctx, None)
+    tool = reading["read"]
+    assert tool["arguments"]["target"] == {
+        "kind": "upload", "id": first["id"], "version": first["sha256"],
+        "row_indices": [1], "column": "有无",
+    }
+    assert reading["complete_file"]["file_id"] == first["id"]
+    result = host.call(ctx, tool["tool"], tool["arguments"])
+    assert result.data["evidence"]["original"]["table"]["rows"] == [["乙", ""]]

@@ -289,7 +289,9 @@ def test_turn_created_delegation_has_one_fresh_record_through_correction_and_sto
 
     agent = driver()
     agent.tools.service.database = SimpleNamespace(
-        session=lambda: nullcontext(SimpleNamespace(execute=lambda query: []))
+        session=lambda: nullcontext(
+            SimpleNamespace(execute=lambda query: [], scalar=lambda query: None)
+        )
     )
     agent.tools.service.owned = lambda *args: None
     research = {"delegations": []}
@@ -983,6 +985,28 @@ def test_literal_research_codes_survive_native_delivery_and_input_decoding(tools
     assert args["claim"] == {
         "evidence_refs": ["result:one"], "source_refs": ["web-result:two"], "text": "E1",
     }
+
+
+def test_resumed_evidence_targets_split_links_without_decoding_data_or_versioned_ids():
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+
+    ref = "result:" + "c" * 64
+    part = "/data/items/0"
+    handles = EvidenceHandles()
+    handles.restore_addresses({"locations": {"E6": ref, "H1": ref + "#" + part}})
+    for link, position in [("E6#" + part, None), ("E6", part), ("H1", None)]:
+        args = {
+            "sources": [{"target": {"kind": "passage", "id": link, "pointer": position}}],
+            "records": [{"id": "E6", "kind": "passage"}],
+            "basis": {"id": "E6", "kind": "measurement", "version": "frozen"},
+            "quote": "H1",
+        }
+        expanded = handles.decode_inputs(args)
+        assert expanded["sources"][0]["target"] == dict(kind="passage", id=ref, pointer=part)
+        for key in ("records", "basis", "quote"):
+            assert expanded[key] == args[key]
+    with pytest.raises(ValueError, match="different positions"):
+        handles.decode_inputs({"target": dict(kind="observation", id="H1", pointer="/data/value")})
 
 
 @pytest.mark.parametrize("disposition", ["answer", "deliver"])

@@ -13,6 +13,24 @@ vi.mock("../../shared/api/client", async () => ({
   request: vi.fn(),
 }));
 
+it("opens the actual follow-up and exact table instead of the interrupted parent", () => {
+  const open = vi.fn(), product = vi.fn();
+  const target = { kind: "code", id: "run-1", artifact_name: "comparison.csv" };
+  const study = { server: { id: "r", delegations: [{
+    id: "d", request: "独立做完，给我表和结论。", targets: [], status: "completed",
+    task_id: "parent", delivered_reply: { task_id: "follow-up", generation: 1 },
+    delivered_artifacts: [{ target, artifact_category: "table", label: "分组表" }],
+  }] } } as unknown as Study;
+  const view = render(<Delegations study={study} openTask={open} openProduct={product} />);
+  fireEvent.click(screen.getByText("已结束的委托与交付"));
+  fireEvent.click(screen.getByRole("button", {name: "阅读委托答复"}));
+  fireEvent.click(screen.getByRole("button", {name: "打开原表"}));
+  expect(open).toHaveBeenCalledWith("follow-up");
+  expect(product).toHaveBeenCalledWith(target);
+  expect(screen.queryByText("继续研究")).toBeNull();
+  view.unmount();
+});
+
 it("opens the original clarification instead of resuming a delivery that needs an answer", () => {
   vi.mocked(request).mockClear();
   const open = vi.fn();

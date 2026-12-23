@@ -7,6 +7,43 @@ from grammosaic.research.code_figures import render_view_svg
 from grammosaic.research.code_views import ResolvedCodeView
 
 
+def test_many_categories_keep_all_original_points_and_a_shared_scale_in_the_report():
+    labels = [f"分类组{i:02}" for i in range(31)]
+    # Deliberately store rows in the opposite order from the declared axis.
+    view = ResolvedCodeView(
+        title="逐语言观察",
+        chart=dict(
+            kind="scatter", x_scale="category", category_order=labels,
+            source={"artifact_name": "observations.csv"}, x="family", y="estimate",
+            point_key="id", x_jitter=0.2, lower="lo", upper="hi",
+        ),
+        columns=["family", "estimate", "id", "lo", "hi"],
+        rows=[[name, "2", f"case-{i}", "1", "3"] for i, name in enumerate(reversed(labels))],
+        row_indices=list(range(40, 71)), x_offsets=[0.1] * len(labels),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    panels = root.findall('.//{*}g[@data-role="category-panel"]')
+    assert len(panels) > 1
+    ticks = root.findall('.//{*}text[@data-role="x-tick"]')
+    assert ["".join(t.itertext()) for t in ticks] == labels
+    assert len({t.get("y") for t in ticks}) == len(panels)
+    assert len({tuple(n.get("y") for n in p.findall('.//{*}text')) for p in panels}) == 1
+    marks = root.findall('.//{*}g[@data-source-row]')
+    assert len(marks) == len(labels)
+    margins = []
+    for i, (tick, mark) in enumerate(zip(reversed(ticks), marks, strict=True)):
+        assert mark.get("data-object-key") == f"case-{i}"
+        assert mark.get("data-source-row") == str(i + 40)
+        point = mark.find("{*}circle")
+        assert float(point.get("cx")) > float(tick.get("x"))
+        margins.append(float(tick.get("y")) - float(point.get("cy")))
+        assert 0 < float(point.get("cy")) < float(root.get("viewBox").split()[-1])
+        path = mark.find("{*}path").get("d").split(" ")[1].split("M")[0]
+        lo, hi = map(float, path.split("V"))
+        assert hi < float(point.get("cy")) < lo
+    assert max(margins) - min(margins) < 0.01
+
+
 def test_posterior_rows_require_one_source_and_do_not_change_a_prediction_interval(
     tmp_path, monkeypatch
 ):
@@ -118,3 +155,23 @@ def test_rounding_does_not_create_an_exact_tie_or_invent_confidence():
     assert reading.rows[1].estimate == "1.0001"
     assert reading.interval == "方案范围"
     assert "95%" not in " ".join(ET.fromstring(render_view_svg(view)).itertext())
+
+
+def test_bar_legend_and_both_panels_share_distinct_series_colors():
+    groups = ["原有记录", "只用政治层级", "政治层级加三项资料"]
+    view = ResolvedCodeView(
+        title="地区内分层与整区留出",
+        columns=["test", "method", "difference"],
+        rows=[[d, g, "42"] for d in ["within", "outside"] for g in groups],
+        row_indices=list(range(6)),
+        chart=dict(
+            kind="bar",
+            source={"artifact_name": "table.csv"},
+            x="test",
+            y="difference",
+            group="method",
+        ),
+    )
+    root = ET.fromstring(render_view_svg(view))
+    for color in ("#263b79", "#a25f90", "#c3a019"):
+        assert len(root.findall(f".//*[@fill='{color}']")) == 3

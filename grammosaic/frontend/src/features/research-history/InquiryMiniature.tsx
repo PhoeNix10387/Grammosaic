@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { codeApi, type NativeView } from "../../shared/api/code";
-import { categoryColor, plotColors } from "../../shared/scientificVisuals";
+import { categoryScale, plotColors } from "../../shared/scientificVisuals";
 import { Icon } from "../../shared/Icon";
 import { chartPercentUnit, formatNumber, formatPoints } from "../../shared/formatNumber";
 import type { Analysis, Contrast, Fact, Visit } from "./inquiryLayout";
@@ -360,7 +360,7 @@ export function FigurePreview({
       },
       title,
     );
-  const color = (group: string) => categoryColor(chart?.group_keys?.[group] ?? group, chart?.color_namespace);
+  const color = categoryScale(preview?.groups ?? [], chart?.color_namespace, chart?.group_keys);
   const width = (v: number) => (preview?.max ? (100 * v) / preview.max : 0) + "%";
   const formatBar =
     chartPercentUnit(chart?.y_label || chart?.y || "") ||

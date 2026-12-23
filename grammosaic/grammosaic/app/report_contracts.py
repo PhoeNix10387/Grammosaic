@@ -11,6 +11,7 @@ from grammosaic.app.report_narrative import (
 )
 from grammosaic.app.report_science import ReportScience
 from grammosaic.research.delegations import ResearchDelegation
+from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.memory_contracts import MemoryEntry
 from grammosaic.research.objects import (
     Material,
@@ -83,6 +84,9 @@ class ReportDiscussion(ReportSummary):
         default_factory=list, exclude_if=lambda v: not v
     )
     judgment_updates: dict[str, ReportJudgmentUpdate] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+    evidence_updates: dict[str, list[ReviewCause]] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )
     narrative: dict[str, JsonValue] | None = None

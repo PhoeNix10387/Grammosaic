@@ -33,6 +33,8 @@ def write_assessment(out, run, frame, plans):
     # the grouping design did not need that axis. These identity keys stay on the host.
     identities = [k for k in ("label", "society", "language", "object_key") if k in frame[0]]
     ordered = [*identities, task.target, *task.available[0], *task.audit, task.unit]
+    for target in task.recovery:
+        ordered.extend(sorted(target.fields))
     for design in task.designs:
         ordered.extend(design.blocks + design.within + design.purge_links)
     columns = dict.fromkeys(ordered)
@@ -43,6 +45,15 @@ def write_assessment(out, run, frame, plans):
         }
         for r in frame
     ]
+    bound = run.resolved_files[0]
+    isolation = bound.provenance.get("isolate_with") if bound.kind == "prediction_frame" else None
+    if isolation:
+        for item, unit in zip(safe, frame, strict=True):
+            for field in ("linked_languages", "source_works"):
+                if any(field in design.purge_links for design in task.designs):
+                    item["purge_" + field] = json.dumps(
+                        unit["holdout_links"][field], ensure_ascii=False
+                    )
     _csv(out / "assessment.members.csv", safe)
     _json(
         out / "assessment.design.json",
@@ -50,7 +61,16 @@ def write_assessment(out, run, frame, plans):
             study=task.model_dump(mode="json"),
             excluded=task.available[1],
             source_name=run.resolved_files[0].name,
-            source_sha256=run.resolved_files[0].sha256,
+            source_sha256=bound.sha256,
+            **(
+                {
+                    "isolate_with": isolation,
+                    "sample_ref": bound.provenance["sample_ref"],
+                    "scenario_ref": bound.provenance["scenario_ref"],
+                }
+                if isolation
+                else {}
+            ),
         ),
     )
     metric = _METRICS[task.kind]
@@ -75,6 +95,9 @@ def write_assessment(out, run, frame, plans):
     for i, plan in enumerate(plans):
         name = plan["name"]
         base = f"assessment-{i + 1}"
+        scope = origin
+        if isolation and task.designs[i].purge_links:
+            scope += "按原配对和所选情景共同隔离共享资料，无法核实关联的对象未参加该项检验。"
         summary = plan["summary"]
         rows = plan["cases"]
         labels = _LABELS.copy()
@@ -91,7 +114,7 @@ def write_assessment(out, run, frame, plans):
         # This host-written audit survives a failed assessment. Expose it only
         # after the full set of fold outcomes has been written and closed.
         staging = out / f".{details}.tmp"
-        _json(staging, {k: v for k, v in plan.items() if k not in {"cases", "summary"}})
+        _json(staging, {k: v for k, v in plan.items() if k not in {"cases", "summary", "recovery"}})
         staging.replace(out / details)
         relations = [
             dict(role="design", source=dict(file="assessment.design.json"), note="候选及采用依据"),
@@ -195,7 +218,7 @@ def write_assessment(out, run, frame, plans):
                 target=run.title,
                 contrast="加入辅助信息后，预测误差减少了多少？正数表示预测更准，负数表示误差增加。",
                 method=f"{reference}作为参照。{strategy}。",
-                scope=f"{origin}每个有记录且两种方法都能预测的对象计一次。这里的准确程度未必适用于原本缺测的对象。",
+                scope=f"{scope}每个有记录且两种方法都能预测的对象计一次。这里的准确程度未必适用于原本缺测的对象。",
                 source=dict(file="assessment.summary.json", pointer=f"/{i}"),
                 fields=fields,
                 labels=labels,
@@ -205,6 +228,10 @@ def write_assessment(out, run, frame, plans):
                 references=task.references,
             )
         )
+        for n, (target, report) in enumerate(
+            zip(task.recovery, plan.get("recovery", []), strict=True)
+        ):
+            items.append(_recovery_item(out, task, i, n, name, target, report, details, scope))
     _json(out / "assessment.summary.json", summaries)
     if plotted:
         _csv(out / "assessment.csv", plotted)
@@ -232,3 +259,82 @@ def write_assessment(out, run, frame, plans):
             ),
         )
     save_results(out / "assessment.science.json", title=run.title, items=items)
+
+
+def _recovery_item(out, task, i, n, name, target, report, details, origin):
+    """Expose a paired difference in estimand error separately from prediction accuracy."""
+    summary = report["summary"]
+    change = summary["paired"].get("observed", {}).get("absolute_error_change", {})
+    step = change.get("mean")
+    values = {
+        "truth": report["original"]["estimate"],
+        "attempts": summary["attempts"],
+        "paired": change.get("n", 0),
+        "point": -step if step is not None else None,
+    }
+    labels = dict(
+        truth="遮盖前的实测值",
+        attempts="遮盖次数",
+        paired="两种做法都可估计",
+        point="平均绝对误差减少量",
+    )
+    scale = 100 if target.event else 1
+    for key in ("truth", "point"):
+        if values[key] is not None:
+            values[key] *= scale
+    for k, label in (
+        ("observed", "只用未遮去的实测"),
+        ("weighted", "按记录机会加权"),
+        ("baseline", "用训练资料总体值预测"),
+        ("predicted", "使用候选预测"),
+    ):
+        if s := summary["methods"].get(k):
+            values[k + "_failed"] = s["without_estimate"]
+            labels[k + "_failed"] = label + "时无法估计的次数"
+            if (mae := s["mae"]["mean"]) is not None:
+                values[k + "_mae"] = scale * mae
+                labels[k + "_mae"] = label + "时的平均绝对误差"
+    filename = f"assessment-{i + 1}-recovery-{n + 1}.json"
+    _json(out / filename, dict(target=target.model_dump(), values=values, **report))
+    diagnostics = []
+    if values["paired"] < values["attempts"]:
+        diagnostics.append(
+            dict(
+                affects="point",
+                message="并非每次遮盖都能恢复原来的比较。各方法的误差按各自可估计的次数计算，直接比较仅用共同可估计的轮次。",
+            )
+        )
+    if target.group in task.available[0] or target.group in task.audit:
+        diagnostics.append(
+            dict(
+                affects="prediction",
+                message="分组信息可供预测程序使用，恢复的差异不能独立验证组间关系。",
+            )
+        )
+    precision = "分别预计分子和适用分母，再计算比例。" if target.inapplicable else ""
+    return dict(
+        key=f"recovery-{i + 1}-{n + 1}",
+        label=f"{target.name}（{name}）",
+        kind="validation",
+        unit="百分点" if target.event else "原量尺",
+        target=target.name,
+        contrast="与只用未遮去的记录相比，正数表示更接近原来的结果，负数表示离原结果更远。",
+        method="每次只替换遮住的部分，其他已知记录保持原值。" + precision,
+        scope=origin + "逐次比较同一批已知记录，不能据此验证真实缺失项。每次遮盖计一次。",
+        source=dict(file=filename, pointer="/values"),
+        fields={k: k for k, v in values.items() if v is not None},
+        labels={k: v for k, v in labels.items() if values[k] is not None},
+        point_status="reported" if step is not None else "not_estimable",
+        diagnostics=diagnostics,
+        relations=[
+            dict(role="design", source=dict(file="assessment.design.json"), note="候选与分组依据"),
+            dict(
+                role="masks",
+                source=dict(file=filename),
+                note="每次遮盖的分母、两组结果和误差（原量尺）",
+            ),
+            dict(role="folds", source=dict(file=details), note="训练和遮盖对象"),
+            dict(role="frame", source=dict(file="assessment.members.csv"), note="遮盖前的原始记录"),
+        ],
+        references=task.references,
+    )

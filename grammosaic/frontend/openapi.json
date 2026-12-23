@@ -2363,6 +2363,78 @@
         }
       }
     },
+    "/api/researches/{research_id}/script-revisions/{revision}": {
+      "get": {
+        "summary": "Script Revision",
+        "operationId": "script_revision_api_researches__research_id__script_revisions__revision__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Revision"
+            }
+          },
+          {
+            "name": "from_revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ScriptRevision"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ScriptComparison"
+                    }
+                  ],
+                  "title": "Response Script Revision Api Researches  Research Id  Script Revisions  Revision  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/code-runs/{run_id}/views": {
       "post": {
         "summary": "Author Chart",
@@ -3997,6 +4069,794 @@
         }
       }
     },
+    "/api/researches/{research_id}/knowledge/export": {
+      "post": {
+        "summary": "Export Knowledge",
+        "operationId": "export_knowledge_api_researches__research_id__knowledge_export_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportEdition"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/contrast": {
+      "post": {
+        "summary": "Contrast Knowledge",
+        "operationId": "contrast_knowledge_api_researches__research_id__knowledge_contrast_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Contrast"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/editions/{edition_id}/public/{index}": {
+      "get": {
+        "summary": "Public Record",
+        "operationId": "public_record_api_researches__research_id__knowledge_editions__edition_id__public__index__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "edition_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Edition Id"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Index"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/compare": {
+      "post": {
+        "summary": "Compare Knowledge",
+        "operationId": "compare_knowledge_api_researches__research_id__knowledge_compare_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareReadings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/choices": {
+      "get": {
+        "summary": "Choices Knowledge",
+        "operationId": "choices_knowledge_api_researches__research_id__knowledge_choices_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Question Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/adopt": {
+      "post": {
+        "summary": "Adopt Knowledge",
+        "operationId": "adopt_knowledge_api_researches__research_id__knowledge_adopt_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideKnowledge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/find": {
+      "post": {
+        "summary": "Find Knowledge",
+        "operationId": "find_knowledge_api_researches__research_id__knowledge_find_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindReadings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/editions/{edition_id}": {
+      "get": {
+        "summary": "Read Knowledge",
+        "operationId": "read_knowledge_api_researches__research_id__knowledge_editions__edition_id__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "edition_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Edition Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reading"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/retain": {
+      "post": {
+        "summary": "Retain Knowledge",
+        "operationId": "retain_knowledge_api_researches__research_id__knowledge_retain_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Retain"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Summary"
+                  },
+                  "title": "Response Retain Knowledge Api Researches  Research Id  Knowledge Retain Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/rows": {
+      "post": {
+        "summary": "Coding Rows",
+        "operationId": "coding_rows_api_researches__research_id__knowledge_rows_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TablePage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/recipe": {
+      "post": {
+        "summary": "Coding Recipe",
+        "operationId": "coding_recipe_api_researches__research_id__knowledge_recipe_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectRecipe"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/review": {
+      "post": {
+        "summary": "Review Knowledge",
+        "operationId": "review_knowledge_api_researches__research_id__knowledge_review_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewReadings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/withdraw": {
+      "post": {
+        "summary": "Withdraw Knowledge",
+        "operationId": "withdraw_knowledge_api_researches__research_id__knowledge_withdraw_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Withdraw"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/copy": {
+      "post": {
+        "summary": "Copy Knowledge",
+        "operationId": "copy_knowledge_api_researches__research_id__knowledge_copy_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyReading"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge/edit": {
+      "post": {
+        "summary": "Edit Knowledge",
+        "operationId": "edit_knowledge_api_researches__research_id__knowledge_edit_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditNote"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Summary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/knowledge": {
+      "post": {
+        "summary": "Save Knowledge",
+        "operationId": "save_knowledge_api_researches__research_id__knowledge_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveReadings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Summary"
+                  },
+                  "title": "Response Save Knowledge Api Researches  Research Id  Knowledge Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/evidence/web-readings": {
       "get": {
         "summary": "Web Readings",
@@ -4368,6 +5228,9 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/ReportDelivery"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReplyDelivery"
                     },
                     {
                       "type": "null"
@@ -8380,6 +9243,37 @@
         "type": "object",
         "title": "AddLiterature"
       },
+      "AdjustedTable": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "edition",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id",
+            "description": "Exact study coding. The original and its current use remain unchanged."
+          },
+          "adjustments": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionReading"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Adjustments"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "adjustments"
+        ],
+        "title": "AdjustedTable"
+      },
       "AdoptedReadingReference": {
         "properties": {
           "adoption": {
@@ -8440,6 +9334,50 @@
           "unit"
         ],
         "title": "AffineMethod"
+      },
+      "Alignment": {
+        "properties": {
+          "left": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Left"
+          },
+          "right": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Right"
+          },
+          "relation": {
+            "type": "string",
+            "enum": [
+              "unresolved",
+              "comparable",
+              "different"
+            ],
+            "title": "Relation",
+            "description": "Your reading of the definitions, independent of equal names or values.",
+            "default": "unresolved"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left",
+          "right"
+        ],
+        "title": "Alignment"
       },
       "AnalysisFile": {
         "properties": {
@@ -8509,6 +9447,95 @@
           "purpose"
         ],
         "title": "AnalysisUse"
+      },
+      "Anchor": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "address": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Address"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "default": "original"
+          },
+          "citation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation"
+          },
+          "described_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Described By"
+          },
+          "rights": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rights"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excerpt": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "address"
+        ],
+        "title": "Anchor",
+        "description": "Address is independent of a particular preview or result page."
       },
       "ApplicabilityProbe": {
         "properties": {
@@ -8806,7 +9833,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "Two codes in reference, comparison order. Add outcome to check distinct measured observations."
           },
           "outcome": {
             "anyOf": [
@@ -8938,7 +9966,8 @@
         "properties": {
           "sample_ref": {
             "type": "string",
-            "title": "Sample Ref"
+            "title": "Sample Ref",
+            "description": "Frozen sample. An exact_glottocode selection requires audit.base=joint. Use its parent sample to examine losses."
           },
           "audit": {
             "$ref": "#/components/schemas/AuditPosition"
@@ -8950,7 +9979,8 @@
               "groups",
               "members",
               "records",
-              "points"
+              "points",
+              "works"
             ],
             "title": "View",
             "default": "overview"
@@ -9153,13 +10183,42 @@
             "type": "string",
             "minLength": 1,
             "title": "Name",
-            "description": "Exact file mount used, including inherited mounts."
+            "description": "Exact mount name, or outputs/<file.csv> with source_rows_column for detail rows saved alongside the summary in this run."
           },
           "output": {
             "type": "string",
             "minLength": 1,
             "title": "Output",
             "description": "One output file name or stdout."
+          },
+          "source_rows_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Rows Column",
+            "description": "Column in the output CSV. Required for an outputs/ source, optional for a mount. Each cell holds the contributing row index or JSON array of indices in the source CSV or uploaded TSV, zero-based without the header. Use [] for a known empty contribution. Omit the entire outputs/ link if correspondence is unknown."
+          },
+          "pairing_side": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "baseline",
+                  "scenario",
+                  "both"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairing Side",
+            "description": "For a pairing_scenario file only. Identify which side informed this output. Omit when unknown."
           },
           "row_indices": {
             "anyOf": [
@@ -9175,7 +10234,7 @@
               }
             ],
             "title": "Row Indices",
-            "description": "Zero-based positions in the mounted CSV after any file selection, excluding the header. Omit when using the whole mount or when exact use is unknown."
+            "description": "Zero-based positions in the mounted CSV (or uploaded TSV) after any selection, excluding the header. Omit when using the whole mount or when exact use is unknown."
           }
         },
         "additionalProperties": false,
@@ -9856,6 +10915,26 @@
           "interaction"
         ],
         "title": "ChangeParts"
+      },
+      "ChangeSource": {
+        "properties": {
+          "message_event_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Message Event Id"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message_event_id",
+          "excerpt"
+        ],
+        "title": "ChangeSource"
       },
       "ChangedBasis": {
         "properties": {
@@ -10870,6 +11949,20 @@
             ],
             "title": "Pairing Counts"
           },
+          "unresolved_row_links": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unresolved Row Links"
+          },
           "origin": {
             "type": "string",
             "enum": [
@@ -11032,6 +12125,9 @@
                   "$ref": "#/components/schemas/FrozenRunInput"
                 },
                 {
+                  "$ref": "#/components/schemas/KnowledgeInput"
+                },
+                {
                   "$ref": "#/components/schemas/UploadInput"
                 }
               ],
@@ -11043,6 +12139,7 @@
                   "chart_members": "#/components/schemas/ChartMembersInput",
                   "common_sample": "#/components/schemas/CommonSampleInput",
                   "context": "#/components/schemas/MaterialsInput",
+                  "knowledge": "#/components/schemas/KnowledgeInput",
                   "matching": "#/components/schemas/MatchingInput",
                   "materials": "#/components/schemas/MaterialsInput",
                   "observations": "#/components/schemas/ObservationsInput-Input",
@@ -11177,16 +12274,31 @@
             "type": "array",
             "title": "Fields"
           },
-          "object_key": {
+          "record_key": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Object Key"
+            "title": "Record Key",
+            "description": "Optional source record ID column. Frozen row positions always remain usable."
+          },
+          "object_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Key",
+            "description": "Column identifying the subject of a record. Repeated subjects are allowed."
           },
           "object_kind": {
             "anyOf": [
@@ -11229,7 +12341,8 @@
               "materials",
               "observations",
               "upload",
-              "artifact"
+              "artifact",
+              "knowledge"
             ],
             "title": "Kind"
           },
@@ -11281,6 +12394,32 @@
         ],
         "title": "CodeInputProvenance"
       },
+      "CodeMeaning": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "code",
+          "label"
+        ],
+        "title": "CodeMeaning"
+      },
       "CodeMeasurementAnchor": {
         "properties": {
           "file": {
@@ -11304,6 +12443,26 @@
       },
       "CodeMeasurementField": {
         "properties": {
+          "scope_columns": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "enum": [
+                "community",
+                "variety",
+                "place",
+                "observation_period",
+                "publication_year",
+                "citation",
+                "work_id",
+                "note"
+              ]
+            },
+            "type": "object",
+            "title": "Scope Columns",
+            "description": "Optional roles mapped to original headers. Identify scope and source only where supplied. Publication year is not the observation period."
+          },
           "definition": {
             "anyOf": [
               {
@@ -11329,13 +12488,21 @@
             "title": "Field"
           },
           "declared_type": {
-            "type": "string",
-            "enum": [
-              "continuous",
-              "nominal",
-              "ordinal"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "continuous",
+                  "nominal",
+                  "ordinal"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Declared Type"
+            "title": "Declared Type",
+            "description": "Omit for a raw source field. Its original cells remain uninterpreted."
           },
           "unit": {
             "anyOf": [
@@ -11373,8 +12540,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "field",
-          "declared_type"
+          "field"
         ],
         "title": "CodeMeasurementField"
       },
@@ -11997,6 +13163,9 @@
                   "$ref": "#/components/schemas/FrozenRunInput"
                 },
                 {
+                  "$ref": "#/components/schemas/KnowledgeInput"
+                },
+                {
                   "$ref": "#/components/schemas/UploadInput"
                 }
               ],
@@ -12008,6 +13177,7 @@
                   "chart_members": "#/components/schemas/ChartMembersInput",
                   "common_sample": "#/components/schemas/CommonSampleInput",
                   "context": "#/components/schemas/MaterialsInput",
+                  "knowledge": "#/components/schemas/KnowledgeInput",
                   "matching": "#/components/schemas/MatchingInput",
                   "materials": "#/components/schemas/MaterialsInput",
                   "observations": "#/components/schemas/ObservationsInput-Output",
@@ -12541,7 +13711,7 @@
               }
             ],
             "title": "Rationale",
-            "description": "Why these choices were adopted."
+            "description": "Why these choices fit. For a consequential aggregation, state what each resulting record represents and which distinctions it preserves or loses."
           }
         },
         "additionalProperties": false,
@@ -12764,6 +13934,119 @@
           "items"
         ],
         "title": "CodeVisualSelection"
+      },
+      "CodingTable": {
+        "properties": {
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManualTable"
+              },
+              {
+                "$ref": "#/components/schemas/UploadedTable"
+              },
+              {
+                "$ref": "#/components/schemas/ScriptTable"
+              },
+              {
+                "$ref": "#/components/schemas/MaterialTable"
+              },
+              {
+                "$ref": "#/components/schemas/AdjustedTable"
+              }
+            ],
+            "title": "Origin",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "artifact": "#/components/schemas/ScriptTable",
+                "edition": "#/components/schemas/AdjustedTable",
+                "manual": "#/components/schemas/ManualTable",
+                "material": "#/components/schemas/MaterialTable",
+                "upload": "#/components/schemas/UploadedTable"
+              }
+            }
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "key": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Key",
+            "description": "One or more columns forming a unique record key. Keep distinct records of the same language separate."
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            },
+            "propertyNames": {
+              "minLength": 1
+            },
+            "type": "object",
+            "minProperties": 1,
+            "title": "Fields",
+            "description": "Only these named fields, with meanings. Include key, values and relevant source or reason columns."
+          },
+          "unknown": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "minLength": 1
+            },
+            "type": "object",
+            "title": "Unknown",
+            "description": "Undetermined codes by field, including empty strings if appropriate."
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/CodeMeaning"
+            },
+            "type": "array",
+            "title": "Labels",
+            "description": "Short meanings of raw codes for charts and reports. Preserve the original codes."
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/OriginLink"
+            },
+            "type": "array",
+            "title": "Links"
+          },
+          "criterion_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criterion Id",
+            "description": "Exact local rule edition used. It remains a separate reading."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "origin",
+          "unit",
+          "key",
+          "fields"
+        ],
+        "title": "CodingTable"
       },
       "Collection": {
         "properties": {
@@ -13030,14 +14313,32 @@
             "title": "Sample Ref",
             "description": "Exact frozen sample from coverage, material exploration or an attachment."
           },
+          "design": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DesignUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass the design from the returned selection to retain its comparison."
+          },
           "weighting": {
-            "type": "string",
-            "enum": [
-              "members",
-              "equal_language"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "members",
+                  "equal_language"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
             "title": "Weighting",
-            "default": "members"
+            "description": "Defaults to the selected design's rule, otherwise row counts."
           },
           "column_ids": {
             "anyOf": [
@@ -13134,14 +14435,32 @@
             "title": "Sample Ref",
             "description": "Exact frozen sample from coverage, material exploration or an attachment."
           },
+          "design": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DesignUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass the design from the returned selection to retain its comparison."
+          },
           "weighting": {
-            "type": "string",
-            "enum": [
-              "members",
-              "equal_language"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "members",
+                  "equal_language"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
             "title": "Weighting",
-            "default": "members"
+            "description": "Defaults to the selected design's rule, otherwise row counts."
           },
           "column_ids": {
             "anyOf": [
@@ -13206,10 +14525,40 @@
               "members",
               "table",
               "formation",
-              "levels"
+              "levels",
+              "observations",
+              "relationships"
             ],
             "title": "View",
             "default": "overview"
+          },
+          "note_terms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note Terms",
+            "description": "Observations: read frozen coding comments containing any of these literal terms (case-insensitive); [] lists comments. May span columns, before joint filtering."
+          },
+          "object_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Key",
+            "description": "For observations, one original endpoint including those outside joint support. For relationships, inspect one original endpoint within joint support."
           },
           "stage": {
             "anyOf": [
@@ -13235,7 +14584,7 @@
               }
             ],
             "title": "Column Id",
-            "description": "Frozen column for levels or a per-material formation stage."
+            "description": "Frozen column for levels or a formation stage. For relationships a language column selects a site and tree reference in multi-source joins."
           },
           "member_scope": {
             "type": "string",
@@ -13421,6 +14770,48 @@
             ],
             "title": "Diagnosis"
           },
+          "comparison": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison"
+          },
+          "relationships": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationships"
+          },
+          "observation_evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Evidence"
+          },
           "design_refs": {
             "items": {
               "type": "string"
@@ -13605,6 +14996,72 @@
           "right"
         ],
         "title": "CompareExplorationSamples"
+      },
+      "CompareReadings": {
+        "properties": {
+          "left": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Left",
+            "description": "First exact edition id."
+          },
+          "right": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Right",
+            "description": "Second exact edition id, possibly the same table with other fields."
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Alignment"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields",
+            "description": "Corresponding fields by meaning. Omit to inspect definitions and same-name raw differences."
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "changes",
+              "all",
+              "common",
+              "left_only",
+              "right_only",
+              "joint_changes",
+              "summary"
+            ],
+            "title": "View",
+            "default": "changes"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 12
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left",
+          "right"
+        ],
+        "title": "CompareReadings"
       },
       "ComparisonCase": {
         "properties": {
@@ -13950,6 +15407,14 @@
       },
       "ComparisonMemberSource": {
         "properties": {
+          "where": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonCondition"
+            },
+            "type": "array",
+            "title": "Where",
+            "description": "Select rows matching every exact equality before applying either group filter."
+          },
           "run_id": {
             "type": "string",
             "minLength": 1,
@@ -14006,7 +15471,7 @@
                 "type": "null"
               }
             ],
-            "description": "Other group. Omit for a contrast with the overall baseline."
+            "description": "Other disjoint subset. Rows matching neither group are out of scope. Omit for an overall baseline."
           },
           "weight_column": {
             "anyOf": [
@@ -14046,7 +15511,7 @@
           "event"
         ],
         "title": "ComparisonMemberSource",
-        "description": "One saved row per observational unit in this comparison's eligible set."
+        "description": "One row per eligible unit. For two groups, unrelated rows stay outside the contrast."
       },
       "ComparisonObservation": {
         "properties": {
@@ -14187,6 +15652,14 @@
       },
       "ComparisonRowCount": {
         "properties": {
+          "where": {
+            "items": {
+              "$ref": "#/components/schemas/ComparisonCondition"
+            },
+            "type": "array",
+            "title": "Where",
+            "description": "Select rows matching every exact equality before applying either group filter."
+          },
           "run_id": {
             "type": "string",
             "minLength": 1,
@@ -14197,14 +15670,6 @@
             "minLength": 1,
             "pattern": "(?i:\\.csv)$",
             "title": "Artifact Name"
-          },
-          "where": {
-            "items": {
-              "$ref": "#/components/schemas/ComparisonCondition"
-            },
-            "type": "array",
-            "title": "Where",
-            "description": "Count rows matching every exact equality. An empty list counts all data rows."
           }
         },
         "additionalProperties": false,
@@ -14811,6 +16276,126 @@
         ],
         "title": "ContinuityOut"
       },
+      "Contrast": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Question",
+            "description": "What proportion or difference uses the same unit and event?"
+          },
+          "event": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Event",
+            "description": "Shared event code. Keep other observed outcomes in the denominator."
+          },
+          "left": {
+            "$ref": "#/components/schemas/Frame"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Frame"
+          },
+          "changed_conditions": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Changed Conditions",
+            "description": "List joint changes such as source and criterion. Do not infer a cause."
+          },
+          "contribution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Contribution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inspect a stage's observed units. Use numerator=true for events only. Combine with view=members or a narrower subset."
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "changes",
+              "shared",
+              "left_only",
+              "right_only",
+              "group_changed",
+              "excluded",
+              "members"
+            ],
+            "title": "View",
+            "default": "summary"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question",
+          "event",
+          "left",
+          "right"
+        ],
+        "title": "Contrast"
+      },
+      "Contribution": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "left",
+              "left_shared",
+              "changed_with_left_weights",
+              "right_shared",
+              "right"
+            ],
+            "title": "Stage"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reference",
+                  "focal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "numerator": {
+            "type": "boolean",
+            "title": "Numerator",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage"
+        ],
+        "title": "Contribution"
+      },
       "ContributionChange": {
         "properties": {
           "unit": {
@@ -14933,6 +16518,42 @@
           "groups"
         ],
         "title": "ContributionReading"
+      },
+      "CopyReading": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id",
+            "description": "Exact personal edition. Make an independent study copy, without adopting it."
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction",
+            "description": "Quote the researcher's current request to keep this edition in this study."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "id"
+        ],
+        "title": "CopyReading"
       },
       "CoverageCell": {
         "properties": {
@@ -15555,6 +17176,45 @@
         ],
         "title": "DecideJudgment"
       },
+      "DecideKnowledge": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/KnowledgeChoice"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction",
+            "description": "Quote the user's explicit direction to adopt or release this version for this use."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "decision",
+          "reason"
+        ],
+        "title": "DecideKnowledge"
+      },
       "DecidePairing": {
         "properties": {
           "operation_id": {
@@ -15693,6 +17353,37 @@
           "target"
         ],
         "title": "DeliveryArtifact"
+      },
+      "DeliveryChange": {
+        "properties": {
+          "excerpt": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Excerpt",
+            "description": "Quote the current researcher's explicit change to the agreed deliverables."
+          },
+          "requested_outputs": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "table",
+                "figure",
+                "report"
+              ]
+            },
+            "type": "array",
+            "title": "Requested Outputs",
+            "description": "All saved products still requested after that change. [] means answer only."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "excerpt",
+          "requested_outputs"
+        ],
+        "title": "DeliveryChange"
       },
       "DeliveryItem": {
         "properties": {
@@ -16676,6 +18367,29 @@
         ],
         "title": "DescriptiveSummary"
       },
+      "DesignUse": {
+        "properties": {
+          "design_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Design Ref"
+          },
+          "use": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Use",
+            "description": "Exact use label supplied by exploration.form."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "design_ref",
+          "use"
+        ],
+        "title": "DesignUse",
+        "description": "One named comparison in an immutable sample design."
+      },
       "DiscardResearchTrial": {
         "properties": {
           "operation_id": {
@@ -16764,6 +18478,64 @@
           "society"
         ],
         "title": "DistributionPoint"
+      },
+      "EditNote": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Statement"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "unresolved": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unresolved"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "id",
+          "title",
+          "statement"
+        ],
+        "title": "EditNote"
       },
       "EditResearch": {
         "properties": {
@@ -17003,6 +18775,13 @@
             },
             "type": "array",
             "title": "Uses"
+          },
+          "corrections": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Corrections"
           }
         },
         "additionalProperties": false,
@@ -17012,6 +18791,47 @@
           "title"
         ],
         "title": "EvidenceTrace"
+      },
+      "ExceptionReading": {
+        "properties": {
+          "key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Key",
+            "description": "Values of the saved record key in order, including leading zeros."
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "minLength": 1
+            },
+            "type": "object",
+            "title": "Values",
+            "description": "New values for the selected non-key fields only."
+          },
+          "exclude": {
+            "type": "boolean",
+            "title": "Exclude",
+            "default": false
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "reason"
+        ],
+        "title": "ExceptionReading"
       },
       "ExcludeResearchObject": {
         "properties": {
@@ -17888,6 +19708,13 @@
               }
             ],
             "title": "Raw Record"
+          },
+          "source_context": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Source Context"
           }
         },
         "additionalProperties": false,
@@ -18940,6 +20767,74 @@
         ],
         "title": "ExplorationVariable"
       },
+      "ExportEdition": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "include": {
+            "type": "string",
+            "enum": [
+              "locations",
+              "note",
+              "excerpts"
+            ],
+            "title": "Include",
+            "default": "note"
+          },
+          "scripts": {
+            "type": "boolean",
+            "title": "Scripts",
+            "default": false
+          },
+          "input_files": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Input Files"
+          },
+          "parameters": {
+            "type": "boolean",
+            "title": "Parameters",
+            "default": false
+          },
+          "attribution": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attribution"
+          },
+          "terms": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "ExportEdition",
+        "description": "A download from the user's workstation. No publication or assistant action."
+      },
       "FactCorrection": {
         "properties": {
           "kind": {
@@ -19127,6 +21022,21 @@
               }
             ],
             "title": "Sheet"
+          },
+          "table_declarations": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Declarations"
           }
         },
         "additionalProperties": false,
@@ -19136,6 +21046,79 @@
           "format"
         ],
         "title": "FileContent"
+      },
+      "FindReadings": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "observation",
+                  "annotation",
+                  "criterion",
+                  "coding"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "collection": {
+            "type": "string",
+            "enum": [
+              "study",
+              "personal",
+              "both"
+            ],
+            "title": "Collection",
+            "default": "both"
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FindReadings"
       },
       "FindingEvidence": {
         "properties": {
@@ -19189,6 +21172,95 @@
           "unit"
         ],
         "title": "FormulaMethod"
+      },
+      "Frame": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id",
+            "description": "Exact saved coding edition."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          },
+          "outcome": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Outcome"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupContrast"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Comparison minus reference. Omit for a single proportion."
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language",
+            "description": "Column of language identifiers for counting distinct identifiers, not independent units."
+          },
+          "assignment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment",
+            "description": "Optional column of assignments distinct from the unit key."
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight",
+            "description": "One per row by default. Otherwise a nonnegative contribution."
+          },
+          "where": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "minLength": 1
+            },
+            "type": "object",
+            "title": "Where",
+            "description": "Exact inclusion conditions before checking group or outcome availability."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "outcome"
+        ],
+        "title": "Frame"
       },
       "FrozenRunInput": {
         "properties": {
@@ -19485,6 +21557,34 @@
           "rate"
         ],
         "title": "GraphRate"
+      },
+      "GroupContrast": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column"
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reference"
+          },
+          "comparison": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Comparison",
+            "description": "Subtract the reference from this group."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "reference",
+          "comparison"
+        ],
+        "title": "GroupContrast"
       },
       "GroupCount": {
         "properties": {
@@ -20086,6 +22186,40 @@
         "title": "InputObservationSource",
         "description": "Frozen source bindings or generating execution for one direct input measurement."
       },
+      "InputVersion": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "sha256",
+          "format",
+          "kind"
+        ],
+        "title": "InputVersion"
+      },
       "InquiryAnalysis": {
         "properties": {
           "id": {
@@ -20375,6 +22509,27 @@
         ],
         "title": "InquiryReport"
       },
+      "InspectRecipe": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "program": {
+            "type": "boolean",
+            "title": "Program",
+            "description": "Load script texts and inline parameters if available. Never executes them.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "InspectRecipe"
+      },
       "Interpretation": {
         "properties": {
           "id": {
@@ -20656,6 +22811,13 @@
               }
             ]
           },
+          "knowledge": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionChange"
+            },
+            "type": "array",
+            "title": "Knowledge"
+          },
           "answers": {
             "items": {
               "$ref": "#/components/schemas/QuestionAnswer"
@@ -20866,6 +23028,122 @@
           "numeric",
           "categorical"
         ]
+      },
+      "KnowledgeChoice": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "knowledge",
+            "title": "Kind"
+          },
+          "question_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Question Id"
+          },
+          "expected_question_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Question Version"
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Purpose",
+            "description": "What is being classified or interpreted. Reuse the current purpose verbatim to replace its choice."
+          },
+          "edition_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edition Id",
+            "description": "Exact study edition, or null to release this use. Never a floating latest edition."
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id",
+            "description": "Last decision for this question and purpose, including a release. Null for the first adoption."
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "criterion",
+              "source",
+              "exception",
+              "correction",
+              "coverage",
+              "combined"
+            ],
+            "title": "Change",
+            "default": "criterion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "question_id",
+          "expected_question_version",
+          "purpose",
+          "edition_id",
+          "previous_id"
+        ],
+        "title": "KnowledgeChoice",
+        "description": "One edition for a named use. Other purposes, even within the question, are independent."
+      },
+      "KnowledgeInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "knowledge",
+            "title": "Kind"
+          },
+          "edition_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Edition Id"
+          },
+          "input_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "edition_id"
+        ],
+        "title": "KnowledgeInput",
+        "description": "A study coding, an available replay input or a temporary personal coding table."
       },
       "LanguageContributions": {
         "properties": {
@@ -21588,6 +23866,46 @@
         ],
         "title": "LossPattern"
       },
+      "ManualTable": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "manual",
+            "title": "Kind"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Records"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "records"
+        ],
+        "title": "ManualTable"
+      },
       "MatchedComparison": {
         "properties": {
           "before": {
@@ -22075,6 +24393,40 @@
           "measurement_reading"
         ],
         "title": "MaterialSnapshot"
+      },
+      "MaterialTable": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "material",
+            "title": "Kind"
+          },
+          "material_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Material Id"
+          },
+          "society_collection_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Collection Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "material_id"
+        ],
+        "title": "MaterialTable",
+        "description": "A derived or published shelf column, using its saved adoption."
       },
       "MaterialsInput": {
         "properties": {
@@ -23302,13 +25654,13 @@
             "type": "string",
             "minLength": 1,
             "title": "Title",
-            "description": "Short name of the research choice"
+            "description": "The question this choice can answer, in the researcher's terms."
           },
           "reason": {
             "type": "string",
             "minLength": 1,
             "title": "Reason",
-            "description": "What uncertainty in the current evidence motivates this choice, in plain language."
+            "description": "Say what the evidence leaves open and how this step would tell. For a method change, keep the question and measurement fixed and explain the method here."
           },
           "consequence": {
             "anyOf": [
@@ -23320,7 +25672,7 @@
               }
             ],
             "title": "Consequence",
-            "description": "When consequential, say how possible outcomes would affect the explanation or where this route stops. Make a change of phenomenon visible here. Avoid repeating the reason."
+            "description": "Only when it changes interpretation, explain a different measure, scope or what a possible result would let the researcher conclude."
           },
           "message": {
             "type": "string",
@@ -23441,6 +25793,110 @@
           "function"
         ],
         "title": "NumericMethod"
+      },
+      "ObservationContext": {
+        "properties": {
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "variety": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variety"
+          },
+          "community": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Community"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time",
+            "description": "Observation period, distinct from publication or focal year."
+          },
+          "setting": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setting",
+            "description": "Construction, speaker group or elicitation context."
+          },
+          "works": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Works",
+            "description": "Verified bibliographic identifiers, preferably DOI or the same full bibliographic label when source keys differ."
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation",
+            "description": "Identified observation, e.g. a particular survey plus entry. Never a language code alone."
+          },
+          "uncertainty": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertainty"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ObservationContext",
+        "description": "Scope reported for this particular observation, separate from a database join key."
       },
       "ObservationsInput-Input": {
         "properties": {
@@ -23618,6 +26074,46 @@
         "additionalProperties": false,
         "type": "object",
         "title": "OperationBasis"
+      },
+      "OriginLink": {
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Columns"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source",
+            "description": "What the key(s) point to and how to interpret repeated keys."
+          },
+          "source_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Index",
+            "description": "Optional zero-based index in the attached sources."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "columns",
+          "source"
+        ],
+        "title": "OriginLink",
+        "description": "Keep the actual foreign keys, including repeated origins, in selected columns."
       },
       "OtherReading": {
         "properties": {
@@ -23899,7 +26395,8 @@
               "adopt",
               "reject",
               "defer",
-              "compare"
+              "compare",
+              "withdraw"
             ],
             "title": "Disposition"
           },
@@ -24488,9 +26985,22 @@
               "report",
               "task",
               "common_sample",
-              "evidence"
+              "evidence",
+              "personal_note",
+              "script_revision"
             ],
             "title": "Kind"
+          },
+          "from_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Revision"
           },
           "location": {
             "anyOf": [
@@ -24599,20 +27109,65 @@
             "title": "Kind"
           },
           "reference_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "minItems": 1,
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Reference Ids"
+          },
+          "sample_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Ref",
+            "description": "Join frozen members to tip provenance, tree and endpoint locations."
+          },
+          "scenario_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Ref",
+            "description": "Use the alternative pairing members instead."
+          },
+          "column_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Id",
+            "description": "Choose an original language column for multi-source sites."
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "name",
-          "kind",
-          "reference_ids"
+          "kind"
         ],
         "title": "PhylogenyInput"
       },
@@ -24812,7 +27367,15 @@
               "joint"
             ],
             "title": "Population",
-            "description": "Eligible originals (sample_ref only), or joint members (sample_ref or scenario_ref)."
+            "description": "Eligible originals including gaps, or joint members. Choose either a sample or a saved pairing trial."
+          },
+          "isolate_with": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Isolate With",
+            "description": "Eligible only. List the same scenario_refs on each comparison. For assessment, purge_links uses all their links plus the original sample, including the chosen trial."
           }
         },
         "additionalProperties": false,
@@ -24910,6 +27473,14 @@
             "type": "integer",
             "title": "Seed",
             "default": 0
+          },
+          "recovery": {
+            "items": {
+              "$ref": "#/components/schemas/RecoveryTarget"
+            },
+            "type": "array",
+            "title": "Recovery",
+            "description": "Host-only comparisons to restore on the known records, replacing only the masked part. One result per mask and target."
           }
         },
         "additionalProperties": false,
@@ -25330,6 +27901,102 @@
           "rationale"
         ],
         "title": "ProposeMeasurements"
+      },
+      "Protocol": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "comparable_when": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparable When"
+          },
+          "undecided_when": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undecided When"
+          },
+          "exceptions": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Exceptions"
+          },
+          "motivated_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivated By",
+            "description": "Origin of the rule, distinct from the recorder and reviewer."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit"
+        ],
+        "title": "Protocol",
+        "description": "Optional structured details supplement a plain-language rule."
+      },
+      "PublicSource": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "final_url": {
+            "type": "string",
+            "title": "Final Url"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "archive_file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive File Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "final_url",
+          "size"
+        ],
+        "title": "PublicSource"
       },
       "PublicationLink": {
         "properties": {
@@ -26038,6 +28705,9 @@
               },
               {
                 "$ref": "#/components/schemas/PairingChoice"
+              },
+              {
+                "$ref": "#/components/schemas/KnowledgeChoice"
               }
             ],
             "title": "Decision"
@@ -26095,6 +28765,13 @@
             },
             "type": "array",
             "title": "Affected"
+          },
+          "expanded_from": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Expanded From"
           }
         },
         "additionalProperties": false,
@@ -26506,6 +29183,316 @@
         ],
         "title": "ReaderState"
       },
+      "Reading": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "series": {
+            "type": "string",
+            "title": "Series"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "observation",
+              "annotation",
+              "criterion",
+              "coding"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "collection": {
+            "type": "string",
+            "enum": [
+              "study",
+              "personal"
+            ],
+            "title": "Collection"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "source_count": {
+            "type": "integer",
+            "title": "Source Count"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Count"
+          },
+          "retention": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "locations",
+                  "note",
+                  "excerpts"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement": {
+            "type": "string",
+            "title": "Statement"
+          },
+          "unresolved": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unresolved"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/Anchor"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "recorded_by": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Recorded By"
+          },
+          "revises": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revises"
+          },
+          "retained_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained From"
+          },
+          "personal_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Personal Revision"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Protocol"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewExtent"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "series",
+          "revision",
+          "kind",
+          "title",
+          "created_at",
+          "collection",
+          "source_count",
+          "statement",
+          "sources",
+          "recorded_by"
+        ],
+        "title": "Reading"
+      },
+      "ReadingDraft": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "observation",
+              "annotation",
+              "criterion",
+              "coding"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Title"
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Statement",
+            "description": "Reading or criterion, not an instruction or an adoption."
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope",
+            "description": "Supported objects, construction, variety, population, date or conditions."
+          },
+          "unresolved": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unresolved"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Protocol"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingTable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Save one keyed coding from manual rows, an upload, a shelf material or a completed CSV/TSV artifact."
+          },
+          "tags": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceChoice"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "revises": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revises",
+            "description": "Revise this exact study edition. Omit for a parallel interpretation."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "statement"
+        ],
+        "title": "ReadingDraft"
+      },
       "ReadingIssue": {
         "properties": {
           "affects": {
@@ -26539,6 +29526,39 @@
           "message"
         ],
         "title": "ReadingIssue"
+      },
+      "ReadingPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Summary"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ReadingPage"
       },
       "ReadingUpdate": {
         "properties": {
@@ -26589,6 +29609,79 @@
           "after"
         ],
         "title": "ReadingUpdate"
+      },
+      "Recipe": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "python",
+              "r"
+            ],
+            "title": "Language"
+          },
+          "entry": {
+            "type": "string",
+            "title": "Entry"
+          },
+          "output": {
+            "type": "string",
+            "title": "Output"
+          },
+          "scripts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Scripts"
+          },
+          "scripts_available": {
+            "type": "boolean",
+            "title": "Scripts Available"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputVersion"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "parameters_required": {
+            "type": "boolean",
+            "title": "Parameters Required",
+            "default": false
+          },
+          "parameters_available": {
+            "type": "boolean",
+            "title": "Parameters Available",
+            "default": false
+          },
+          "environment": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Environment"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "language",
+          "entry",
+          "output",
+          "scripts",
+          "scripts_available",
+          "inputs"
+        ],
+        "title": "Recipe"
       },
       "RecordTarget": {
         "properties": {
@@ -26663,7 +29756,9 @@
                   "passage",
                   "observation",
                   "input",
-                  "inquiry"
+                  "upload",
+                  "inquiry",
+                  "knowledge"
                 ]
               }
             ],
@@ -26786,6 +29881,71 @@
         ],
         "title": "RecoveryFileInput",
         "description": "Explicitly inspect a file left by a failed calculation in this study.\n\nCopy the mount supplied by code.read. File integrity does not imply a correct or complete\nfit. Check inputs, shape, chain count, settings and diagnostics before using the data."
+      },
+      "RecoveryTarget": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "event": {
+            "items": {
+              "$ref": "#/components/schemas/Scalar"
+            },
+            "type": "array",
+            "title": "Event",
+            "description": "Original event levels, empty for a numeric mean."
+          },
+          "inapplicable": {
+            "items": {
+              "$ref": "#/components/schemas/Scalar"
+            },
+            "type": "array",
+            "title": "Inapplicable",
+            "description": "Original levels outside the event denominator."
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "comparison": {
+            "items": {
+              "$ref": "#/components/schemas/Scalar"
+            },
+            "type": "array",
+            "title": "Comparison"
+          },
+          "reference": {
+            "items": {
+              "$ref": "#/components/schemas/Scalar"
+            },
+            "type": "array",
+            "title": "Reference"
+          },
+          "weight_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Weight By",
+            "description": "Optional known fields for a response-weighted comparator."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "RecoveryTarget",
+        "description": "Fixed original-unit mean, share or comparison minus reference."
       },
       "ReductionCoefficient": {
         "properties": {
@@ -27543,6 +30703,69 @@
         "title": "ReplyClaim",
         "description": "Only a turn can carry a notice about an operation alongside findings."
       },
+      "ReplyDelivery": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "research_id": {
+            "type": "string",
+            "title": "Research Id"
+          },
+          "delegation_id": {
+            "type": "string",
+            "title": "Delegation Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryArtifact"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "generation",
+          "research_id",
+          "delegation_id",
+          "created_at",
+          "artifacts"
+        ],
+        "title": "ReplyDelivery"
+      },
+      "ReplyReference": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Generation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "generation"
+        ],
+        "title": "ReplyReference"
+      },
       "ReportCitation": {
         "properties": {
           "claim_path": {
@@ -27785,6 +31008,16 @@
             "type": "object",
             "title": "Judgment Updates"
           },
+          "evidence_updates": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ReviewCause"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Evidence Updates"
+          },
           "narrative": {
             "anyOf": [
               {
@@ -27944,6 +31177,13 @@
             },
             "type": "object",
             "title": "Citations"
+          },
+          "evidence_changes": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCause"
+            },
+            "type": "array",
+            "title": "Evidence Changes"
           }
         },
         "type": "object",
@@ -28523,6 +31763,17 @@
             "title": "Target",
             "description": "Population, unit, denominator, event and direction as relevant."
           },
+          "design": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DesignUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Use an existing frozen target for this question. Target text explains it."
+          },
           "baseline": {
             "$ref": "#/components/schemas/ComparisonCase"
           },
@@ -28719,6 +31970,45 @@
             "type": "array",
             "title": "Targets"
           },
+          "requested_outputs": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "table",
+                "figure",
+                "report"
+              ]
+            },
+            "type": "array",
+            "title": "Requested Outputs"
+          },
+          "change_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangeSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delivered_reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delivered_artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryArtifact"
+            },
+            "type": "array",
+            "title": "Delivered Artifacts"
+          },
           "shelf_delivery": {
             "items": {
               "$ref": "#/components/schemas/ShelfDeliveryItem"
@@ -28733,6 +32023,7 @@
               "waiting",
               "delivering",
               "needs_input",
+              "blocked",
               "completed",
               "failed",
               "stopped",
@@ -28770,6 +32061,7 @@
           "source_task_id",
           "task_id",
           "targets",
+          "requested_outputs",
           "shelf_delivery",
           "status",
           "feedback",
@@ -28926,6 +32218,27 @@
                 "type": "null"
               }
             ]
+          },
+          "public_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "declared_tables": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declared Tables"
           }
         },
         "additionalProperties": false,
@@ -29873,6 +33186,7 @@
               "artifact",
               "recovery_file",
               "chart_members",
+              "knowledge",
               "upload"
             ],
             "title": "Kind"
@@ -30426,6 +33740,105 @@
         ],
         "title": "ResultSource"
       },
+      "Retain": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/RetainChoice"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Entries"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction",
+            "description": "For assistant actions quote the exact current user instruction authorizing personal retention, including the requested extent."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "entries"
+        ],
+        "title": "Retain"
+      },
+      "RetainChoice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id",
+            "description": "Exact study edition to retain."
+          },
+          "include": {
+            "type": "string",
+            "enum": [
+              "locations",
+              "note",
+              "excerpts"
+            ],
+            "title": "Include",
+            "description": "Locations and bibliography alone, author's note/output as well, or those plus the selected original excerpts. Never entire upstream files."
+          },
+          "revises": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revises",
+            "description": "Only for a new edition of this exact personal predecessor."
+          },
+          "scripts": {
+            "type": "boolean",
+            "title": "Scripts",
+            "description": "Include executed script revisions only with explicit permission.",
+            "default": false
+          },
+          "input_files": {
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Input Files",
+            "description": "Only the named direct inputs explicitly authorized for future use."
+          },
+          "parameters": {
+            "type": "boolean",
+            "title": "Parameters",
+            "description": "Include the selected execution's inline inputs and variants only when explicitly requested.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "include"
+        ],
+        "title": "RetainChoice"
+      },
       "RetrievalStatus": {
         "properties": {
           "state": {
@@ -30531,6 +33944,114 @@
           "reason"
         ],
         "title": "ReviewCause"
+      },
+      "ReviewChoice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "accept_rule": {
+            "type": "boolean",
+            "title": "Accept Rule",
+            "default": false
+          },
+          "source_indices": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "title": "Source Indices",
+            "description": "Only sources personally checked, zero-based."
+          },
+          "row_indices": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "title": "Row Indices",
+            "description": "Only coding rows personally checked, zero-based."
+          },
+          "undo": {
+            "type": "boolean",
+            "title": "Undo",
+            "description": "Remove these attestations, leaving other checks alone.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "ReviewChoice"
+      },
+      "ReviewExtent": {
+        "properties": {
+          "rule_accepted": {
+            "type": "boolean",
+            "title": "Rule Accepted",
+            "default": false
+          },
+          "checked_sources": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Checked Sources"
+          },
+          "checked_rows": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Checked Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReviewExtent"
+      },
+      "ReviewReadings": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChoice"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Entries"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction",
+            "description": "Quote the user's actual statement of review or approval in this turn."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "entries"
+        ],
+        "title": "ReviewReadings"
       },
       "ReviewedChange": {
         "properties": {
@@ -31053,14 +34574,34 @@
             "title": "Target Population",
             "description": "Intended population in words, separate from observed coverage."
           },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id",
+            "description": "Optional study question for all these uses."
+          },
           "weighting": {
-            "type": "string",
-            "enum": [
-              "members",
-              "equal_language"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "members",
+                  "equal_language"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
             "title": "Weighting",
-            "default": "members"
+            "description": "Optional explicit allocation. For language comparisons, the default divides one vote across each language's retained pairs."
           },
           "matching_language_source": {
             "anyOf": [
@@ -31463,6 +35004,16 @@
       },
       "SampleReading": {
         "properties": {
+          "design": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DesignUse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "audit": {
             "anyOf": [
               {
@@ -31699,6 +35250,73 @@
             ],
             "title": "Outcome Id",
             "description": "Optional outcome among material_ids. Descriptions need no outcome."
+          },
+          "joint_exposure": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joint Exposure",
+            "description": "Only for a joint exposure hypothesis. State the evidence and how multiple societies jointly inform a single measured language outcome. Omit for counts and alternatives."
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "language",
+                  "society",
+                  "pair"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit",
+            "description": "Whose quantity is described. Defaults to the outcome's original unit, otherwise the sample unit. A pair need not be an independent observation."
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Exact outcome code for a proportion."
+          },
+          "contrast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupContrast"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Group by another material ID. Comparison minus reference."
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Denominator",
+            "description": "Intended eligibility in words, not a data filter."
           }
         },
         "additionalProperties": false,
@@ -32057,6 +35675,31 @@
           "basis"
         ],
         "title": "SaveMeasurementInterpretation"
+      },
+      "SaveReadings": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ReadingDraft"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Entries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "entries"
+        ],
+        "title": "SaveReadings"
       },
       "SaveRequirement": {
         "properties": {
@@ -32534,6 +36177,22 @@
         ],
         "title": "SavedTransformOut"
       },
+      "Scalar": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
       "ScienceSummary": {
         "properties": {
           "title": {
@@ -33005,6 +36664,91 @@
         ],
         "title": "ScopedMaterialsOut"
       },
+      "ScriptComparison": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "from_name": {
+            "type": "string",
+            "title": "From Name"
+          },
+          "from_generation": {
+            "type": "integer",
+            "title": "From Generation"
+          },
+          "diff": {
+            "type": "string",
+            "title": "Diff"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "generation",
+          "from_name",
+          "from_generation",
+          "diff"
+        ],
+        "title": "ScriptComparison"
+      },
+      "ScriptRevision": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "generation",
+          "text"
+        ],
+        "title": "ScriptRevision"
+      },
+      "ScriptTable": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "artifact",
+            "title": "Kind"
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "run_id",
+          "artifact_name"
+        ],
+        "title": "ScriptTable"
+      },
       "SearchPlan": {
         "properties": {
           "branches": {
@@ -33447,7 +37191,6 @@
               "minLength": 1
             },
             "type": "array",
-            "minItems": 1,
             "title": "Object Fields"
           },
           "object_table": {
@@ -33461,7 +37204,6 @@
               "minLength": 1
             },
             "type": "array",
-            "minItems": 1,
             "title": "Object Key Fields"
           },
           "value_path": {
@@ -33530,6 +37272,93 @@
         ],
         "title": "SourceBinding",
         "description": "An observation query, not a global eligibility or matching policy."
+      },
+      "SourceChoice": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/RecordTarget",
+            "description": "For a passage or observation, supply its issued evidence link as id, including any position. A measurement ID identifies a definition, not the prose of the publication."
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote",
+            "description": "Exact excerpt of the selected text. No paraphrases."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "original",
+              "reported",
+              "counterexample",
+              "context"
+            ],
+            "title": "Role",
+            "default": "original"
+          },
+          "citation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation",
+            "description": "Bibliographic details or original example number."
+          },
+          "described_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Described By",
+            "description": "Whose observation is reported, if known."
+          },
+          "rights": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rights",
+            "description": "Documented source terms or permission, if known. Do not infer a licence from public access."
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "title": "SourceChoice"
       },
       "SourceExcerpt": {
         "properties": {
@@ -34098,6 +37927,19 @@
             "type": "array",
             "title": "Targets"
           },
+          "requested_outputs": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "table",
+                "figure",
+                "report"
+              ]
+            },
+            "type": "array",
+            "title": "Requested Outputs",
+            "description": "Saved products the researcher actually asked for, in addition to your answer. Use [] for an answer alone. Include report only for a formal workbench document. Include both table and report when the researcher wants the table first and a report later. Intermediate analyses remain your choice."
+          },
           "shelf_materials": {
             "items": {
               "$ref": "#/components/schemas/ShelfRequest"
@@ -34473,6 +38315,330 @@
           "output_variable_id"
         ],
         "title": "StoredTransformCommand"
+      },
+      "Summary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "series": {
+            "type": "string",
+            "title": "Series"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "observation",
+              "annotation",
+              "criterion",
+              "coding"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "collection": {
+            "type": "string",
+            "enum": [
+              "study",
+              "personal"
+            ],
+            "title": "Collection"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "source_count": {
+            "type": "integer",
+            "title": "Source Count"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Count"
+          },
+          "retention": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "locations",
+                  "note",
+                  "excerpts"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "series",
+          "revision",
+          "kind",
+          "title",
+          "created_at",
+          "collection",
+          "source_count"
+        ],
+        "title": "Summary"
+      },
+      "TableInfo": {
+        "properties": {
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "key": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "upload",
+              "artifact",
+              "material",
+              "edition"
+            ],
+            "title": "Origin"
+          },
+          "adjustments": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionReading"
+            },
+            "type": "array",
+            "title": "Adjustments"
+          },
+          "original_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Sha256"
+          },
+          "unknown": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Unknown"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/CodeMeaning"
+            },
+            "type": "array",
+            "title": "Labels"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/OriginLink"
+            },
+            "type": "array",
+            "title": "Links"
+          },
+          "linked_inputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Linked Inputs"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recipe"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "criterion": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criterion"
+          },
+          "complete_file": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Complete File"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit",
+          "key",
+          "fields",
+          "rows",
+          "sha256",
+          "origin"
+        ],
+        "title": "TableInfo"
+      },
+      "TablePage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 150.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 25
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "match": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "minLength": 1
+            },
+            "type": "object",
+            "title": "Match",
+            "description": "Match all specified field values exactly before pagination."
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "TablePage"
       },
       "TaskCommand": {
         "properties": {
@@ -34927,6 +39093,16 @@
               }
             ]
           },
+          "background_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "work_resolution": {
             "anyOf": [
               {
@@ -35268,6 +39444,16 @@
       },
       "TaskResult": {
         "properties": {
+          "delivery_change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inline_links": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PathTarget"
@@ -35736,6 +39922,16 @@
             "title": "Delegation Id"
           },
           "interrupted_work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "background_from": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ActionContext"
@@ -37711,6 +41907,34 @@
               }
             ],
             "title": "Sheet"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
           }
         },
         "additionalProperties": false,
@@ -37734,6 +41958,16 @@
           },
           "value": {
             "$ref": "#/components/schemas/ResearchFile"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadedTableHeader"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -37744,6 +41978,65 @@
         ],
         "title": "UploadSnapshot",
         "description": "The file identity is frozen. Its contents stay in the private store."
+      },
+      "UploadedTable": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "upload",
+            "title": "Kind"
+          },
+          "file_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "File Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "file_id"
+        ],
+        "title": "UploadedTable"
+      },
+      "UploadedTableHeader": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "tsv",
+              "xlsx"
+            ],
+            "title": "Format"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encoding"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "format",
+          "columns"
+        ],
+        "title": "UploadedTableHeader"
       },
       "UserChoice": {
         "properties": {
@@ -38726,7 +43019,7 @@
               }
             ],
             "title": "Member Unit",
-            "description": "What one original member row represents, when known. A mark's unit describes the plotted object separately."
+            "description": "What one source row represents. Describing it does not make it a sample member."
           },
           "glottocode_column": {
             "anyOf": [
@@ -39134,7 +43427,7 @@
               }
             ],
             "title": "Member Unit",
-            "description": "What one original member row represents, when known. A mark's unit describes the plotted object separately."
+            "description": "What one source row represents. Describing it does not make it a sample member."
           },
           "glottocode_column": {
             "anyOf": [
@@ -39918,6 +44211,28 @@
           "reference"
         ],
         "title": "WebPosition"
+      },
+      "Withdraw": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "id"
+        ],
+        "title": "Withdraw"
       },
       "WithinContrast": {
         "properties": {

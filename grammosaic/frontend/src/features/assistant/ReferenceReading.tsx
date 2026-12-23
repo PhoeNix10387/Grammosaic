@@ -2,6 +2,8 @@ import { formatNumber } from "../../shared/formatNumber";
 import { DomainVisualizationReading } from "../samples/DomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
 import { FileReferenceReading } from "../files/DiscussionFiles";
+import { OriginalSelection } from "../evidence/EvidenceReader";
+import type { UploadReference } from "../files/discussionFiles";
 import { SavedReportPreview } from "../report/SavedReportPreview";
 import { codeApi } from "../../shared/api/code";
 import { reportApi } from "../../shared/api/report";
@@ -39,6 +41,13 @@ type Props = {
   onExplore?: OpenExploration;
 };
 
+function UploadRows({ research, source }: { research: string; source: UploadReference }) {
+  return <OriginalSelection research={research} target={{
+    kind: "upload", id: source.file_id, version: source.sha256,
+    row_indices: source.row_indices, column: source.column,
+  }} />;
+}
+
 export function PendingReferenceReading({
   reference,
   ...props
@@ -47,7 +56,7 @@ export function PendingReferenceReading({
   const [error, setError] = useState("");
   const identity = JSON.stringify(reference);
   useEffect(() => {
-    if (reference.kind === "variable") return;
+    if (reference.kind === "variable" || (reference.kind === "upload" && reference.row_indices)) return;
     const controller = new AbortController();
     setSnapshot(undefined);
     setError("");
@@ -62,6 +71,8 @@ export function PendingReferenceReading({
       });
     return () => controller.abort();
   }, [props.research, identity, props.measurementVersion]);
+  if (reference.kind === "upload" && reference.row_indices)
+    return <UploadRows research={props.research} source={reference} />;
   if (reference.kind === "variable")
     return (
       <button
@@ -548,8 +559,11 @@ export function ReferenceReading({
     <div
       className={`reference-reading${snapshot.kind === "report" ? " reference-reading-report" : ""}`}
     >
-      {snapshot.kind === "upload" &&
-        <FileReferenceReading research={research} file={snapshot.value} sheet={snapshot.request.sheet ?? undefined} />}
+      {snapshot.kind === "upload" && (snapshot.request.row_indices ? (
+        <UploadRows research={research} source={snapshot.request} />
+      ) : (
+        <FileReferenceReading research={research} file={snapshot.value} sheet={snapshot.request.sheet ?? undefined} />
+      ))}
       {onExplore && explorationReference && (
         <button type="button" onClick={() => onExplore(explorationReference)}>
           在工作区查看

@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from grammosaic.data.exploration.types import DescriptiveCell
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.comparison_target import DesignUse, Weighting
 from grammosaic.research.evidence_parts import SampleCoordinates, SampleReading
 
 
@@ -16,7 +17,14 @@ class SampleSelection(Model):
         min_length=1,
         description="Exact frozen sample from coverage, material exploration or an attachment.",
     )
-    weighting: Literal["members", "equal_language"] = "members"
+    design: DesignUse | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Pass the design from the returned selection to retain its comparison.",
+    )
+    weighting: Weighting | None = Field(
+        default=None, description="Defaults to the selected design's rule, otherwise row counts."
+    )
     column_ids: list[str] | None = Field(
         default=None,
         min_length=2,
@@ -114,7 +122,11 @@ def tabulate(columns, members, query: SampleSelection, *, expand):
         "joint_proportion": grid.indices(),
     }.get(query.metric, ())
     value["sample_reading"] = SampleReading(
-        weighting=query.weighting, axes=axes, cell=query.cell, metric=query.metric
+        weighting=query.weighting,
+        design=query.design,
+        axes=axes,
+        cell=query.cell,
+        metric=query.metric,
     ).model_dump(mode="json", exclude_none=True)
     value["selected_cell"] = {
         **grid.cell(x, y),

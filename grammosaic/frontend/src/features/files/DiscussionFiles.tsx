@@ -194,7 +194,7 @@ export function DiscussionFiles({
                           onChange={(ev) => choose(file, ev.target.checked)}
                         />
                         <span>
-                          <strong>{fileTitle(file, files, ref?.sheet)}</strong>
+                          <strong>{fileTitle(file, files, ref)}</strong>
                           <small>
                             {file.archive?.filename && file.archive.filename + "　"}
                             {when(file)}　{fileSize(file.size)}　

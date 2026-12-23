@@ -83,10 +83,7 @@ prior_spherical_effect <- function(spde,A,n) {
   if (!identical(spde$model,"pcmatern") || spde$n.theta!=2L ||
       !identical(hyper$theta1$prior,"pcmatern") || length(pc)!=3L ||
       any(!is.finite(pc)) || any(pc<=0)) stop("Unsupported mesh prior")
-  constraints <- spde$f$extraconstr
-  if(isTRUE(spde$f$constr)) constraints <- list(
-      A=rbind(constraints$A,rep(1,spde$n.spde)),e=c(constraints$e,0))
-  if(is.null(constraints)) stop("Mesh integration constraint unavailable")
+  constraints <- spherical_constraints(spde)
   range <- if(isTRUE(hyper$theta1$fixed)) rep(exp(hyper$theta1$initial),n) else
     (pc[1]/rexp(n))^(2/pc[3])
   sigma <- if(isTRUE(hyper$theta2$fixed)) rep(exp(hyper$theta2$initial),n) else rexp(n,pc[2])

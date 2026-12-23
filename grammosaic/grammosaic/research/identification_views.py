@@ -14,6 +14,7 @@ _METHOD = {
     "random_search": "按种子随机试算",
     "linear": "按各项贡献的方向求端点",
     "fractional": "按可选贡献求分式极值",
+    "ratio_difference": "分组重算分子和分母后取差值范围",
     "unresolved": "尚缺确定范围所需的依据",
 }
 
@@ -150,6 +151,48 @@ def range_items(out, prefix, frame, originals, results, unit, references):
         if rows and rows[-1] >= len(frame):
             raise ValueError(f"An original position for {label} is outside the frame")
         relations = []
+        for arm, roles in result.frame_roles.items():
+            for role, indices in roles.items():
+                if not indices:
+                    continue
+                if min(indices) < 0 or max(indices) >= len(frame):
+                    raise ValueError("Event bounds require the original frame in its saved order")
+                arm_name = {"comparison": "比较组", "reference": "参照组", "rate": "研究范围"}[arm]
+                description = {
+                    "event": "符合条件",
+                    "other": "其他适用记录",
+                    "inapplicable": "不适用",
+                    "missing": "适用但未记录",
+                    "eligibility": "适用性未知",
+                    "unresolved": "无法确定",
+                    "conflict": "记录冲突",
+                    "unpaired": "未建立对应",
+                    "excluded": "范围之外",
+                }[role]
+                relations.append(
+                    dict(
+                        role=f"{arm}_{role}",
+                        source=dict(file=originals, rows=list(indices)),
+                        note=f"{arm_name}的{description}",
+                    )
+                )
+        if result.method == "ratio_difference" and result.minimum:
+            path = f"{name}.sides.csv"
+            _csv(
+                out / path,
+                [
+                    {"extreme": side, "arm": arm, **values}
+                    for side, endpoint in (("minimum", result.minimum), ("maximum", result.maximum))
+                    for arm, values in endpoint.sides.items()
+                ],
+            )
+            relations.append(
+                dict(
+                    role="components",
+                    source=dict(file=path),
+                    note="两端各自的比较组与参照组分子、分母",
+                )
+            )
         if result.unknowns:
             domains = f"{name}.domains.csv"
             _csv(out / domains, _witnesses(result))

@@ -50,6 +50,7 @@ from grammosaic.research import (
     code_progress,
 )
 from grammosaic.research.code_cases import CalculationCase, CaseKey, CaseOutcome
+from grammosaic.research.knowledge import borrowing
 from grammosaic.research.code_inputs import (
     CodeFileInput,
     CodeValueInput,
@@ -91,7 +92,8 @@ class CodeScienceChoices(Model):
         description="Random generator, seeds and split identities actually used, if applicable.",
     )
     rationale: ChoiceText | None = Field(
-        default=None, description="Why these choices were adopted."
+        default=None, description="Why these choices fit. For a consequential aggregation, state "
+        "what each resulting record represents and which distinctions it preserves or loses."
     )
 
 
@@ -200,6 +202,7 @@ class CodeArtifact(Model):
     science: ScienceSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     view_error: str | None = None
     pairing_counts: dict[str, int] | None = None
+    unresolved_row_links: list[str] | None = Field(default=None, exclude_if=lambda v: not v)
     origin: Literal["execution", "authored_view"] = "execution"
     created_at: str | None = None
 
@@ -410,6 +413,12 @@ def working_copy_source(service, owner, research_id, entry, analysis_id=None):
     from grammosaic.research.code_workspace import head_identity
 
     head = head_identity(service, owner, research_id, entry)
+    return revision_source(service, owner, research_id, head, analysis_id)
+
+
+def revision_source(service, owner, research_id, head, analysis_id=None):
+    """Resolve a specific owned revision without looking up the latest file again."""
+    entry = head["name"]
     bindings = {b["analysis_id"]: b["run_id"] for b in head["working_runs"]}
     if analysis_id is None and bindings:
         if len(bindings) > 1:
@@ -990,6 +999,7 @@ def _execute(service, owner, research_id, command, task_context):
                 service, owner, research_id, run.files, root / "files"
             )
             code_dependencies.freeze_files(root, run, scripts, serialized)
+        borrowing.register(service, owner, run, task_context)
         (root / "work" / "files").mkdir()
         (root / "work" / "files.json").touch()
         (root / "input.json").write_text(serialized, encoding="utf-8")
@@ -1082,7 +1092,9 @@ def _delivery_mode(run, row):
 
 def _check_execution_task(service, session, research_id, context, background):
     if not background or context is None:
-        return service.check_task(session, research_id, context)
+        # The run was admitted when its row was committed. Later questions
+        # interrupt the next decision, not this run's bookkeeping or result.
+        return service.check_task(session, research_id, context, existing_run=True)
     task = session.get(TaskRow, context["task_id"])
     identity = context.get("delegation_id") or (task.payload.get("delegation_id") if task else None)
     if identity:
@@ -1125,12 +1137,17 @@ def _check_execution_task(service, session, research_id, context, background):
     return task
 
 
-def _accepts_result(row, run, task_context):
+def _same_execution(row, run, task_context):
     return (
         row.operation_id == run.operation_id
         and row.research_id == run.research_id
         and row.payload.get("task_context") == task_context
-        and row.payload["status"] in {"queued", "running"}
+    )
+
+
+def _accepts_result(row, run, task_context):
+    return row.payload["status"] in {"queued", "running"} and _same_execution(
+        row, run, task_context
     )
 
 
@@ -1140,14 +1157,18 @@ class _CodeTimeout(TimeoutError):
         self.exit_code = exit_code
 
 
-def _invoke(args, stdout, stderr, active, deadline, timing, stop=None):
+def _invoke(args, stdout, stderr, active, deadline, timing, stop=None, *, overlays=None):
     """One deadline and cancellation boundary for all processes of an execution."""
     active()
     if time.monotonic() >= deadline:
         raise _CodeTimeout()
-    with measured_command(args, timing) as argv:
+    with (
+        borrowing.overlays(args, overlays) as (bound, handles),
+        measured_command(bound, timing) as argv,
+    ):
         process = subprocess.Popen(
-            argv, stdout=stdout, stderr=stderr, env={}, start_new_session=True
+            argv, stdout=stdout, stderr=stderr, env={}, start_new_session=True,
+            **({"pass_fds": handles} if handles else {}),
         )
         try:
             with observe(process, timing, stop) as wait:
@@ -1182,6 +1203,7 @@ def _work(service, owner, research_id, run, args, task_context, executable):
 
 def _run_calculation(service, owner, research_id, run, args, task_context, executable):
     root = _root(service, run.research_id, run.id)
+    borrowed = borrowing.identities(run)
     stop_signal = getattr(service.numerical_executor, "stop_signal", None)
     cancelled = stop_signal(run.id) if stop_signal else None
 
@@ -1200,6 +1222,7 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             status, error, background = current
             if status == "stopped":
                 raise ConflictError(error or "Code execution stopped")
+            borrowing.check(session, owner, borrowed)
             _check_execution_task(service, session, research_id, task_context, background)
 
     try:
@@ -1247,18 +1270,20 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             session.commit()
         with (root / "stdout.txt").open("wb") as stdout, (root / "stderr.txt").open("wb") as stderr:
             deadline = time.monotonic() + run.timeout_seconds if run.timeout_seconds else math.inf
+            overlays = borrowing.payloads(service, owner, run) if borrowed else {}
             if run.assessment:
                 from .assessment import evaluate
 
                 evaluate(root, run, lambda argv: _invoke(
                     argv, stdout, stderr, active, deadline, run.timing, cancelled
-                ))
+                ), **({"frame": next(iter(overlays.values()))} if overlays else {}))
                 run.exit_code = 0
             else:
                 if run.language == "python":
                     args = code_environment.with_public_fonts(service, args)
                 run.exit_code = _invoke(
-                    args, stdout, stderr, active, deadline, run.timing, cancelled
+                    args, stdout, stderr, active, deadline, run.timing, cancelled,
+                    **({"overlays": overlays} if overlays else {}),
                 )
             active()
             run.status = "succeeded" if run.exit_code == 0 else "failed"
@@ -1309,20 +1334,21 @@ def _finish(service, owner, research_id, run, task_context):
 
 
 def _has_publishable_result(run):
-    return run.status == "succeeded" or (
-        run.status == "failed" and bool(run.case_results and run.artifacts)
-    )
+    return code_dependencies.has_products(run.status, run.case_results, run.artifacts)
 
 
 def _publish(service, owner, research_id, run, task_context, *, notify):
     """Register the exact collected outputs, including their scientific readings."""
+    row_links = []
     if _has_publishable_result(run):
+        from grammosaic.research.code_record_links import index_links
         from grammosaic.research.code_results import attach_results
         from grammosaic.research.code_views import attach_views
 
         with run.timing.measure("indexing_ms"):
-            attach_views(service, owner, research_id, run)
+            row_links = attach_views(service, owner, research_id, run)
             attach_results(service, owner, research_id, run)
+            row_links.extend(index_links(_root(service, research_id, run.id), run))
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         row = session.get(CodeRunRow, run.id)
@@ -1334,15 +1360,30 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
             raise NotFoundError("本研究中没有该代码运行")
         record = service.owned(session, owner, research_id)
         if not _accepts_result(row, run, task_context):
+            # The stop transaction precedes the worker reaping its process. Only
+            # finish the timing observation, never its outputs, delivery or status.
+            if (
+                row.payload["status"] == "stopped"
+                and _same_execution(row, run, task_context)
+                and run.started_at and run.started_at == row.payload.get("started_at")
+                and run.timing.processes > row.payload["timing"]["processes"]
+            ):
+                row.payload = {**row.payload, "timing": run.timing.model_dump(mode="json")}
+                result = _output(record, row.payload)
+                session.commit()
+                return result
             return _output(record, row.payload)
         _delivery_mode(run, row)
         previous = row.payload["status"]
         try:
+            borrowing.check(session, owner, borrowing.identities(run))
             _check_execution_task(service, session, research_id, task_context, run.background)
         except ConflictError as error:
             run.status, run.error = "stopped", str(error)
         run.timing.registered_at = now()
         row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+        if row_links and _has_publishable_result(run):
+            session.add_all(row_links)
         if previous != run.status:
             _record_code_work(session, row)
         if run.background and run.status != "stopped" and task_context:
@@ -1382,7 +1423,7 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         result = _output(record, row.payload)
         session.commit()
     if registered := getattr(service.numerical_executor, "registered", None):
-        registered(run.id, unavailable=run.status != "succeeded" and not run.case_results)
+        registered(run.id, unavailable=not _has_publishable_result(run))
     callback = getattr(service, "code_completed", None)
     if notify and run.background and run.status != "stopped" and callback is not None:
         try:
@@ -1711,23 +1752,41 @@ def _bound_assignment_summary(payload, run_id, name):
     }
 
 
-def read_bound_input(service, run, name):
-    from grammosaic.research.code_inputs import file_preview, frozen_file
+def read_bound_input(service, run, name, *, pointer=None):
+    from grammosaic.research.code_inputs import (
+        file_preview,
+        frozen_file,
+        frozen_mount,
+        upload_location,
+    )
 
     item = frozen_file({f.name: f for f in run.resolved_files}, run.id, name)
+    if item.provenance.get("borrowed"):
+        return {
+            "id": run.id, "input_file": name, "format": item.format,
+            "size": item.size, "sha256": item.sha256, "borrowed": True,
+            "mount_again": frozen_mount(run.id, name),
+            "read": {"tool": "knowledge.rows", "arguments": {"id": item.provenance["edition_id"]}},
+        }
     data = _safe_file(_root(service, run.research_id, run.id) / "files", item.name).read_bytes()
     if hashlib.sha256(data).hexdigest() != item.sha256:
         raise ConflictError("Saved code input changed")
+    if pointer:
+        from grammosaic.research.knowledge.scope import public_record
+
+        return public_record(item,data,pointer)
     preview = item.preview if item.preview is not None else file_preview(data, item.format)
+    original = item.provenance.get("upload")
     return {
         "id": run.id,
         "input_file": name,
+        **({"original": upload_location(original)} if original else {}),
         "format": item.format,
         "size": item.size,
         "sha256": item.sha256,
         "preview": preview,
         "read_examples": item.read_examples,
-        "mount_again": {"kind": "run_input", "name": name, "run_id": run.id},
+        "mount_again": frozen_mount(run.id, name),
     }
 
 

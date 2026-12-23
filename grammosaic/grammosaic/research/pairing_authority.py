@@ -18,17 +18,32 @@ def decisions(events, sample_ref, question_id=None):
     ]
 
 
-def current_decisions(events):
-    """A deferral on B does not cancel an adoption of A. A new adoption replaces A."""
+def decisions_in_force(events):
+    """Keep the event returning to baseline, even when another trial is discussed later."""
     current = {}
+    ended = {}
     for event in events:
         change = event.decision
+        if not isinstance(change, PairingChoice):
+            continue
         key = change.question_id, change.sample_ref
-        if change.disposition == "adopt":
+        previous = current.get(key)
+        active = previous if previous and previous.decision.disposition == "adopt" else None
+        if change.disposition == "adopt" or (
+            active
+            and active.decision.scenario_ref == change.scenario_ref
+            and change.disposition in {"defer", "reject", "withdraw"}
+        ):
+            if active:
+                ended[active.id] = "replaced" if change.disposition == "adopt" else "withdrawn"
             current[key] = event
-        elif key in current and current[key].decision.scenario_ref == change.scenario_ref:
-            del current[key]
-    return current
+    return current, ended
+
+
+def current_decisions(events):
+    return {
+        k: e for k, e in decisions_in_force(events)[0].items() if e.decision.disposition == "adopt"
+    }
 
 
 def check_choice(session, study, event, events):
@@ -43,10 +58,17 @@ def check_choice(session, study, event, events):
     history = decisions(events, choice.sample_ref, choice.question_id)
     if (history[-1].id if history else None) != choice.previous_id:
         raise ConflictError("这个问题下的配对决定已更新，请重新查看。")
+    active = current_decisions(history).get((choice.question_id, choice.sample_ref))
+    same = active and active.decision.scenario_ref == choice.scenario_ref
+    if choice.disposition == "withdraw" and not same:
+        raise ConflictError("这份方案没有在当前问题中生效，无法撤回。")
+    if choice.disposition == "adopt" and same and active.question_version == event.question_version:
+        raise ConflictError("当前问题已经采用这份方案。")
 
 
 def _history(events, scenario_ref=None):
-    current = {item.id for item in current_decisions(events).values()}
+    latest, ended = decisions_in_force(events)
+    current = {item.id for item in latest.values() if item.decision.disposition == "adopt"}
     return [
         dict(
             id=e.id,
@@ -57,6 +79,7 @@ def _history(events, scenario_ref=None):
             reason=e.reason,
             created_at=e.created_at,
             active=e.id in current,
+            ended=ended.get(e.id),
         )
         for e in events
         if scenario_ref is None or e.decision.scenario_ref == scenario_ref
@@ -96,8 +119,15 @@ def alternatives(service, owner, study, query):
             )
         )
         latest = {e.decision.question_id: e.id for e in events}
+        applied = {q: e.decision.scenario_ref for (q, _), e in current_decisions(events).items()}
         questions = [
-            dict(id=q.id, version=q.version, text=q.content.text, previous_id=latest.get(q.id))
+            dict(
+                id=q.id,
+                version=q.version,
+                text=q.content.text,
+                previous_id=latest.get(q.id),
+                adopted_scenario=applied.get(q.id),
+            )
             for q in inquiry.current_items(session, study)
             if q.content.kind == "question"
         ]

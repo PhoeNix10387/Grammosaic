@@ -3,7 +3,7 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.2.7",
+      "version": "1.2.8",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
@@ -19,15 +19,16 @@
         "worker": "Perform a bounded independent reading or return its findings",
         "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "9975321ae3f2bd0a9c523556e4aba0d0196d4b27b87f44200dd1d7f1c74a4d73"
+      "sha256": "87d322a8f81acdf792249bacb236055c781c8c825ec0c19ff5fd02754fb33ccd"
     },
     {
       "id": "materials",
-      "version": "1.0.35",
+      "version": "1.0.39",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
         "discovery.md",
+        "reuse.md",
         "data.md",
         "transforms.md",
         "measurement-format.md",
@@ -42,6 +43,7 @@
       ],
       "parts": {
         "discovery": "discovery.md",
+        "reuse": "reuse.md",
         "data": "data.md",
         "transforms": "transforms.md",
         "measurement-format": "measurement-format.md",
@@ -56,6 +58,7 @@
       "part_summaries": {
         "entry": "Material and measurement responsibilities; distinguish recommendation, adoption and exploration",
         "discovery": "Search concepts, check original definitions, and adopt appropriate materials",
+        "reuse": "Reuse authorized notes and readings, compare editions, scope decisions and preserve only selected work",
         "data": "Read object identities, matching, joint availability, missingness, frozen exploration and calculation inputs",
         "transforms": "Interpret recoding, derived scales, composite measures and reduction axes; reuse fitted parameters",
         "measurement-format": "Produce and save code-generated measurements using the actual file contract",
@@ -67,11 +70,11 @@
         "validation": "Test auxiliary predictions or adaptive selection in isolated code.execute folds with shared endpoint and support audits",
         "imputation": "Check auxiliary support. Validate and pool imputation scenarios for society observations only"
       },
-      "sha256": "5fedef4a053eb3c746619e3180f7d93881a258c43cfea6300b2c8fab6a585f0e"
+      "sha256": "006f72ae684095d507ce04271bedffd1fdbdf461c9223430602070004f2b0c01"
     },
     {
       "id": "analysis",
-      "version": "1.3.2",
+      "version": "1.3.7",
       "summary": "Define the comparison and choose methods for the data. Run, check and interpret calculations in Python or R",
       "files": [
         "SKILL.md",
@@ -106,11 +109,11 @@
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "74bf5357d9293a6c81ef9515de2de303db5cb523f776da12d534ba1f0c5370fa"
+      "sha256": "4bef7da22bf0d6efb69e6b9f1435161dbb83f0d68078f8c623eb5c0a6baf1269"
     },
     {
       "id": "workbench",
-      "version": "1.1.37",
+      "version": "1.1.41",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -132,11 +135,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "2d755817d8d838027a424e17b43cc8d764105623bcf67175409833184b25bd7c"
+      "sha256": "eaaded9cb69c43951a5ec49b1b4721fae05c8257e3f1a9ca612f6d9e022f32ee"
     },
     {
       "id": "reporting",
-      "version": "1.4.5",
+      "version": "1.4.8",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -149,11 +152,11 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "3eebf012128b54d83f30fb06cd47087a4bdf6367fa0c4bd47216ca10d17d0f25"
+      "sha256": "15ec5257d05095771225c88d1283e0cb6e002aaea293908d2a50cfd8a2e31673"
     },
     {
       "id": "literature",
-      "version": "1.5.2",
+      "version": "1.5.4",
       "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
       "files": [
         "SKILL.md"
@@ -162,7 +165,7 @@
       "part_summaries": {
         "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
       },
-      "sha256": "efd86f79f024d86bdee7784e2568921a4ed3d2563cfc3e4a49d741ed9e1e784c"
+      "sha256": "a8aefd0e53bb12d616cc39e2f0897958be94a52043815b5b13552f1e8206a413"
     }
   ]
 }

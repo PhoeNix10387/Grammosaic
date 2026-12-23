@@ -5,6 +5,7 @@ Translate research concepts into interpretable, traceable data rather than treat
 Read the relevant part for the current question:
 
 - `materials/discovery`: concept search, definition checks, and material adoption.
+- `materials/reuse`: find or keep a reading, compare coding editions, or reuse a rule under changed conditions.
 - `materials/data`: objects, matching, scope, missingness, and actual calculation inputs.
 - `materials/sample-formation`: trace a denominator, explain losses, or compare exploratory and frozen model membership.
 - `materials/pairing`: audit pairing quality, compare alternative correspondences and trace affected analyses.

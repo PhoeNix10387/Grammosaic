@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 /** Move among the rendered original rows. Browsing never changes the selection. */
-export function navigateRecordRows(event: KeyboardEvent<HTMLTableSectionElement>) {
+export function navigateRecordRows(event: KeyboardEvent<HTMLTableSectionElement>,
+  paging?: { start: number; count: number; move: (position: number) => void }) {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const input = event.target as HTMLElement;
   if (!input.matches("input[type=checkbox]")) return;
@@ -10,7 +11,9 @@ export function navigateRecordRows(event: KeyboardEvent<HTMLTableSectionElement>
   const viewport = table?.parentElement;
   if (!row || !table || !viewport) return;
   const rows = event.currentTarget.rows;
-  const current = row.sectionRowIndex;
+  const start = paging?.start ?? 0;
+  const count = paging?.count ?? rows.length;
+  const current = start + row.sectionRowIndex;
   const page = Math.max(1, Math.floor((viewport.clientHeight - (table.tHead?.offsetHeight ?? 0)) /
     Math.max(1, row.offsetHeight)) - 1);
   let at: number;
@@ -20,10 +23,17 @@ export function navigateRecordRows(event: KeyboardEvent<HTMLTableSectionElement>
     case "PageUp": at = current - page; break;
     case "PageDown": at = current + page; break;
     case "Home": at = 0; break;
-    case "End": at = rows.length - 1; break;
+    case "End": at = count - 1; break;
     default: return;
   }
-  const next = rows[Math.max(0, Math.min(at, rows.length - 1))]
+  at = Math.max(0, Math.min(at, count - 1));
+  if (paging && (at < start || at >= start + rows.length)) {
+    event.preventDefault();
+    event.stopPropagation();
+    paging.move(at);
+    return;
+  }
+  const next = rows[at - start]
     ?.querySelector<HTMLInputElement>("input[type=checkbox]:enabled");
   if (!next) return;
   event.preventDefault();

@@ -51,7 +51,7 @@ export function standaloneReportHtml(report: ProgressReport): string {
   const html = reportDeliveryHtml(report);
   const document = new DOMParser().parseFromString(html, "text/html");
   const markers = document.querySelectorAll(
-    "[data-workbench-object], [data-cited-judgment], [data-citation-key]",
+    "[data-workbench-object], [data-cited-judgment], [data-citation-key], [data-evidence-passage]",
   );
   let changed = markers.length > 0;
   markers.forEach((node) => {
@@ -114,9 +114,9 @@ function reportPreviewHtml(
   const document = new DOMParser().parseFromString(html, "text/html");
   const addresses = linkReportOriginals(document, report);
   const markers = Array.from(
-    document.querySelectorAll<HTMLElement>("[data-cited-judgment]"),
+    document.querySelectorAll<HTMLElement>("[data-cited-judgment], [data-evidence-passage]"),
   );
-  const {changes,links,unplaced} = reportMargins(markers,report,canOpen);
+  const {changes,links,changesByKey,unplaced} = reportMargins(markers,report,canOpen);
   const originalBlocks = new Set<Element>();
   // Progress reports place original questions, notes and requirements after
   // these headings. Their saved text can include exact numbers.
@@ -196,14 +196,15 @@ function reportPreviewHtml(
     addresses,
     markers,
     links,
+    changesByKey,
     unplaced,
     changes,
-    hasEvidence: unplaced || !!markers.length || !!document.querySelector(evidenceSelector),
+    hasEvidence: unplaced || !!changes.length || !!document.querySelector("[data-cited-judgment]," + evidenceSelector),
   };
 }
 
 const evidenceSelector =
-  "a.workbench-evidence-link[data-basis], button[data-judgment-key]";
+  "a.workbench-evidence-link[data-basis], button[data-judgment-key], button[data-change-key]";
 const contentsSelector = 'body > nav[aria-label="报告目录"]';
 
 function readingInset(content: Document) {
@@ -386,7 +387,7 @@ export function SavedReportPreview({
     const view = content?.defaultView;
     if (!content || !view || !preview.markers.length) return;
     const markers = content.querySelectorAll<HTMLElement>(
-      "[data-cited-judgment]",
+      "[data-cited-judgment], [data-evidence-passage]",
     );
     const edge = readingInset(content);
     const paragraph =
@@ -402,6 +403,7 @@ export function SavedReportPreview({
         next &&
         marker.dataset.citationKey === next.dataset.citationKey &&
         marker.dataset.citedJudgment === next.dataset.citedJudgment &&
+        marker.dataset.evidencePassage === next.dataset.evidencePassage &&
         !marker.isEqualNode(next)
       )
         marker.replaceWith(content.importNode(next, true));
@@ -416,6 +418,7 @@ export function SavedReportPreview({
   const bookmark = useRef<{
     index: number;
     judgmentKey?: string;
+    changeKey?: string;
     inline?: boolean;
     top: number;
   } | null>(null);
@@ -459,11 +462,14 @@ export function SavedReportPreview({
       event.preventDefault();
       const index = Number(link.dataset.basis);
       const judgmentKey = link.dataset.judgmentKey;
+      const changeKey = link.dataset.changeKey;
       let target: FindingOriginal;
       try {
+        const change = changeKey && preview.changesByKey.get(changeKey)?.source;
+        if (changeKey && !change) throw new Error("Unmatched correction");
         const judgment = judgmentKey && preview.links.get(judgmentKey);
         if (judgmentKey && !judgment) throw new Error("Unmatched citation");
-        target = judgment
+        target = change ? { kind: "evidence", target: change } : judgment
           ? {
               kind: "evidence",
               target: { kind: "record", id: judgment.unresolved ? judgment.record_id : judgment.current_id },
@@ -479,6 +485,7 @@ export function SavedReportPreview({
       bookmark.current = {
         index,
         judgmentKey,
+        changeKey,
         inline:!!link.closest(".inline-note"),
         top: link.getBoundingClientRect().top,
       };
@@ -492,7 +499,10 @@ export function SavedReportPreview({
     const place = bookmark.current;
     if (!active || !content || !place) return;
     const frame = requestAnimationFrame(() => {
-      const link = place.judgmentKey
+      const link = place.changeKey
+        ? Array.from(content.querySelectorAll<HTMLButtonElement>("button[data-change-key]"))
+            .find((button) => button.dataset.changeKey === place.changeKey)
+        : place.judgmentKey
         ? Array.from(
             content.querySelectorAll<HTMLButtonElement>(
               "button[data-judgment-key]",

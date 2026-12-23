@@ -1,0 +1,95 @@
+"""Frozen work identities and comparison of evidence for nominated predictors."""
+
+import json
+from collections import Counter
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class WorkTrace:
+    keys: frozenset[tuple[str, str, str]]
+    missing: bool
+
+    @property
+    def status(self):
+        if not self.keys:
+            return "undocumented"
+        return "partial" if self.missing else "documented"
+
+    def names(self):
+        # A bibliography key only has meaning within its own snapshot.
+        return sorted(
+            json.dumps(k, ensure_ascii=False, separators=(",", ":")) if k[0] else k[2]
+            for k in self.keys
+        )
+
+    def validation_links(self):
+        # Purging by publication needs all required endpoints. Unknown does
+        # not mean a new publication unconnected to anything in training.
+        return [] if self.missing else self.names()
+
+
+def work_trace(records):
+    keys = set()
+    missing = False
+    for record in records:
+        if record is None:
+            missing = True
+            continue
+        if parents := record.get("inputs"):
+            parent_trace = work_trace(parents)
+            keys.update(parent_trace.keys)
+            missing |= parent_trace.missing
+            if not record.get("source_works") and not record.get("reported_scope"):
+                continue
+        source = record.get("source") or {}
+        namespace = source.get("source", "")
+        version = source.get("version") or "unspecified"
+        native = record.get("source_works") or ()
+        keys.update((namespace, version, work) for work in native)
+        reported = ((record.get("reported_scope") or {}).get("work_id") or {}).get("value")
+        if reported is not None and str(reported).strip():
+            keys.add(("reported", version, str(reported)))
+        elif not native:
+            missing = True
+    return WorkTrace(frozenset(keys), missing or not keys)
+
+
+def _years(records):
+    """Use years attached to the value. Publication years do not enter this check."""
+    values = [(r.get("observation_time") or {}).get("year") for r in records]
+    if not values or None in values:
+        return None
+    return set(values)
+
+
+def timing(target, other):
+    left, right = _years(target), _years(other)
+    if not left or not right:
+        return "undocumented"
+    if len(left) > 1 or len(right) > 1:
+        return "multiple_years"
+    return "same_year" if left == right else "different_years"
+
+
+def provenance_review(target, endpoints):
+    """Keep directions of inference open for a reader of the actual source notes."""
+    other = [r for e in endpoints if e["status"] == "usable" for r in e["records"]]
+    a, b = work_trace(target), work_trace(other)
+    if a.keys & b.keys:
+        relation = "shared"
+    elif a.missing or b.missing:
+        relation = "undocumented"
+    elif not {(s, v) for s, v, _ in a.keys}.intersection((s, v) for s, v, _ in b.keys):
+        relation = "separate_catalogues"
+    else:
+        relation = "no_shared_key"
+    return dict(works=relation, years=timing(target, other))
+
+
+def coverage_review(entries):
+    readings = [entry["evidence"] for entry in entries if entry["status"] == "usable"]
+    return {
+        field: dict(sorted(Counter(r[field] for r in readings).items()))
+        for field in ("works", "years")
+    }

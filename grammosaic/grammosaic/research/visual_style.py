@@ -41,6 +41,36 @@ def category_color(key: str | int | float, namespace: str = "") -> str:
     return STYLE["categorical"][hashed % len(STYLE["categorical"])]
 
 
+def category_scale(groups, namespace="", keys=None):
+    """Reserve stable colors first, resolving collisions within one full figure."""
+    keys = keys or {}
+    identities = {group: keys.get(group, group) for group in groups}
+    assigned = {}
+    collisions = []
+    # Match JavaScript's UTF-16 ordering, including non-BMP labels.
+    for key in sorted(set(identities.values()), key=lambda s: s.encode("utf-16-be")):
+        base = category_color(key, namespace)
+        if base in assigned.values():
+            collisions.append(key)
+        else:
+            assigned[key] = base
+    free = [c for c in STYLE["categorical"] if c not in assigned.values()]
+
+    def separation(color):
+        return min(
+            sum((int(color[i:i+2], 16) - int(other[i:i+2], 16)) ** 2 for i in (1, 3, 5))
+            for other in assigned.values()
+        )
+
+    for key in collisions:
+        if free:
+            assigned[key] = max(free, key=separation)
+            free.remove(assigned[key])
+        else:
+            assigned[key] = category_color(key, namespace)
+    return {group: assigned[key] for group, key in identities.items()}
+
+
 def effect_color(estimate: float, null_value: float = 0) -> str:
     """Direction only; interval exclusion is displayed separately."""
     return (

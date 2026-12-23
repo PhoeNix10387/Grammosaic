@@ -1,7 +1,17 @@
 import type { components } from "../../shared/api/generated";
+import type { PathTarget } from "../../shared/api/workspace";
 
 export type TaskDetail = components["schemas"]["TaskOut"];
 export type Task = components["schemas"]["TaskSummary"] | TaskDetail;
+
+/** Open an entire saved product directly. More specific citations need the evidence reader. */
+export function replyDestination(link: PathTarget): PathTarget {
+  const source = link.kind === "evidence" ? link.location : undefined;
+  if (source?.kind !== "code" || !source.artifact_name || source.column || source.version ||
+      source.pointer || source.sample_reading || source.row_indices?.length || source.selection_ids?.length)
+    return link;
+  return { kind: "code", id: source.id, artifact_name: source.artifact_name };
+}
 export type Event = components["schemas"]["TaskEvent"];
 export type Source = components["schemas"]["SourceReference"];
 export const activeTask = (t: Task) =>

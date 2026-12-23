@@ -2,12 +2,30 @@
 
 import csv
 import io
+import json
 from decimal import Decimal, InvalidOperation
-
 
 # One display policy for complete small tables in the model-facing readings.
 COMPLETE_TABLE_ROWS = 30
 COMPLETE_TABLE_CHARACTERS = 16_384
+
+
+def embedded_arrays(rows):
+    """Locate detail lists inside an otherwise small saved CSV, without inferring their meaning."""
+    for i, row in enumerate(rows):
+        for j, cell in enumerate(row):
+            if (
+                not isinstance(cell, str)
+                or not cell.lstrip().startswith("[")
+                or cell.count(",") < COMPLETE_TABLE_ROWS
+            ):
+                continue
+            try:
+                values = json.loads(cell)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(values, list) and len(values) > COMPLETE_TABLE_ROWS:
+                yield i, j, len(values)
 
 
 def column_ranges(columns, rows):
@@ -44,7 +62,8 @@ def column_ranges(columns, rows):
         return count, {}
     return count, {
         columns[i]: {"min": bounds[i][2], "max": bounds[i][3], "nonblank_rows": bounds[i][4]}
-        for i in sorted(numeric) if bounds[i] is not None
+        for i in sorted(numeric)
+        if bounds[i] is not None
     }
 
 
@@ -59,7 +78,9 @@ def page_boolean_literals(columns, rows):
             cell = row[index]
             if cell is None or cell == "":
                 continue
-            if isinstance(cell, bool) or (isinstance(cell, str) and cell.lower() in {"true", "false"}):
+            if isinstance(cell, bool) or (
+                isinstance(cell, str) and cell.lower() in {"true", "false"}
+            ):
                 observed[cell] = None
             else:
                 break
@@ -75,12 +96,54 @@ def tabular_overview(receipt):
     if not isinstance(value, dict):
         return None
     base = receipt["result_ref"] + "#/data/value"
+    if receipt["tool"] == "research.files" and (schemas := value.get("table_schemas")):
+        value = {**value, "schema_note": (
+            "Declarations are source claims. A candidate_file_id matches a local path only."
+        )}
+        if len(json.dumps(schemas, ensure_ascii=False)) > COMPLETE_TABLE_CHARACTERS:
+            value.pop("table_schemas")
+            value["schema_directory"] = [
+                {"manifest_id": schema["manifest_id"], "table_count": len(schema["tables"]),
+                 "tables_ref": f"{base}/table_schemas/{i}/tables"}
+                for i, schema in enumerate(schemas)
+            ]
+    if receipt["tool"] == "research.files" and (
+        value.get("table_schemas") or value.get("schema_directory")
+        or len(value.get("sheets") or ()) > 1
+        or sum(f.get("purpose") == "data" for f in value.get("files") or ()) > 1
+    ) and not value.get("offset"):
+        value = {**value, "interpretation_note": (
+            "Choose the unit that answers the question. When grouping, look for a case where "
+            "keeping the links could change the answer. Use definitions or remarks to distinguish "
+            "unrecorded, explicitly absent and conflicting evidence."
+        )}
+    if receipt["tool"] == "research.files" and isinstance(value.get("files"), list):
+        return {
+            **value,
+            "files": [
+                {**item, "attach_ref": f"{base}/files/{index}"} if item.get("sha256") else item
+                for index, item in enumerate(value["files"])
+            ],
+        }
     if receipt["tool"] == "research.files" and isinstance(value.get("rows"), list):
         rows = value["rows"]
         page_refs = {"page_rows_ref": base + "/rows"}
-        if file_id := (value.get("file") or {}).get("id"):
-            page_refs["complete_file"] = {"kind": "upload", "name": "source", "file_id": file_id}
-        if len(rows) <= 1:
+        if (value.get("file") or {}).get("sha256"):
+            page_refs["attach_ref"] = base + "/file"
+        # An initial multi-file preview often just discovers column names. A
+        # narrow read at a chosen position is already a request for the values.
+        whole = (
+            not value.get("offset") and not value.get("next_offset")
+            and value.get("total_rows") == len(rows)
+        )
+        limit = (receipt.get("input") or {}).get("limit")
+        positioned = (
+            bool(value.get("offset")) and isinstance(limit, int) and 0 < limit < COMPLETE_TABLE_ROWS
+        )
+        if (
+            (len(rows) <= 1 or whole or positioned) and len(rows) <= COMPLETE_TABLE_ROWS
+            and len(json.dumps(rows, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS
+        ):
             return {**value, **page_refs}
         flags = page_boolean_literals(value.get("columns") or [], rows)
         return {
@@ -95,6 +158,8 @@ def tabular_overview(receipt):
                 "For calculations mount complete_file with code.execute."
             ),
         }
+    if receipt["tool"] == "research.files" and (value.get("file") or {}).get("sha256"):
+        return {**value, "attach_ref": base + "/file"}
     selection = value.get("selection")
     if (
         receipt["tool"] == "code.artifact"
@@ -124,11 +189,11 @@ def tabular_overview(receipt):
         columns = count = None
         ranges = {}
     file_refs = {"content_ref": base + "/content"}
-    if run_id := value.get("run_id"):
-        file_refs["complete_file"] = {
-            "kind": "artifact", "name": "source", "run_id": run_id, "artifact_name": value["name"]
-        }
-    if count is not None and count <= COMPLETE_TABLE_ROWS and len(content) <= COMPLETE_TABLE_CHARACTERS:
+    if (
+        count is not None
+        and count <= COMPLETE_TABLE_ROWS
+        and len(content) <= COMPLETE_TABLE_CHARACTERS
+    ):
         return {**value, **file_refs}
     return {
         **{k: v for k, v in value.items() if k != "content"},

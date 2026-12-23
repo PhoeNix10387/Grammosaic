@@ -5,16 +5,53 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ProgressReport } from "../../shared/api/report";
 import { request } from "../../shared/api/client";
 import { reportOriginal } from "../report/reportOriginals";
-import { EvidenceReader, VisitOriginal, type Location } from "./EvidenceReader";
+import { EvidenceReader, ScriptRevisionReader, VisitOriginal, type Location } from "./EvidenceReader";
 
 vi.mock("../../shared/Modal", () => ({
   Modal: ({ children, headingContent }: { children: ReactNode; headingContent?: ReactNode }) =>
     <div>{headingContent}{children}</div>,
 }));
-vi.mock("../../shared/api/client", () => ({ request: vi.fn() }));
+vi.mock(import("../../shared/api/client"), async (original) => ({
+  ...await original(), request: vi.fn(),
+}));
 afterEach(() => {
   cleanup();
+  vi.mocked(request).mockReset();
   vi.clearAllMocks();
+});
+
+it("opens the exact pair, drops stale differences, and renders the changes as text", async () => {
+  const data = {from_name: "a.py", from_generation: 1, name: "a.py", generation: 3};
+  const diff = "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-x\n+<img src=x>\n";
+  vi.mocked(request).mockResolvedValueOnce({...data, diff})
+    .mockResolvedValueOnce({...data, from_generation: 2, diff: ""});
+  const view = render(<ScriptRevisionReader research="s" id="new" fromRevision="old" close={vi.fn()} />);
+  expect(await screen.findByText("第 1 版 → 第 3 版")).toBeDefined();
+  expect(request).toHaveBeenCalledWith("/researches/s/script-revisions/new?from_revision=old", expect.anything());
+  expect(view.container.querySelector("code")?.textContent).toBe(diff);
+  expect(view.container.querySelector("img")).toBeNull();
+  expect(screen.getByText("下载差异文件")).toBeDefined();
+  view.rerender(<ScriptRevisionReader research="s" id="new" fromRevision="other" close={vi.fn()} />);
+  expect(view.container.querySelector("code")).toBeNull();
+  expect(await screen.findByText("两个版本的脚本内容相同。")).toBeDefined();
+  expect(screen.queryByText("下载差异文件")).toBeNull();
+});
+
+it("reads only a selected script edition and clears it if another edition is unavailable", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    name: "working/test.R", generation: 1, text: "print('<img src=x>')\n",
+  }).mockRejectedValueOnce(new Error("该版本已撤回"));
+  const view = render(<ScriptRevisionReader research="study" id="first" close={vi.fn()} />);
+  expect(await screen.findByText("working/test.R")).toBeDefined();
+  expect(screen.getByText("第 1 版")).toBeDefined();
+  expect(view.container.querySelector("code")?.textContent).toBe("print('<img src=x>')\n");
+  expect(view.container.querySelector("img")).toBeNull();
+  expect(request).toHaveBeenCalledWith("/researches/study/script-revisions/first", expect.anything());
+  view.rerender(<ScriptRevisionReader research="study" id="second" close={vi.fn()} />);
+  expect(screen.queryByText("working/test.R")).toBeNull();
+  expect((await screen.findByRole("alert")).textContent).toContain("已撤回");
+  expect(view.container.querySelector("code")).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 const mark = {
@@ -43,6 +80,112 @@ function open(target: Location) {
   );
   return visit;
 }
+
+it("keeps the aggregation reason and opens an exact version of the source with header numbering", async () => {
+  const target = {kind: "code", id: "r", artifact_name: "groups.csv", row_indices: [0]} as const;
+  const original = {kind: "upload", id: "u", version: "frozen", row_indices: [2]};
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "归并后的结果",
+    original: { choices: { rationale: "每行表示一种语言。词形可从原记录核查。" } },
+    inputs: [{role: "declared", target: original, label: "records.tsv"}],
+  }).mockResolvedValueOnce({
+    target: original, title: "records.tsv",
+    original: { path: "v1/records.tsv", table: { columns: ["form"], row_indices: [2], rows: [["aux"]] } },
+    inputs: [],
+  });
+  const visit = open({ ...target, row_indices: [0] });
+  expect(await screen.findByText(/每行表示一种语言/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: /records.tsv/}));
+  expect(await screen.findByText("aux")).toBeTruthy();
+  expect(screen.getByText("4")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: /打开上传原件/}));
+  expect(visit).toHaveBeenCalledWith(original);
+});
+
+it("reads and searches saved web blocks as text without another network request", async () => {
+  const target = { kind: "passage", id: "html", pointer: "/data/value/passages" } as const;
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "Grammar", inputs: [],
+    original: {
+      value: ["Home", "Word order\n", "正文".repeat(130) + " Numeral\n"],
+      web_excerpt: { collection: true, first_heading: 1, format: "html", url: "https://source.example", location: {} },
+    },
+  });
+  open(target);
+  const search = await screen.findByRole("searchbox", { name: "在已保存的文字中查找" });
+  expect(document.querySelector(".web-wording article")?.textContent).toMatch(/^Word order\n\n正文/);
+  fireEvent.change(search, { target: { value: "numeral" } });
+  expect(document.querySelector(".web-wording mark")?.textContent).toBe("Numeral");
+  fireEvent.change(search, { target: { value: "home" } });
+  expect(document.querySelector(".web-wording mark")?.textContent).toBe("Home");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("identifies an externally acquired original without attributing it to a user upload", async () => {
+  const target = { kind: "upload", id: "file", version: "version" } as const;
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "records.csv", inputs: [],
+    original: { filename: "records.csv", public_source: { url: "https://source.example/records.csv" } },
+  });
+  const visit = open(target);
+  expect(await screen.findByText("从公开网站导入的文件")).toBeTruthy();
+  expect(screen.queryByText("上传原件")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /打开原文件/ }));
+  expect(visit).toHaveBeenCalledWith(target);
+});
+
+it("keeps the original row and column in view without repeating the table name", async () => {
+  const source = { kind: "upload", id: "u", version: "v1", row_indices: [5], column: "form" } as const;
+  const target = { kind: "code", id: "t", artifact_name: "summary.csv", row_indices: [0] };
+  vi.mocked(request).mockResolvedValueOnce({
+    target: source, title: "records.csv", inputs: [],
+    original: { filename: "records.csv", table: { columns: ["name", "form"], row_indices: [5], rows: [["word", "aux"]] } },
+    uses: [{ role: "declared", target, label: "按语言归并", detail: "summary.csv" }],
+  });
+  open({ ...source, row_indices: [5] });
+  expect((await screen.findByText("aux")).dataset.focus).toBe("true");
+  expect(screen.getByRole("columnheader", { name: "form" }).dataset.focus).toBe("true");
+  expect(screen.getByText("7")).toBeTruthy();
+  expect(screen.getAllByText("records.csv")).toHaveLength(1);
+  const usage = screen.getByRole("button", { name: /按语言归并/ }).textContent!;
+  expect(usage.match(/summary\.csv/g)).toHaveLength(1);
+  expect(usage).toContain("1 行");
+});
+
+it("puts a single wide record and its note on one reading axis without dropping extra cells", async () => {
+  const target = { kind: "upload", id: "u", row_indices: [100], column: "note" } as const;
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "classes.csv", inputs: [],
+    original: { path: "article/classes.csv", table: {
+      columns: ["id", "meaning", "class", "source", "note"],
+      row_indices: [100], rows: [["A", "kin", "B", "p.1", "exception", "other"]],
+    } },
+  });
+  open({ ...target, row_indices: [100] });
+  expect(await screen.findByText("原表第 102 行")).toBeTruthy();
+  expect(screen.getByText("article/classes.csv")).toBeTruthy();
+  expect(screen.getByRole("rowheader", { name: "note" }).dataset.focus).toBe("true");
+  expect(screen.getByText("exception").dataset.focus).toBe("true");
+  expect(screen.getByRole("rowheader", { name: "第 6 列" })).toBeTruthy();
+  expect(screen.getByText("other")).toBeTruthy();
+});
+
+it("compares a few wide records by field in the requested order, including remarks", async () => {
+  const target = {kind: "upload", id: "u", row_indices: [101, 100], column: "note"} as const;
+  vi.mocked(request).mockResolvedValueOnce({
+    target, title: "classes.csv", original: {table: {
+      columns: ["id", "language", "class", "domain", "note"], row_indices: [101, 100],
+      rows: [["A", "x", "a", "kin", "first"], ["B", "x", "b", "kin", "second", "other"]],
+    }},
+  });
+  open({...target, row_indices: [101, 100]});
+  await screen.findByText("first");
+  expect(screen.getAllByRole("columnheader").map(el => el.textContent))
+    .toEqual(["字段", "原表第 103 行", "原表第 102 行"]);
+  expect(screen.getByText("first").dataset.focus).toBe("true");
+  expect(screen.getByText("second").dataset.focus).toBe("true");
+  expect(screen.getByText("other")).toBeTruthy();
+});
 
 it("preserves distinct citation captions and identifies the original page", async () => {
   const target = {kind: "task", id: "answer"} as const;

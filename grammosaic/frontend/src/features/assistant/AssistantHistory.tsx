@@ -7,6 +7,7 @@ import type {
 import {
   AssistantWebSources,
   AssistantMessages,
+  StageReplies,
   AssistantOperationHistory,
   interimActivityEvents,
   useAssistantEvents,
@@ -109,6 +110,13 @@ export function AssistantHistoryRound({
           }
         />
       </div>
+      <StageReplies
+        task={answer}
+        events={activity.events}
+        finalText={answerText}
+        onOpenDelivery={onOpenDelivery}
+        onDiscuss={(text) => onDiscuss(answer, text, taskMessageReferences(answer))}
+      />
       {interim.length > 0 && (
         <AssistantMessages
           events={interim}

@@ -230,7 +230,7 @@ export function RecordReading({
               {!!incomplete.size && <th>谱系分类</th>}
               {columns.map(i => (
                 <th title={data.columns[i]} key={i}>
-                  {preferred && !expanded ? summaryHeading(data.columns[i]) : data.columns[i]}
+                  {preferred && !expanded ? summaryHeading(data.columns[i], data.columns) : data.columns[i]}
                 </th>
               ))}
               <th aria-label="完整原行" />

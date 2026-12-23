@@ -46,7 +46,7 @@ export function isStudyUploadLink(href: string, research?: string) {
   if (!research) return false;
   const prefix = "/api" + base(research) + "/";
   return href.startsWith(prefix) &&
-    /^[\w-]+\/(?:download(?:#row=[1-9][0-9]*)?|original(?:#page=[1-9][0-9]*)?)$/.test(href.slice(prefix.length));
+    /^[\w-]+\/(?:download(?:#(?:download|row=[1-9][0-9]*))?|original(?:#page=[1-9][0-9]*)?)$/.test(href.slice(prefix.length));
 }
 
 /** The study manifest, not a link caption, identifies the original. */
@@ -55,7 +55,8 @@ export function uploadedTable(href: string, research?: string, files?: ResearchF
   const match = /\/([\w-]+)\/download(?:#row=(\d+))?$/.exec(href);
   if (!match) return;
   const reading = files.find(file => file.id === match[1]);
-  if (!reading || !/\.(csv|tsv)$/i.test(reading.filename)) return;
+  if (!reading || reading.media_type === "text/plain") return;
+  if (!/\.(csv|tsv|tab)$/i.test(reading.filename)) return;
   const row = match[2] ? Number(match[2]) : undefined;
   if (row !== undefined && (!Number.isSafeInteger(row) || row < 2)) return;
   return { reading, row };

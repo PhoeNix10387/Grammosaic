@@ -14,6 +14,12 @@ export type ExecutionRecord = components["schemas"]["ExecutionRecord"];
 export type ScientificReading = components["schemas"]["ScientificReading"];
 export type ResultSource = components["schemas"]["ResultSource"];
 export const codeApi = {
+  revision: (research: string, id: string, fromRevision: string | undefined, signal?: AbortSignal) =>
+    request<components["schemas"]["ScriptRevision" | "ScriptComparison"]>(
+      `/researches/${encodeURIComponent(research)}/script-revisions/${encodeURIComponent(id)}` +
+        (fromRevision ? `?from_revision=${encodeURIComponent(fromRevision)}` : ""),
+      { signal },
+    ),
   fileUrl: (research: string, run: string, name: string) =>
     "/api" + root(research) + "/" + encodeURIComponent(run) + "/files/" +
     name.split("/").map(encodeURIComponent).join("/"),

@@ -15,6 +15,22 @@ export function interruptedOriginal(question: Task | undefined, tasks: readonly 
   return work?.generation === question?.interrupted_work?.generation ? work : undefined;
 }
 
+/** Follow only the saved continuation of this exact attempt, never a newer discussion. */
+export function interruptedAnswer(question: Task | undefined, tasks: readonly Task[]) {
+  let turn = interruptedOriginal(question, tasks);
+  if (!turn) return;
+  for (const next of tasks.slice(tasks.indexOf(turn) + 1)) {
+    if (turn.work_resolution?.generation === turn.generation) return;
+    if (turn.result?.disposition !== "wait_background") break;
+    if (next.research_id === turn.research_id && !next.worker && next.origin === "host_continuation"
+        && next.parent_id === turn.id && next.background_from?.task_id === turn.id
+        && next.background_from.generation === turn.generation) {
+      turn = next;
+    }
+  }
+  return turn;
+}
+
 function targetIdentity(target: PathTarget) {
   return JSON.stringify([target.kind, target.id, target.artifact_name]);
 }

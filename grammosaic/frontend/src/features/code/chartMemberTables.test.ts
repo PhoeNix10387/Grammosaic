@@ -149,3 +149,21 @@ it("keeps supplementary rows separate by run and never infers members from anoth
     {name:"area.csv", runId:"r", rows:[4, 9]}, {name:"area.csv", runId:"other", rows:[6]},
   ]);
 });
+
+it("opens an empty outcome only for an exact single-side contribution with the same member rows", () => {
+  const view = groupedView(), mark = view.selections![0];
+  mark.sources[1].member_role = "denominator";
+  view.chart.contributions = {artifact_name: "people.csv", scenario: "stratum", key: "id",
+    label: "name", group: "group", groups: {a:"A"}, category: "outcome", target:"yes", scale:"percent"};
+  const share = {group:"a", row_indices:[12], positive:0, positive_weight:0, weight_sum:2, rate:0};
+  const read = (groups: typeof share[]) => {
+    view.contribution_readings = [{plot_row: 5, distinct:1, groups}];
+    return chartMemberTables([mark], "r", view)[0].proportion;
+  };
+  expect(read([{...share, row_indices:[65]}])?.numerator).toBeUndefined();
+  expect(read([{...share, positive:1}])?.numerator).toBeUndefined();
+  expect(read([share, {...share, group:"b"}])?.numerator).toBeUndefined();
+  expect(read([share])).toEqual({numerator:[],denominator:[12]});
+  view.chart.contributions.run_id = "different";
+  expect(read([share])?.numerator).toBeUndefined();
+});

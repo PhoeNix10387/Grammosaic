@@ -17,12 +17,29 @@ from grammosaic.data.exploration.types import SampleMatchingBinding
 from grammosaic.data.measurements.store import content_reference
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.comparison_target import resolve_selection
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.sample_table import SampleSelection, SampleTable, SelectedCell, tabulate
 
 
 class CommonSampleRead(SampleSelection):
-    view: Literal["overview", "members", "table", "formation", "levels"] = "overview"
+    view: Literal[
+        "overview", "members", "table", "formation", "levels", "observations", "relationships"
+    ] = "overview"
+    note_terms: list[str] | None = Field(
+        default=None,
+        description=(
+            "Observations: read frozen coding comments containing any of these literal terms "
+            "(case-insensitive); [] lists comments. May span columns, before joint filtering."
+        ),
+    )
+    object_key: str | None = Field(
+        default=None, min_length=1,
+        description=(
+            "For observations, one original endpoint including those outside joint support. "
+            "For relationships, inspect one original endpoint within joint support."
+        )
+    )
     stage: str | None = Field(
         default=None,
         min_length=1,
@@ -31,7 +48,10 @@ class CommonSampleRead(SampleSelection):
     column_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Frozen column for levels or a per-material formation stage.",
+        description=(
+            "Frozen column for levels or a formation stage. For relationships a language "
+            "column selects a site and tree reference in multi-source joins."
+        ),
     )
     member_scope: Literal["cell", "denominator"] = Field(
         default="cell",
@@ -50,6 +70,29 @@ class CommonSampleRead(SampleSelection):
             raise ValueError("Read members with the cell and metric whose denominator you need.")
         if self.cell and self.view not in {"members", "table"}:
             raise ValueError("Read a table cell or its members.")
+        if self.note_terms is not None and (
+            self.view!="observations" or any(not term.strip() for term in self.note_terms)
+        ):
+            raise ValueError(
+                "Use note_terms with observations. Supply nonempty terms or [] for all notes."
+            )
+        if self.view == "relationships":
+            if self.stage:
+                raise ValueError("Use the joint sample for tree and geographic references.")
+            return self
+        if self.view == "observations":
+            if (
+                (not self.object_key and self.note_terms is None)
+                or self.stage
+                or self.exact_only
+                or "/" in self.sample_ref
+            ):
+                raise ValueError(
+                    "Read observations with object_key or note_terms on the full frozen sample."
+                )
+            return self
+        if self.object_key:
+            raise ValueError("Use view=observations to inspect an original object.")
         if self.view == "levels" and self.column_id and not self.stage:
             return self
         if self.view == "levels":
@@ -112,6 +155,13 @@ class CommonSampleView(Model):
     columns: dict[str, SampleColumn]
     total_weight: float
     diagnosis: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
+    comparison: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
+    relationships: dict[str, JsonValue] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    observation_evidence: dict[str, JsonValue] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     design_refs: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     selected_cell: SelectedCell | None = None
     member_indices: list[int] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -261,6 +311,7 @@ def prepared_sample(population, sample):
         # Index society decisions separately so a quality audit need not read every observation.
         stage_rows["pairing_societies"] = [
             dict(
+                candidate_index=index,
                 society_key=r["society_key"],
                 society_name=names.get(r["society_key"]),
                 language_key=r["language_key"],
@@ -269,7 +320,7 @@ def prepared_sample(population, sample):
                 actual_correspondence=r["actual_correspondence"],
                 common_usable=r["common_usable"],
             )
-            for r in stage_rows["candidate_pairs"]
+            for index, r in enumerate(stage_rows["candidate_pairs"])
             if r["society_key"]
         ]
     body["formation"] = formation
@@ -391,6 +442,7 @@ def materialize(
     exact_only=False,
     weighting="members",
     include_members=True,
+    include_parent_formation=False,
 ):
     root, sep, restriction = sample_ref.partition("/")
     if sep and restriction != "exact_glottocode":
@@ -408,7 +460,7 @@ def materialize(
     body = saved.basis
     counts = body.pop("counts")
     exact = exact_only or bool(sep)
-    if exact:
+    if exact and not include_parent_formation:
         body.pop("formation", None)
     if exact and "exact_glottocode" not in counts:
         raise InvalidInputError(
@@ -506,7 +558,8 @@ def formation_rows(service, study, sample, stage, column=None):
             service,
             study,
             CommonSampleRead(
-                sample_ref=sample["sample_ref"],
+                # Restrictions share the original candidate positions.
+                sample_ref=sample["sample_ref"].partition("/")[0],
                 view="formation",
                 stage=stage,
                 column_id=column,
@@ -518,6 +571,7 @@ def formation_rows(service, study, sample, stage, column=None):
 
 
 def read_sample(service, owner, study, query, *, expand_table=True):
+    query, comparison = resolve_selection(service, owner, study, query)
     value = materialize(
         service,
         owner,
@@ -525,11 +579,16 @@ def read_sample(service, owner, study, query, *, expand_table=True):
         query.sample_ref,
         exact_only=query.exact_only,
         weighting=query.weighting,
-        include_members=query.view in {"members", "table", "levels"},
+        include_members=query.view in {"members", "table", "levels", "relationships"},
     )
     value["total_weight"] = (
         value["language_count"] if value["weighting"] == "equal_language" else value["count"]
     )
+    if comparison:
+        value["comparison"] = comparison
+        value["sample_reading"] = SampleReading(
+            weighting=query.weighting, design=query.design, axes=query.column_ids
+        ).model_dump(mode="json", exclude_none=True)
     if not value["match_filter"] and not query.stage:
         with service.database.session() as session:
             refs = session.scalars(
@@ -548,7 +607,17 @@ def read_sample(service, owner, study, query, *, expand_table=True):
         key: {k: v for k, v in column.items() if k != "categories"}
         for key, column in columns.items()
     }
-    if query.view == "formation" and query.stage:
+    if query.view == "relationships":
+        from .relationship_inputs import sample_relationships
+
+        value["relationships"] = sample_relationships(
+            service.exploration_assets(), value, members, query.column_id, inspect=query.object_key
+        )
+    elif query.view == "observations":
+        from .observation_scope import original_scope
+
+        value["observation_evidence"] = original_scope(service, study, value, query)
+    elif query.view == "formation" and query.stage:
         rows = _formation_rows(service, study, query, value.get("formation"))
         if query.weighting == "members":
             for row in rows:
@@ -601,6 +670,7 @@ def read_sample_location(service, owner, study, ref, reading):
         CommonSampleRead(
             sample_ref=ref,
             weighting=reading.weighting,
+            design=reading.design,
             column_ids=reading.axes,
             cell=reading.cell,
             view="table" if reading.axes else "members" if member is not None else "overview",

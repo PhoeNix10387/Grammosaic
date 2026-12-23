@@ -1,7 +1,7 @@
 import type { NativeView } from "../../shared/api/code";
 import { formatPoints } from "../../shared/formatNumber";
 import {
-  categoryColor,
+  categoryScale,
   plotColors as ink,
 } from "../../shared/scientificVisuals";
 import { headingWidth, labelLines } from "./chartLabels";
@@ -177,8 +177,7 @@ export function compositionLayout(
     buttonList,
     group: choice.group,
     unit: composition.unit,
-    color: (g: string) =>
-      categoryColor(chart.group_keys?.[g] ?? g, chart.color_namespace),
+    color: categoryScale(groups, chart.color_namespace, chart.group_keys),
   };
 }
 

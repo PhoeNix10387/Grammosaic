@@ -10,13 +10,16 @@ from research_methods.sensitivity import compare_sensitivity
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
+from .comparison_target import DesignUse, GroupContrast, Weighting, read_comparison
 from .pairing_alignment import align_sensitivity
 from .sample_validation_data import (
     masking_rows,
     measurement_signature,
     read_sample_validation_data,
     resolve_column,
+    sensitivity_rows,
 )
+from .stratified_comparison import StrataComparison, compare_strata
 
 
 class SampleSource(Model):
@@ -36,20 +39,23 @@ class SampleSource(Model):
 
 class SampleChoice(SampleSource):
     label: str = Field(min_length=1, description="A short name describing this choice.")
-    weighting: Literal["members", "equal_language"] = "members"
-
-
-class GroupContrast(Model):
-    column: str
-    reference: str
-    comparison: str
+    design: DesignUse | None = None
+    weighting: Weighting | None = Field(
+        default=None, description="Inherit the design's convention. Override for a weighting check."
+    )
 
 
 class SensitivityRequest(Model):
     question: str = Field(min_length=1)
     baseline: SampleChoice
-    alternatives: list[SampleChoice] = Field(min_length=1)
-    target_column: str = Field(description="Frozen column or measurement ID shared by all choices.")
+    alternatives: list[SampleChoice] = Field(default_factory=list)
+    within: StrataComparison | None = Field(
+        default=None,
+        description="Separate membership from within-group contrasts, even on the baseline alone.",
+    )
+    target_column: str | None = Field(
+        default=None, description="Frozen target column or measurement. Inherited from a saved use."
+    )
     category: str | None = Field(
         default=None, description="Fixed outcome code for a proportion. Omit for a continuous mean."
     )
@@ -66,6 +72,8 @@ class SensitivityRequest(Model):
 
     @model_validator(mode="after")
     def distinct_labels(self):
+        if not self.alternatives and not self.within:
+            raise ValueError("Specify alternatives or a within-group contrast.")
         labels = [c.label for c in (self.baseline, *self.alternatives)]
         if len(set(labels)) != len(labels):
             raise ValueError("Give each sample or weighting choice a distinct label.")
@@ -134,18 +142,55 @@ def _validate_codes(data, key, codes):
 
 def sensitivity(service, owner, study, args):
     query = SensitivityRequest.model_validate(args)
+    target = None
+    if query.baseline.design:
+        target = read_comparison(
+            service, owner, study, query.baseline.design, query.baseline.sample_ref
+        )
+        inherited = {}
+        for name, source in [
+            ("target_column", "outcome_id"),
+            ("category", "category"),
+            ("contrast", "contrast"),
+        ]:
+            if source not in target:
+                continue
+            actual = getattr(query, name)
+            planned = (
+                GroupContrast.model_validate(target[source])
+                if name == "contrast"
+                else target[source]
+            )
+            if actual is not None and actual != planned:
+                raise InvalidInputError(
+                    "This changes the frozen outcome or direction. Compare as a separate target."
+                )
+            inherited[name] = planned
+        query = query.model_copy(update=inherited)
+    if not query.target_column:
+        raise InvalidInputError("Specify a target or select a design with an outcome.")
+    planned_target = target
     selections, inputs = {}, {}
     expected = {}
     for choice in (query.baseline, *query.alternatives):
+        if choice.design and choice.design != query.baseline.design:
+            raise InvalidInputError(
+                "Use one comparison target. For another set of members pass its sample_ref alone."
+            )
+        rule = choice.weighting or (planned_target or {}).get("weighting", "members")
         data = read_sample_validation_data(
             service,
             owner,
             study,
             sample_ref=choice.sample_ref,
             scenario_ref=choice.scenario_ref,
-            weighting=choice.weighting,
-            include_observations=False,
+            weighting=rule,
+            include_observations=query.within is not None,
         )
+        if choice.design and choice.scenario_ref:
+            read_comparison(service, owner, study, choice.design, data.sample_ref)
+        if choice.design and choice.sample_ref and choice is not query.baseline:
+            read_comparison(service, owner, study, choice.design, data.sample_ref)
         if expected and data.unit != expected["unit"]:
             raise InvalidInputError("Choose samples with the same original unit of comparison.")
         target = resolve_column(
@@ -191,28 +236,37 @@ def sensitivity(service, owner, study, args):
                 "The frozen meaning or coding of a compared column differs across samples."
             )
         selections[choice.label] = {
-            **_source(data, weighting=choice.weighting),
-            "weighting": choice.weighting,
+            **_source(data, weighting=rule),
+            "weighting": rule,
             "target_column": target,
             "group_column": group,
         }
+        if choice.design and not choice.scenario_ref:
+            selections[choice.label]["source_read"]["arguments"]["design"] = (
+                choice.design.model_dump()
+            )
         inputs[choice.label] = data, target, group
+    if query.within:
+        within, strata_details = compare_strata(query, inputs, statistic)
     baseline = inputs.pop(query.baseline.label)
     details, alternatives = {}, {}
+    contrast_options = dict(
+        target_key=expected["target_ref"],
+        statistic=statistic,
+        category=query.category,
+        contrast=(query.contrast.reference, query.contrast.comparison) if query.contrast else None,
+        bootstrap_replicates=query.bootstrap_replicates,
+        seed=query.seed,
+    )
+    if not inputs:
+        analysis = compare_sensitivity(sensitivity_rows(*baseline), {}, **contrast_options)
     for label, alternative in inputs.items():
         before, after, basis, alignment = align_sensitivity(baseline, alternative)
         try:
             analysis = compare_sensitivity(
                 before,
                 {label: after},
-                target_key=expected["target_ref"],
-                statistic=statistic,
-                category=query.category,
-                contrast=(query.contrast.reference, query.contrast.comparison)
-                if query.contrast
-                else None,
-                bootstrap_replicates=query.bootstrap_replicates,
-                seed=query.seed,
+                **contrast_options,
             )
         except ValueError as exc:
             raise InvalidInputError(str(exc)) from exc
@@ -222,10 +276,17 @@ def sensitivity(service, owner, study, args):
             comparison["pairing_alignment"] = basis
         details[label] = members
         comparison["support_counts"] = {status: len(keys) for status, keys in members.items()}
+    if query.within:
+        analysis["within"] = within
+        for label, rows in strata_details.items():
+            details.setdefault(label, {})["within"] = rows
     analysis["alternatives"] = alternatives
     return {
         "question": query.question,
-        "method_references": method_references("bootstrap") if query.bootstrap_replicates else [],
+        **({"comparison": planned_target} if planned_target else {}),
+        "method_references": method_references("bootstrap")
+        if query.bootstrap_replicates and inputs
+        else [],
         "target": measure,
         "grouping": groups,
         "baseline_label": query.baseline.label,

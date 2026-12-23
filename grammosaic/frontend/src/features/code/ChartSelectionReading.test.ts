@@ -30,7 +30,14 @@ it("deduplicates a shared base and preserves all operands even when the whole gr
   const figure: FigureReference = {kind:"code", run_id:"run",artifact_name:"x.view.json",selection_ids:["b","a"]};
   const original = memberReference(figure,table,[2,4,9],"denominator");
   const subset = focusRows(original,[4]);
-  expect(subset?.member_focus).toMatchObject({role:"records",row_indices:[4]});
+  expect(subset?.member_focus).toMatchObject({role:"records",row_indices:[4],reference_rows:[2,4,9]});
+  expect(original.member_focus?.reference_rows).toBeUndefined();
+  const numerator = memberReference(figure,table,[2,4],"numerator");
+  expect(numerator.member_focus).toMatchObject({row_indices:[2,4],reference_rows:[2,4,9]});
+  expect(focusRows(numerator,[2])?.member_focus).toMatchObject({
+    role:"records",row_indices:[2],reference_rows:[2,4,9],
+  });
+  expect(memberReference(figure,table,[9],"remainder").member_focus?.reference_rows).toEqual([2,4,9]);
   expect(subset?.selection_ids).toEqual(["b","a"]);
   expect(original.member_focus?.row_indices).toEqual([2,4,9]);
   expect(focusRows(subset,[9])).toBeUndefined();

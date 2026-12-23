@@ -10,6 +10,7 @@ import { Icon } from "../../shared/Icon";
 import {
   candidateGroupsForTask,
   readableWorkLabel,
+  replyDestination,
   type Task,
 } from "./taskState";
 
@@ -140,6 +141,7 @@ export function ReplyFindings({
 
 export function AssistantPageLinks({
   task,
+  stageLinks,
   onOpenCandidates,
   onOpenCoverage,
   onOpenDelivery,
@@ -147,6 +149,7 @@ export function AssistantPageLinks({
   readingHistory = false,
 }: {
   task: Task;
+  stageLinks?: Task["reply_links"];
   onOpenCandidates?: (task: Task) => void;
   onOpenCoverage?: (taskId: string) => void;
   onOpenDelivery?: (target: PathTarget) => void;
@@ -156,13 +159,15 @@ export function AssistantPageLinks({
   const openCandidates =
     candidateGroupsForTask(task).length > 0 && onOpenCandidates;
   const openCoverage = task.result?.sample_coverage && onOpenCoverage;
-  const productStatus =
-    (historical ? task.status === "failed" : task.status === "running") &&
-    readableWorkLabel(task);
+  const linked = [
+    ...Object.values(task.reply_links ?? {}),
+    ...Object.values(stageLinks ?? {}),
+  ].map(replyDestination);
   const products = onOpenDelivery
     ? (task.products ?? []).filter(
-        ({ target }) =>
-          target.kind !== "code" ||
+        ({ target }) => target.kind === "report"
+          ? !linked.some(link => link.kind === "report" && link.id === target.id)
+          : target.kind !== "code" ||
           target.artifact_name ||
           task.status === "succeeded",
       )
@@ -174,7 +179,6 @@ export function AssistantPageLinks({
   const otherProducts = products.filter((product) => !tableSet.has(product));
   // A linked table remains in the inventory, even if its inline citation
   // is in an unrendered part of a message. Other runs can reuse its name.
-  const linked = Object.values(task.reply_links ?? {});
   const hasTableLink = tables.some(
     ({ target }) =>
       target.kind === "code" &&
@@ -187,7 +191,7 @@ export function AssistantPageLinks({
       ),
   );
   const direct =
-    hasTableLink && task.status === "succeeded"
+    hasTableLink
       ? 0
       : tables.length <= 1
         ? tables.length
@@ -195,6 +199,34 @@ export function AssistantPageLinks({
           ? 0
           : 1;
   const visibleProducts = [...otherProducts, ...tables.slice(0, direct)];
+  // When the entire inventory is one disclosure, its label already gives the count.
+  const productStatus =
+    (historical ? task.status === "failed" : task.status === "running" && visibleProducts.length > 0) &&
+    readableWorkLabel(task);
+  // A calculation may publish a chart and the underlying item reader with the
+  // same title. Keep both destinations, scoped to the run and output family.
+  const pairs = new Map<string, typeof visibleProducts>();
+  for (const product of visibleProducts) {
+    const { target, label } = product;
+    if (target.kind !== "code") continue;
+    const parts = target.artifact_name?.match(/^(.*)\.(view|science)\.json$/);
+    if (!parts) continue;
+    const key = JSON.stringify([target.id, parts[1], label]);
+    const pair = pairs.get(key) ?? [];
+    pair.push(product);
+    pairs.set(key, pair);
+  }
+  const readings = new Map<(typeof products)[number], (typeof products)[number]>();
+  const nested = new Set<(typeof products)[number]>();
+  for (const pair of pairs.values()) {
+    if (pair.length !== 2) continue;
+    const figure = pair.find((entry) => entry.artifact_category === "figure");
+    const result = pair.find((entry) => entry.artifact_category === "work");
+    if (figure && result) {
+      readings.set(figure, result);
+      nested.add(result);
+    }
+  }
   const runLabel = historical ? "查看本轮计算结果" : "查看最近一次计算结果";
   const productLink = ({
     target,
@@ -242,7 +274,24 @@ export function AssistantPageLinks({
               open={() => openCoverage(task.id)}
             />
           )}
-          {visibleProducts.map(productLink)}
+          {visibleProducts.map((product) => {
+            if (nested.has(product)) return null;
+            const detail = readings.get(product);
+            if (!detail) return productLink(product);
+            return (
+              <li key={JSON.stringify(product.target)} className="assistant-paired-reading">
+                <span>{product.label}</span>
+                <button type="button" aria-label={`查看图表　${product.label}`}
+                  onClick={() => onOpenDelivery?.(product.target)}>
+                  <Icon name="chart" size={15} />查看图表
+                </button>
+                <button type="button" aria-label={`逐项结果　${product.label}`}
+                  onClick={() => onOpenDelivery?.(detail.target)}>
+                  <Icon name="table" size={15} />逐项结果
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {tables.length > direct && (

@@ -103,7 +103,10 @@ def ordinary(clients, monkeypatch):
         actions.research,
         owner,
         research["id"],
-        d.StartResearchDelegation(**op(request="Explore available materials.")),
+        d.StartResearchDelegation(**op(
+            request="Explore available materials and write a formal report.",
+            requested_outputs=["report"],
+        )),
     )
     value = state["delegations"][0]
     with actions.database.session() as session:

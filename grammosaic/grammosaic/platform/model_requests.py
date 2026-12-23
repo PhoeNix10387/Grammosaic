@@ -1,6 +1,7 @@
 """Provider-independent request sizes, usage readings and model errors."""
 
 import json
+from dataclasses import dataclass
 
 
 class ModelResponseError(RuntimeError):
@@ -20,14 +21,32 @@ class ModelResponseError(RuntimeError):
         self.response_body = response_body
 
 
+@dataclass(frozen=True, slots=True)
+class ModelInput:
+    """One projection for the journal, size readings and the CLI message."""
+
+    tools: list | dict | None
+    metrics: dict[str, int]
+    content: str
+
+    @classmethod
+    def encode(cls, input, tools=None, schema=None):
+        def encode(value):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+        messages = encode(input)
+        menu = encode(tools)
+        content = '{"input":' + messages + ',"tools":' + menu + '}'
+        # The schema goes separately to the CLI. The application size includes it.
+        size = len(encode(schema))
+        return cls(tools, {
+            "input_characters": len(messages),
+            "tools_characters": len(menu),
+            "schema_characters": size,
+            "request_characters": len(content) + len(',"schema":') + size,
+        }, content)
+
+
 def model_input_metrics(input, tools=None, schema=None):
     """Measure application JSON without altering the request or deciding whether to send."""
-    parts = {"input": input, "tools": tools, "schema": schema}
-    metrics = {
-        key + "_characters": len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-        for key, value in parts.items()
-    }
-    # Count the fixed keys and punctuation without constructing a second full payload.
-    punctuation = len("{}") + len(parts) - 1 + sum(len(f'"{key}":') for key in parts)
-    metrics["request_characters"] = sum(metrics.values()) + punctuation
-    return metrics
+    return ModelInput.encode(input, tools, schema).metrics

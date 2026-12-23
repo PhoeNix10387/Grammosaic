@@ -47,3 +47,8 @@ Optionally identify the lookup in a finding with `check=...`. Record the edition
 `single_guarantees` recomputes the worst-case gain from each distinct lookup against the **same current** set. `gain_over_best_single` subtracts the best of these gains from the joint guarantee. It is not the expected marginal value of an action. `newly_decisive` counts answer patterns that change an undecided threshold comparison to a definite one. These counts carry no probability or utility weights. Inspect the answer-specific intervals even when width reduction is zero. If the aim is to discriminate explanations, provide an explicit classifier and inspect the remaining labels. Use cost, access and community coverage separately when deciding which lookup to undertake.
 
 Compare `single_guarantees` and `gain_over_best_single` with the total cost of the actions. `newly_decisive` counts answers settling a previously unresolved comparison with the threshold. `explanations_separated` counts answers leaving one explanation when several were possible. Neither count is a probability. A conclusive reading can overturn a tentative prediction. Under unchanged assumptions it cannot reverse a direction already guaranteed by all feasible cases. A genuine contradiction requires revisiting the frame, measurement, evidence or restrictions.
+
+
+## 大量独立未知项的查证
+
+`Verification` 也接受 `ratio_bounds` 和 `ratio_difference` 求出的确界。算法只枚举这次核查所涉及的不同事实的回答组合，对其余选择重新求极值。使用较小且可以实际核实的一组记录，例如同一份调查中的几条；全部核查项的回答组合数仍按乘法增长。来源无法查到、存在冲突或解释不清时保留 `Finding`，仅采用的查证结果会缩小下一次计算的范围。范围变化只描述在成功查证且答案可采用时可以减少的不确定性。概率、信息价值及竞争解释需用显式联合模型，不能从组合数推断。确定正负与缩小差值范围是不同目的，一项查证可能只对后者有用。

@@ -137,7 +137,8 @@ def delivery(action_lab, monkeypatch):
     response = f.a.post(
         f"/api/researches/{f.research['id']}/delegations",
         json=op(
-            request="Explain the available relationship and limitations.",
+            request="Explain the available relationship and limitations in a formal report.",
+            requested_outputs=["report"],
         ),
     )
     assert response.status_code == 200, response.text
@@ -426,6 +427,19 @@ def test_unknown_reference_is_correctable_and_saves_nothing(delivery):
     assert stored(delivery)[1]["status"] == "completed"
 
 
+def test_completed_mandate_survives_lost_publication_confirmation(delivery):
+    f, host, ctx, _ = delivery
+    report = host.workspace_generate_report(ctx, final_report(delivery, report=draft(finding())))
+    store = f.actions.tasks
+    assert stored(delivery)[1]["status"] == "completed"
+    store.recover()
+    task = store.get(ctx.owner, ctx.research_id, ctx.task_id)
+    assert task["status"] == "succeeded"
+    assert task["result"]["delivery"]["items"][0]["id"] == "report:" + report["value"]["id"]
+    state = host.service.get(f.owner, ctx.research_id)
+    assert [work["status"] for work in state["delegations"]] == ["completed"]
+
+
 @pytest.mark.parametrize("failure", ["stop", "render"])
 def test_stop_or_render_failure_leaves_no_findings_or_completion(delivery, monkeypatch, failure):
     f, host, ctx, delegation = delivery
@@ -563,6 +577,32 @@ def test_default_authored_report_receipt_does_not_complete_mandate(delivery):
     assert final["value"]["complete"] is True
     assert final["value"]["report_id"] != value["report_id"]
     assert stored(delivery)[1]["status"] == "completed"
+
+
+def test_interim_draft_can_bind_its_review_without_inventing_text_edits(delivery):
+    from grammosaic.assistant.workflows.runner import ResearchAgent
+
+    _, host, ctx, delegation = delivery
+    agent = SimpleNamespace(
+        requirements=SimpleNamespace(discoverable_tools=[]),
+        current_delegation=lambda: delegation,
+    )
+
+    def save(**kwargs):
+        receipt = host.workspace_generate_report(ctx, ReportGenerate(**kwargs))
+        return ResearchAgent.report_generation_feedback(agent, {"data": receipt}, kwargs, False)
+
+    initial = save(report=draft(finding()))
+    assert "publish_after_check" not in initial
+    assert "closure_record_id" in initial["next_action"]
+    prior = initial["data"]["value"]["report_id"]
+    closure = save_closure(delivery)
+    updated = save(report_id=prior, closure_record_id=closure.id)
+    args = updated["publish_after_check"]["arguments"]
+    assert args["report_id"] != prior
+    assert args["closure_record_id"] == closure.id
+    assert args["report_id"] == updated["body_read"]["arguments"]["report_id"]
+    assert stored(delivery)[1]["status"] != "completed"
 
 
 @pytest.mark.parametrize("outcome", ["supported", "evidence_limited"])

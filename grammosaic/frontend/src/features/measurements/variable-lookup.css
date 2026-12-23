@@ -145,7 +145,13 @@
   font-weight: 600;
 }
 .lookup-sources span, .lookup-summary { font-variant-numeric: tabular-nums; }
-.lookup-summary button { padding: 2px; width: 26px; min-height: 26px; }
+.lookup-summary > nav > button { padding: 2px; width: 26px; min-height: 26px; }
+.lookup-summary .related-readings {
+  width: auto;
+  font-size: var(--text-control);
+  padding: 2px 8px;
+  border-inline-end: 1px solid var(--color-line);
+}
 .lookup-list {
   flex: 1 0 128px;
   border-top: 1px solid var(--color-border);

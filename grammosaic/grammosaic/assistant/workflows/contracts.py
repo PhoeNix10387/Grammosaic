@@ -3,6 +3,7 @@
 from typing import Literal
 
 from pydantic import Field, field_validator
+from research_data.source_catalog import MEASUREMENT_SOURCES
 
 from grammosaic.app.research.contracts import Measurement, Model
 from grammosaic.app.research.discussion_contracts import ResearchObjectReference
@@ -19,7 +20,25 @@ class LookupObject(Model):
 
 
 class VariableSelection(Model):
-    ids: list[str] = Field(min_length=1)
+    ids: list[str] = Field(
+        min_length=1,
+        description=(
+            f"Public database:feature IDs. Database is one of {', '.join(MEASUREMENT_SOURCES)}. "
+            "Keep the source's feature code exactly as recorded."
+        ),
+    )
+
+    @field_validator("ids")
+    @classmethod
+    def catalogue_ids(cls, ids):
+        """Database labels are case-insensitive. The source's feature code is exact."""
+        result = []
+        for identity in ids:
+            source, sep, code = identity.partition(":")
+            if sep and source.lower() in MEASUREMENT_SOURCES:
+                identity = f"{source.lower()}:{code}"
+            result.append(identity)
+        return result
 
 
 class VariableRead(VariableSelection):
@@ -76,11 +95,17 @@ class ComparisonSketch(Model):
 
 
 class NextStepText(Model):
-    title: str = Field(min_length=1, description="Short name of the research choice")
-    reason: str = Field(min_length=1, description="What uncertainty in the current evidence motivates this choice, in plain language.")
+    title: str = Field(
+        min_length=1, description="The question this choice can answer, in the researcher's terms."
+    )
+    reason: str = Field(
+        min_length=1, description="Say what the evidence leaves open and how this step would tell. "
+        "For a method change, keep the question and measurement fixed and explain the method here."
+    )
     consequence: str | None = Field(
         default=None, exclude_if=lambda value: value is None,
-        description="When consequential, say how possible outcomes would affect the explanation or where this route stops. Make a change of phenomenon visible here. Avoid repeating the reason.",
+        description="Only when it changes interpretation, explain a different measure, scope "
+        "or what a possible result would let the researcher conclude.",
     )
     message: str = Field(
         min_length=1,

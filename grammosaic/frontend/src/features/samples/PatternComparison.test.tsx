@@ -139,3 +139,16 @@ it("uses the same selected sites for original records, map and tree even without
   expect(all.scopeLabel).toContain("地图 1 / 2");
   expect(all.topology.languages).toHaveLength(3);
 });
+
+it("keeps the stable group key for selection and the displayed name for a follow-up", () => {
+  const dims = patternDimensions(data.descriptive, data.observations);
+  const west = dims.find(d => d.key === "catalog.district")!.groups.find(g => g.key === "West")!;
+  const family = {key: "family", label: "Glottolog 语系",
+    groups: [{ ...west, key: "fami1234", label: "Family name" }]};
+  const scope = {base: "all" as const, group: { dimension: family.key, key: "fami1234" }};
+  const { keys, label } = patternFocus(data.descriptive, [family], scope, missing, ["a", "b"]);
+  expect(keys).toEqual(["original:L1"]);
+  expect(label).toContain("Family name，");
+  expect(label).not.toContain(scope.group.key);
+  expect(patternFocus(data.descriptive, [], scope, missing, ["a", "b"]).keys).toEqual([]);
+});

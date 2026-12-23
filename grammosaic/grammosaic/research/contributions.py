@@ -105,6 +105,7 @@ def resolve_contributions(spec, chart, columns, rows, table):
             )
         scenarios[key] = i
     grouped = {}
+    target_rows = set()
     for index, row in zip(table.row_indices, table.rows, strict=True):
         if len(row) != len(table.columns):
             raise InvalidInputError(f"Incomplete member record at row_indices [{index}].")
@@ -126,7 +127,10 @@ def resolve_contributions(spec, chart, columns, rows, table):
                 raise ValueError
         except ValueError as error:
             raise InvalidInputError(f"Check the weight at member row_indices [{index}].") from error
-        members[key] = (index, weight, item[spec.category] == spec.target)
+        matches = item[spec.category] == spec.target
+        if matches:
+            target_rows.add(index)
+        members[key] = (index, weight, matches)
 
     results = []
     for scenario_key, position in scenarios.items():
@@ -167,4 +171,4 @@ def resolve_contributions(spec, chart, columns, rows, table):
         results.append(ContributionReading(plot_row=position, distinct=len(keys), groups=groups))
     if not results:
         raise InvalidInputError("No exact scenario and group matched the member table.")
-    return results
+    return results, target_rows

@@ -4,6 +4,7 @@ import json
 from uuid import NAMESPACE_URL, uuid5
 
 from grammosaic.assistant.tools.capability_routes import OBJECT_READERS
+from grammosaic.assistant.tools.selection_bindings import allow_selection, resolve_selection
 from grammosaic.assistant.tools.types import CODE_WORKSPACE_READ_ACTIONS
 from grammosaic.assistant.workflows.advice import native_choice_schema
 
@@ -44,6 +45,62 @@ def opening_tools(permitted, references=()):
     return sorted(names & set(permitted))
 
 
+def computation_inputs(reading):
+    """Only host-issued bindings on a current object. Never traverse document text or rows."""
+    if not isinstance(reading, dict) or reading.get("status") in {"error", "unavailable"}:
+        return set()
+    kinds = set()
+    for key in ("code_file", "complete_file", "selected_file", "member_input", "mount_again"):
+        mount = reading.get(key)
+        if not isinstance(mount, dict):
+            continue
+        kind = mount.get("kind")
+        if kind == "upload":
+            file = reading.get("file") or reading.get("value") or reading
+            if not isinstance(file, dict) or file.get("purpose") != "data":
+                continue
+            basename = str(file.get("filename", "")).lower()
+            if not basename.endswith((".csv", ".tsv", ".tab", ".xlsx")):
+                continue
+        elif kind == "artifact" and mount.get("artifact_name"):
+            if not mount["artifact_name"].lower().endswith((".csv", ".tsv", ".xlsx")):
+                continue
+        elif kind not in (
+            "artifact",
+            "chart_members",
+            "run_input",
+            "common_sample",
+            "source_table",
+        ):
+            continue
+        kinds.add(kind)
+    for key in ("visual_selection", "selected_marks"):
+        if isinstance(reading.get(key), dict):
+            kinds.update(computation_inputs({"member_input": reading[key].get("member_input")}))
+            denominator = ((reading[key].get("focus") or {}).get("denominator") or {})
+            kinds.update(computation_inputs({"member_input": denominator.get("member_input")}))
+    if reading.get("workspace_import") and "artifact" in kinds:
+        kinds.add("script")
+    if any(
+        isinstance(item, dict) and (item.get("mount_again") or {}).get("kind") == "run_input"
+        for item in reading.get("resolved_files") or ()
+    ):
+        kinds.add("run_input")
+    return kinds
+
+
+def receipt_inputs(receipt):
+    if receipt.get("tool") not in {
+        "workspace.reference", "code.artifact", "research.files", "code.read", "exploration.sample",
+        "web.import_data",
+    } or receipt.get("status") != "ok":
+        return set()
+    kinds = computation_inputs((receipt.get("data") or {}).get("value"))
+    if receipt.get("tool") == "code.read" and receipt.get("table_mounts"):
+        kinds.add("artifact")
+    return kinds
+
+
 def direct_readers(permitted, *projections):
     """Expose permitted native readers advertised by host-projected receipts."""
     remaining = set(permitted) & RECEIPT_READERS
@@ -74,9 +131,23 @@ def direct_readers(permitted, *projections):
         if value.get("scenario_ref"):
             add("exploration.pairing")
         tool = value.get("tool")
+        if tool == "knowledge.find":
+            add("knowledge.read")
+        if tool == "knowledge.read" and ((value.get("data") or {}).get("value") or {}).get("table"):
+            add("knowledge.rows")
         if isinstance(tool, str) and isinstance(value.get("arguments"), dict):
             add(tool)
             continue
+        if tool == "code.execute" and value.get("projection") == "code_execution_receipt":
+            run = (value.get("data") or {}).get("value") or {}
+            if run.get("status") == "succeeded":
+                # An execution already supplies the preview. Opening a specific
+                # artifact or its run exposes its basis or script authoring tools.
+                # A new fork is an optional edit, not a reader of the result.
+                run = {
+                    k: v for k, v in run.items() if k not in {"workspace_import", "saved_tables"}
+                }
+                value = {**value, "data": {"value": run}}
         if isinstance(tool, str) and isinstance(value.get("result_ref"), str):
             add("evidence.result")
             if tool == "evidence.find_passages":
@@ -127,6 +198,17 @@ class NativeBindings:
 
     def trusted_arguments(self, name, arguments):
         args = dict(arguments)
+        if name == "code.artifact":
+            args = resolve_selection(self.tools, self.ctx, args, "name")
+        elif name == "code.execute" and isinstance(args.get("files"), list):
+            args["files"] = [
+                resolve_selection(self.tools, self.ctx, file, "artifact_name")
+                if isinstance(file, dict) and file.get("kind") == "artifact" else file
+                for file in args["files"]
+            ]
+        if name.startswith("knowledge."):
+            from grammosaic.assistant.tools.knowledge_bindings import unbind
+            args = unbind(name,args)
         if name == "research.worker.start" and "references" in args:
             references = [dict(reference) for reference in args["references"]]
             for reference in references:
@@ -205,6 +287,9 @@ class NativeBindings:
         from grammosaic.assistant.tools.native_schema import model_parameters
 
         arguments = model_parameters(tool.input)
+        if name.startswith("knowledge."):
+            from grammosaic.assistant.tools.knowledge_bindings import bind
+            bind(name,arguments)
         if name == "code.workspace" and (self.requirements.background_delivery or self.ctx.worker_scope is not None):
             arguments["properties"]["action"]["enum"] = list(CODE_WORKSPACE_READ_ACTIONS)
             for field in ("text", "from_run_id"):
@@ -214,6 +299,10 @@ class NativeBindings:
                 dict.fromkeys([*arguments["required"], "options", "evidence_refs", "gaps"])
             )
         definitions = arguments.pop("$defs", {})
+        if name == "code.artifact":
+            allow_selection(arguments)
+        elif name == "code.execute":
+            allow_selection(definitions["ArtifactInput"])
         if name == "workspace.proposal.create":
             definitions = {}
             arguments["properties"]["measurements"] = {

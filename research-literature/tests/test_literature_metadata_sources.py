@@ -1,6 +1,7 @@
 import io
 import json
 import urllib.error
+from http.client import IncompleteRead
 
 from research_literature.catalog.metadata_sources import MetadataClient, doi, normalize_crossref
 
@@ -51,6 +52,28 @@ def test_lookup_cache_and_rate_limit_recovery(tmp_path):
     assert 2 in waits
     assert client.crossref_lookup("10.1234/source") == first
     assert len(calls) == 2
+
+
+def test_incomplete_response_is_retried_without_using_or_caching_its_prefix(tmp_path):
+    calls = []
+
+    class DroppedBody(io.BytesIO):
+        def read(self, *args):
+            raise IncompleteRead(b'{"message":{"title":["Partial"]}}')
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            return DroppedBody()
+        return io.BytesIO(b'{"message":{"title":["Complete"]}}')
+
+    client = MetadataClient(tmp_path, opener=opener, sleeper=lambda _: None)
+    result = client.crossref_lookup("10.1234/article")
+    assert result["status"] == "ok" and result["message"]["title"] == ["Complete"]
+    assert result["attempts"] == [{"error": "IncompleteRead"}]
+    assert client.crossref_lookup("10.1234/article") == result
+    assert len(calls) == 2
+    assert "Partial" not in next(tmp_path.glob("*.json")).read_text()
 
 
 def test_not_found_is_distinct_from_failed_and_is_cached(tmp_path):

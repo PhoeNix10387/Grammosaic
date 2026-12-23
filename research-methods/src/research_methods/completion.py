@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from typing import Any
 
@@ -119,6 +119,76 @@ class Population:
 
     def row(self, key):
         return self.rows[self.positions[key]]
+
+    def event_partition(self, event, inapplicable=()):
+        """Typed membership for one event, a comparison set and optional inapplicable codes."""
+        if self.kind == "numeric" or isinstance(event, str) or isinstance(inapplicable, str):
+            raise ValueError("Declare sequences of event and excluded codes for a discrete outcome")
+        events, excluded = [set(map(_category, x)) for x in (event, inapplicable)]
+        domain = set(map(_category, self.levels))
+        if (
+            not events
+            or not events | excluded <= domain
+            or events & excluded
+            or not domain - events - excluded
+        ):
+            raise ValueError(
+                "Use distinct declared event, other applicable, and inapplicable codes"
+            )
+        return events, excluded
+
+    def event_bounds(
+        self, *, event, inapplicable=(), missing_applicability, members=None, target, assumptions
+    ):
+        """Attainable event proportion in one fixed group. No missing value is inserted.
+
+        Choose which observed codes cannot enter this question. For unrecorded
+        values, specify "known", "unknown", or the keys of unresolved eligibility.
+        """
+        from .identification import Unknown, ratio_bounds
+
+        events, excluded = self.event_partition(event, inapplicable)
+        population = list(self.positions if members is None else members)
+        if len(set(population)) != len(population) or not set(population) <= self.positions.keys():
+            raise ValueError("Identify each original group member once")
+        present = set(population)
+        gaps = present.intersection(self.missing)
+        if isinstance(missing_applicability, str):
+            if missing_applicability not in ("known", "unknown"):
+                raise ValueError("Specify known or unknown applicability of missing records")
+            unresolved = gaps if missing_applicability == "unknown" else set()
+        else:
+            unresolved = set(missing_applicability)
+            if not unresolved <= gaps:
+                raise ValueError("Applicability may be uncertain only for gaps in this group")
+        roles = {k: [] for k in ("event", "other", "inapplicable", "eligibility", "missing")}
+        facts = []
+        for key, i in self.positions.items():
+            if key not in present:
+                continue
+            if key in self.exclusions:
+                role = self.exclusions[key]
+            elif key in gaps:
+                role = "eligibility" if key in unresolved else "missing"
+                facts.append(
+                    Unknown(key, role, (0, 1, None) if role == "eligibility" else (0, 1), [i])
+                )
+            else:
+                code = _category(self.values[key])
+                role = (
+                    "event" if code in events else "inapplicable" if code in excluded else "other"
+                )
+            roles.setdefault(role, []).append(i)
+        n = len(roles["event"])
+        result = ratio_bounds(
+            facts,
+            lambda k, v: (0, 0) if v is None else (v, 1),
+            offset=(n, n + len(roles["other"])),
+            target=target,
+            assumptions=assumptions,
+        )
+        result.frame_roles["rate"] = {k: tuple(v) for k, v in roles.items()}
+        return result
 
     def complete_case(self):
         return Scenario(self, "observed", {})
@@ -249,7 +319,7 @@ class Population:
                     ),
                 )
             )
-        return scenarios
+        return _paired_sensitivity(scenarios)
 
     def conditional(self, predictors, **options):
         """Fit one conditional outcome distribution and return paired scenarios."""
@@ -289,3 +359,24 @@ class Population:
             unsupported,
             references=tuple(references),
         )
+
+
+def _paired_sensitivity(scenarios):
+    """Describe actual changes under the paired random numbers used by both generators."""
+    if len(scenarios) != 2:
+        return scenarios
+    reference, alternative = scenarios
+    by_unit = Counter()
+    repetitions = failed = 0
+    for a, b in zip(reference.repetitions, alternative.repetitions, strict=True):
+        if a.error or b.error:
+            failed += 1
+            continue
+        changed = [k for k, v in a.values.items() if _category(v) != _category(b.values[k])]
+        repetitions += int(bool(changed))
+        by_unit.update(changed)
+    counts = dict(by_unit=dict(by_unit), repetitions=repetitions, failed_pairs=failed)
+    return [
+        reference,
+        replace(alternative, details={**alternative.details, "changed_draws": counts}),
+    ]

@@ -386,6 +386,30 @@ it("protects existing text and explicit attachments, then appends a suggestion o
   });
 });
 
+it("keeps the chosen rows and sends the researcher's narrower question without running the suggestion", async () => {
+  const rows: ResearchObjectReference = {
+    kind: "code", run_id: "run", artifact_name: "records.csv", row_indices: [8, 3],
+  };
+  const route: NextStep = {
+    title: "这两组用的是同一种形式吗？",
+    reason: "汇总比例无法区分形式，需要对照具体的记录。",
+    message: "请按构式重新计算。",
+    references: [rows, { ...rows, row_indices: [2] }],
+  };
+  render(<View tasks={[{ ...first, result: { ...first.result!, next_steps: [route] } }]} />);
+  select(route);
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "移除引用 2" }));
+  const text = "只讨论现有记录能说明什么，先不用算。";
+  fireEvent.change(message(), { target: { value: text } });
+  sendMessage();
+  await waitFor(() => expect(message().value).toBe(""));
+  expect(send).toHaveBeenCalledExactlyOnceWith(text, {
+    parentTaskId: first.id, recommendationIndex: 0, references: [rows], viewing: focus,
+  });
+  expect(command).not.toHaveBeenCalled();
+});
+
 it("lets the user explicitly remove or add references without restoring ambient focus", async () => {
   render(<View />);
   select(primary);

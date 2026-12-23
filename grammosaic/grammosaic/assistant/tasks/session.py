@@ -9,6 +9,7 @@ from grammosaic.app.evidence.references import read_saved_evidence as saved_evid
 from grammosaic.app.research.contracts import Model
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.assistant.tasks.followup import followup_frame, ordinary_turn, study_counts
+from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.assistant.workflows.read_segment import ReadSegment
 
 
@@ -406,6 +407,8 @@ def original_call(session, event, *, id_only=False):
 
 
 def read_history(service, owner, research_id, request, *, current_task_id=None):
+    from grammosaic.research.knowledge.access import assistant_history, inherit_history
+
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
         query = (
@@ -421,6 +424,7 @@ def read_history(service, owner, research_id, request, *, current_task_id=None):
             )
         )
         if current_task_id is not None:
+            query = query.where(assistant_history(research_id))
             current = session.get(TaskRow, current_task_id)
             if current is None or current.research_id != research_id:
                 from grammosaic.errors import NotFoundError
@@ -463,9 +467,12 @@ def read_history(service, owner, research_id, request, *, current_task_id=None):
                     **call.payload["data"],
                 }
             items.append(item)
+        following = page[-1].id if len(events) > request.limit else None
+        private = inherit_history(session, research_id, current_task_id, page)
         return {
             "items": items,
-            "next_after": page[-1].id if len(events) > request.limit else None,
+            "next_after": following,
+            **({"includes_personal_notes": True} if private else {}),
         }
 
 
@@ -507,6 +514,8 @@ def parent_links(session, research_id, predecessor, task_id):
 
 def recent_history(service, owner, research_id, task_id, *, turns=4, index_errors=False, branch_only=False):
     """Keep exact dialogue and index process history by its original task and generation."""
+    from grammosaic.research.knowledge.access import assistant_history, inherit_history
+
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
         parent_id = TaskRow.payload["parent_id"].as_string().label("parent_id")
@@ -594,11 +603,18 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 .where(
                     TaskRow.research_id == research_id,
                     branch,
+                    assistant_history(research_id),
                     func.json_extract(TaskRow.payload, "$.worker").is_(None),
                     EventRow.id < before,
                     or_(EventRow.id >= adjacent_start, TaskRow.id.in_(ancestors)),
                     or_(
                         EventRow.payload["kind"].as_string().in_(VISIBLE | {"model_completed"}),
+                        and_(
+                            EventRow.payload["kind"].as_string().in_(WEB_SOURCE_EVENTS),
+                            func.json_array_length(
+                                EventRow.payload, "$.data.saved_web_sources"
+                            ) > 0,
+                        ),
                         and_(
                             EventRow.payload["kind"].as_string() == "tool_started",
                             EventRow.payload["data"]["tool"].as_string() == "web.fetch",
@@ -611,8 +627,12 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
         from grammosaic.assistant.tasks.source_history import project_access
 
         access, summarized_failures = project_access(session, events)
-        events = [event for event in events if event.payload["kind"] != "tool_started"
-                  and event.id not in summarized_failures]
+        # A tool callback can update the source index but is not dialogue.
+        events = [
+            event for event in events
+            if event.payload["kind"] not in {"tool_started", "native_request"}
+            and event.id not in summarized_failures
+        ]
         selected_starts = set(starts)
         # The most recent visible reply remains available for "what you just said",
         # including a delivered background result. Earlier host traffic is an index.
@@ -822,6 +842,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 index["continuation_context"] = {"delivery_outcome": "not_observed"}
         if access:
             items.append(access)
+        inherit_history(session, research_id, task_id, events)
         return items
 
 
@@ -1151,6 +1172,23 @@ class ResearchPrompt:
     def __init__(self, frame, history, registry):
         self.frame, self.history, self.registry = frame, history, registry
         self.scope = None
+        self._resource_versions = {}
+
+    def reference_resources(self, call_id, result):
+        # An immutable receipt records the installed resources at observation time.
+        # A shared pointer identifies an identical manifest across tools; it does
+        # not claim these resources were all used for this scientific observation.
+        versions = result.get("resource_versions")
+        if call_id and isinstance(versions, dict) and versions:
+            key = tuple(sorted(versions.items()))
+            location = self._resource_versions.get(key)
+            if not location and result.get("result_ref") and result.get("status") == "ok":
+                location = result["result_ref"] + "#/resource_versions"
+                self._resource_versions[key] = location
+            if location:
+                result = {k: v for k, v in result.items() if k != "resource_versions"}
+                result["resource_versions_ref"] = location
+        return result
 
     def messages(self, guidance, skill_materials, evidence_index):
         from grammosaic.assistant.tasks.discussion_scope import link_findings, visible_direction
@@ -1346,7 +1384,6 @@ class SessionPrompt(ResearchPrompt):
         self._search_overlap = SearchOverlap()
         self.exchanges = []
         self._batch_receipts = {}
-        self._resource_versions = {}
         self._new_observations = {}
         self._new_navigation = {}
         self._seen_navigation = {}
@@ -1658,19 +1695,7 @@ class SessionPrompt(ResearchPrompt):
 
     def append_output(self, call_id, result, *, submitted=None, is_read=True, navigation=False):
         result = reference_code_submission(result, call_id, self.exchanges)
-        # An immutable receipt records the installed resources at observation time.
-        # A shared pointer identifies an identical manifest across tools; it does
-        # not claim these resources were all used for this scientific observation.
-        versions = result.get("resource_versions")
-        if call_id and isinstance(versions, dict) and versions:
-            key = tuple(sorted(versions.items()))
-            location = self._resource_versions.get(key)
-            if not location and result.get("result_ref") and result.get("status") == "ok":
-                location = result["result_ref"] + "#/resource_versions"
-                self._resource_versions[key] = location
-            if location:
-                result = {k: v for k, v in result.items() if k != "resource_versions"}
-                result["resource_versions_ref"] = location
+        result = self.reference_resources(call_id, result)
         if (
             self._opening is not None and call_id and result.get("status") == "ok"
             and result.get("result_ref")

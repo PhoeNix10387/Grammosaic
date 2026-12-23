@@ -4,7 +4,10 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from grammosaic.data.sources.table_schemas import locate_tables
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.code_inputs import upload_location, upload_mount
 
 
 class ResearchFilesRead(Model):
@@ -31,8 +34,25 @@ class ResearchFilesRead(Model):
         return self
 
 
+def upload_reading(value):
+    """Persist reusable addresses on the reading that issued them, before projection."""
+    if "files" in value:
+        return {**value, "files": [
+            {**item, "complete_file": upload_mount(item)} for item in value["files"]
+        ]}
+    if not (item := value.get("file")):
+        return value
+    data_text = item.get("purpose") == "data" and value.get("format") == "text"
+    if "rows" not in value and not data_text:
+        return value
+    bound = {**value, "complete_file": upload_mount(item)}
+    if item.get("sha256") and value.get("format") in {"csv", "tsv"}:
+        bound["original"] = upload_location(item)
+    return bound
+
+
 def research_files(host, ctx, args):
-    from grammosaic.research.files import list_files, read_content
+    from grammosaic.research.files import download_link, list_files, read_content
 
     if args.file_id is None:
         items = list_files(host.service, ctx.owner, ctx.research_id)
@@ -40,11 +60,27 @@ def research_files(host, ctx, args):
             items = [f for f in items if (f.get("archive") or {}).get("id") == args.archive_id]
         end = args.offset + args.limit
         value = {"files": items[args.offset : end]}
+        if args.archive_id and items and (source := items[0].get("public_source")):
+            value["download_url"] = download_link(ctx.research_id, source["archive_file_id"])
+        for item in value["files"]:
+            if not item.get("declared_tables"):
+                continue
+            try:
+                declarations = read_content(
+                    host.service, ctx.owner, ctx.research_id, item["id"], limit=1
+                )["table_declarations"]
+            except (ConflictError, InvalidInputError, NotFoundError) as exc:
+                # A broken metadata file does not make the other uploads unreadable.
+                value.setdefault("unavailable_manifests", []).append(
+                    {"file_id": item["id"], "error": exc.code}
+                )
+                continue
+            value.setdefault("table_schemas", []).append(locate_tables(item, declarations, items))
         if args.offset or end < len(items):
             value.update(
                 total=len(items), offset=args.offset, next_offset=end if end < len(items) else None
             )
-        return {"value": value}
+        return {"value": upload_reading(value)}
     if args.view != "preview":
         from grammosaic.research.files import prepared_file
 
@@ -74,15 +110,17 @@ def research_files(host, ctx, args):
                 ),
             )
         return {"value": result}
-    return {
-        "value": read_content(
-            host.service,
-            ctx.owner,
-            ctx.research_id,
-            args.file_id,
-            offset=args.offset,
-            limit=args.limit,
-            page=args.page,
-            sheet=args.sheet,
-        )
-    }
+    value = read_content(
+        host.service,
+        ctx.owner,
+        ctx.research_id,
+        args.file_id,
+        offset=args.offset,
+        limit=args.limit,
+        page=args.page,
+        sheet=args.sheet,
+    )
+    if declarations := value.pop("table_declarations", None):
+        items = list_files(host.service, ctx.owner, ctx.research_id)
+        value["table_schemas"] = [locate_tables(value["file"], declarations, items)]
+    return {"value": upload_reading(value)}

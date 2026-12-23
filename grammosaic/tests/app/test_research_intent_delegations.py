@@ -78,10 +78,20 @@ def test_planless_research_is_persistent_idempotent_and_stays_active_after_reply
     assert saved["request"] == value["request"]
 
 
-def test_assistant_start_uses_actual_input_and_does_not_dispatch_another_task(ordinary):
+@pytest.mark.parametrize(("request_text", "outputs"), [
+    ("我现在要走了，请你把这项研究继续做完，只告诉我能不能确定。", []),
+    ("请你自主查完，给我一张表和简短结论，不用写报告。", ["table"]),
+    ("请你自主查完，图和表都留下。", ["figure", "table"]),
+    ("请你继续独立做完，先给我表，最后写报告。", ["table", "report"]),
+])
+def test_assistant_start_uses_actual_input_and_does_not_dispatch_another_task(
+    ordinary, request_text, outputs,
+):
     actions, owner, research_id, submitted, _ = ordinary
-    identity, event_id = task(ordinary, "先找材料，暂时不要决定方法。")
-    command = d.StartResearchDelegation(**op(request="助手归纳出的另一目标"))
+    identity, event_id = task(ordinary, request_text)
+    command = d.StartResearchDelegation(**op(
+        request="助手归纳出的另一目标", requested_outputs=outputs,
+    ))
     result = d.start_research(
         actions.research,
         owner,
@@ -90,7 +100,8 @@ def test_assistant_start_uses_actual_input_and_does_not_dispatch_another_task(or
         task_context={"task_id": identity, "generation": 1},
     )
     value = result["delegations"][0]
-    assert value["request"] == "先找材料，暂时不要决定方法。"
+    assert value["request"] == request_text
+    assert value["requested_outputs"] == outputs
     assert value["origin"] == "user_message" and value["message_event_id"] == event_id
     assert value["task_id"] == identity and not submitted
     # A follow-up start tool within this task cannot replace the original commission.
@@ -98,7 +109,7 @@ def test_assistant_start_uses_actual_input_and_does_not_dispatch_another_task(or
         actions.research,
         owner,
         research_id,
-        d.StartResearchDelegation(**op(request="局部追问")),
+        d.StartResearchDelegation(**op(request="局部追问", requested_outputs=["figure"])),
         task_context={"task_id": identity, "generation": 1},
     )
     assert repeated["delegations"] == result["delegations"]
@@ -841,11 +852,11 @@ def test_new_expert_evidence_reopens_related_work_without_rewriting_completed_de
         assert session.get(ReportRow, "original-delivery").payload == saved_report
 
 
-def test_fulfilled_turn_leaves_wider_research_mandate_open(ordinary):
+def test_followup_without_the_agreed_report_keeps_original_work_eligible(ordinary):
     from grammosaic.assistant.tasks.store import StartTask
 
     actions, owner, research_id, _, _ = ordinary
-    study, _ = start(ordinary)
+    study, _ = start(ordinary, requested_outputs=["report"])
     delegation = study["delegations"][0]
     source = delegation["task_id"]
     assert actions.tasks.write(source, 1, "progress", {}, status="running")
@@ -858,10 +869,178 @@ def test_fulfilled_turn_leaves_wider_research_mandate_open(ordinary):
     assert actions.tasks.write(question["id"], 1, "result", {
         "disposition": "answer", "text": "本轮核对已完成。",
         "interrupted_work_disposition": "fulfilled",
+        "delivery": {"status": "complete", "items": []},
     }, status="succeeded")
     original = actions.tasks.get(owner, research_id, source)
-    assert original["status"] == "succeeded"
-    assert original["work_resolution"]["by"] == {"task_id": question["id"], "generation": 1}
+    assert original["status"] == "running"
+    assert not original.get("work_resolution")
     saved = read(ordinary)["delegations"][0]
-    assert saved["status"] == "active"
+    assert saved["status"] == "delivering"
     assert saved["task_id"] == source
+
+
+def final_answer(text="根据目前证据，无法区分这两种解释。", **extra):
+    return {
+        "text": text, "disposition": "deliver", "status": "answered",
+        "delivery": {"status": "complete", "items": []}, **extra,
+    }
+
+
+def save_product(ordinary, task_id, run_id, *, replaces=None, figure=False):
+    from grammosaic.app.storage import CodeRunRow
+
+    actions, _, research_id, _, _ = ordinary
+    product = {"name": "table.csv", "media_type": "text/csv", "size": 34}
+    if figure:
+        product = {
+            "name": "result.json", "media_type": "application/json", "size": 48,
+            "view": {"title": "比较图"},
+        }
+        if replaces:
+            product["view"]["replaces"] = {"run_id": replaces, "artifact_name": product["name"]}
+    with actions.database.session() as session:
+        session.add(CodeRunRow(
+            id=run_id, operation_id=run_id, research_id=research_id,
+            payload={"status": "succeeded", "task_context": {"task_id": task_id, "generation": 1},
+                     "artifacts": [product]},
+        ))
+        session.commit()
+    return {"kind": "code", "id": run_id, "artifact_name": product["name"]}
+
+
+def test_reply_and_an_earlier_original_complete_once_in_one_transaction(ordinary, clients):
+    from grammosaic.app.storage import CodeRunRow, ReportRow
+
+    actions, _, research_id, _, _ = ordinary
+    client, other, _ = clients
+    previous, _ = task(ordinary, "请整理一个比较表。")
+    table = save_product(ordinary, previous, "earlier")
+    assert actions.tasks.write(previous, 1, "result", {"text": "已整理好。"}, status="succeeded")
+    study, _ = start(ordinary, requested_outputs=["table"])
+    mandate, = study["delegations"]
+    owner = mandate["task_id"]
+    with actions.database.session() as session:
+        session.add(CodeRunRow(
+            id="not-ours", research_id=research_id, operation_id="unrelated",
+            payload={"background": True, "status": "running",
+                     "task_context": {"task_id": previous, "generation": 1}},
+        ))
+        session.add(ReportRow(
+            id="not-our-report", research_id=research_id,
+            payload={"publication": "published", "final_for_delegation_id": "another"},
+        ))
+        session.commit()
+    result = final_answer(
+        "见[社会](E1.row1)和[语言](E1.row2)两个分母。",
+        inline_links={f"E1.row{i}": {"kind": "evidence", "id": "earlier",
+                      "location": {**table, "row_indices": [i - 1]}} for i in (1, 2)},
+    )
+    root = f"/api/researches/{research_id}"
+    assert client.get(root + "/delivery").json() is None
+    assert actions.tasks.write(owner, 1, "result", result, status="succeeded")
+    assert not actions.tasks.write(owner, 1, "result", final_answer("重复"), status="succeeded")
+    saved, = read(ordinary)["delegations"]
+    assert saved["status"] == "completed"
+    assert saved["delivered_reply"] == {"task_id": owner, "generation": 1}
+    actual = client.get(root + "/delivery").json()
+    assert "report_id" not in actual and "text" not in actual
+    assert (actual["task_id"], actual["generation"]) == (owner, 1)
+    (artifact,) = actual["artifacts"]
+    assert artifact["target"]["id"] == "earlier" and artifact["artifact_category"] == "table"
+    assert other.get(root + "/delivery").status_code == 404
+    reply = client.get(root + "/tasks/" + owner).json()
+    assert reply["result"]["text"] == result["text"]
+    assert reply["reply_links"]["E1.row2"]["location"]["row_indices"] == [1]
+
+
+@pytest.mark.parametrize("reason", [
+    "answer", "incomplete", "no_text", "missing_table", "report", "unrelated", "replaced",
+    "ambiguous", "shelf", "calculation", "blocked", "stale", "question", "partial",
+])
+def test_only_the_agreed_complete_work_settles_a_mandate(ordinary, reason):
+    from grammosaic.app.storage import CodeRunRow
+    from grammosaic.research.delivery import read as outcome
+
+    actions, owner, research_id, _, _ = ordinary
+    products = {
+        "missing_table": ["figure", "table"], "report": ["table", "report"],
+        "unrelated": ["table"], "replaced": ["figure"], "ambiguous": ["table"],
+    }
+    if reason == "unrelated":
+        previous, _ = task(ordinary, "另一个问题")
+        save_product(ordinary, previous, "other")
+        assert actions.tasks.write(previous, 1, "result", {"text": "已答复。"}, status="succeeded")
+    shelf = [{"label": "领属", "material_kind": "source", "excerpt": "领属表达"}]
+    study, _ = start(ordinary, requested_outputs=products.get(reason, []),
+                     shelf_materials=shelf if reason == "shelf" else [])
+    tid = study["delegations"][0]["task_id"]
+    data, status, expected = final_answer(), "succeeded", "active"
+    if reason == "answer":
+        data["disposition"] = "answer"
+    elif reason == "incomplete":
+        data["delivery"]["status"] = "partial"
+    elif reason == "no_text":
+        data["text"] = "  "
+    elif reason in {"missing_table", "report", "ambiguous", "partial"}:
+        save_product(ordinary, tid, "one", figure=reason == "missing_table")
+        if reason == "ambiguous":
+            save_product(ordinary, tid, "another")
+        if reason == "partial":
+            data["delivery"]["items"] = [{"id": "missing", "state": "missing", "description": "x"}]
+            data["delivery"]["status"] = "partial"
+    elif reason == "replaced":
+        old = save_product(ordinary, tid, "prior", figure=True)
+        save_product(ordinary, tid, "current", figure=True, replaces="prior")
+        data = final_answer("[原图](E1)", inline_links={"E1": old})
+    elif reason == "calculation":
+        with actions.database.session() as session:
+            session.add(CodeRunRow(
+                id="pending", research_id=research_id, operation_id="pending",
+                payload={"background": True, "status": "running",
+                         "task_context": {"task_id": tid, "generation": 1}},
+            ))
+            session.commit()
+    elif reason == "blocked":
+        data = final_answer("外部数据库未响应。", disposition="blocked")
+        expected = "blocked"
+    elif reason == "stale":
+        status, expected = "stale", "interrupted"
+    elif reason == "question":
+        status, expected = "waiting_for_input", "needs_input"
+        data = {"question": "哪个时间范围？", "disposition": "wait_researcher"}
+    assert actions.tasks.write(tid, 1, "result", data, status=status)
+    current, = read(ordinary)["delegations"]
+    assert current["status"] == expected
+    assert not current.get("delivered_reply")
+    assert outcome(actions.research, owner, research_id) is None
+
+
+def test_delivery_keeps_the_original_figure_after_new_work(ordinary):
+    from grammosaic.research.delivery import read as outcome
+
+    actions, owner, rid, _, _ = ordinary
+    study, _ = start(ordinary, requested_outputs=["figure"])
+    tid = study["delegations"][0]["task_id"]
+    save_product(ordinary, tid, "v1", figure=True)
+    assert actions.tasks.write(tid, 1, "result", final_answer(), status="succeeded")
+    saved = outcome(actions.research, owner, rid)
+    assert saved.artifacts[0].target.id == "v1"
+    save_product(ordinary, tid, "v2", figure=True, replaces="v1")
+    assert outcome(actions.research, owner, rid) == saved
+
+
+def test_report_selects_the_cited_original_when_distinct_tables_exist(ordinary):
+    from grammosaic.research.delivery import requested_products
+
+    actions, _, rid, _, _ = ordinary
+    study, _ = start(ordinary, requested_outputs=["table", "report"])
+    value, = study["delegations"]
+    tid = value["task_id"]
+    save_product(ordinary, tid, "intermediate")
+    table = save_product(ordinary, tid, "cited")
+    with actions.database.session() as session:
+        research = session.get(ResearchRecord, rid)
+        writer = session.get(TaskRow, tid)
+        narrative = {"findings": [{"artifacts": [{"run_id": "cited", "name": "table.csv"}]}]}
+        result, = requested_products(session, research, value, writer, {}, narrative=narrative)
+        assert result["target"] == table

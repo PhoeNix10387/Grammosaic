@@ -124,7 +124,12 @@ class MemberBinding(Model):
             "wals:<language_id> or grambank:<language_id>."
         ),
     )
-    member_unit: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="What one original member row represents, when known. A mark's unit describes the plotted object separately.")
+    member_unit: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None,
+        description=(
+            "What one source row represents. Describing it does not make it a sample member."
+        ),
+    )
     glottocode_column: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present.")
     member_group: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None, description="Optional label for this subset of sample_members, e.g. the outcome category within a denominator.")
     member_role: Literal["numerator", "denominator"] | None = Field(
@@ -141,14 +146,10 @@ class ViewSource(MemberBinding):
 
     @model_validator(mode="after")
     def records(self):
-        if (
-            self.member_unit
-            or self.member_group
-            or self.member_role
-            or self.glottocode_column
-            or self.language_key_column
-        ) and not self.sample_members:
-            raise ValueError("Member units, groups, proportion roles and language columns require sample_members=true")
+        # A source can describe the evidence for a language without adding
+        # independent observations to the sample represented by the mark.
+        if (self.member_group or self.member_role) and not self.sample_members:
+            raise ValueError("Member groups and proportion roles require sample_members=true")
         if not self.artifact_name.lower().endswith(".csv"):
             raise ValueError("View sources must name original CSV records")
         if len(set(self.row_indices)) != len(self.row_indices):
@@ -232,6 +233,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
 
     from grammosaic.research.code import CodeArtifact, _root, _row, read_run
     from grammosaic.research.workspace import now
+    from grammosaic.research.code_record_links import index_marks
 
     run = read_run(service, owner, research_id, run_id)
     view = CodeView.model_validate(command.model_dump(exclude={"operation_id"}))
@@ -300,6 +302,7 @@ def save_chart(service, owner, research_id, run_id, command, *, task_context=Non
                 command.operation_id: {"command_sha256": command_digest, "name": name},
             },
         }
+        session.add_all(index_marks(run_id, name, resolved))
         record.updated_at = now()
         session.commit()
     return artifact
@@ -361,6 +364,7 @@ class CodeVisualSelection(Model):
                 valid
                 and len(comparison) == len(focus.reference_rows)
                 and chosen <= comparison <= rows
+                and (focus.role == "records" or comparison == denominator)
             )
         if not valid:
             raise ConflictError("所选名单与图中记录的范围不一致，请重新选择。")
@@ -446,8 +450,8 @@ def _read_sources(service, owner, research_id, run, objects, *, collecting=False
         missing = member_columns.get((run_id, name), set()).difference(selection.columns)
         if missing:
             raise InvalidInputError(
-                f"Member table {name} has no column {sorted(missing)}. Set glottocode_column to the "
-                f"field containing the member language ID. Available columns: {selection.columns}."
+                f"Source table {name} has no column {sorted(missing)}. Check the declared language "
+                f"columns. Available columns: {selection.columns}."
             )
         tables[(run_id, name)] = (
             selection.columns,
@@ -754,20 +758,42 @@ def _resolve_chart(service, owner, research_id, run, view, *, collecting=False, 
         if (spec.run_id, spec.artifact_name) == (source_run, source.artifact_name):
             raise InvalidInputError("Use a separate table of language records for contributions.")
         table = read_comparison_table(spec.run_id, spec.artifact_name, None)
-        readings = resolve_contributions(spec, chart, columns, rows, table)
+        readings, targets = resolve_contributions(spec, chart, columns, rows, table)
         by_row = {reading.plot_row: reading.groups for reading in readings}
         for item in selections:
             # A selected scenario and its member table must also travel together in a discussion.
-            for index in chart_source_rows(chart, item):
-                for share in by_row.get(index, ()):
-                    linked = ViewSource(
-                        run_id=spec.run_id, artifact_name=spec.artifact_name,
-                        row_indices=share.row_indices, sample_members=True,
-                        member_group=spec.groups[share.group], member_unit="语言",
-                        glottocode_column=spec.glottocode_column,
-                    ).resolved(run.id, table.columns)
-                    if linked not in item.sources:
-                        item.sources.append(linked)
+            shares = [
+                share
+                for index in chart_source_rows(chart, item)
+                for share in by_row.get(index, ())
+            ]
+            # Only a single rate has a single denominator. Keep the two sides of
+            # a difference separate and never pool them into a fictitious rate.
+            role_bound = any(
+                source.member_role
+                and (source.run_id, source.artifact_name) == (spec.run_id, spec.artifact_name)
+                for source in item.sources
+            )
+            bind_rate = len(shares) == 1 and not role_bound
+            for share in shares:
+                linked = ViewSource(
+                    run_id=spec.run_id,
+                    artifact_name=spec.artifact_name,
+                    row_indices=share.row_indices,
+                    sample_members=True,
+                    member_group=spec.groups[share.group],
+                    member_role="denominator" if bind_rate else None,
+                    member_unit="语言",
+                    glottocode_column=spec.glottocode_column,
+                ).resolved(run.id, table.columns)
+                if linked not in item.sources:
+                    item.sources.append(linked)
+                if bind_rate and share.positive:
+                    item.sources.append(linked.model_copy(update={
+                        "row_indices": [i for i in share.row_indices if i in targets],
+                        "member_role": "numerator",
+                        "member_group": None,
+                    }))
     return ResolvedCodeView(
         **{
             **view.model_dump(),
@@ -840,13 +866,44 @@ def chart_mark_directory(view, query):
     }
 
 
+def _view_issues(error: ValidationError) -> str:
+    """Describe a repeated declaration error once, retaining every affected index."""
+    groups = {}
+    for issue in error.errors(include_input=False, include_context=False):
+        path = issue["loc"]
+        index = next((i for i, key in enumerate(path) if isinstance(key, int)), len(path))
+        key = (path[:index], path[index + 1:] if index < len(path) else None, issue["msg"])
+        entries = groups.setdefault(key, set())
+        if index < len(path):
+            entries.add(path[index])
+
+    lines = []
+    for (prefix, suffix, message), indices in groups.items():
+        ranges = []
+        for i in sorted(indices):
+            if ranges and ranges[-1][1] + 1 == i:
+                ranges[-1][1] = i
+            else:
+                ranges.append([i, i])
+        where = ".".join(map(str, prefix))
+        if ranges:
+            spans = ",".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+            where += f"[{spans}]"
+        if suffix:
+            where += "." + ".".join(map(str, suffix))
+        lines.append(f"{where or 'View declaration'}: {message}")
+    return "\n".join(lines)
+
+
 def attach_views(service, owner, research_id, run):
     """Validate external generated declarations; invalid output stays inspectable."""
     from grammosaic.research.code import read_run
+    from grammosaic.research.code_record_links import index_marks
 
     # Artifacts are ordered by name. Use the first validated requested primary
     # without rewriting its original declaration.
     primary_assigned = False
+    links = []
     for artifact in run.artifacts:
         if not artifact.name.endswith(".view.json"):
             continue
@@ -855,14 +912,11 @@ def attach_views(service, owner, research_id, run):
             try:
                 view = CodeView.model_validate_json(declaration)
             except ValidationError as error:
-                raise InvalidInputError(
-                    "\n".join(
-                        f"{'.'.join(map(str, issue['loc'])) or 'View declaration'}: {issue['msg']}"
-                        for issue in error.errors(include_input=False, include_context=False)
-                    )
-                ) from error
+                raise InvalidInputError(_view_issues(error)) from error
             tables = _read_sources(service, owner, research_id, run, view.selections, collecting=True)
-            _resolve_chart(service, owner, research_id, run, view, collecting=True, source_tables=tables)
+            resolved = _resolve_chart(
+                service, owner, research_id, run, view, collecting=True, source_tables=tables
+            )
             if view.replaces:
                 current = read_run(service, owner, research_id, run.id)
                 _check_replacement(service, owner, research_id, current.analysis_id, view.replaces)
@@ -875,6 +929,8 @@ def attach_views(service, owner, research_id, run):
         summary.primary = summary.primary and not primary_assigned
         primary_assigned = primary_assigned or summary.primary
         artifact.view = summary
+        links.extend(index_marks(run.id, artifact.name, resolved))
+    return links
 
 
 def _plot_support(view, item):

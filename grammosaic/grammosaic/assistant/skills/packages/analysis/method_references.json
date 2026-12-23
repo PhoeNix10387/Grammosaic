@@ -26,7 +26,9 @@
     "phylogenetic-bm",
     "spde",
     "within-between",
-    "ordinal-logit"
+    "ordinal-logit",
+    "multiple-membership",
+    "linkage-uncertainty"
   ],
   "regression": [
     "phylogenetic-bm",
@@ -42,7 +44,9 @@
     "inla",
     "glm-link",
     "ordinal-logit",
-    "within-between"
+    "within-between",
+    "multiple-membership",
+    "linkage-uncertainty"
   ],
   "interpretation": [
     "within-between",

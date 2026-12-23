@@ -52,6 +52,16 @@ class SampleComparisonCounts(Model):
     shared_weight_changes: int
 
 
+def support_counts(left,right):
+    """Same membership accounting for keyed codings and native sample sites."""
+    shared=left.keys() & right.keys()
+    return SampleComparisonCounts(
+        left=len(left),right=len(right),shared=len(shared),
+        left_only=len(left)-len(shared),right_only=len(right)-len(shared),
+        shared_weight_changes=sum(left[k]!=right[k] for k in shared),
+    )
+
+
 class SampleComparison(Model):
     read_assets_id: str | None
     basis: Literal["language_equal", "society_equal", "language_equal_paired"]
@@ -146,14 +156,8 @@ def compare_samples(left, right) -> SampleComparison:
         basis=basis,
         left=support(left),
         right=support(right),
-        counts=SampleComparisonCounts(
-            left=len(left_members),
-            right=len(right_members),
-            shared=len(shared),
-            left_only=len(left_only),
-            right_only=len(right_only),
-            shared_weight_changes=sum(item.weight_difference != 0 for item in shared),
-        ),
+        counts=support_counts({k:left_sites[k]["weight"] for k in left_members},
+                              {k:right_sites[k]["weight"] for k in right_members}),
         shared=shared,
         left_only=left_only,
         right_only=right_only,

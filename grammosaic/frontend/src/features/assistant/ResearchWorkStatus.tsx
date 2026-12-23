@@ -1,7 +1,10 @@
 import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import type { components } from "../../shared/api/generated";
+import type { PathTarget } from "../../shared/api/workspace";
+import { Delegations } from "./Delegations";
 import { calculationProgress, calculationState } from "../code/runStatus";
+import { StopCalculation } from "../code/StopCalculation";
 import type { CodeRunSummary } from "../../shared/api/code";
 import {
   researchActionsApi,
@@ -15,6 +18,7 @@ import {
   AssistantOperationHistory,
   AssistantWebSources,
   interimActivityEvents,
+  stageReplies,
   savedWorkOnFailure,
   type AssistantEventState,
 } from "./AssistantActivity";
@@ -116,17 +120,17 @@ function retiredWorker(item: Task, workers: Task[]) {
   );
 }
 
-function latestMessage(task: Task | undefined, events: Event[]) {
-  if (task?.result?.text?.trim()) return task.result.text;
+function latestMessage(task: Task | undefined, events: Event[], stage?: ReturnType<typeof stageReplies>[number]) {
+  if (task?.result?.text?.trim()) return { text: task.result.text, links: task.reply_links };
   for (const event of interimActivityEvents(task, events).reverse()) {
     if (event.kind !== "model_completed" || !Array.isArray(event.data.messages))
       continue;
     const message = [...event.data.messages]
       .reverse()
       .find((value) => typeof value === "string" && value.trim());
-    if (typeof message === "string") return message;
+    if (typeof message === "string") return { text: message, links: undefined };
   }
-  return "";
+  return stage;
 }
 
 function taskSummary(
@@ -149,10 +153,14 @@ function taskSummary(
   if (delegation?.status === "interrupted") return "研究委托已中断";
   if (delegation?.status === "stopped") return "研究委托已停止";
   if (delegation?.status === "needs_input") return "等待补充回答";
-  if (task?.result?.disposition === "blocked") return "研究遇到阻碍，尚未完成";
+  if (delegation?.status === "blocked" || task?.result?.disposition === "blocked")
+    return "研究遇到阻碍，尚未完成";
   if (task?.result?.report_review_wait) return "报告草稿已保存，等待独立审阅";
   if (task?.result?.disposition === "wait_background")
     return "等待后台反馈接续";
+  if (task?.status === "succeeded" && delegation?.status === "active" &&
+      delegation.requested_outputs?.includes("report"))
+    return "已有阶段成果，研究报告尚未交付";
   if (task?.result?.disposition === "answer" && delegation?.status === "active")
     return "本次答复已完成，研究尚未结束";
   if (
@@ -179,8 +187,10 @@ export type ResearchWorkStatusProps = {
   tasks: Task[];
   workerTasks?: Task[];
   codeRuns?: CodeRunSummary[];
+  onRefreshRuns?: () => void;
   activity: AssistantEventState;
   onOpenTask: (taskId: string, questionId?: string) => void;
+  onOpenProduct?: (target: PathTarget) => void;
 };
 
 /** Research-wide work summary with the original discussion and records on demand. */
@@ -197,8 +207,10 @@ export function ResearchWorkStatus({
   tasks,
   workerTasks = [],
   codeRuns = [],
+  onRefreshRuns,
   activity,
   onOpenTask,
+  onOpenProduct,
 }: ResearchWorkStatusProps) {
   const research = study.server.id;
   const questionListId = useId();
@@ -280,10 +292,11 @@ export function ResearchWorkStatus({
   const questionError = questions?.research === research && questions.error;
   const pending = questionError ? [] : knownQuestions;
   const workUnknown = !!(connectionError || activity.error);
-  const currentDelegation =
-    (study.server.delegations ?? []).find(
-      (value) => value.id === task?.delegation_id || value.task_id === task?.id,
-    ) ?? (!task ? newest(study.server.delegations ?? []) : undefined);
+  const delegations = study.server.delegations ?? [];
+  const currentDelegation = task
+    ? delegations.find((value) => value.id === task.delegation_id || value.task_id === task.id ||
+        (value.delivered_reply?.task_id === task.id && value.delivered_reply.generation === task.generation))
+    : newest(delegations);
   const foreground = task && liveTask(task) ? task : undefined;
   const phase = useAssistantPhase(foreground, activity.events, {
     materials: Object.fromEntries(
@@ -301,7 +314,8 @@ export function ResearchWorkStatus({
   );
   const showQueue = queuedQuestion &&
     (queuedQuestions.length > 1 || visibleDiscussionId !== queuedQuestion.id);
-  const message = latestMessage(task, activity.events);
+  const stage = stageReplies(task, activity.events).at(-1);
+  const message = latestMessage(task, activity.events, stage);
   const savedOnFailure = savedWorkOnFailure(task, activity.events);
   const taskFailure =
     task && ["failed", "interrupted", "stale"].includes(task.status);
@@ -381,6 +395,7 @@ export function ResearchWorkStatus({
   const backgroundWork = [
     ...runningCode.map((item) => ({
       key: `code:${item.id}`,
+      runId: item.id,
       title: item.title,
       status: item.status,
       text: calculationProgress(item),
@@ -450,7 +465,7 @@ export function ResearchWorkStatus({
             : taskWarning
               ? "failed"
               : activeBackground?.status) ??
-          (task?.result?.disposition === "blocked"
+          (task?.result?.disposition === "blocked" || currentDelegation?.status === "blocked"
             ? "failed"
             : stopped
               ? "stopped"
@@ -636,6 +651,18 @@ export function ResearchWorkStatus({
   );
   const showSummary = workUnknown || pendingSubmission || !!showQueue ||
     (!waitingHere && !(discussionVisible && foreground?.status === "running"));
+  // The conversation already shows the live operation. Keep the outstanding
+  // agreement visible when a readable first answer could look like the end.
+  const stageStatus = !showSummary && discussionVisible && foreground?.status === "running" &&
+    stage && !awaitingHandoff && currentDelegation?.status !== "completed"
+    ? currentDelegation?.requested_outputs?.includes("report")
+      ? "阶段答复已发，研究报告待交付"
+      : "阶段答复已发，正在继续研究"
+    : undefined;
+  const openProduct = onOpenProduct && ((target: PathTarget) => {
+    flushSync(() => closeDetails(false));
+    onOpenProduct(target);
+  });
   const details = detailsOpen && (
     <div className="research-work-details-body">
       <p role="status">
@@ -694,6 +721,8 @@ export function ResearchWorkStatus({
         </p>
       ))}
       {savedOnFailure && <p>{savedOnFailure}</p>}
+      <Delegations compact study={study} tasks={tasks} openTask={openDiscussion} resume={onResumeDelegation}
+        openProduct={openProduct} />
       {task && <AssistantOperationHistory task={task} events={activity.events} full />}
       {task && <AssistantWebSources events={activity.events} completed />}
       {workerTasks.length > 0 && (
@@ -826,7 +855,13 @@ export function ResearchWorkStatus({
           </p>
           <ul>
             {backgroundWork.map((item) => (
-              <li key={item.key}>{`${item.title}　${item.text}`}</li>
+              <li key={item.key}>
+                {`${item.title}　${item.text}`}
+                {"runId" in item && item.runId && onRefreshRuns && (
+                  <StopCalculation research={research} id={item.runId}
+                    title={item.title} refresh={onRefreshRuns} />
+                )}
+              </li>
             ))}
           </ul>
         </div>
@@ -841,7 +876,8 @@ export function ResearchWorkStatus({
       )}
       {message && (
         <div className="research-work-message" aria-label="最新助手说明">
-          <ResearchMarkdown text={message} />
+          <ResearchMarkdown text={message.text} task={{ research_id: research, reply_links: message.links }}
+            onOpenDelivery={openProduct} />
         </div>
       )}
       {questionError && (
@@ -889,6 +925,7 @@ export function ResearchWorkStatus({
     >
       <div className="research-work-primary">
         <span className="research-work-dot" aria-hidden="true" />
+        {stageStatus && <span className="research-work-summary" role="status">{stageStatus}</span>}
         {showSummary && (
           <span className="research-work-summary" role="status">
             {showQueue && discussionVisible && !workUnknown ? queuedLabel : <>

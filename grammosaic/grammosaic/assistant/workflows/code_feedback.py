@@ -6,17 +6,24 @@ from pathlib import Path
 
 import research_methods
 
+from grammosaic.assistant.tools.types import INLINE_CODE_CHARACTERS
 from grammosaic.research.cited_objects import original_reader
-from grammosaic.research.code_inputs import matching_input_read
+from grammosaic.research.code_inputs import (
+    artifact_mount,
+    frozen_mount,
+    matching_input_read,
+    upload_location,
+)
+from grammosaic.research.delivery import TABLE_MEDIA_TYPES, visible_output_name
 
 from .analysis_evidence import evidence_read
+from .object_facts import compact_table, workspace_import
+from .tabular_feedback import embedded_arrays
 
 _FILE_DETAILS = ("provenance", "layout", "read_examples")
 _FILE_READ_NOTE = (
     "file_read opens the frozen descriptor; detail_refs locate its individual fields."
 )
-_INLINE_STDOUT_CHARACTERS = 8000
-_INLINE_STDOUT_LINES = 80
 _INLINE_STDERR_CHARACTERS = 8000
 _INSTALLED_ROOTS = (
     (str(Path(__file__).resolve().parents[2]) + "/", "grammosaic/"),
@@ -149,12 +156,64 @@ def code_target_reads(targets):
     return reads
 
 
+def _input_file(item, location, *, include_source):
+    """Keep a selected input usable without echoing all the resolved indices."""
+    origin = item.get("run_id")
+    if not origin:
+        return item
+    source = dict(item)
+    if item.get("kind") == "artifact" and item.get("artifact_name"):
+        args = {"run_id": origin, "name": item["artifact_name"]}
+        if rows := item.get("row_indices"):
+            if not compact_table(rows):
+                source["row_indices"] = {"selection_ref": location + "/row_indices"}
+            args["row_indices"] = source["row_indices"]
+        if include_source:
+            source["source_read"] = {"tool": "code.artifact", "arguments": args}
+    elif include_source and item.get("kind") == "run_input":
+        source["source_read"] = {
+            "tool": "code.read",
+            "arguments": {"run_id": origin, "input_file": item.get("input_name") or item["name"]},
+        }
+    return source
+
+
+def _saved_table(table, location):
+    if not isinstance(table.get("rows"), list):
+        return table
+    rows = [list(row) for row in table["rows"]]
+    ref = location + "/rows"
+    for i, j, count in embedded_arrays(rows):
+        rows[i][j] = {
+            "json_array_items": count,
+            "original_read": evidence_read(f"{ref}/{i}/{j}"),
+        }
+    return {**table, "rows": rows, "rows_ref": ref, "attach_ref": location}
+
+
+def _artifact_feedback(item, location):
+    # Reuse the existing URL slot. Only whole delivered tables get a download action.
+    shown = {**item, "attach_ref": location}
+    if item.get("media_type") not in TABLE_MEDIA_TYPES:
+        return shown
+    url = shown.pop("url", None)
+    if (
+        url and item.get("size") and not item.get("view_error")
+        and visible_output_name(item["name"])
+    ):
+        shown["download_url"] = url + "#download"
+    return shown
+
+
 def code_run_feedback(result, name, data, value):
     # Execution is a receipt, not another copy of the files supplied to code.
     # Preserve errors immediately; stdout can contain entire printed datasets.
     view = dict(value)
-    csv_files = [item["name"] for item in value.get("artifacts", [])
-                 if str(item.get("name", "")).lower().endswith(".csv")]
+    tables = [
+        item["name"] for item in value.get("artifacts", [])
+        if str(item.get("name", "")).lower().endswith((".csv", ".tsv", ".xlsx"))
+    ]
+    csv_files = [name for name in tables if name.lower().endswith(".csv")]
     details = {}
     if environment := view.get("environment"):
         identity = {"executable", "runtime_sha256", "invocation_sha256"}
@@ -230,11 +289,10 @@ def code_run_feedback(result, name, data, value):
         }
         if field == "stdout":
             characters, lines = len(original), len(original.splitlines())
-            inline = (
-                (result.get("input") or {}).get("return_stdout")
-                and characters <= _INLINE_STDOUT_CHARACTERS
-                and lines <= _INLINE_STDOUT_LINES
-            )
+            # Newlines in a formatted table or JSON do not change the requested scope.
+            inline = (result.get("input") or {}).get(
+                "return_stdout"
+            ) and characters <= INLINE_CODE_CHARACTERS
             details[field].update(characters=characters, lines=lines, inline=bool(inline))
             if inline:
                 view[field] = original
@@ -267,14 +325,11 @@ def code_run_feedback(result, name, data, value):
                     }
                     view["stderr"] = stderr[-_INLINE_STDERR_CHARACTERS:]
         if not snapshot or name == "code.read":
-            view["workspace_import"] = {
-                "tool": "code.workspace",
-                "arguments": {"action": "fork", "from_run_id": run_id},
-                "required": "name",
-            }
+            view["workspace_import"] = workspace_import(run_id)
     if (preview := _diagnostic_preview(view.get("stderr"))) != view.get("stderr"):
         view["stderr"] = preview
         details.setdefault("stderr", evidence_read(result["result_ref"] + "#/data/value/stderr"))
+    base = result["result_ref"] + "#/data/value"
     if value.get("id") and name == "code.read":
         if (value.get("environment") or {}).get("runtime_sha256"):
             view["environment_read"] = {
@@ -288,30 +343,21 @@ def code_run_feedback(result, name, data, value):
             }
             for field in ("code", "stdout", "stderr")
         }
-        if value.get("files"):
-            view["files_ref"] = result["result_ref"] + "#/data/value/files"
-            view["files"] = []
-            for item in value["files"]:
-                source = dict(item)
-                origin = item.get("run_id")
-                if origin and item.get("kind") == "artifact" and item.get("artifact_name"):
-                    source["source_read"] = {
-                        "tool": "code.artifact",
-                        "arguments": {"run_id": origin, "name": item["artifact_name"]},
-                    }
-                elif origin and item.get("kind") == "run_input":
-                    source["source_read"] = {
-                        "tool": "code.read",
-                        "arguments": {
-                            "run_id": origin, "input_file": item.get("input_name") or item["name"],
-                        },
-                    }
-                view["files"].append(source)
-    base = result["result_ref"] + "#/data/value"
+    if value.get("files"):
+        if name == "code.read":
+            view["files_ref"] = base + "/files"
+        view["files"] = [
+            _input_file(item, f"{base}/files/{i}", include_source=name == "code.read")
+            for i, item in enumerate(value["files"])
+        ]
+    if value.get("status") == "succeeded" and value.get("artifacts"):
+        view["artifacts"] = [
+            _artifact_feedback(item, f"{base}/artifacts/{i}")
+            for i, item in enumerate(value["artifacts"])
+        ]
     if value.get("saved_tables"):
         view["saved_tables"] = [
-            {**table, "rows_ref": f"{base}/saved_tables/{index}/rows"}
-            if isinstance(table.get("rows"), list) else table
+            _saved_table(table, f"{base}/saved_tables/{index}")
             for index, table in enumerate(value["saved_tables"])
         ]
     if "resolved_files" in view:
@@ -341,11 +387,7 @@ def code_run_feedback(result, name, data, value):
                         },
                         **({"preview": run_file_preview(item["preview"])}
                            if item.get("preview") is not None else {}),
-                        "mount_again": {
-                            "kind": "run_input",
-                            "name": item["name"],
-                            "run_id": value["id"],
-                        }
+                        "mount_again": frozen_mount(value["id"], item["name"]),
                     }
                     if value.get("id") and item.get("name") and item.get("sha256")
                     else {}
@@ -359,6 +401,8 @@ def code_run_feedback(result, name, data, value):
                 **({"assignment_read": matching_input_read(
                     value["id"], item["name"], item.get("provenance") or {}
                 )} if value.get("id") and item.get("kind") == "matching" else {}),
+                **({"original": upload_location(item["provenance"]["upload"])}
+                   if (item.get("provenance") or {}).get("upload") else {}),
                 "file_read": evidence_read(base + f"/resolved_files/{i}"),
                 "detail_refs": {
                     field: f"{base}/resolved_files/{i}/{field}" for field in _FILE_DETAILS if field in item
@@ -366,6 +410,22 @@ def code_run_feedback(result, name, data, value):
             }
             for i, item in enumerate(value["resolved_files"])
         ]
+    if name == "code.execute" and value.get("status") == "succeeded":
+        # The receipt is used to interpret a calculation. The run reader retains
+        # dispatch metadata and the full manifest even after a branch resumes.
+        for key in (
+            "operation_id", "research_id", "created_at", "queued_at", "started_at",
+            "finished_at", "interrupted_at", "timeout_seconds", "execution_origin",
+        ):
+            view.pop(key, None)
+        for key in (
+            "operation_basis", "workspace_snapshot", "inherit_inputs_from_run_id",
+            "repeat_run_id", "dependency_ids", "input_manifest", "error",
+        ):
+            if not view.get(key):
+                view.pop(key, None)
+        if not view.get("auto_background"):
+            view.pop("auto_background", None)
     return {
         **{key: item for key, item in result.items() if key != "input"},
         "data": {**data, "value": view},
@@ -390,8 +450,13 @@ def code_run_feedback(result, name, data, value):
         ),
         **(
             {
-                "chart_source": {"tool": "chart.save", "run_id": value["id"], "csv_files": csv_files}
+                "table_mounts": [artifact_mount(value["id"], filename) for filename in tables],
             }
+            if value.get("id") and view.get("status") == "succeeded" and tables
+            else {}
+        ),
+        **(
+            {"chart_source": {"tool": "chart.save", "run_id": value["id"], "csv_files": csv_files}}
             if value.get("id") and view.get("status") == "succeeded" and csv_files
             else {}
         ),
@@ -402,12 +467,71 @@ def code_run_feedback(result, name, data, value):
         ),
         "detail_reads": details,
         "reading_note": (
-            "Use arguments.result_ref from a detail_reads entry to open the original script, "
-            "logs or input manifest. "
-            "Use input_refs to compute on saved data. Science choices are author declarations."
+            "detail_reads open originals. input_refs reuse saved data. "
+            "Science choices are declarations."
             + (" " + _FILE_READ_NOTE if view.get("resolved_files") else "")
         ),
     }
+
+
+def selected_output(receipt):
+    """Only at the model boundary. The stored request remains the exact ordered selection."""
+    if (receipt.get("tool") != "workspace.reference" or receipt.get("status") != "ok"
+            or not receipt.get("result_ref")):
+        return receipt
+    data = receipt.get("data") or {}
+    value = data.get("value") if isinstance(data, dict) else None
+    if not isinstance(value, dict) or value.get("kind") != "code" or not value.get("request"):
+        return receipt
+    request = value["request"]
+    base = receipt["result_ref"] + "#/data/value"
+    ref = base + "/request"
+    changes = {}
+    if (table := value.get("selection")) and not compact_table(table["rows"]):
+        changes["selection"] = {
+            "records": len(table["rows"]), "columns": table["columns"],
+            "original_read": evidence_read(base + "/selection"),
+        }
+
+    view = selection_bindings({**value, **changes}, request, ref)
+    if view == value:
+        return receipt
+    view.pop("request")
+    view["request_read"] = evidence_read(ref)
+    return {**{k: v for k, v in receipt.items() if k != "input"}, "data": {**data, "value": view}}
+
+
+def selection_bindings(value, request, ref):
+    """Project the same saved selection for either a screen reading or an attachment."""
+    def linked(controls, mount, key, selector):
+        # The same selector works as a reader argument and a CSV mount. Preserve
+        # the computed local name, which already distinguishes the two sets.
+        location = {"selection_ref": selector}
+        read = controls["read"]
+        controls["read"] = {**read, "arguments": {**read["arguments"], "row_indices": location}}
+        mount[key] = {**mount[key], "row_indices": location}
+
+    view = dict(value)
+    chart_key = "selected_marks" if "selected_marks" in value else "visual_selection"
+    if (
+        request.get("row_indices")
+        and not compact_table(request["row_indices"])
+        and "selected_file" in view
+    ):
+        linked(view, view, "selected_file", ref + "/row_indices")
+    elif (member := request.get("member_focus")) and (view.get(chart_key) or {}).get(
+        "focus"
+    ):
+        chart = dict(view[chart_key])
+        focus = dict(chart["focus"])
+        if member.get("row_indices") and not compact_table(member["row_indices"]):
+            linked(focus, chart, "member_input", ref + "/member_focus/row_indices")
+        if member.get("reference_rows") and not compact_table(member["reference_rows"]):
+            denominator = dict(focus["denominator"])
+            linked(denominator, denominator, "member_input", ref + "/member_focus/reference_rows")
+            focus["denominator"] = denominator
+        view[chart_key] = {**chart, "focus": focus}
+    return view
 
 
 def chart_selection_reading(
@@ -454,6 +578,7 @@ def chart_selection_reading(
                     out.update(columns=axes, plotted_values=[
                         [row[k] for k in positions] for row in table["rows"]
                     ])
+            out.update(fields(source, "member_unit", "glottocode_column", "language_key_column"))
             if source.get("sample_members"):
                 language_column = source.get("glottocode_column")
                 codes = set()
@@ -463,14 +588,7 @@ def chart_selection_reading(
                     out["distinct_identified_languages"] = len(codes)
                 out.update(
                     sample_members=True,
-                    **fields(
-                        source,
-                        "member_unit",
-                        "member_group",
-                        "member_role",
-                        "glottocode_column",
-                        "language_key_column",
-                    ),
+                    **fields(source, "member_group", "member_role"),
                     **({"exact_reference": evidence_read(pointer + "/reference")} if root else {}),
                 )
                 key = (ref["run_id"], ref["artifact_name"], source.get("member_unit"), language_column)
@@ -512,6 +630,7 @@ def chart_selection_reading(
         if comparison := member_focus.get("reference_rows"):
             reading["focus"]["denominator"] = {
                 "records": len(comparison),
+                "member_input": artifact_mount(run, table, comparison),
                 "read": {"tool":"code.artifact", "arguments":{
                     "name":table, "run_id":run, "row_indices":comparison,
                 }},
@@ -520,10 +639,7 @@ def chart_selection_reading(
             reading["focus"]["read"] = {"tool":"code.artifact", "arguments":{
                 "name":table, "run_id":run, "row_indices":indices,
             }}
-            reading["member_input"] = {
-                "kind": "artifact", "name": "members.csv", "run_id": run,
-                "artifact_name": table, "row_indices": indices,
-            }
+            reading["member_input"] = artifact_mount(run, table, indices)
     elif run_id and artifact_name and bound:
         reading["member_input"] = {
             "kind": "chart_members", "name": "members.json", "run_id": run_id,

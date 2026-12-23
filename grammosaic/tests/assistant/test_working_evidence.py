@@ -323,3 +323,37 @@ def test_requested_source_code_stays_readable_while_validating_its_result():
     assert retired["original_read"]["arguments"]["result_ref"] == origin
     assert w.select([origin]) == []
     assert shown(w, event)["data"] == event["data"]
+
+
+def test_retired_script_preserves_the_exact_execution_and_source_without_its_body():
+    w = EvidenceWindow()
+    execute = {
+        "tool": "code.execute",
+        "arguments": {
+            "analysis_id": "ac",
+            "inherit_inputs_from_run_id": "r1",
+            "workspace_snapshot": {
+                "entry": "analysis.R",
+                "files": [
+                    {"name": "analysis.R", "revision": "a"},
+                    {"name": "helper.R", "revision": "b"},
+                ],
+            },
+        },
+    }
+    source = {"tool": "code.workspace", "arguments": {
+        "name": "analysis.R", "revision": "a", "action": "read",
+    }}
+    event = reading("E1", {"name": "analysis.R", "revision": "a", "text": "unneeded lines\n" * 300,
+                           "execute": execute, "read": source}, "code.workspace")
+    put(w, event)
+    assert shown(w,event) == event
+    for i in range(3):
+        w.begin_batch()
+        put(w,reading(f"unrelated{i}", {"value": i}))
+    retired = shown(w,event)
+    assert "unneeded lines" not in str(retired)
+    saved = retired["object_facts"]["saved_code"]
+    assert saved["execute"] == execute and saved["read"] == source
+    assert w.select([retired["original_read"]["arguments"]["result_ref"]]) == []
+    assert shown(w,event) == event

@@ -196,13 +196,14 @@ class ReportGenerate(Model):
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Saved draft to revise with text_edits or citation_edits, or the exact checked report "
-        "to publish with complete=true.",
+        description="Saved draft to revise with text_edits, citation_edits or a closure_record_id, "
+        "or the exact checked report to publish with complete=true.",
     )
     closure_record_id: str | None = Field(
         default=None,
-        description="Existing shared record with the current scientific closure_review. "
-        "Required for completing a whole-study mandate; save it with research.record.save first. "
+        description="For a mandated final report, select the current scientific closure_review "
+        "when saving the draft, then publish that reviewed edition with the same ID. "
+        "Save the review with research.record.save first. "
         "Use related_record_ids there to link the findings, concerns and guidance reviewed. "
         "An incomplete review belongs to an interim report, not final completion.",
     )
@@ -543,7 +544,10 @@ class WorkspaceTools:
             value = {
                 key: part
                 for key, part in value.items()
-                if key in {"id", "research_id", "title", "created_at", "html", "judgment_updates"}
+                if key in {
+                    "id", "research_id", "title", "created_at", "html",
+                    "judgment_updates", "evidence_updates",
+                }
             }
             html = value.pop("html", None)
             if html is not None:
@@ -563,7 +567,10 @@ class WorkspaceTools:
             value = {
                 key: part
                 for key, part in value.items()
-                if key in {"id", "research_id", "title", "created_at", "html", "judgment_updates"}
+                if key in {
+                    "id", "research_id", "title", "created_at", "html",
+                    "judgment_updates", "evidence_updates",
+                }
             }
         return {"value": value}
 
@@ -775,6 +782,13 @@ class WorkspaceTools:
         )
 
         original = ctx.results[reference.partition("#")[0]]
+        from grammosaic.research.knowledge.access import transient
+        if transient(original,ctx.results):
+            from grammosaic.errors import InvalidInputError
+
+            raise InvalidInputError(
+                "报告请引用本研究的具体版本或公开原件。个人资料须经同意另存到本研究后才能独立引用。"
+            )
         artifact, source_reference = citation_location(
             original, lambda root: self.saved_result(ctx, root), reference
         )
@@ -783,6 +797,10 @@ class WorkspaceTools:
             "variables.read",
             "variables.source",
             "research.files",
+            "knowledge.read",
+            "knowledge.rows",
+            "knowledge.compare",
+            "knowledge.contrast",
             "web.fetch",
             "workspace.reference",
             "research.record.read",
@@ -872,7 +890,8 @@ class WorkspaceTools:
                 }
             }
         caption_revision = None
-        if args.text_edits or args.citation_edits:
+        bind_closure = bool(args.report_id and args.closure_record_id and delegation)
+        if args.text_edits or args.citation_edits or bind_closure:
             from grammosaic.app.reports import read_report_preview
 
             if args.report_id is None or args.report is not None:
@@ -891,6 +910,8 @@ class WorkspaceTools:
             )
             if base.narrative is None:
                 raise ToolFailure("invalid_input", "The selected report has no authored narrative.")
+            if bind_closure and base.authored_for_delegation_id != delegation["id"]:
+                raise ToolFailure("invalid_input", "Select a draft from this research mandate.")
             draft, caption_change = edit_report_text(base.narrative, args.text_edits or [])
             claims_by_path = dict(draft.located_parts())
             for edit in args.citation_edits or []:
@@ -1000,6 +1021,14 @@ class WorkspaceTools:
             raise ToolFailure("invalid_input", str(error)) from error
         summary = report.model_dump(mode="json", exclude={"html", "materials"})
         source_issues = report_source_issues(args.report, report.materials.evidence)
+        if report.materials.closure_record_id:
+            review = next(
+                entry for entry in report.materials.records
+                if entry.id == report.materials.closure_record_id
+            )
+            summary.update(
+                closure_record_id=review.id, closure_outcome=review.closure_review.outcome,
+            )
         caption_changes = report._checked_caption_changes if caption_revision is not None else None
         return {
             "value": {

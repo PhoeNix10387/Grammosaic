@@ -102,6 +102,8 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 `query_search_index.py QUERY --root ROOT` 按需加载本项目的 Qwen 编码器，增加 `--lexical` 可禁止查询编码，增加`--rerank`才加载重排器；普通lexical/block读取无需GPU。助手文献查询复用已加载的Qwen权重，每次明确传入文献`PROFILE.instruction`，不修改共用编码器的默认变量指令。变量索引预热失败不再阻止访问共用编码模型，模型本身的加载错误仍会返回。查询向量必须与所选embedding profile相容。
 
+每个 Qwen 检索模型加载前，将 16 MiB 固定样本传入显卡并读回，逐字节比较。检查不访问研究材料，不在每次查询中执行。传输不一致时抛出 `RetrievalDeviceError`。查询向量含非有限值、未归一化，或候选重排分数含非有限值时，抛出 `SemanticRetrievalUnavailable`，整个查询不返回部分排名。此检查只覆盖本次传输和计算，不能证明显存所有地址一直可靠。
+
 ## 分块与上下文
 
 源单元保留完整 native 内容、嵌套路径、PDF／representation hash、页码和 block boxes。分块不改变引用身份。P1 refined parse 的已保存 heading 判断决定章节边界；拒绝或不确定的 native title 仍可读，但不据此分节。
@@ -140,3 +142,7 @@ HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网�
 
 
 保存引文依赖出版物、原件摘要、文档和具体读件身份。只有已登记且内容核对一致的阅读集合才允许跨版本回读。检索排序和候选列表绑定执行时的确切版本，不随原文地址复用。更换来源文件、阅读表示或文档身份需要重新核对。
+
+### 观测所引书目
+
+[本地引文核对](../research_literature/reading/citations.py)读取指定版本的 CLDF 书目文件，按原引文键返回题名、作者、出版年和书目文件校验值。相同来源的不同页可指向同一著作。书目缺席、未查到该键和已取得书目信息各自标记，不推断已获得正文或已核读有关主张。读原文时仍须定位到具体版本和段落。

@@ -14,6 +14,7 @@ from grammosaic.research.judgment_state import (
     FactCorrection,
     JudgmentReading,
     JudgmentTransition,
+    KnowledgeChoice,
     QuestionAdoption,
     QuestionAnswer,
     QuestionApplication,
@@ -37,47 +38,97 @@ def changes(session, rid):
     ]
 
 
-def _factual_links(entries, change, products):
-    """A correction follows cited originals, never a shared title, analysis or discussion."""
-    areas = [(change.decision.source, True)]
-    areas.extend((link.target, link.extent == "exact") for link in change.affected)
+def _products(session, rid):
+    from grammosaic.research.evidence_trace import declared_products
+
+    products = defaultdict(list)
+    for product, source, key in declared_products(session, rid):
+        products[source.kind, source.id].append((product, source, key))
+    return products
+
+
+def calculation_scope(session, rid, original, *, recorded=(), products=None, ctx=None):
+    """Walk actual calculation bindings. Only a new correction resolves the original cells."""
+    from grammosaic.research.code_record_links import at_selection, referencing_marks
+    from grammosaic.research.evidence_trace import bound_results, replaced_entries
+
+    if products is None:
+        products = _products(session, rid)
+    replaced = replaced_entries(session, rid) if ctx else set()
+    areas = [(original, True)]
+    areas.extend((link.target, link.extent == "exact") for link in recorded)
     # A newly produced calculation may still consume the old, corrected file.
     # Use the same per-output declarations as the evidence reader. Mounted files alone
     # never establish an effect, and a whole-file declaration cannot confirm one row.
     seen = {(loc.model_dump_json(), exact) for loc, exact in areas}
+
+    def include(location, certain):
+        key = location.model_dump_json(), certain
+        if key not in seen:
+            seen.add(key)
+            areas.append((location, certain))
+
     for target, exact in areas:
-        for product, source in products:
+        for product, source, mapping in products.get((target.kind, target.id), ()):
             if not source.overlaps(target):
                 continue
-            certain = exact and source.evidence_for(target)
-            key = product.model_dump_json(), certain
-            if key not in seen:
-                seen.add(key)
-                areas.append((product, certain))
-    for entry in entries:
-        if entry.record_type != "finding":
-            continue
-        matched = False
-        precise = False
-        for target, exact in areas:
-            if target.kind == "record" and entry.id == target.id:
-                matched, precise = True, precise or exact
-            for cited in entry.evidence_objects:
-                if cited.overlaps(target):
-                    matched = True
-                    precise = precise or (exact and cited.evidence_for(target))
-        if matched:
-            entry.fact_checks.append(
-                ReviewCause(
-                    id=change.id,
-                    kind="fact" if precise else "uncertain",
-                    reason=change.reason
-                    if precise
-                    else "只能追溯到整份资料，尚不能确定所改部分是否参与了这项计算。"
-                    + change.reason,
-                    source=change.decision.source,
-                )
+            addressed = at_selection(session, product, source, mapping, target)
+            if addressed is None:
+                continue
+            product, source = addressed
+            include(product, exact and source.evidence_for(target))
+        for chart, bound in referencing_marks(session, rid, target):
+            include(chart, exact and bound)
+        if ctx:
+            for link in bound_results(session, ctx, target, replaced):
+                include(link.target, exact)
+    return areas
+
+
+def correction_scopes(session, rid, events=None):
+    if events is None:
+        row = db.JudgmentChangeRow
+        events = (
+            QuestionChange.model_validate(payload)
+            for payload in session.scalars(
+                select(row.payload).where(
+                    row.research_id == rid,
+                    row.payload["decision"]["kind"].as_string() == "correct_fact",
+                ).order_by(row.sequence)
             )
+        )
+    corrections = [event for event in events if isinstance(event.decision, FactCorrection)]
+    if not corrections:
+        return []
+    products = _products(session, rid)
+    return [
+        (event, calculation_scope(
+            session, rid, event.decision.source, recorded=event.affected, products=products
+        ))
+        for event in corrections
+    ]
+
+
+def correction_cause(change, areas, citations, *, record_id=None):
+    """A cited aggregate alone cannot identify which of its parts were used."""
+    matched = precise = False
+    for target, exact in areas:
+        if target.kind == "record" and target.id == record_id:
+            matched, precise = True, precise or exact
+        for cited in citations:
+            if cited.overlaps(target):
+                matched = True
+                precise = precise or (exact and cited.evidence_for(target))
+    if not matched:
+        return None
+    return ReviewCause(
+        id=change.id,
+        kind="fact" if precise else "uncertain",
+        reason=change.reason
+        if precise
+        else "资料有更正，尚不能确认所改部分是否用于这里。" + change.reason,
+        source=change.decision.source,
+    )
 
 
 @dataclass
@@ -282,24 +333,23 @@ def _support_ids(entry):
     }
 
 
-def _support_checks(uses, records):
+def _support_chain(uses, records, qid, identity):
+    """Follow intermediate records until a use with its own review in this question."""
+    stack = sorted(_support_ids(records[identity]))
+    seen = {identity}
+    while stack:
+        parent = stack.pop()
+        if parent in seen or parent not in records:
+            continue
+        seen.add(parent)
+        yield parent
+        if (qid, parent) not in uses:
+            stack.extend(sorted(_support_ids(records[parent])))
+
+
+def _support_checks(uses, records, dependencies):
     """Follow explicit support in the same question. Stop at an addressed change."""
 
-    # Unassigned intermediate findings can transmit a correction. Walk through
-    # them until reaching a reviewed use in this question or an original fact.
-    def sources(qid, identity):
-        stack = list(_support_ids(records[identity]))
-        seen = {identity}
-        while stack:
-            parent = stack.pop()
-            if parent in seen or parent not in records:
-                continue
-            seen.add(parent)
-            yield parent
-            if (qid, parent) not in uses:
-                stack.extend(_support_ids(records[parent]))
-
-    dependencies = {key: list(sources(*key)) for key in uses}
     changed = True
     while changed:
         changed = False
@@ -332,18 +382,18 @@ def _support_checks(uses, records):
                     )
 
 
-def project(session, research, entries, events):
+def project(session, research, entries, events, *, reads=None):
     """One reading for history, memory, reports and the selected question. No file reads."""
     if not events:
         return
     records = {record.id: record for record in entries}
-    corrections = [event for event in events if isinstance(event.decision, FactCorrection)]
-    if corrections:
-        from grammosaic.research.evidence_trace import declared_products
-
-        products = list(declared_products(session, research.id))
-        for event in corrections:
-            _factual_links(entries, event, products)
+    for event, areas in correction_scopes(session, research.id, events):
+        for entry in entries:
+            if entry.record_type != "finding":
+                continue
+            cause = correction_cause(event, areas, entry.evidence_objects, record_id=entry.id)
+            if cause:
+                entry.fact_checks.append(cause)
     uses, adoptions = _applications(events, records)
     if not uses:
         return
@@ -360,18 +410,28 @@ def project(session, research, entries, events):
         records[identity].question_uses.append(use.position)
     from grammosaic.research.pairing_dependencies import check_pairings
 
-    check_pairings(session, research.id, events, uses, records)
-    _support_checks(uses, records)
+    dependencies = {key: list(_support_chain(uses, records, *key)) for key in uses}
+    check_pairings(session, research.id, events, uses, records, dependencies, reads=reads)
+    if any(isinstance(event.decision,KnowledgeChoice) for event in events):
+        from grammosaic.research.knowledge.adoption import check_uses
+
+        check_uses(session,research.id,events,uses,records,dependencies)
+    _support_checks(uses, records, dependencies)
 
 
 def _compare(events):
     adoption = None
+    readings={}
     for event in events:
         change = event.decision
         before = after = None
         if isinstance(change, QuestionAdoption):
             before, after = adoption, change.basis
             adoption = after
+        elif isinstance(change,KnowledgeChoice):
+            before=readings.get(change.purpose)
+            after=RecordTarget(kind="knowledge",id=change.edition_id) if change.edition_id else None
+            readings[change.purpose]=after
         elif isinstance(change, FactCorrection):
             before, after = change.source, change.replacement
         elif isinstance(change, QuestionApplication):
@@ -428,13 +488,17 @@ def reading(session, research, question_id, mode: Mode = "current"):
         if isinstance(event.decision, QuestionAssessment):
             triggers.update(event.decision.addressed)
     relevant = [
-        e if not isinstance(e.decision, FactCorrection) else e.model_copy(update={"affected": []})
+        e
+        if not isinstance(e.decision, (FactCorrection, KnowledgeChoice))
+        else e.model_copy(update={"affected": [], "expanded_from": []})
         for e in events
         if getattr(e.decision, "question_id", None) == question_id or e.id in triggers
     ]
+    from grammosaic.research.knowledge.adoption import latest
     return JudgmentReading(
         question_id=question.id,
         question=question.content.text,
+        knowledge=list(latest(relevant).values()),
         version=question.version,
         adoption=next(
             (e for e in reversed(local) if isinstance(e.decision, QuestionAdoption)), None

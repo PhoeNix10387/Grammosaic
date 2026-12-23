@@ -309,7 +309,11 @@ def test_reply_file_citation_resolves_across_turns_without_reassigning_delivery(
             payload={"status": "succeeded", "execution_origin": {"task_id": source.id},
                      "artifacts": [{"name": name, "url": base + quote(name),
                                     "media_type": "text/csv", "size": 12} for name in (public, private)]}))
-        text = f"[清单]({href}) [私有]({base}{private}) [无原件]({base}absent.csv)"
+        text = (
+            f"[清单]({href}) [下载]({base}{quote(public)}#download) "
+            f"[私有]({base}{private}#download) [无原件]({base}absent.csv) "
+            f"[无效片段]({base}{quote(public)}#download-other)"
+        )
         followup = new_turn(session, research, owner=research.owner_id, question="核对", resources={},
                             parent_id=source.id, extra={"input": study, "result": {"text": text}})
         followup.status = "succeeded"
@@ -320,7 +324,8 @@ def test_reply_file_citation_resolves_across_turns_without_reassigning_delivery(
         assert response.status_code == 200, response.text
         value = response.json()
         task = next(t for t in value if t["id"] == task_id) if isinstance(value, list) else value
-        link, = task["reply_links"].values()
-        assert (link["id"], link["artifact_name"]) == ("original", public)
+        assert set(task["reply_links"]) == {"\u200b" + base + public, base + public + "#download"}
+        for link in task["reply_links"].values():
+            assert (link["id"], link["artifact_name"]) == ("original", public)
         assert not task["products"]
     assert other.get(f"{root}/{task_id}").status_code == 404
