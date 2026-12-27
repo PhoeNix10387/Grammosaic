@@ -4,7 +4,7 @@ import pytest
 
 from grammosaic.app import reports
 from tests.fixtures.assistant.report_author import draft, writing_task
-from tests.fixtures.inquiry import decide, save
+from tests.fixtures.inquiry import answers, decide, ok, save
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import create, op
 
@@ -68,6 +68,32 @@ def author(clients):
         def release(self, rid):
             self.run(GENERATE, report_id=rid, complete=True)
             return reports.read_report(*self.args, rid)
+
+        def resume(self):
+            from grammosaic.assistant.tasks.store import TaskCommand
+
+            store.recover()
+            task = store.get(ctx.owner, ctx.research_id, ctx.task_id)
+            resumed = store.command(
+                ctx.owner, ctx.research_id, "continue",
+                TaskCommand(**op(expected_version=task["version"])), ctx.task_id,
+            )
+            ctx.task_generation = resumed["generation"]
+            assert store.write(ctx.task_id, ctx.task_generation, "started", {}, status="running")
+
+        def apply(self, question, *, another_task=False):
+            command = op(
+                decision=dict(kind="apply", record_id=self.old, question_id=question),
+                reason="Descriptive comparison.",
+            )
+            if another_task:
+                study = tools.service.get(ctx.owner, ctx.research_id)
+                other, turn, _ = writing_task(client, config, study, question="Check the finding.")
+                result = other.call(turn, "workspace.judgment.save", command)
+                assert result.status == "ok", result.error
+            else:
+                result = self.run("workspace.judgment.save", **command)
+            return result.data["value"]
 
         def finish(self, update):
             return store.write(
@@ -224,6 +250,111 @@ def test_affected_question_only_and_unrelated_mutations(author):
             f"process[0]:{a.old}": change.model_dump(mode="json")
         }}
     }
+
+
+def test_authorship_and_endorsement_belong_to_the_cited_question_at_release(author):
+    a = author
+    left, right = [
+        save(a.client, a.root, dict(kind="question", text=q))["id"]
+        for q in ("总体差异如何？", "组内差异如何？")
+    ]
+    proposal = dict(kind="apply", question_id=left, record_id=a.old)
+    assert a.call(
+        "workspace.judgment.save",
+        **op(decision=proposal, reason="Descriptive only.", instruction="I endorse it."),
+    ).status != "ok"
+    linked = a.run(
+        "workspace.judgment.save", **op(decision=proposal, reason="Descriptive only.")
+    ).data["value"]
+    decide(a.client, a.root, "apply", record_id=a.old, question_id=right)
+    node, = ok(a.client.get(a.root + "/history/work"))["inquiry"]["findings"]
+    assert {p["question_id"]: p["researcher_confirmed"] for p in node["positions"]} == {
+        left: False, right: True,
+    }
+    assert answers(a.client, a.root, left)[a.old]["researcher_confirmed"] is False
+    doc = draft(a.source)
+    doc["answer"]["judgment_uses"] = [dict(record_id=a.old, question_id=left)]
+    doc["process"] = [dict(doc["answer"], judgment_uses=[dict(record_id=a.old, question_id=right)])]
+    rid = a.write(report=doc)
+    a.check(rid)
+    frozen = a.release(rid)
+    assert frozen.html.count("Astra 提出的解释") == 2
+    assert "用于「总体差异如何？」" in frozen.html
+    assert "用于「组内差异如何？」　研究者在本题采纳" in frozen.html
+    assert frozen.html.count("研究者在本题采纳") == 1
+    decide(a.client, a.root, "narrow", question_id=left, record_id=a.old, previous_id=linked["id"])
+    updated = a.preview(rid)
+    assert list(updated.affected_passages) == ["answer"]
+    assert updated.html == frozen.html
+    assert reports.read_report(*a.args, rid).materials == frozen.materials
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_checked_draft_accepts_the_same_turns_unique_application(author, resumed):
+    a = author
+    if resumed:
+        a.resume()
+    question = save(a.client, a.root, dict(kind="question", text="Overall difference?"))["id"]
+    rid = a.write(report=draft(reference(a, "save")))
+    checked = a.check(rid)
+    assert checked["judgment_citations"][0]["question_id"] is None
+    linked = a.apply(question)
+    preview = reports.read_report_preview(*a.args, rid, discussion=True, include_drafts=True)
+    citation, = preview.judgment_citations
+    assert (citation.question_id, citation.decision_id) == (question, linked["id"])
+    assert not preview.judgment_updates
+    published = a.release(rid)
+    assert published.html == preview.html
+    assert published.materials.judgment_citations[0].question_id is None
+    assert not a.preview(rid).affected_passages
+
+
+@pytest.mark.parametrize("case", [
+    "manual", "other_task", "resumed", "ambiguous", "withdraw", "narrow",
+])
+def test_checked_draft_rejects_unrelated_or_changed_applications(author, case):
+    a = author
+    left, right = [
+        save(a.client, a.root, dict(kind="question", text=q))["id"] for q in ("总体", "组内")
+    ]
+    rid = a.write(report=draft(reference(a, "save")))
+    a.check(rid)
+    if case == "manual":
+        decide(a.client, a.root, "apply", record_id=a.old, question_id=left)
+    else:
+        if case == "resumed":
+            a.resume()
+        linked = a.apply(left, another_task=case == "other_task")
+        if case == "ambiguous":
+            a.apply(right)
+        if case in {"withdraw", "narrow"}:
+            decide(a.client, a.root, case, record_id=a.old, question_id=left,
+                   previous_id=linked["id"])
+    result = a.call(GENERATE, report_id=rid, complete=True)
+    assert result.status != "ok" and a.old in str(result.error)
+    assert a.client.get(a.root + f"/reports/{rid}").status_code == 404
+
+
+def test_resumed_task_cannot_supply_a_previous_attempts_application(author):
+    from grammosaic.app.report_judgments import DeliveredCitations
+
+    a = author
+    questions = [
+        save(a.client, a.root, dict(kind="question", text=q))["id"] for q in ("总体", "组内")
+    ]
+    raw = [{"claim_path": "answer", "record_id": a.old}]
+    service, _, study = a.args
+    first = a.apply(questions[0])
+    a.resume()
+    task = first["origin"]["task_id"]
+    with service.database.session() as session:
+        citation, = DeliveredCitations(session, study).read(raw, task)
+        assert citation.question_id is None
+    second = a.apply(questions[1])
+    assert second["origin"] == first["origin"]
+    with service.database.session() as session:
+        citation, = DeliveredCitations(session, study).read(raw, task)
+        assert (citation.question_id, citation.decision_id) == (questions[1], second["id"])
 
 
 def test_same_reply_application_completes_the_report_scope_before_later_changes(author):

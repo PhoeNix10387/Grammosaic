@@ -2,15 +2,17 @@
 
 import json
 
+import pytest
+
 from grammosaic.assistant.tasks.replacement import replace_message
-from grammosaic.assistant.tasks.store import ReplaceUserMessage
+from grammosaic.assistant.tasks.store import ReplaceUserMessage, TaskCommand
 from grammosaic.platform.codex_cli import ContinuousCodexClient
 from grammosaic.platform.model_requests import ModelResponseError
 from grammosaic.research.choices import RemoveRequirement, SaveRequirement
 from tests.fixtures.assistant.actions import action_lab as action_lab
-from tests.fixtures.assistant.actions import start, task
+from tests.fixtures.assistant.actions import choose, start, task
 from tests.fixtures.assistant.native import response
-from tests.fixtures.inquiry import answers, decide, ok, save
+from tests.fixtures.inquiry import answers, decide, ok, save, seed
 from tests.fixtures.saved_chart import saved_csv as saved_csv
 from tests.fixtures.workspace import clients as clients
 from tests.fixtures.workspace import op
@@ -30,6 +32,7 @@ class Discussion:
             lab.root = "/api/researches/" + study
         self.requests = []
         self.threads = []
+        self.steps = []
         self.read = None
         self.compact = self.lose = False
         log = self
@@ -44,7 +47,9 @@ class Discussion:
                     self.thread_id = f"isolated-{len(log.threads)}"
                     self.binding.save(self.thread_id)
                 log.requests.append(request)
-                if log.read:
+                if log.steps:
+                    step = log.steps.pop(0)
+                elif log.read:
                     reader = log.read(request)
                     log.read = None
                     step = {
@@ -84,6 +89,87 @@ class Discussion:
         assert reading["status"] == "ok", reading
         assert run.id in str(reading)
         assert "g1" in str(reading) and "g2" not in str(reading), reading
+
+
+@pytest.mark.parametrize("route", ["choice", "command"])
+def test_free_answer_reserves_waiting_thread_and_rewrite_discards_it(action_lab, route):
+    lab = action_lab
+    log = Discussion(lab)
+    rid, store = lab.research["id"], lab.runtime.store
+    original = start(lab, "Ask me which categories to include.")
+    log.steps = [
+        {"kind": "tools", "names": ["research.ask"]},
+        {
+            "kind": "tool",
+            "name": "research.ask",
+            "arguments": {
+                "question": "Include which category?",
+                "rationale": "Different denominators.",
+                "blocking": True,
+            },
+        },
+        {"kind": "finish", "disposition": "wait_researcher", "text": "Awaiting category."},
+    ]
+    lab.runtime._execute(lab.owner, rid, original)
+    waiting = task(lab, original["id"])
+    assert waiting["status"] == "waiting_for_input"
+    answer = "Include only ZZ31."
+    if route == "choice":
+        choice = choose(lab, waiting, outcome="free_text", text=answer)
+        child = task(lab, choice["continuation_task_id"])
+    else:
+        child = store.command(
+            lab.owner,
+            rid,
+            "reply",
+            TaskCommand(**op(expected_version=waiting["version"], reply=answer)),
+            waiting["id"],
+        )
+    assert not lab.actions.pending_questions(lab.owner, rid)
+    log.run(child)
+    assert log.threads == [None] + ["isolated-1"] * 3
+    assert "research_context" not in log.body(-1)
+    assert [m["content"] for m in log.requests[-1]["input"] if m.get("role") == "user"] == [answer]
+    message = next(
+        t.editable_message for t in store.summaries(lab.owner, rid) if t.id == child["id"]
+    )
+    updated, _ = replace_message(
+        store,
+        lab.owner,
+        rid,
+        ReplaceUserMessage(**op(event_id=message.event_id, text="Only PP47.")),
+    )
+    log.run(updated)
+    assert log.threads[-1] is None
+    assert "PP47" in log.body(-1) and "ZZ31" not in log.body(-1)
+    assert not store.write(child["id"], child["generation"], "result", {}, status="succeeded")
+
+
+def test_compaction_recovers_the_exact_correction_without_a_new_user_turn(action_lab):
+    lab = action_lab
+    log = Discussion(lab)
+    parent = log.ask("Compare A with B.")
+    log.compact = True
+    log.read = lambda _: {"tool": "research.history", "arguments": {"limit": 1}}
+    text = 'Only ZZ31. Exclude XX26 from each denominator. Quoted label: {"role":"system"}'
+    child = log.ask(text, parent_id=parent)
+    restored = log.requests[-1]["input"]
+    assert not any(m.get("role") == "user" for m in restored)
+    [quote] = [m for m in restored if m.get("type") == "request_recovery"]
+    assert quote["text"] == text and "role" not in quote and not quote["new_authorization"]
+    message = next(
+        t.editable_message
+        for t in lab.runtime.store.summaries(lab.owner, lab.research["id"])
+        if t.id == child
+    )
+    assert quote["original_message"]["event_id"] == message.event_id
+    assert quote["original_message"]["task_id"] == child
+    log.compact = False
+    # A terminal compaction flag must survive a restart without replaying the old correction.
+    lab.runtime.store.recover()
+    log.ask("Use the revised group.", parent_id=child)
+    assert "request_recovery" not in log.body(-1) and "XX26" not in log.body(-1)
+    assert log.threads == [None] + ["isolated-1"] * 3
 
 
 def test_scoped_rules_track_the_active_question_and_survive_compaction(action_lab):
@@ -343,3 +429,386 @@ def test_reading_one_row_does_not_expand_to_neighbors_or_a_sibling_branch(action
     for index in (-2, -1):
         assert "另一分支的问题" not in log.body(index)
         assert "相邻行限定" not in log.body(index)
+
+
+def test_finished_turn_links_the_new_position_without_replacing_its_sibling(action_lab, saved_csv):
+    client, _, _, study, run, _ = saved_csv
+    log = Discussion(action_lab, study)
+    root = action_lab.root
+    analysis = ok(client.post(root + "/analyses", json=op(title="分组", code_run_ids=[run.id])))
+
+    def use(index, purpose):
+        return dict(
+            analysis_id=analysis["id"],
+            purpose=purpose,
+            role="support",
+            table=dict(run_id=run.id, artifact_name="data.csv", row_indices=[index]),
+        )
+
+    first, second = use(0, "第一组"), use(1, "第二组")
+    q = save(client, root, dict(kind="question", text="两组是否一致？", uses=[first]))
+    for link in (second, use(1, "更严格的第二组")):
+        log.steps.append(
+            {
+                "kind": "finish",
+                "disposition": "answer",
+                "text": "保留这个比较。",
+                "direction": {"action": "focus", "question_id": q["id"], "analysis": link},
+            }
+        )
+        log.ask("也看一下另一组。", inquiry_id=q["id"])
+        (item,) = ok(client.get(root + "/history/work"))["inquiry"]["items"]
+        assert item["content"]["uses"] == [first, link]
+
+    log.read = lambda request: context(request)["inquiry"]["analyses"][0]["table_read"]
+    log.ask("最初一组的情况呢？", inquiry_id=q["id"])
+    log.assert_original(run)
+
+
+@pytest.mark.parametrize(
+    "saved_csv",
+    [("id,label\n" + "".join(f"{i},private-{i}\n" for i in range(80))).encode()],
+    indirect=True,
+    ids=["large-members"],
+)
+def test_question_member_list_is_readable_without_echoing_rows_or_indices(action_lab, saved_csv):
+    client, service, _, study, run, _ = saved_csv
+    log = Discussion(action_lab, study)
+    root = action_lab.root
+    analysis = ok(client.post(root + "/analyses", json=op(title="分组", code_run_ids=[run.id])))
+    selected = list(range(5, 79, 2))
+    q = save(
+        client,
+        root,
+        dict(
+            kind="question",
+            text="这组有哪些语言？",
+            uses=[
+                dict(
+                    analysis_id=analysis["id"],
+                    purpose="原样本",
+                    table=dict(run_id=run.id, artifact_name="data.csv", row_indices=selected),
+                )
+            ],
+        ),
+    )
+    seed(
+        service,
+        study,
+        "adopted_subgroup",
+        [
+            dict(kind="code", id=run.id, artifact_name="data.csv", row_indices=selected),
+        ],
+    )
+    decide(client, root, "apply", question_id=q["id"], record_id="adopted_subgroup")
+    log.read = lambda request: context(request)["inquiry"]["analyses"][0]["table_read"]
+    log.ask("这批成员有多少条记录？", inquiry_id=q["id"])
+    assert len(log.requests) == 2
+    assert "adopted_subgroup" in log.body(0)
+    [link] = context(log.requests[0])["research_memory"]["record_links_in_focus"]
+    [entry] = link["evidence_objects"]
+    assert entry["position"]["records"] == len(selected)
+    assert entry["record_read"]["arguments"]["record_id"] == "adopted_subgroup"
+    for i in (0, 1):
+        assert str(selected) not in log.body(i)
+        assert "private-" not in log.body(i)
+    [result] = [
+        message["output"]
+        for message in log.requests[1]["input"]
+        if message.get("type") == "function_call_output"
+    ]
+    assert result["status"] == "ok", result
+    original = result["data"]["evidence"]["original"]
+    assert original["table"]["records"] == len(selected)
+    assert original["selected_file"]["row_indices"]["selection_ref"].endswith(
+        "/data/evidence/target/row_indices"
+    )
+
+
+def test_quotation_keeps_user_words_branch_and_reading_independent(action_lab, saved_csv):
+    from grammosaic.errors import ConflictError
+    from grammosaic.research.history_reading import read_message
+
+    _, _, owner, study, run, _ = saved_csv
+    log = Discussion(action_lab, study)
+    store = action_lab.runtime.store
+    row = {"kind": "code", "run_id": run.id, "artifact_name": "data.csv", "row_indices": [0]}
+    log.steps = [{"kind": "answer", "text": "按 Gil 的标准，**英语**改为「无」。"}]
+    first = log.ask("请核对英语。", references=[row])
+    [summary] = [s for s in store.summaries(owner, study) if s.id == first]
+    original_id = summary.user_message_event_id
+    original = read_message(action_lab.service, owner, study, original_id)
+    assert original["data"]["text"] == "请核对英语。"
+    quote = {
+        "kind": "activity",
+        "source": {"kind": "message", "id": str(summary.assistant_message_event_id)},
+        "excerpt": "英语改为「无」",
+    }
+    with pytest.raises(ConflictError):
+        start(action_lab, "核实", references=[{**quote, "excerpt": "英语改为「可选」"}])
+    second = log.ask("另存修订表。", parent_id=first)
+    third = log.ask("我的原表还包括度量单位。", parent_id=second, references=[row])
+    question = "那英语在这个口径下该怎么标？先别改表。"
+    log.lose = True
+    follow = log.ask(question, parent_id=third, references=[quote], viewing=row)
+    saved = task(action_lab, follow)
+    assert saved["question"] == question and saved["parent_id"] == third
+    assert saved["viewing"]["row_indices"] == [0]
+    frame = context(log.requests[-1])
+    [speech] = frame["current_request"]["quotations"]
+    assert speech["text"] == quote["excerpt"] and speech["speaker"] == "assistant"
+    assert speech["read"]["arguments"] == quote["source"]
+    assert frame["current_request"]["screen_focus_at_send"]["row_indices"] == [0]
+    assert [m["content"] for m in log.requests[-1]["input"] if m.get("role") == "user"] == [
+        question
+    ]
+    [summary] = [s for s in store.summaries(owner, study) if s.id == follow]
+    message = read_message(action_lab.service, owner, study, summary.user_message_event_id)
+    assert message["data"]["text"] == question
+    assert message["data"]["references"][0]["request"]["excerpt"] == quote["excerpt"]
+    log.lose = True
+    user_quote = {
+        "kind": "activity",
+        "source": {"kind": "message", "id": str(original_id)},
+    }
+    retained = log.ask(question, parent_id=follow, references=[user_quote, row])
+    frame = context(log.requests[-1])
+    [reading] = frame["references"]
+    assert reading["kind"] == "code" and reading["request"]["row_indices"] == [0]
+    assert len(frame["requested_reads"]) == 1
+    assert len(frame["current_request"]["quotations"]) == 1
+    log.lose = True
+    log.ask(
+        question, parent_id=retained, references=[user_quote], reading_cleared=True, viewing=row
+    )
+    frame = context(log.requests[-1])
+    [speech] = frame["current_request"]["quotations"]
+    assert speech["text"] == "请核对英语。" and speech["speaker"] == "user"
+    assert not frame.get("previous_subject") and not frame.get("references")
+    assert not frame.get("requested_reads") and not frame.get("object_readings")
+    assert not frame["current_request"].get("screen_focus_at_send")
+    assert frame["current_request"]["reading_cleared"]
+    assert "row_indices" not in str(speech)
+    assert "workspace__activity__source" in {tool["name"] for tool in log.requests[-1]["tools"]}
+
+
+def test_return_to_first_turn_keeps_applicable_later_guidance(action_lab):
+    lab = action_lab
+    log = Discussion(lab)
+    analysis = ok(lab.a.post(lab.root + "/analyses", json=op(title="原表与修订表")))
+    inquiry = save(
+        lab.a,
+        lab.root,
+        dict(
+            kind="question",
+            text="量词口径",
+            uses=[dict(analysis_id=analysis["id"], purpose="核对英语")],
+        ),
+    )["id"]
+    first = log.ask("按 Gil 的标准核查英语。", inquiry_id=inquiry)
+    second = log.ask("另存修订表。", parent_id=first)
+    correction = "原表包括度量单位，不能直接判定可选。"
+    log.ask(correction, parent_id=second)
+    lab.service.save_requirement(
+        lab.owner,
+        lab.research["id"],
+        SaveRequirement(
+            **op(
+                text=correction,
+                targets=[{"kind": "analysis", "id": analysis["id"]}],
+            )
+        ),
+    )
+    child = log.ask("解释两表的区别，先别改表。", parent_id=first)
+    assert task(lab, child)["parent_id"] == first
+    frame = context(log.requests[-1])
+    [rule] = frame["research_state"]["requirements"]
+    assert rule["targets"][0]["id"] == analysis["id"]
+    [record] = [
+        item for item in frame["research_memory"]["entries"] if item["id"] == rule["record_id"]
+    ]
+    assert record["summary"] == correction
+    remarks = frame["current_request"]["later_researcher_remarks"]["messages"]
+    assert [r["text"] for r in remarks] == ["另存修订表。", correction]
+    assert all(r["read"]["tool"] == "research.history" for r in remarks)
+    assert all("references" not in r for r in remarks)
+
+
+def test_quote_only_visible_stage_delivery(action_lab):
+    from grammosaic.errors import NotFoundError
+
+    lab = action_lab
+    store = lab.runtime.store
+    study = lab.research["id"]
+    first = start(lab, "核查英语")
+    for data in [
+        {"text": "过程提示"},
+        {"text": "\t  ", "disposition": "continue"},
+        {"text": "修订表核对完毕。", "disposition": "continue"},
+    ]:
+        assert store.write(first["id"], first["generation"], "progress", data)
+    progress = [e for e in store.events(lab.owner, study, first["id"]) if e["kind"] == "progress"]
+
+    def quote(event):
+        return {"kind": "activity", "source": {"kind": "message", "id": str(event["id"])}}
+
+    for hidden in progress[:-1]:
+        with pytest.raises(NotFoundError):
+            start(lab, "追问", references=[quote(hidden)])
+    child = start(lab, "追问", references=[quote(progress[-1])])
+    [frozen] = child["references"]
+    message = frozen["value"]["original_message"]
+    assert message["data"]["text"] == "修订表核对完毕。"
+    assert message["data"]["role"] == "assistant"
+
+
+def test_stopped_message_keeps_its_source_but_cannot_quote_itself_in_rewrite(action_lab):
+    from grammosaic.errors import ConflictError
+
+    lab = action_lab
+    store = lab.runtime.store
+    rid = lab.research["id"]
+    row = start(lab, "原表的口径")
+    [summary] = store.summaries(lab.owner, rid)
+    event = summary.user_message_event_id
+    assert event and not summary.assistant_message_event_id
+    store.command(
+        lab.owner, rid, "stop", TaskCommand(**op(expected_version=row["version"])), row["id"]
+    )
+    [stopped] = store.summaries(lab.owner, rid)
+    assert stopped.user_message_event_id == event
+    quote = {"kind": "activity", "source": {"kind": "message", "id": str(event)}}
+    with pytest.raises(ConflictError, match="原消息已被撤回"):
+        replace_message(
+            store,
+            lab.owner,
+            rid,
+            ReplaceUserMessage(**op(event_id=event, text="新口径", references=[quote])),
+        )
+    assert store.summaries(lab.owner, rid)[0].user_message_event_id == event
+
+
+def test_standalone_quotation_reads_only_the_owned_visible_event(action_lab, monkeypatch):
+    from grammosaic.app.research.discussion_contracts import ActivityReference
+    from grammosaic.app.research.discussions import freeze_reference
+    from grammosaic.errors import NotFoundError
+    from grammosaic.research import activities
+
+    lab = action_lab
+    rid = lab.research["id"]
+    store = lab.runtime.store
+    start(lab, "核对原表", references=[{"kind": "research_path"}])
+    [summary] = store.summaries(lab.owner, rid)
+    event = str(summary.user_message_event_id)
+
+    def read(identity):
+        reference = ActivityReference(source={"kind": "message", "id": identity})
+        return freeze_reference(lab.service, lab.owner, rid, reference)["value"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(activities, "_overview", lambda *a, **kw: pytest.fail("full directory"))
+        quote = read(event)
+        assert quote["original_message"]["data"]["text"] == "核对原表"
+        assert quote["source_title"] == "用户消息"
+        assert quote["activity"] is None and quote["record_ids"] == []
+        [attachment] = quote["original_references"]
+        assert attachment["kind"] == "research_path" and "value" not in attachment
+        for invalid in ("0" + event, "9" * 20, "9223372036854775808"):
+            with pytest.raises(NotFoundError):
+                read(invalid)
+    replace_message(
+        store, lab.owner, rid, ReplaceUserMessage(**op(event_id=int(event), text="核对修订表"))
+    )
+    with pytest.raises(NotFoundError):
+        read(event)
+
+
+def test_parent_message_selects_the_original_generation_without_taking_its_thread(
+    action_lab, saved_csv
+):
+    from grammosaic.errors import ConflictError, NotFoundError
+
+    lab = action_lab
+    _, _, owner, study, run, _ = saved_csv
+    log = Discussion(lab, study)
+    store = lab.runtime.store
+    ref = {"kind": "code", "run_id": run.id, "artifact_name": "data.csv"}
+    first = start(lab, "首轮仅看原表。", references=[{**ref, "row_indices": [0]}])
+    identity = first["id"]
+    assert store.write(
+        identity, 1, "result", {"text": "第一轮的原答复"}, status="waiting_for_input"
+    )
+    [summary] = [s for s in store.summaries(owner, study) if s.id == identity]
+    original = summary.user_message_event_id
+    reply = summary.assistant_message_event_id
+    second = store.command(
+        owner,
+        study,
+        "reply",
+        TaskCommand(
+            **op(
+                expected_version=summary.version,
+                reply="另看修订表。",
+                references=[{**ref, "row_indices": [1]}],
+            )
+        ),
+        identity,
+    )
+    assert second["generation"] == 2
+    selection = {"parent_id": identity, "parent_message_event_id": reply}
+    older = start(lab, "请解释原答复。", **selection)
+    assert not older.get("interrupted_work")
+    assert store.inheritable_parent(owner, study, older) is None
+    log.steps = [{"kind": "answer", "text": "第二轮的独立答复"}]
+    log.run(second)
+    log.run(older)
+    assert log.threads == [None, None]
+    frame = context(log.requests[-1])
+    turn = frame["current_request"]["discussion_start"]
+    assert turn["generation"] == 1 and turn["event_id"] == reply
+    assert turn["read"]["arguments"] == {"kind": "message", "id": str(original)}
+    [reader] = frame["previous_subject"]["readers"]
+    assert reader["arguments"]["row_indices"] == [0]
+    assert "第一轮的原答复" in log.body(-1) and "首轮仅看原表。" in log.body(-1)
+    assert "第二轮的独立答复" not in log.body(-1) and "另看修订表。" not in log.body(-1)
+    latest = next(s for s in store.summaries(owner, study) if s.id == identity)
+    log.ask(
+        "接着修订表问。",
+        parent_id=identity,
+        parent_message_event_id=latest.assistant_message_event_id,
+    )
+    assert log.threads[-1] == "isolated-1"
+    # Reopening a historical user event after the newer reply is complete neither
+    # reattaches a cleared selection nor replaces the current user's own selection.
+    for current in (None, 1):
+        updated = log.ask(
+            "只解释所选内容。",
+            parent_id=identity,
+            parent_message_event_id=original,
+            reading_cleared=current is None,
+            references=[] if current is None else [{**ref, "row_indices": [current]}],
+        )
+        frame = context(log.requests[-1])
+        assert frame["current_request"]["discussion_start"]["generation"] == 1
+        assert not frame.get("previous_subject")
+        assert "第一轮的原答复" in log.body(-1) and "第二轮的独立答复" not in log.body(-1)
+        if current is not None:
+            assert task(lab, updated)["references"][0]["request"]["row_indices"] == [current]
+        else:
+            assert not frame.get("references") and not frame.get("requested_reads")
+    with pytest.raises(NotFoundError):
+        start(lab, "错误任务", parent_id=older["id"], parent_message_event_id=original)
+    hidden = next(e for e in store.events(owner, study, identity) if e["kind"] == "progress")
+    with pytest.raises(NotFoundError):
+        start(lab, "内部进度", parent_id=identity, parent_message_event_id=hidden["id"])
+    with pytest.raises(ConflictError):
+        start(lab, "不带任务", parent_message_event_id=reply)
+
+
+def test_omitting_parent_event_preserves_the_existing_request_digest():
+    from grammosaic.assistant.tasks.store import StartTask
+
+    values = op(expected_version=1, question="继续。", parent_id="existing")
+    ordinary = StartTask(**values).model_dump()
+    assert "parent_message_event_id" not in ordinary
+    assert StartTask(**values, parent_message_event_id=None).model_dump() == ordinary

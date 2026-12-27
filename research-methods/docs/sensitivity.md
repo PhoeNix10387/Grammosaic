@@ -1,8 +1,10 @@
 # Sample sensitivity and repeated designs
 
-## 互斥、联动与暂不对应
+## Competing and linked assignments
 
-`research_methods.linkage.Linkage(baseline, choices, forbidden=...)` 接收每个原始记录对应的对象或空值。每个选择有若干选项，一个选项可同时调整多条记录。未涉及的部分沿用原对应。`None` 表示暂不对应。同一记录受多项条件影响时列在同一选择中，跨选择的不可共存条件通过 `(选项组合, 理由)` 指定。
+A language with several candidate societies can have one uncertain link, several concurrent exposures or several documented varieties. A choice among assignments addresses the first case. For the other two, distinguish [joint exposure from repeated measurements](regression.md#original-observations-and-counting-rules) before deciding how to [allocate contributions](#allocating-contributions-and-estimating-a-contrast).
+
+`research_methods.linkage.Linkage(baseline, choices, forbidden=...)` maps each original record to one endpoint or `None` for a withheld link. Each option changes a set of links together. Unedited records keep their baseline assignments. Put all changes affecting the same record under a single choice. Supply incompatible combinations of options and their reasons in `forbidden`.
 
 ```python
 from research_methods.linkage import Linkage
@@ -17,27 +19,68 @@ result = plan.compare(lambda links: sum(v is not None for v in links.values()),
                       target="linked records", assumptions="indicated dates")
 ```
 
-每次回调拿到一套完整配法。按当前成员重建分摊、对照和估计。返回文字表示可行但无法估计的原因，另可用 `reject(links)` 指出不可行原因。仅遍历全部可行组合且量均有定义时，`result.bounds` 返回该假设下的界。传入 `draws` 和 `seed` 时只给出实际见到的值，均匀搜索频率不代表配法概率。
+The callback receives one complete assignment at a time. Rebuild the allocation, contrast and estimate on those members. Return a reason string when a feasible assignment leaves the target undefined. Use `reject(links)` for an inadmissible assignment. `result.bounds` requires complete enumeration and a defined estimate on every feasible case. With `draws` and `seed` the result describes the explored values only.
 
-有外部校准依据时，`AssignmentLaw(probabilities, basis, reliability).average(result)` 计算每套配法下同一目标量的期望，概率键为按选择声明顺序排列的选项元组。正概率的配法缺失估计时返回其概率质量，保留无法合并的结论。方法不自动给出抽样区间。记录连接的不确定性传播参见 [Sadinle（2018）](https://doi.org/10.1214/18-AOAS1178)。
+Given a justified joint law, `AssignmentLaw(probabilities, basis, reliability).average(result)` averages the same target over the full enumeration. Index probabilities by option tuples in choice order, including zero masses for feasible assignments. The result records the mass of undefined estimates. Any positive mass there leaves the expectation unavailable. For the rationale for propagating uncertain links, see [Sadinle (2018)](https://doi.org/10.1214/18-AOAS1178). Matching distances and search frequencies alone supply no assignment probabilities.
 
-### 对应和社会缺失同时存在时
+### Linkage with incomplete outcomes
 
-`plan.propagate(resolve, target=..., assumptions=...)` 先确定配法。回调 `resolve(links)` 对当前用到的社会构造 `identification.configurations` 等方法的结果，目标相同，允许内层的未知项和假设不同。可行但无对照时返回理由。每个具体观测只生成一份值，随后才展开到各项贡献。采用原观测的权重时须在展开后核对贡献总量。外层 `trials` 与内层 `result.cases` 分别保留选择和无法估计的原因。任一层只探索了部分可能值时，`summary()` 只列见到的范围。若某区失去一侧，固定两区平均缺乏支持，仍有对照的地区平均属于另一目标。
+`plan.propagate(resolve, target=..., assumptions=...)` fixes each assignment before calling `resolve(links)`. Return an [identification result](#identification-with-unfinished-observations) for the same scalar target or a reason why it lacks support. The active gaps and assumptions can change with the assignment. Give a shared original one value before expanding its contributions and check the resulting total weight. If a required area loses a contrast arm, averaging over the remaining areas would change the target.
 
-在配法和每种配法下的未知量都具有明确的有限联合分布时，`outer_law.mixture(result, conditional=...)` 按先配法、后条件取值的顺序计算。外层与内层均使用 `AssignmentLaw`，各说明概率来源与可靠性。条件分布按外层选项元组索引，各分布用本层未知量的选项元组作键。没有活跃缺口的一种配法只有一个空取值 `{(): 1}`。每个可行状态均须出现，含零概率状态。搜索的次数、配法的条数、匹配算法给出的距离均不提供此类概率。
+Inspect the outer `trials` and, for enumerations, the inner `result.cases`. Partial exploration at either level yields only the extrema seen. With full finite enumerations at both levels, `outer_law.mixture(result, conditional=...)` combines a joint assignment law with an `AssignmentLaw` for each positive-mass assignment having an inner result. Index the conditional laws by outer option tuples. Each law covers all feasible inner tuples, including zero probabilities. A single empty assignment uses `{(): 1}`.
 
-返回 `within_variance`（配法给定时方差的加权平均）、`between_variance`（配法条件均值之间的方差）及两者之和 `input_variance`。它们只反映声明的离散输入分布。对总体抽样的误差、模型后验的不确定性和多重插补的推断方差需另行计算。只要无法估计的状态具有正概率，保留其总质量 `undefined_probability`，总体均值与方差留空。
+`within_variance` averages the conditional variances, `between_variance` measures dispersion of conditional means and `input_variance` sums them. These concern the specified input laws alone. Sampling, posterior and multiple-imputation uncertainty require separate analyses. Positive `undefined_probability` leaves the marginal mean and variances unavailable.
 
-## 直接对照与资料集中
+## Observed support and concentration
 
-`research_methods.contrast_support.observed_sides(arms, observations, contrast=(reference, comparison), minimum=1)` 用原始结局标识分别计数，列出两侧共用的原件。若两侧集合为 A、B，最多可组成的互不复用观测的对数为 `min(|A|, |B|, floor(|A ∪ B| / 2))`。这里只要求两侧为不同原件，不要求指定的两条记录还满足其他配对限制。多个位置可能引用同一原件。能参与至少一种配法的位置由 `positions` 给出。它们不能视为同等数目的独立证据。
+`research_methods.contrast_support.observed_sides(arms, observations, contrast=(reference, comparison), minimum=1, require_disjoint=True)` counts distinct known original observations on each side and their overlap. For sets A and B, the maximum number of disjoint pairs is `min(|A|, |B|, floor(|A ∪ B| / 2))` when there are no further pairing constraints. The default requires at least `minimum` such pairs. With `require_disjoint=False` each side must reach the minimum separately and may reuse the other side's observations. The returned `positions` identify rows that could participate in at least one feasible selection. Many positions can identify the same observation.
 
-`concentration(groups, weights=...)` 按实际权重计算最大组的份额及未知归属的份额，未分类成员仍在分母内。`work_overlap(works, observations)` 接受每行的文献集合和原始观察标识。返回每篇文献涉及的不同观察数及相应的行。一本书可涉及多个观察，一项观察也可引用多本书，不把引用次数相加作为样本量。
+`concentration(groups, weights=...)` reports the largest group's share and the share of unclassified records, retaining the latter in the denominator. `work_overlap(works, observations)` accepts one collection of works per record and an original observation identity. It reports distinct observations and row positions by work. A work can supply multiple observations and an observation can cite multiple works. Citation counts alone cannot establish the sample size.
+
+## Allocating contributions and estimating a contrast
+
+Give each original record a stable `unit_key`, either a nonempty string or a tuple of nonempty strings. A pair of endpoint keys identifies a particular pairing. A society key alone can track a society through a change of pairing. Preserve source-row identifiers and any other columns needed to check the records. Use `language_id` for the original language, `value` for the outcome and `group` for the contrast code.
+
+```python
+from research_methods.contributions import allocate_contributions
+from research_methods.sensitivity import estimate_contrast
+
+rows = [
+    dict(unit_key=(language, society), language_id=language, group=g, value=y)
+    for language, society, g, y in [
+        ("L", "s1", "A", 1), ("L", "s2", "B", 1), ("L", "s3", "C", 1),
+        ("M", "s4", "A", 0), ("N", "s5", "B", 0),
+    ]
+]
+target = dict(statistic="proportion", category=1, contrast=("B", "A"), observation="language_id")
+pairs = allocate_contributions(rows, unit="unit_key")
+languages = allocate_contributions(rows, unit="language_id")
+by_group = allocate_contributions(rows, unit="language_id", within=("group",))
+full = estimate_contrast(languages, **target)
+
+keep = [0, 3, 4]
+retained = estimate_contrast(languages, positions=keep, **target)
+new = allocate_contributions(rows, unit="language_id", positions=keep)
+reallocated = estimate_contrast(new, **target)
+```
+
+The comparison is A minus B. Each pair has weight one in `pairs`. In `languages`, L contributes one third to each of A, B and C. C affects allocation despite being outside the contrast. In `by_group`, L contributes one full share within each of its three groups. The two groups share a language. A descriptive point estimate carries no assumption of independence.
+
+For the retained records, L still contributes one third to A. Its event share in A is therefore `(1/3)/(1 + 1/3) = 1/4`. Allocating again on the same three retained records gives L one full share, making the event share in A `1/2`. B has an observed share of zero in both cases. If a side has no positive observed weight its estimate and the contrast are unavailable.
+
+`allocate_contributions` assigns one total share per distinct unit inside each combination of the named `within` columns. It replaces any earlier `weight` and preserves the remaining record fields. Name the unit and partitions using fields other than this reserved output column. Explicitly select the eligible frame before allocation if missing outcomes should receive no share. The allocation columns must identify each selected row's unit and partition. To keep weights after a restriction, pass the original allocation and the retained positions to the estimator.
+
+Positions are distinct zero-based integers in the original frame. An empty selection stays empty. The allocation's `rows` and `members` are parallel sequences in frame order. Save them together. The estimator returns `selected_rows` before checking the contrast, actual `rows`, and `excluded_rows` by reason. Each side retains the contributing positions, event positions for a proportion, `weighted_numerator` and `weight_denominator`. Use these unrounded values for subsequent calculations. The observation column identifies repeated original units. The disjoint-pair check in `observations` describes available support and leaves the unstratified estimate unchanged.
+
+The whole-unit weight follows inverse cluster size as in [Williamson, Datta & Satten (2003)](https://doi.org/10.1111/1541-0420.00005). The within-group weight uses the inverse count at a particular level in a cluster, as in [Huang & Leroux (2011), equation 3](https://doi.org/10.1111/j.1541-0420.2010.01542.x). This implementation applies those weights to observed rows for descriptive summaries. It fits no model, estimates no unobserved unit–group combinations and assigns no probabilities to competing links.
 
 ## A fixed statistic on aligned records
 
 `research_methods.sensitivity.compare_sensitivity` compares a baseline with named alternatives using one fixed target. It estimates a weighted mean or the weighted proportion of a fixed category code. An optional two-group contrast subtracts the reference group's estimate from the comparison group's estimate. Every scenario uses the same statistic, category code, and group codes. Scenario estimates and differences are descriptive and conditional on the supplied observations, assignments, and weights.
+
+Supply the original scalar type for both event and group codes. For observed integers `[0, 1]`, specify `category=1`. A selection that matches only the display text of a different type across all supplied scenarios raises an error. If the selected typed event occurs in one scenario and is absent in another, the latter can still have a zero proportion. For example, when comparing `[0, 1]` with `["0", "1"]`, the string event `"1"` has proportions 0 and 0.5 with equal weights. The change in coding is recorded for both shared units. Inspect the measurement definitions before interpreting that difference. Group and stratum membership also preserve the [original code types](measurements.md).
+
+When the coding scheme explicitly defines `""` as an observed outcome such as zero marking, pass `empty_string_is_category=True` to `compare_sensitivity` or `group_contrasts` with `statistic="proportion"`. For equal weights and values `["Y", "", None]`, either `category="Y"` or `category=""` then gives one event in two observations. Pass `None` for missing outcomes in each scenario before comparing editions. The default rejects an empty string as an event or observed outcome. Whitespace-only strings remain invalid outcomes. Unit, language, assignment and group identifiers retain their ordinary validity requirements.
 
 Supply observed values and nonnegative finite weights for explicit unit identities. The unit key must survive changes to pairings, values, and weights. For a single usable row per language, the language may be the unit key. If a language appears in several units, supply distinct stable unit keys and use the same language identifier to cluster them. Supply an assignment key when a change in the underlying pair should be visible even if the paired target value stays the same. The reported assignment changes require known assignment keys on both sides. A missing value or zero weight cannot contribute to an estimate. Unknown or unselected groups cannot contribute to a group contrast. A fixed category that occurs zero times still has an estimated proportion of zero when the group has positive observed weight.
 
@@ -54,11 +97,23 @@ Each order has its own step estimates and support status. The net membership con
 
 Each group estimate reports the count of observed values, the subset with positive weights, and the sum of their weights. For proportions, it also reports the unweighted count of observed values matching the fixed code and the sum of those event weights. Zero-weight values count toward the unweighted totals. For means, the weighted numerator is the sum of the products of each value and its weight. Weighted totals are null if floating-point arithmetic cannot represent them as finite numbers. The scale-normalized estimate can still be available.
 
-With a positive bootstrap replicate count, draw languages with replacement from the union of contributing languages for each baseline–alternative comparison. A draw gives every record for a language the same multiplicity in both scenarios. The result records the seed, confidence level, requested and successful replicate counts, the number of languages in the union (`clusters`) and the counts within each sample (`endpoint_clusters`).
+### Paired language bootstrap
 
-Each endpoint needs at least two contributing languages and two estimable draws for its percentile interval. The difference needs both samples to meet the language requirement and at least two jointly estimable draws. A successful draw means the statistic could be computed. Even many successful draws cannot establish replication within a sample containing only one language. The language counts apply to each sample as a whole. Inspect support within individual contrast groups separately. If many draws fail, the interval is conditional on the groups represented in the retained draws.
+Pass the weighted records, such as `languages["members"]` above, to `compare_sensitivity`. Supply `target_key`, the statistic, event code if applicable, and contrast. With `bootstrap_replicates=499, seed=0, keep_draws=True`, each entry of `result["alternatives"]` includes a `bootstrap` trace when drawing is possible. For each comparison the procedure samples with replacement from the union of languages contributing to the random arms. All random contributions of a selected language receive the same multiplicity in both scenarios. The contrast is comparison minus reference. The reported change is alternative minus baseline.
 
-A change in language cluster for a shared unit leaves point estimates available and makes the paired bootstrap unavailable. Missing language identifiers on contributing rows also preclude this bootstrap. Variability covers language-level resampling of the supplied scenarios. Genealogical and geographic dependence, uncertainty about which scenario is appropriate, and uncertainty in learned weights or pairings require other inputs or methods. The engine supplies no test of statistical significance.
+- Each random arm at an endpoint needs at least two contributing languages. The change needs that support at both endpoints. Inspect `bootstrap["support"]` for arm counts, shared languages and weight concentration. `clusters` counts the union and `endpoint_clusters` counts each endpoint as a whole. Neither replaces the arm counts.
+- Supply `outcome_observation` to identify repeated copies of an original response. An original spanning random language clusters, an active unit switching clusters across scenarios, or a missing active cluster identifier blocks the paired bootstrap. The point estimates remain readable. Without observation IDs, cross-cluster copies may go undetected.
+- `fixed_reference=True` requires an explicit contrast. It conditions on the observed first arm in each scenario, resampling only the comparison arm. This answers a conditional question. Give a substantive reason to treat a benchmark as fixed. An arm with one sampled language cannot establish its own sampling variance.
+
+For each endpoint, read `bootstrap["support"][endpoint]["weight_scope"]` before interpreting the arm totals. It partitions the supplied rows by contribution, other or missing group, missing outcome and zero weight, in that order. A fixed arm counts towards the estimate. The `shared_languages` count for each exclusion reason measures overlap with contributing languages. The same language may occur under several reasons. Each arm's `weight_denominator` is its positive contributing mass.
+
+Allocation precedes contrast selection. If a language has three societies and only one is in the comparison, allocating one unit across all three retains one third for that society. Allocating after restricting to the comparison would give it one unit. The estimator preserves the supplied weights. Only the caller can identify which earlier allocation produced them or which records were removed before the call. Cite that allocation separately from the [bootstrap](https://doi.org/10.1017/CBO9780511802843) recorded with the sampling series.
+
+Read `bootstrap["baseline"]`, `["alternative"]` and `["delta"]` individually. Each reports its `successful_replicates`, `observed_range`, `interval` and `interpretation`. The change uses only jointly estimable repetitions. For example, in the [singleton test](../tests/test_resampling_scope.py), 12 rows in one arm refer to one language and the other arm contains 18 languages. The contrast is computable in 323 of 499 repetitions. The missing 176 repetitions omitted the only language on one side. The empirical range is available, but no ordinary sampling interval is supported.
+
+The shared `research_methods.sampling.resampling_interval(estimates, independent_counts=...)` accepts one count per random arm and `None` for failed repetitions. Percentile limits require arm support, at least two usable repetitions and distinct limits. A difference of identical scenarios has interpretation `identity` when evaluated. Use `identical=True` in the standalone function only for an exact identity. Equal empirical percentiles alone give `collapsed_percentiles`. A separate model interval needs its own assumptions, estimator and diagnostics.
+
+When sampling runs and `keep_draws=True`, `bootstrap["trace"]["frame"]` holds aligned random contributions. `trace["series"]` contains the baseline, alternative and change series, including failed draws. A conditional benchmark has its own `trace["fixed"]` records. Keep these with the original scenario tables. The empirical distribution conditions on the supplied assignments and weights and on estimability. It does not cover uncertainty in learned weights or links, or residual [dependence across languages](dependence.md).
 
 ## Comparing explicit analysis choices
 
@@ -82,33 +137,41 @@ comparison = compare_paths(cases, baseline="reference", paths=[
 
 ## Support within groups
 
-`group_contrasts(rows, strata=..., contrast=(reference, comparison), statistic="mean", category=None, minimum=1, weighting="size")` in the same module accepts fixed-statistic rows plus stratum columns. Strata are intersections in the given order. Within a group the estimate uses the supplied row weights. 默认以各侧贡献单位判断支持。若同一观测被多行或两侧共用，指定 `observation="观测键所在列"`。此时按可以同时分配给两侧的不同原始观测检查 `minimum`。该检查不改变原贡献权重。对于指定质量的组，只要有一个正质量组缺失或不满足对照条件，`estimate` 即不可估计。`missing_strata` 列出这些组，`supported_estimate` 只针对有资料的部分重算。 An observed zero and an absent comparison group give different results.
+`group_contrasts(rows, strata=..., contrast=(reference, comparison), statistic="mean", category=None, minimum=1, weighting="size", observation=None, require_disjoint=True, positions=None)` in `research_methods.robustness` accepts weighted records or the full output of `allocate_contributions`. With the latter, all positions refer to the original frame. Strata are intersections of the specified columns. Restricting `positions` keeps the previous row weights.
+
+By default support counts distinct `unit_key` records. Supply `observation="language_id"` to count original languages even when several rows reuse the same language. Each side needs at least `minimum` distinct known observations. With `require_disjoint=True` it must also be possible to select that many per side simultaneously without reusing an observation. At `minimum=1`, one language on each side suffices if they differ. With `require_disjoint=False`, one shared language alone can establish both sides. Choose which criterion answers the question. This checks eligibility of the stratum. All contributing rows in an eligible stratum retain their supplied weights, including rows whose observations are shared.
+
+Each stratum reports `all_rows`, contributing `rows`, per-side member positions, `observations` and `exclusion_reason`. The support check reports the counts on each side, distinct total, overlap and maximum number of disjoint pairs. Its `positions` describe possible witnesses to support. A stratum can have a descriptive contrast and still be ineligible for the summary. The top-level `excluded_rows` identifies rows omitted at each stage. When a fixed positive-mass stratum lacks support, `estimate` is unavailable. `missing_strata` identifies these strata and `supported_estimate` reports the result on the supported subset.
 
 Read the unstratified contrast (`all`), pooling retained rows (`pooled`) and averaging the supported within-group contrasts (`estimate`) separately. The latter gives each group mass equal to its contributing row count under `size`, one under `equal`, or a supplied nonnegative mass keyed by stratum tuple. Only groups with positive mass enter the pooled and standardized results. `unknown_rows` and the original positions in every group preserve exclusions and side-specific support. A row count measures languages only with one row per language.
 
-`group_deletions(result, sizes=(1, 2))` enumerates every single and paired omission from positive-mass groups, renormalizing remaining masses. Attempts give omitted strata and zero-based rows, estimate, change and failure reason. An optional `recalculate(remaining_positions)` can refit on retained support. Specify the search range before inspecting influential omissions. A count of reversals describes the search and carries no probability interpretation.
+Using the same mass for each side of a stratum gives the difference of two directly standardized averages. See [Anderson & Rosenberg (1998), p. 3](https://wonder.cdc.gov/controller/pdf/nvsr47_03.pdf#page=3) for direct standardization. The analyst chooses the strata, target masses and support criterion.
+
+`group_deletions(result, sizes=(1, 2))` enumerates every single and paired omission from positive-mass groups, renormalizing remaining masses. The default checks single omissions. An unsupported fixed target first requires declaring a different target on supported strata. Attempts give omitted strata and zero-based rows, estimate, change and failure reason. An optional `recalculate(remaining_positions)` can refit on retained support. Specify the search range before inspecting influential omissions. A count of reversals describes the search and carries no probability interpretation.
 
 ## Stratified random draws
 
-`paired_draws(frame, estimators={"a": fn_a, "b": fn_b}, baseline="a", target="…", **design)` 将相同的抽取和纳入规则用于多个方法。每次接纳后，各回调均得到同一组从零开始的行号。在同一目标、方向和尺度上返回估计值，或返回原因字符串或 None。若某方法没有可用的对照，不为它再抽一份。各方法的 `series` 保留完整抽取过程，各 `comparisons` 同时给出接纳数、双方均可计算的次数、每次差值及可配对差值的均值。若失败集中在特定地区或语系，该均值仅适用于共同可估的抽取。
-
-抽样总体可以是按顺序排列的记录，也可以是列名唯一的 pandas DataFrame。两种输入都按当前行序从 0 编号。同一个抽样单位的多条记录保留各自的位置。DataFrame 的索引标签不参与定位，需要保留来源行号或语言标识时，请将它们作为列传入。用 `research_methods.sampling.frame_records` 可取得相同顺序的记录，缺失单元为 `None`。使用 DataFrame 计算统计量时，回调收到的位置应交给 `iloc`，不要用索引标签选择。
-
-`research_methods.sampling.stratified_draws` takes records and a sampling unit key. All records for a unit travel together and must share strata. Use nonempty identifiers including explicit labels for unknown strata retained in the design. Document frame exclusions and preserve row order.
+`research_methods.sampling.draw_units` generates the selections. `estimate_draws` computes a statistic on the accepted positions and returns a new `SamplingSeries`, leaving the selection plan intact. `stratified_draws` combines both operations in one call. All records of a sampling unit travel together and must agree on its strata. Use nonempty strings for unit and stratum identifiers, including explicit labels for retained unknown strata.
 
 ```python
 from statistics import fmean
-from research_methods.sampling import stratified_draws
+from research_methods.sampling import draw_units, estimate_draws, frame_records
 
-series = stratified_draws(
-    frame, unit="language", strata=["family", "area"], quota=1,
-    repeats=1000, seed=21, estimate=lambda pos: fmean(frame[i]["event"] for i in pos),
-)
+rows = frame_records(frame)
+plan = draw_units(rows, unit="language", strata=["family", "area"],
+                  quota=1, repeats=1000, seed=21)
+series = estimate_draws(plan, rows, estimate=lambda pos: fmean(rows[i]["event"] for i in pos))
 ```
 
 This example assumes one numeric event per language. An integer quota applies to every observed stratum. A mapping from tuples to counts must cover all observed groups and can include empty strata or intentional zeros. Without replacement, a shortfall can make a round infeasible (`fail`), include the full group (`census`) or add replacement draws after a census (`supplement`). No positive quota can be filled in an empty group. Under `replacement=True`, selections are independent and uniform within each stratum. A unit in a group of size N allocated k selections has first-order inclusion probability k/N without replacement or 1 − (1 − 1/N)ᵏ with replacement. Census and supplementation include every available unit.
 
-An optional named `constraint` with `reject(positions)` and `max_attempts` allows a rejection reason or `None` for acceptance. After filtering, the conditional inclusion probability is generally unknown. The estimator receives zero-based positions with multiplicity and returns a finite value or a reason. A failed estimate is retained and never retried. `draws` includes every attempt, `design` the allocation, generator and seed, `units` the theoretical proposal opportunity and realized counts, and `summary` the counts of attempts, accepted samples and successful estimates. State how many estimates contributed. Variation across subsets of a recorded frame does not include bias from its coverage.
+A named `constraint` with `reject(positions)` and `max_attempts` can reject a proposal with a reason or accept it with `None`. Conditional inclusion probabilities after filtering are generally unknown. An estimator gets zero-based row positions with multiplicity. It returns a finite estimate, a reason or `None`. Failed estimates never trigger a new selection. Inspect `draws` for every attempt, `design` for allocation, generator and seed, `units` for opportunity and realized counts and `summary` for the number proposed, accepted and estimable.
+
+The `positions` argument of [contribution allocation](#allocating-contributions-and-estimating-a-contrast) selects distinct records. For a draw with replacement, retain the multiplicities when computing the statistic. For example, if allocation stays fixed, multiply each selected record's existing weight by its draw count. Turning the draw into a set discards that information.
+
+`frame_records` accepts ordered records or a pandas DataFrame with distinct nonempty string column names. DataFrame nulls become `None`. Positions refer to current row order, so use `iloc` and keep source identifiers in columns. `plan.check_frame(frame)` checks the original columns in order of rows, including code types. New columns are permitted. Passing them to `estimate_draws` binds them to the resulting series. Replacing a source record or reordering the frame requires a fresh calculation. Preserve any external inputs used by a callback separately.
+
+`paired_draws(frame, estimators={"a": fn_a, "b": fn_b}, baseline="a", target=..., **design)` gives each estimator the same accepted positions. Use a common direction and scale. `series` retains each estimator's attempts. Each entry of `comparisons` reports accepted draws, `estimated_together`, paired differences and reasons, and `mean_delta` on joint successes only. If failures concentrate in particular regions or families, this average represents a restricted distribution. Variation across subsets of the recorded frame alone cannot measure coverage bias.
 
 ## Method references
 
@@ -139,9 +202,8 @@ assert out.summary()["lower_exact"] == "3/10"
 
 `RangeResult.bounds` is present for complete, defined extrema. `minimum` and `maximum` give assignments attaining individual endpoints with any denominator used by the fractional algorithm. The set between two attainable endpoints can contain gaps. A conditional range excludes undefined cases, an explored range only describes the examined assignments. `unresolved(target=..., assumptions=..., needs=[...])` identifies absent conditions. Each case retains its values, state and reason. The summary includes the method, scope, numerical status and rational conversion error where applicable. Large combinatorial counts are represented exactly as products of powers. Float inputs to the two analytical routines are taken at their binary values. Use fractions for exact decimal premises. Enumeration inherits the numerical accuracy of the evaluation function. None of the resulting bounds imply a sampling confidence level.
 
+### A difference of proportions on fixed groups
 
-### 固定分组下的比例差
+For a discrete [Population](completion.md#uncertain-applicability), call `p.event_bounds(event=[...], inapplicable=[...], members=..., missing_applicability="unknown", target=..., assumptions=...)` with distinct original member keys. Each eligible original counts once. Observed, applicable codes outside the event remain in the denominator. Existing exclusions stand. Under unknown applicability a gap can add zero to both numerator and denominator. Use `"known"` when applicability is certain or pass the keys of just those gaps whose eligibility is uncertain. Use `ratio_bounds` directly for other weighting rules.
 
-`Population.event_bounds(event=[...], inapplicable=[...], members=..., missing_applicability="unknown", target=..., assumptions=...)` 使用同一份原始名录和离散编码。传入该组原始单位的键。已声明码表中除事件和不适用编码外的适用取值留在分母。已有范围排除、身份冲突等继续排除。缺失项若可能不适用，允许分子和分母同时不增加。已知适用时用 `"known"`，只对部分缺口不能确定时传入该组适用性未知的键。范围以每个原始单位一次、固定分组为条件。复杂权重需用 `ratio_bounds` 明确给出每种取值的贡献。
-
-`ratio_difference(reference=r, comparison=c, target=..., assumptions=...)` 返回比较组减参照组的范围。两组的未知取值必须可以自由组合。此时差值下界为比较组最小值减参照组最大值，上界反之。两端都保留各侧达到该值的分子、分母和具体选择。任何组合内有一侧分母为零时，结果注明条件，不把可算组合的极值称为完整范围。两个组若受同一笔未知记录、互斥配对或共同总量约束，须改用联合计算。见[补证计划](verification.md)。
+`ratio_difference(reference=r, comparison=c, target=..., assumptions=...)` combines two exact ratio problems whose unknowns can vary independently. The lower endpoint subtracts the reference maximum from the comparison minimum. The upper endpoint reverses the extrema. Both retain the assignments and the numerator and denominator of each arm. A feasible zero denominator makes any remaining range conditional. Shared unknowns, mutually exclusive links and fixed joint totals require a joint calculation. Use the [source-check planner](verification.md) to examine which records could narrow the range.

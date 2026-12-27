@@ -124,3 +124,26 @@ it("continues when access to browser storage is denied", () => {
   book.write("interest", "", { question: "not saved" });
   expect(book.read("interest")).toBeUndefined();
 });
+
+it("rejects stale writes before the other window receives logout and protects the new login", () => {
+  const old = new BrowserDrafts("a");
+  old.write("reader", "r", { page: "old" });
+  sessionStorage.clear();
+  new BrowserDrafts("a").logout();
+  old.write("question", "r", { prompt: "private" });
+  old.write("reader", "r", { page: "late" });
+  expect(JSON.stringify(localStorage)).not.toMatch(/private|late/);
+  const fresh = new BrowserDrafts("a");
+  const expire = vi.fn();
+  const disconnect = fresh.connect(expire);
+  try {
+    fresh.write("reader", "r", { page: "new" });
+    window.dispatchEvent(new StorageEvent("storage", {
+      key: "grammosaic.drafts.a:logout", newValue: localStorage.getItem("grammosaic.drafts.a:logout"),
+    }));
+    expect(expire).not.toHaveBeenCalled();
+    expect(fresh.read("reader", "r")).toEqual({ page: "new" });
+  } finally {
+    disconnect();
+  }
+});

@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.tools.handlers.code import CodeExecute
 from grammosaic.assistant.workflows.tool_feedback import compact, review_feedback
+from grammosaic.research.evidence_readings import resolve
 
 
 def receipt(tool, value, reference="result:original", **arguments):

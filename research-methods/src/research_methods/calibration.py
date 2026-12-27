@@ -4,6 +4,7 @@ from collections import Counter
 from math import isfinite, sqrt
 from statistics import mean, stdev
 
+from .completion import typed_identity
 from .method_references import method_references
 
 
@@ -27,10 +28,23 @@ def calibration(replications, *, estimand, mass=0.95):
     interval_errors = []
     partial = 0
     outcomes = Counter()
+    procedure = None
+    compatible = True
     for truth, summary in replications:
         if not isfinite(truth):
             raise ValueError("Each replication needs a known truth")
         outcomes[summary["status"]] += 1
+        source = summary.get("procedure")
+        if isinstance(source, dict) and "settings" in source:
+            if procedure is None:
+                procedure = source
+            compatible &= (
+                typed_identity(source) == typed_identity(procedure)
+                and source.get("estimand") == estimand
+                and source.get("mass") == mass
+            )
+        elif summary.get("estimate") is not None:
+            compatible = False
         # A restricted support estimate answers a different question. Keep the
         # attempt in the denominator, never score it against the full truth.
         if summary.get("restricted_support"):
@@ -62,6 +76,7 @@ def calibration(replications, *, estimand, mass=0.95):
     return dict(
         estimand=estimand,
         nominal=mass,
+        **({"procedure": procedure} if compatible and procedure is not None else {}),
         attempts=n,
         outcomes=dict(outcomes),
         restricted_support=partial,

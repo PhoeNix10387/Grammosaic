@@ -15,7 +15,9 @@ from grammosaic.data.observation_units import SOCIETY
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
+from .common_samples import source_categories
 from .imputation_population import read_imputation_population
+from .prediction_codes import check_event, source_description
 from .sample_validation_data import resolve_column
 
 Group = Literal["none", "family", "area", "family_area"]
@@ -179,32 +181,27 @@ def imputation(service, owner, study, args):
         return "numeric" if pop.columns[key]["kind"] == "continuous" else "categorical"
 
     if kind(pop.target) == "categorical":
-        categories = pop.columns[pop.target].get("categories") or {}
-        # JSON object keys used by the display dictionary are strings. Preserve
-        # the original scalar type when matching an event to observed outcomes.
-        observed_codes = {
-            code_key(r["target"]): r["target"] for r in pop.rows if r["target"] is not None
-        }
-        event_key = code_key(query.event)
-        if event_key in {code_key(v) for v in pop.summary.get("source_missing_markers", ())}:
+        column = pop.columns[pop.target]
+        categories = column.get("categories") or {}
+        codes = source_categories(service, {pop.target: column}).get(pop.target, [])
+        try:
+            check_event(
+                query.event,
+                dict(column, source_categories=codes),
+                pop.summary["source_missing_markers"],
+                [row["target"] for row in pop.rows if row["target"] is not None]
+                + pop.details["source_observed_codes"],
+            )
+        except ValueError as error:
             raise InvalidInputError(
-                "Choose an outcome code, not a source marker for unavailable data."
-            )
-        if query.event is None or (
-            event_key not in observed_codes
-            and (
-                str(query.event) not in categories
-                or any(str(v) == str(query.event) for v in observed_codes.values())
-            )
-        ):
-            raise InvalidInputError(
-                "Choose a target event using its original scalar type and code. "
-                "Read exploration.sample with view=levels or a target source record."
-            )
+                f"{error} Read exploration.sample with view=levels or a target source record."
+            ) from error
         result["event"] = {
             "code": query.event,
             "label": categories.get(str(query.event), query.event),
         }
+        if description := source_description(query.event, codes):
+            result["event"]["description"] = description
     links = [k for k, n in pop.summary["validation_links"].items() if n]
     options = dict(
         target_kind=kind(pop.target),

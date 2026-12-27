@@ -14,6 +14,12 @@ from grammosaic.research.evidence_trace import EvidenceTrace
 from grammosaic.research.inquiry import InquiryOverview
 from grammosaic.research.judgment_state import JudgmentReading
 
+QUESTION_SCOPE = (
+    "Separate independently answerable comparisons even when they share an analysis. "
+    "Keep checks of the same answer together. Clarify a corrected intent in place. "
+    "A suggestion, plot explanation or technical step alone needs no question."
+)
+
 
 class Empty(Model):
     pass
@@ -73,6 +79,14 @@ class LiteratureQuery(LiteratureScope):
     prefer_p1: bool = Field(
         default=True,
         description="Use the P1 curation grade as a small preference for close matches across all works.",
+    )
+
+
+class LiteratureHybridQuery(LiteratureQuery):
+    force_semantic: bool = Field(
+        default=False,
+        description="Also run semantic retrieval for a concept matching bibliographic fields. "
+        "Explicit publication addresses always keep their exact scope.",
     )
 
 
@@ -206,6 +220,14 @@ class EvidenceOutput(Model):
 
 class ListOutput(Model):
     items: list[dict[str, JsonValue]]
+
+
+class LiteratureSearchOutput(ListOutput):
+    retrieval: dict[str, JsonValue]
+
+
+class CatalogueOutput(ListOutput):
+    holdings: dict[str, JsonValue] | None = None
 
 
 class VariableReadOutput(ListOutput):

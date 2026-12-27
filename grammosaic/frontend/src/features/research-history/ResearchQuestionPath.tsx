@@ -1,4 +1,5 @@
 import { Icon } from "../../shared/Icon";
+import { codePart } from "../evidence/codeLocator";
 import { workspaceApi, type PathNode } from "../../shared/api/workspace";
 
 type Catalog = Awaited<ReturnType<typeof workspaceApi.activityWork>>;
@@ -21,17 +22,9 @@ export function EvidenceLinks({
   const others = evidence.filter((item) => !primary.includes(item));
   function link({ target, kind, title }: Evidence) {
     const id = JSON.stringify(target);
-    const marks = target.selection_ids;
-    const rows = target.row_indices;
-    const peers = evidence.filter((item) => item.title === title);
+    const part = codePart(target);
+    const peers = evidence.filter((item) => item.title === title && codePart(item.target) === part);
     const number = peers.length > 1 ? " " + (peers.findIndex((item) => item.target === target) + 1) : "";
-    const part = marks?.length
-      ? "图中选区（" + marks.length + " 项）"
-      : rows?.length === 1
-        ? "第 " + (rows[0] + 1) + " 行"
-        : rows?.length
-          ? "选中 " + rows.length + " 行"
-          : "";
     return (
       <button
         type="button"
@@ -45,7 +38,7 @@ export function EvidenceLinks({
         <Icon name={kind === "figure" ? "chart" : kind === "table" ? "table" : "link"} size={16} />
         <span>
           {title}
-          {!part && number}
+          {number}
           {part && <small>　{part}</small>}
         </span>
         <Icon name="arrow-right" size={14} />

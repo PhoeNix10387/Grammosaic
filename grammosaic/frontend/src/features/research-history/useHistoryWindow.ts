@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModalDockPlace } from "../../shared/Modal";
 import type { HistorySelection } from "./researchHistoryProjection";
 
 import type { ReadingPosition } from "./readingPosition";
 
 export type HistoryReadingPlace = {
-  filter?: { query: string; after: string; before: string };
+  filter?: { query: string; after: string; before: string; questionId?: string };
   count: number;
   turn?: string;
   message?: string;
@@ -22,13 +22,41 @@ export type HistoryReader = {
 };
 
 /** The record reader is opened only by its reader. Delivery does not own the window. */
-export function useHistoryWindow(research: string) {
-  const [mode, setMode] = useState<"records" | "detail">();
-  const records = useMemo<HistoryReader>(() => ({ dock: {} }), [research]);
-  const detail = useMemo<HistoryReader>(() => ({ dock: {} }), [research]);
-  const [activity, selectActivity] = useState<HistorySelection>({});
-  const [selection, select] = useState<HistorySelection>({});
+export function useHistoryWindow(
+  research: string,
+  initial?: {
+    detail: boolean;
+    selection: HistorySelection;
+    place?: HistoryReadingPlace;
+  },
+) {
+  const [mode, setMode] = useState<"records" | "detail" | undefined>(
+    initial ? (initial.detail ? "detail" : "records") : undefined,
+  );
+  const owner = useRef(research);
+  const records = useMemo<HistoryReader>(
+    () => ({
+      dock: {},
+      place: initial?.detail ? undefined : initial?.place,
+    }),
+    [research],
+  );
+  const detail = useMemo<HistoryReader>(
+    () => ({
+      dock: {},
+      place: initial?.detail ? initial.place : undefined,
+    }),
+    [research],
+  );
+  const [activity, selectActivity] = useState<HistorySelection>(
+    initial?.detail ? initial.selection : {},
+  );
+  const [selection, select] = useState<HistorySelection>(
+    initial && !initial.detail ? initial.selection : {},
+  );
   useEffect(() => {
+    if (owner.current === research) return;
+    owner.current = research;
     setMode(undefined);
     selectActivity({});
     select({});
@@ -47,11 +75,29 @@ export function useHistoryWindow(research: string) {
     reader,
     activityMode,
     detailLabel: activity.activity_id ? "研究活动" : "研究判断",
+    restore: (location: {
+      detail: boolean;
+      selection: HistorySelection;
+      place?: HistoryReadingPlace;
+    }) => {
+      (location.detail ? detail : records).place = location.place;
+      (location.detail ? selectActivity : select)(location.selection);
+      setMode(location.detail ? "detail" : "records");
+    },
     close,
     open: () => setMode("records"),
+    openQuestion: (questionId: string) => {
+      records.place = {
+        count: 0,
+        list: 0,
+        filter: { query: "", after: "", before: "", questionId },
+      };
+      select({});
+      setMode("records");
+    },
     openMessage: (id: string) => {
       records.place = { message: id, count: 0, list: 0 };
-      select({source:{kind:"message",id}});
+      select({ source: { kind: "message", id } });
       setMode("records");
     },
     openAt: (place?: HistorySelection) => {

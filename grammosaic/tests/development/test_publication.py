@@ -87,6 +87,7 @@ def publication(tmp_path, monkeypatch):
         if command[-1] == "--check":
             stdout = json.dumps({
                 "cli": {}, "cli_proxy_configured": True,
+                "foundation": "fixture-data",
                 "cuda_visible_devices": kwargs["env"]["CUDA_VISIBLE_DEVICES"],
             })
         if command[:2] == ["pm2", "jlist"]:
@@ -129,6 +130,15 @@ def publication(tmp_path, monkeypatch):
     )
 
 
+def test_offline_publication_does_not_mask_missing_wal(publication):
+    path = publication.database
+    path.with_name(path.name + "-shm").write_bytes(b"unresolved")
+    with pytest.raises(ValueError, match="Incomplete SQLite WAL"):
+        publish_internal.main()
+    assert not path.with_name(path.name + "-wal").exists()
+    assert not publication.states
+
+
 def test_installed_ports_reach_both_service_launchers(publication, monkeypatch):
     monkeypatch.setenv("GRAMMOSAIC_FRONTEND_PORT", "9021")
     monkeypatch.setenv("GRAMMOSAIC_BACKEND_PORT", "9022")
@@ -141,6 +151,22 @@ def test_installed_ports_reach_both_service_launchers(publication, monkeypatch):
     assert frontend["env"]["GRAMMOSAIC_BACKEND_PORT"] == "9022"
     settings = json.loads((release / "deployment.json").read_text())
     assert "http://127.0.0.1:9021" in settings["extra_browser_origins"]
+
+
+def test_publication_and_private_snapshot_share_one_maintenance_window(publication, monkeypatch):
+    from scripts.ops.restore_workspace import restore_runtime
+
+    root = publication.config.runtime_root
+    target = root.parent / "offline"
+    monkeypatch.setattr(sys, "argv", ["publish_internal", "--recovery-target", str(target)])
+    publish_internal.main()
+    manifest = json.loads((target / "snapshot.json").read_text())
+    assert manifest["release"] == (root / "current-release").resolve().name
+    assert manifest["foundation"] == "fixture-data"
+    restored = root.parent / "recovered"
+    restore_runtime(target, restored, current=root, foundation="fixture-data")
+    with sqlite3.connect(restored / "state/accounts.sqlite3") as db:
+        assert db.execute("SELECT * FROM preserved_research").fetchone() == ("original-input",)
 
 
 def test_isolated_build_reserves_installed_ports(publication, monkeypatch):
@@ -331,12 +357,14 @@ def test_publication_failure_preserves_original_service(publication, monkeypatch
     with sqlite3.connect(publication.database) as connection:
         connection.execute("CREATE TABLE workspace_tasks(status TEXT)")
         connection.execute("CREATE TABLE workspace_code_runs(payload JSON)")
+        connection.execute("CREATE TABLE privacy_domain(id TEXT, journal_started BOOLEAN)")
+        connection.execute("INSERT INTO privacy_domain VALUES (?, 0)", (str(uuid4()),))
 
     def fail(*args, **kwargs):
         raise OSError("synthetic publication failure")
 
     if failure == "backup":
-        monkeypatch.setattr(publish_internal.sqlite3, "connect", fail)
+        monkeypatch.setattr(sqlite3, "connect", fail)
     elif failure in {"manifest", "definition"}:
         write = Path.write_text
         name = "manifest.json" if failure == "manifest" else "internal-service.json"
@@ -464,6 +492,7 @@ def test_idle_release_waits_for_assistant_calculations_and_uploads(tmp_path, sta
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE workspace_tasks(status TEXT)")
         db.execute("CREATE TABLE workspace_code_runs(payload JSON)")
+        db.execute("CREATE TABLE workspace_researches(id TEXT, payload JSON)")
         db.execute("INSERT INTO workspace_tasks VALUES (?)", (stage,))
         db.execute(
             "INSERT INTO workspace_code_runs VALUES (?)",
@@ -479,8 +508,17 @@ def test_idle_release_waits_for_assistant_calculations_and_uploads(tmp_path, sta
         db.execute("UPDATE workspace_code_runs SET payload=?", (json.dumps({"status": "failed"}),))
     directory = uploads / "study" / "paper"
     directory.mkdir(parents=True)
+    original = b"unreadable pdf"
+    (directory / "original").write_bytes(original)
+    document = {
+        "id": "paper", "purpose": "literature", "media_type": "application/pdf",
+        "size": len(original), "sha256": hashlib.sha256(original).hexdigest(),
+    }
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO workspace_researches VALUES ('study', ?)",
+                   (json.dumps({"files": [document]}),))
     (directory / "prepare").touch()
-    (directory / "text.json").write_text('{"status":"ready"}')
+    (directory / "text.json").write_text('{"status":"failed"}')
     with pytest.raises(SystemExit, match="document preparation"):
         publish_internal.require_idle(path, uploads)
     (directory / "metadata.json").write_text('{"status":"failed"}')
@@ -618,7 +656,7 @@ def test_first_handover_closes_original_listener_before_backup(publication, monk
     monkeypatch.setattr(publish_internal, "check_endpoints", endpoints)
     monkeypatch.setattr(publish_internal.Services, "stop", draining)
     monkeypatch.setattr(publish_internal, "backup_sqlite", stopped_backup)
-    monkeypatch.setattr(publish_internal, "initialize_schema", lambda url: None)
+    monkeypatch.setattr(publish_internal, "initialize_schema", lambda url, **kwargs: None)
     if outcome == "lost_proxy":
         run = publish_internal.subprocess.run
 

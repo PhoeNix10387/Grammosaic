@@ -145,3 +145,17 @@
 .formation-inputs > div > strong { flex: 1; min-width: 12em; font-weight: 500; }
 .formation-inputs summary { font-size: var(--text-small); padding-block: 6px; }
 .formation-stage-summary { font-variant-numeric: tabular-nums; }
+
+.sample-member-name.text-button {
+  font: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: .24em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sample-member-name.text-button:hover { text-decoration-style: solid; }
+.sample-member-relationships { overflow-wrap: anywhere; line-height: 1.65; }
+.sample-member-relationships h3 { margin: 1.2em 0 .35em; font-size: var(--text-body); }
+.sample-member-relationships p, .sample-member-relationships ul { margin: .35em 0; }
+.sample-member-relationships ul { padding-inline-start: 1.25em; }
+.sample-member-relationships strong { color: var(--color-data-primary); }

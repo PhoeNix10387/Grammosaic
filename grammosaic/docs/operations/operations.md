@@ -1,41 +1,73 @@
 # 运行与恢复
 
-内部部署使用两个独立进程。Caddy 默认在 **9019** 提供工作台，并将同源的 API 和接口文档请求转发到 **127.0.0.1:9020**。新机器的首次安装见[部署指南](install.md)。
-发布时从安装环境读取 `GRAMMOSAIC_FRONTEND_PORT` 和 `GRAMMOSAIC_BACKEND_PORT`。例如在 `scripts/dev/env.local.sh` 加载的安装配置中分别导出 9021 和 9022，重新载入环境后再发布。浏览器只连接前端，API 只监听回环地址。迁移时同步调整 `GRAMMOSAIC_EXTRA_BROWSER_ORIGINS`，隔离验收须避开这两个服务端口。已运行的服务仍按其发布定义重启。
-只在用户明确要求后启动或发布，文档更新不启动服务。研究数据库和实际产物保持原位。
+新机器的本机部署见[安装指南](install.md)。本页适用于已有维护环境，服务启动、正式发布和删除均需明确授权。按任务进入[初始化](#初始化与开发)、[内部发布](#内部发布)、[模型连接](#模型连接)、[删除与清理](#保留范围与删除)或[快照与恢复](#使用当前删除决定恢复旧快照)。
+
+## 核对目标安装
+
+从仓库根目录打开独立 Bash 终端。以下命令适用于已有数据库，首次初始化跳过最后一行。
+
+```bash
+source grammosaic/scripts/dev/env.sh || exit 1
+cd grammosaic
+python -m scripts.ops.inspect_state
+```
+
+检查输出的数据库路径、账户和会话数，再对照当前版本的 `deployment.json` 核实运行根、资料、文献与索引路径。维护命令读取当前环境和应用目录的 `.env`，不会自动采用线上版本的配置。下文以 `runtime/` 表示目标运行根，默认在应用目录下。使用自定义安装时，显式设置 `GRAMMOSAIC_RUNTIME_ROOT` 和对应的数据库配置。切勿沿用隔离测试终端的设置。
+
+`scripts/dev/env.local.sh` 可配置本机工具和外部凭据文件。显式传入的 `GRAMMOSAIC_SECRETS_FILE` 优先，未指定时默认读取 `${XDG_CONFIG_HOME:-$HOME/.config}/grammosaic/secrets.env`。该文件作为 Bash 脚本载入，限服务账户访问。邀请码 `GRAMMOSAIC_REGISTRATION_INVITE_CODE` 和含凭据的代理地址应在发布目录之外保存。
+
+### 监听地址和访问
+
+内部部署使用两个进程。Caddy 默认在 **9019** 提供 HTTP 并将同源 API 和接口文档请求转发到 **127.0.0.1:9020**。正式前端监听所有接口，须由安装环境控制访问范围并按需提供 HTTPS。发布时读取 `GRAMMOSAIC_FRONTEND_PORT` 和 `GRAMMOSAIC_BACKEND_PORT`，两者须不同且在 1024 至 65535 之间。改端口后重新发布，同步调整 `GRAMMOSAIC_EXTRA_BROWSER_ORIGINS`。已有服务仍按原发布定义重启。
 
 本地端口转发可使用任意端口：浏览器访问 localhost、127.0.0.1 或 ::1 时，写请求的 Origin 必须与请求 Host 同源；其他站点仍使用显式允许地址。若代理改写 Host，则在 `extra_browser_origins` 配置浏览器的确切地址，不信任任意转发头。更换主机名后需在该地址重新登录，原账户与研究不变。
 
+### 核对资料和检索
+
+发布时明确指定 `GRAMMOSAIC_RESEARCH_DATA_ROOT`、`GRAMMOSAIC_VARIABLE_SEARCH_ROOT` 和 `GRAMMOSAIC_LITERATURE_ROOT`。使用[地理关联 v2](../../../research-data/docs/geographic-areas.md#独立重建地理关联)时，保留旧版本对应的资料安装，以便复核原研究和恢复快照。软件发布不会重建资料或更改已有研究的绑定。
+
 变量与文献支持独立的关键词检索。禁用 GPU 及稠密检索时，服务环境显式设置 `CUDA_VISIBLE_DEVICES=-1`。发布包从指定环境或现有服务读取这一设置。按部署需要启用语义检索时，先确认已安装嵌入模型、重排模型和索引，设置一张可用的 GPU。助手栏通过 `/api/retrieval/status` 读取就绪、禁用或故障状态。预热与读者使用同一份资源，启动服务本身不构建科学资产。
 
-更换测量定义、章节或测量与原文的关联后，应依据当前的测量目录重新构建[变量索引](../../scripts/data/README.md)。即使全部原文和向量保持不变，测量与段落的关联仍可能发生变化。发布前的 `bash launch.sh --check` 会核对馆藏清单，并在启用 GPU 且已选择变量索引时核对测量目录、分段与向量。该检查不会加载模型。仅使用关键词的部署可以省略变量向量索引。切换后仍需核对语义检索实际就绪。
+更换测量定义、章节或测量与原文的关联后，应依据当前的测量目录重新构建[变量索引](../../scripts/data/README.md)。即使全部原文和向量保持不变，测量与段落的关联仍可能发生变化。
+
+发布前的 `bash launch.sh --check` 用实际条目核查变量定义和来源原文两个检索入口。选定非空馆藏时还会核对关键词库摘要，并对正文和标题执行已知命中查询。启用 GPU 后还会检查已选的变量语义版本以及已安装的文献向量。检查只读，不加载模型。缺少或损坏的变量关键词索引应在[独立目录安装](install.md#准备研究资料)。没有向量时仍可用关键词，切换后须另行确认语义检索是否就绪。
 
 启用 GPU 后，用已登录的测试账户查看 `GET /api/retrieval/status`。只有 `semantic_state` 为 `ready` 才表示语义检索就绪，顶层 `state` 为 `ready` 也可能只提供关键词检索。若日志提示 `GPU transfer mismatch`，请保留设备编号、检查时间和报错，联系管理员核查设备。选择通过核验的设备后重启服务，分别复查变量与文献检索。未通过传输核验的进程不会恢复使用该设备。
 
 ## 初始化与开发
 
-先按[隔离开发环境](commands.md#隔离开发环境)设置 runtime、数据库和只读资产指针：
+开发任务先按[隔离开发环境](commands.md#隔离开发环境)选择新目录。维护已有安装时先停用目标 API 和后台进程，核对实际数据库路径。设置了 `GRAMMOSAIC_DATABASE_URL_OVERRIDE` 时，初始化和维护清理优先使用它指定的文件，单独传入 `--runtime-root` 不会覆盖此设置。
 
 ```bash
-python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"
+python -m scripts.ops.initialize_workspace
 ```
 
-初始化先备份已有 SQLite 并检查备份完整性，再创建缺少的表和索引。需要在停服期间提前升级正式库时，可以单独执行这条命令。设置了 `GRAMMOSAIC_DATABASE_URL_OVERRIDE` 时，初始化和发布都以它指向的文件为准，优先于运行根目录的默认位置。先用 `python -m scripts.ops.inspect_state` 核对已有数据库的实际路径。
+初始化先为已有库建立经过完整性检查的单文件恢复点，再在同一事务中创建账户表、研究表、索引及工作台刷新触发器。建表中断后可以重跑，已有表上缺失或定义不符的刷新触发器会重新建立。已有研究库缺少安装身份、身份不符或已启用的删除记录丢失时，须先从可信资料核对安装与记录，不能重新分配身份。
+
+恢复时在暂存副本上修复相同的触发器和辅助索引，出错不发布目标。直接启动服务时只核对触发器，发现缺失或不符应先停服再运行初始化命令。若数据库旁只剩 `-wal` 或 `-shm` 其中一个文件，须先确认在用库是否停写，并找回同一时点的完整资料。勿让 SQLite 自动补出空日志，勿删除已有文件。否则最近提交的删除决定可能无法识别。
+
+初始化、全库重置和独立快照与发布互斥。运行中的 API 从启动至后台进程退出一直持有运行目录及实际数据库路径的共享锁。离线命令无法取得独占锁或仍有写入时会退出。手工操作前仍须确认旧程序和独立写库进程已停止。不要以删除锁文件的方式解除占用。
 
 应用、任务轮询、用量锁和维护命令共用数据库定位规则。普通路径保留文件名中的空格、井号和百分号。SQLite 的 `file:` 地址按 URI 解码，驱动参数不属于文件名。初始化、发布和研究重置要求可写的文件库。开发 API 在打开数据库和 CLI 前核对运行根目录与实际数据库文件均位于同一个开发任务目录。
 命令入口见[常用命令](commands.md)，当前代码职责见[实现地图](../implementation/architecture.md)。
 
 ## 内部发布
 
+首次发布前先初始化目标库，确认应用、三个科研包、Codex CLI、PM2 和 Caddy 2 在服务账户下可用。构建从当前 Python 导入位置复制三个科研包。发布版启动脚本仍需可用的维护用 Conda 环境和 Node 24。发布账户还需有支持 `npm ci --offline` 的缓存。先在[隔离构建](#隔离构建)验证启动，再核对[正式服务登录](#模型连接)。
+
+### 代理和网络
+
 项目 Codex CLI、原文读取 `web.fetch` 和公开数据导入 `web.import_data` 共用 `GRAMMOSAIC_CODEX_PROXY_URL`。在安装机的 `scripts/dev/env.local.sh` 所指向的外部配置文件中设置 `export GRAMMOSAIC_CODEX_PROXY_URL=http://127.0.0.1:7890`（按本机端口修改）。每次发布生成的后端启动脚本都会读取该文件。修改后需重新启动后端。未设置该项时，CLI 沿用进程环境，下载器直接连接已核验的公网地址。
 
-下载器支持 HTTP 和 HTTPS 代理。代理需要允许向已核验的公网 IP 建立 CONNECT 隧道，普通网页使用 80 端口，HTTPS 使用 443 端口。下载器不读取终端的通用代理或绕过列表。配置项目代理后默认只经该代理访问。
+发布预检和下载器都只接受带主机名或 IP 的 HTTP 和 HTTPS 代理，端口须在 1 到 65535 之间，省略时分别使用 80 和 443。预检中的代理探针只验证配置和首跳 TCP 连接，不验证隧道、目标网站或模型授权。CLI 进程继承 `no_proxy` 或 `NO_PROXY`，未设置时项目代理默认传入本机地址列表，实际绕过行为由 CLI 决定。代理需要允许向已核验的公网 IP 建立 CONNECT 隧道，普通网页使用 80 端口，HTTPS 使用 443 端口。下载器不读取终端的通用代理或绕过列表。配置项目代理后默认只经该代理访问。
 
-允许直接访问公网的安装环境可在同一外部配置文件设置 `export GRAMMOSAIC_WEB_TLS_RETRY=direct`。只有代理已建立隧道、目标网站的 TLS 握手被提前关闭或重置、尚未发送网页请求时，下载器才对同一已核验地址直接连接一次。源站此时可见服务器的出口地址。每次重定向仍从地址核验和代理连接开始。此项对 CLI 登录、模型请求和原生网页搜索无效。要求流量仅经代理的环境应保持该项未设置。
+允许直接访问公网的安装环境可在同一外部配置文件设置 `export GRAMMOSAIC_WEB_TLS_RETRY=direct`。只有代理已建立隧道、目标网站的 TLS 握手被提前关闭或重置、尚未发送网页请求时，下载器才对同一已核验地址直接连接一次。源站此时可见服务器的出口地址。每次重定向仍从地址核验和代理连接开始。此项对 CLI 登录、模型请求和原生网页搜索无效。手工调用 `codex login` 时，工作台不会代为转换专用代理变量。要求流量仅经代理的环境应保持该项未设置。
 
 上线核验应分别检查 CLI 的实际回复、公开网页的正文和数据文件的原件。工具耗时中的 `web_direct_retry_ms` 表示发生过直连尝试，是否成功以最终回执为准。连接代理失败、隧道被拒绝、证书错误、HTTP 拒绝访问和传输中断均不会触发改道。
 
-发布账户需要可执行的 PM2 和 Caddy 2，首次发布从 PATH 查找二者。后续发布可沿用已登记的 Caddy 路径。
+### 正式切换
+
+仅在确认目标安装和发布授权后执行。首次发布从 PATH 查找 PM2 和 Caddy，后续发布可沿用已登记的 Caddy 路径。
 
 ```bash
 python -m scripts.ops.publish_internal
@@ -54,15 +86,35 @@ python -m scripts.ops.publish_internal
 
 `--build-only --if-idle` 仅构建并保存冻结软件、校验清单与当时的 SQLite 一致备份。此操作不暂停服务、不切换指针，也不证明登录或网络可用。
 
-正式发布前的浏览器验收使用两个独立回环端口和新的运行目录。在应用目录载入开发环境后执行：
+验收时加 `--verification-root`，使用尚不存在的目录及两个不同且未被占用的非服务端口。此模式不能加 `--if-idle`。另开终端，从仓库根目录执行。预先在私有的测试凭据文件中配置测试邀请码，按实际安装修改公开资料、关键词索引和测试文献库路径。空文献库的创建见[准备研究资料](install.md#准备研究资料)。
 
 ```bash
+export GRAMMOSAIC_SECRETS_FILE="$HOME/.config/grammosaic/verification.env"
+source grammosaic/scripts/dev/env.sh || exit 1
+cd grammosaic
+export GRAMMOSAIC_RESEARCH_DATA_ROOT="$HOME/grammosaic-assets/public-area-v2"
+export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
+export GRAMMOSAIC_LITERATURE_ROOT="$HOME/grammosaic-assets/test-library"
+export GRAMMOSAIC_ENVIRONMENT=test
+export CUDA_VISIBLE_DEVICES=-1
+verify_root="$PWD/runtime/development/cli-release-check"
 python -m scripts.ops.publish_internal --build-only \
-  --verification-root "$PWD/runtime/development/cli-release-check" \
+  --verification-root "$verify_root" \
   --frontend-port 19289 --backend-port 19290
 ```
 
-该目录应尚未存在。脚本在其中创建空研究库，构建并校验与正式入口相同的软件。进入其 `releases/<版本>/`，在不同终端用 `bash launch.sh` 和 `bash launch-frontend.sh` 启动 API 与 Caddy。浏览器通过前端端口注册、登录并提问。重启时沿用该版本的启动脚本、研究库及 CLI 账户目录，便可对照任务事件中的线程标识。隔离构建不会切换正式服务指针。
+此模式自动初始化空研究库并将 Caddy 限制在回环地址，不切换正式服务。构建时只核对 CLI 版本，不检查登录。完成构建后，在隔离目录配置登录并运行预检。
+
+```bash
+cli_dir="$verify_root/cli-state/test"
+install -d -m 700 "$cli_dir"
+CODEX_HOME="$cli_dir" codex login
+CODEX_HOME="$cli_dir" codex login status
+cd "$verify_root"/releases/*/
+bash launch.sh --check
+```
+
+检查输出的资料身份、`registration_enabled`、`secure_cookie` 和代理状态。确认无误后，在当前终端执行 `bash launch.sh`，另开终端进入同一版本目录执行 `bash launch-frontend.sh`。访问 `http://127.0.0.1:19289/` 注册登录。真实提问使用服务账户额度。重启使用同一版本目录、测试凭据文件和 CLI 登录，再对照任务事件中的线程标识。
 
 重启后，先核对原问题的成果和交付记录。已完成的讨论可接回原研究分支的 CLI 线程。如果后台结果已确认，原请求仍有效，解释任务尚未向模型发出请求，工作台会自动接续解释，不重跑脚本。已发出但无法确认完成的调用不会自动重发。其余中断任务可在原讨论中点“继续”，以原问题和已保存的成果接续。复核时检查运行的原件、通知指向的任务，以及该代次实际交付的 `result`。详见[中断和剩余交付](../implementation/assistant-runtime.md#中断和剩余交付)。
 
@@ -74,16 +126,12 @@ python -m scripts.ops.publish_internal --build-only \
 
 网页传输和助手登录是两项独立检查。对外提供访问前，通过实际入口核对 HTTPS、允许的浏览器来源、会话有效期及 Cookie 的 `Secure`、`HttpOnly` 属性。应用的 `production` 环境要求安全 Cookie，CLI 的 `production` 目录仅选择登录与线程存储位置。多套 CLI 目录若共用同一登录，共享身份失效会同时影响这些目录下的请求。
 
-发布使用锁文件在空目录执行 `npm ci --offline`。迁移环境或更新锁文件后，应使用发布账户和相同的 npm 缓存复验离线安装。
-
 清单中的 `release` 与最终版本目录同名。依赖安装、前端构建失败或因研究活动延期时，临时目录自动清理。发布将完整版本移入 `runtime/releases/<版本>/`，切换 `runtime/current-release` 并启动 PM2 管理的前端 `grammosaic-frontend` 和 API `grammosaic-internal`。脚本比对首页的文件摘要以及直连和经前端代理的 `/openapi.json` 中的 `X-Grammosaic-Release`，两项进程均在线后执行 `pm2 save`。账户的开机任务应以同一用户、同一 `PM2_HOME` 和 Node 环境执行 `pm2 resurrect`，迁移时需同步更新该任务。
 
 旧标签页通过原来的指纹文件名读取报告、来源阅读器和图表模块。发布时将当前版本和候选版本的 Vite 指纹资源硬链接到 `runtime/web-assets/`，同名异内容会在停服前终止发布。该目录仅保存公开前端静态文件。每次打开工作台都重新读取入口 HTML。报告、来源和图表模块遇到临时网络故障时可在原位置重试，保留讨论草稿。
 
 版本目录包含应用和三个科研子项目的运行包、启动脚本、前端静态文件、部署配置、校验清单与数据库恢复点。浏览器和报告导出共用同一份地图底图。前端构建依赖、源码及测试夹具留在开发和构建环境。
 固定数据、模型及研究存储共用维护中的安装，凭据由外部环境文件加载。API 使用一个 worker。浏览器只需转发当前安装的前端端口。
-发布仅更新软件，不安装或重建科学资产，也不重绑定已保存研究。需要更新资料时单独使用资产安装命令。
-发布代码失败时可以回退代码指针，不能据此自动回退数据库或丢弃后来写入。
 
 切换或启动失败时，脚本先撤回本次移动的运行目录，再恢复旧软件指针及 PM2 定义，保留当前数据库。只重启先前在线的进程并核对对应端口。回退到无版本响应头的服务时须与切换前记录的 API 契约摘要一致。原来停用的进程以停止状态重新登记，原来未登记的进程保持未登记。需要手工重新启用停用项时，先删除该项的暂停注册，再用 `pm2 start runtime/internal-service.json --only <进程名>` 从正式定义启动。执行前核对当前运行目录和 `PM2_HOME`。主机断电或发布脚本被强制终止时，应先核对指针、进程、清单、文件归属和实际数据库，再决定如何恢复。
 
@@ -139,7 +187,9 @@ CODEX_HOME="$cli_dir" codex login status
 
 原生检索失败或额度不足时，系统不切换检索服务。代码工作区不具备联网权限。
 
-新建研究时可在发送首问前关闭搜索。已有研究可在助手输入框下方调整，任务运行期间开关锁定。每次任务启动、重试或恢复时读取研究当前的许可。未记录许可的研究保持关闭。关闭后仍可查看已有网页记录、共享馆藏和上传资料。上传参考文献 PDF 后，后台仅在上传时和书目补全任务启动时都允许联网的情况下查询外部书目库。需要避免向书目库发送题名或标识符时，应在上传前关闭网页搜索。已发出的查询无法撤回。
+新建研究时可在发送首问前关闭搜索。已有研究可在助手输入框下方调整。任务排队、运行、等待补充或正在停止时可以关闭搜索，任务结束后可以重新开启。以保存成功的设置为准。已发出的模型回合仍可能完成内部检索。从下一次模型请求和独立网页工具调用起，系统按收紧后的许可执行。即使恢复服务或重新开启开关，旧请求也不会重新获得许可。未记录许可的研究保持关闭。已有网页记录、共享馆藏和上传资料仍可查看。
+
+后台仅在参考文献 PDF 上传时和书目补全任务启动时都允许联网的情况下查询外部书目库。需要避免向书目库发送题名或标识符时，应在上传前关闭网页搜索。已发出的查询无法撤回。
 
 ## 恢复研究与模型线程
 
@@ -153,13 +203,15 @@ CODEX_HOME="$cli_dir" codex login status
 | CLI 线程、索引、日志与临时工作目录 | `cli-state/<环境>/researches/<研究>/`、`codex-surrogate/<研究>/` | 删除研究目录，仅移除其中的登录链接。快照恢复不导入旧的 CLI 状态 |
 | 账户登录、公共科学资料、共享文献、模型和运行环境说明 | 对应的账户目录、资料根目录与 `code-runs/environments/` | 不属于单项研究。恢复时另配服务登录与科学资料，按摘要核对相关环境说明 |
 
-删除前须停止排队、运行中或等待答复的任务，停止操作本身也须完成。研究版本发生变化时，先核对更新再确认删除。两种情况分别返回 `research_busy` 和 `conflict`，均不改变已有资料。
+删除前须停止排队、运行中或等待答复的助手任务，等待停止操作完成，并确认没有排队或运行中的代码任务。研究版本发生变化时，先核对更新再确认删除。两种情况分别返回 `research_busy` 和 `conflict`，均不改变已有资料。
 
 [删除事务](../../grammosaic/research/deletion.py)核对归属后，清除研究及其相关记录，登记删除决定和待清理状态。事务提交后，原有研究、报告、分析和文件地址即失效。重试同一删除请求可得到原确认结果。研究标识由安装、账户和创建操作共同确定，已删除研究的创建请求重放时返回 `410 research_deleted`，不再启动助手。主动新建同题研究使用新的操作标识。
 
 服务在答复前将决定同步到独立的删除记录。同步失败时，数据库中的决定仍然有效，待处理项保留到同步成功。成功回执表示已撤销访问，文件清理由后台执行。[研究目录](../../grammosaic/research/private_files.py)按写入操作持有共享锁，清理只在取得独占锁后移除该目录。旧任务结束时再次检查，尚未开始的操作不能为已删除研究创建目录。服务每五分钟重试待处理项，服务启动时在恢复任务之前复查。
 
-管理员可用下列命令检查和重试。第一条只读，第二条会同步删除记录并复查文件。待处理数量非零时命令返回非零状态。
+全库重置工具 `reset_researches` 会清空研究记录，保留账户和私有目录，不能用于单项研究删除或文件清理。
+
+管理员可用下列命令检查和重试。第一条只读，第二条会同步删除和撤回记录并复查文件。日常清点与重试不暂停研究者写入。检查结束时仍有待办，命令返回非零状态。
 
 ```bash
 python -m scripts.ops.maintain_privacy --runtime-root /private/current/runtime
@@ -168,23 +220,29 @@ python -m scripts.ops.maintain_privacy --runtime-root /private/current/runtime -
 
 `revoked` 是已撤销访问的研究总数，等于已完成数 `completed` 与待清理数 `pending` 之和。`pending_cleanup` 只列研究标识和类别。遇到 `uploads`、`code-runs` 或 `assistant`，先确认写入进程是否已退出，再查目录权限和重定向。`journal` 表示需核对独立删除记录、安装身份与磁盘空间。`verification` 表示未见剩余目录，但完成状态尚待确认，可以稍后复查。检查不读取用户文件正文。
 
+`pending_total` 汇总三类待办，分别是待清理研究 `pending`、待同步的个人笔记撤回 `pending_knowledge_withdrawals` 和待清理借阅线程的研究 `pending_borrowing_studies`。同一研究借阅多条笔记只需清理一次线程。`pending_knowledge_uses` 单列涉及的借阅记录数，不重复计入总数。应在这些待办处理完毕后再单独保管删除记录。
+
 开发与发布入口默认关闭 Uvicorn 的逐请求访问日志，避免将下载文件名和检索词写进共享日志。工具执行、计算接续和删除失败的诊断使用错误类型、代码位置或操作标识，研究内的计算输出仍随研究保存。额外开启的反向代理访问日志、进程跟踪和外部监控须单独管理，删除研究不会改写这些记录。
 
-初始化、研究重置与发布产生的本机数据库恢复点保留 **30 天**。运维人员每日核对上述清单，执行 `python -m scripts.ops.maintain_privacy --runtime-root /private/current/runtime --expire` 清理到期项。命令仅处理同一安装、名称和时间符合约定、没有活动数据库附属文件的副本。发布备份还须与发布清单中的版本名和摘要一致。软件文件、手工归档、外部快照与无法确认归属的文件由各自的管理者处置。单独制作的私有快照也应设定到期日。删除决定随安装持续保留，不能与备份同时到期。
+初始化、研究重置与发布产生的本机数据库恢复点保留 **30 天**。运维人员每日核对上述清单，执行 `python -m scripts.ops.maintain_privacy --runtime-root /private/current/runtime --expire` 清理到期项。命令仅处理同一安装、名称和时间符合约定、没有数据库附属文件的副本。发布备份还须与发布清单中的版本名和摘要一致。`blocked_backups` 列出因存在 `-wal`、`-shm` 或 `-journal` 而暂缓清理的到期候选项。先核对数据库是否仍在使用以及有无尚未并入主文件的提交，切勿直接删除附属文件。
+
+软件文件、手工归档、外部快照与无法确认归属的文件由各自的管理者处置。单独制作的私有快照也应设定到期日。删除和撤回决定随安装持续保留，不能与备份同时到期。
 
 删除无法撤回已传给模型或外部书目服务的内容，无法清除研究者自行下载的副本，也不承诺物理介质上的不可恢复擦除。此处的范围是工作台可以控制的在线访问、文件清理与快照恢复。
 
 ### 使用当前删除决定恢复旧快照
 
-1. **建立恢复点。** 使用发布时的 `--recovery-target`，或停止 API 和后台任务后执行下方第一条命令。独立命令读取运行目录的 `state/accounts.sqlite3`，使用外置数据库的安装应在切换时指定恢复目录。快照含一致的 SQLite 副本、登记的上传文件和计算资料。另行保管软件、公共数据、私有文献、模型与环境。把快照放在另一个目录无法抵御整盘故障，应在独立介质上演练。
-2. **独立保管删除决定。** `privacy/deletions.json` 只记录安装标识、已删除的研究标识和时间。将最新文件独立保管，不能跟随旧快照回退。正常还原使用停写后的当前运行目录，合并其中数据库与独立记录的决定。这样即使上次提交后文件还没写完也能找回删除决定。自定义数据库或原库不可用时，将 `--current` 指向核实过的最新独立文件。无法确认它包含最近的删除决定时，暂停恢复。
-3. **在新目录还原。** 第二条命令先核对快照数据库摘要，在临时目录核对安装身份，应用删除决定，移除被删研究及其待执行任务。它清除副本中的旧会话，复制保留研究的已登记资料，校验外键、原件、脚本清单、已登记输入与输出。检查通过才建立目标目录。不可用快照自身或另一份快照附带的删除记录证明当前状态。独立文件的时效性须由保管者核实。
+下文的 `/private/…` 代表实际私有路径，运行前替换。先检查 `GRAMMOSAIC_RESEARCH_DATA_ROOT` 与待保存或恢复版本的资料安装一致。快照和还原是两个独立操作，目标均须为尚不存在的目录。
+
+1. **建立恢复点。** 使用发布时的 `--recovery-target`，或停止 API 和后台任务后执行下方第一条命令。独立命令读取运行目录的 `state/accounts.sqlite3`，使用外置数据库的安装应在切换时指定恢复目录。快照含一致的 SQLite 副本、登记的上传文件和计算资料。清单的 `uploads.registered_files` 统计已登记原件及压缩包成员，`uploads.public_archives` 另计公开导入并保留的整包。一个包有多个成员时，整包只保存一次。用户上传的本地 ZIP 仅保留接收的成员。另行保管软件、公共数据、私有文献、模型与环境。
+2. **独立保管删除决定。** `privacy/deletions.json` 记录安装标识、已删除研究与已撤回笔记的标识和时间。笔记标识以 `knowledge:` 开头。将最新文件独立保管，不能跟随旧快照回退。正常还原使用停写后的当前运行目录。即使指定该目录的删除记录文件，只要同一安装的标准数据库仍在，命令也会合并库内已提交的决定。外置数据库或原库不可用时，应在核实同步完成后将 `--current` 指向独立保管的最新文件。无法确认时暂停恢复。
+3. **在新目录还原。** 第二条命令先核对快照数据库摘要，在临时目录核对安装身份，应用删除决定，移除被删研究及其待执行任务。它清除副本中的旧会话，复制保留研究的已登记资料，校验外键、原件、脚本清单、已登记输入与输出。对已准备的参考文献 PDF，必要时在暂存目录重建文本并核验已引用的位置，尚未开始的准备任务留到启动后执行。检查通过才建立目标目录。不可用快照自身或另一份快照附带的删除记录证明当前状态。独立文件的时效性须由保管者核实。
 4. **隔离检查后开放。** 用匹配的软件、科学资产和独立配置的服务登录启动恢复目录。重新登录工作台，核查旧会话、被删研究、旧链接和相应待执行任务均不可用。检查保留研究的原件、脚本与结果，并选择可重复的计算重跑。缺失旧线程时，助手根据保留的研究、讨论分支和操作回执重建上下文。未保存到工作台的 CLI 内部状态无法据此还原。
 
 ```bash
-python -m scripts.ops.restore_workspace --snapshot --research-data-root ../research-data \
+python -m scripts.ops.restore_workspace --snapshot --research-data-root "${GRAMMOSAIC_RESEARCH_DATA_ROOT:?}" \
   /private/current/runtime /private/backups/NEW
-python -m scripts.ops.restore_workspace --runtime --research-data-root ../research-data \
+python -m scripts.ops.restore_workspace --runtime --research-data-root "${GRAMMOSAIC_RESEARCH_DATA_ROOT:?}" \
   --current /private/current/runtime /private/backups/NEW /private/recovered/runtime
 ```
 
@@ -192,7 +250,7 @@ python -m scripts.ops.restore_workspace --runtime --research-data-root ../resear
 
 ### 单独核查数据库
 
-普通 SQLite 文件连接在首次初始化时创建所需父目录。使用 SQLite 文件 URI 检查已有库时，可指定 `sqlite+pysqlite:///file:/absolute/path.sqlite?mode=ro&uri=true`。此连接按只读方式打开目标，目标缺失时返回打开失败。
+普通 SQLite 文件连接在首次初始化时创建所需父目录。使用 SQLite 文件 URI 检查已有库时，可指定 `sqlite+pysqlite:///file:/absolute/path.sqlite?mode=ro&uri=true`。目标缺失时只读打开失败。清点与恢复命令核查封存单文件时不创建附属文件。已有 WAL 日志和共享内存文件时一并读取，缺一项则停止，先在停服状态下核实原库。
 
 ```bash
 python -m scripts.ops.restore_workspace --current /private/current/runtime \

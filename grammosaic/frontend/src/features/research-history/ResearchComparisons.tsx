@@ -7,6 +7,7 @@ import {
 } from "../../shared/api/workspace";
 import { Icon } from "../../shared/Icon";
 import { runStatus } from "../code/runStatus";
+import { codePart } from "../evidence/codeLocator";
 import type { Visit } from "./inquiryLayout";
 import "./research-comparisons.css";
 
@@ -60,13 +61,9 @@ function SourceLink({
         : source.kind === "code"
           ? "运行记录"
           : "原分析";
-  const position = source.row_indices?.length
-    ? "选中的 " + source.row_indices.length + " 条记录"
-    : source.selection_ids?.length
-      ? "选中的 " + source.selection_ids.length + " 个图形元素"
-      : undefined;
+  const position = [codePart(source), source.column].filter(Boolean).join("　");
   const design = source.artifact_name?.endsWith(".sampling.json");
-  const exact = source.kind === "code" && !!source.pointer;
+  const exact = source.kind === "code" && !!(source.pointer || source.column || source.version);
   return (
     <li>
       <button

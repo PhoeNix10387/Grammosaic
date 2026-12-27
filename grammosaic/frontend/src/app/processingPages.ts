@@ -29,8 +29,9 @@ export function processingReference(
       variables: inputs.map((item) => {
         const scope =
           page.mode === "scope" ? page.draft?.scopes?.[item!.scope.kind] : null;
+        const { reference_only: _referenceOnly, ...draft } = item!;
         return {
-          ...item!,
+          ...draft,
           scope: scope ?? item!.scope,
           source_material_id: item!.id,
         };
@@ -74,6 +75,7 @@ export function resumeMaterialIds(
           (item) =>
             item.measurement.id === input.measurement.id &&
             item.measurement.sha256 === input.measurement.sha256 &&
+            (item.adoption?.digest ?? null) === (input.adoption?.digest ?? null) &&
             categoryKey(item.included_codes) ===
               categoryKey(input.included_codes) &&
             scopeKey(item.scope) === scopeKey(input.scope),
@@ -87,5 +89,27 @@ export function resumeMaterialIds(
         (matches.length === 1 ? matches[0] : undefined));
     if (!saved) throw new Error("原加工输入尚未保存，无法恢复这份草稿。");
     return saved.id;
+  });
+}
+
+/** Reopen the inputs adopted when a result was produced. A later narrowing
+ * changes the current material, never this recipe or its original denominator. */
+export function productInputs(
+  inputs: components["schemas"]["MaterialContent"][],
+  materials: Material[],
+): Material[] {
+  return inputs.map((input) => {
+    const adopted = input.adoption?.id;
+    if (adopted) {
+      if (!materials.some(m => m.id === adopted &&
+          m.measurement.id === input.measurement.id && m.measurement.sha256 === input.measurement.sha256))
+        throw new Error("该产物采用的原材料已无法打开，未选用其他同名材料。");
+      return {...input, id: adopted};
+    }
+    const [id] = resumeMaterialIds([{
+      ...input, id: input.measurement.id, source_material_id: null, included_codes: input.included_codes ?? null,
+      adoption: null,
+    }], [input.measurement.id], materials);
+    return {...input, id};
   });
 }

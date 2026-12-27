@@ -3,7 +3,13 @@
 from pydantic import Field, field_validator
 
 from grammosaic.platform.contracts import Model
-from grammosaic.research.code_views import SaveChart, ViewChart, ViewObject, save_chart
+from grammosaic.research.code_views import (
+    ChartMemberLink,
+    SaveChart,
+    ViewChart,
+    ViewObject,
+    save_chart,
+)
 from grammosaic.research.contributions import GROUP_INSTRUCTION, LanguageContributions
 from grammosaic.research.key_comparisons import ComparisonRef, KeyComparison
 
@@ -39,13 +45,24 @@ class ChartSettings(ViewChart):
         default=None, description="Bind language weights to a plotted proportion or group contrast."
     )
 
+    @field_validator(
+        "member_links", mode="before", json_schema_input_type=list[ChartMemberLink] | None
+    )
+    @classmethod
+    def default_members(cls, value):
+        return [] if value is None else value
+
     @field_validator("color_namespace", mode="before", json_schema_input_type=str | None)
     @classmethod
     def default_namespace(cls, value):
         return "" if value is None else value
 
     @field_validator(
-        "category_order", "group_order", "denominator_columns", mode="before", json_schema_input_type=list[str] | None
+        "category_order",
+        "group_order",
+        "denominator_columns",
+        mode="before",
+        json_schema_input_type=list[str] | None,
     )
     @classmethod
     def default_order(cls, value):

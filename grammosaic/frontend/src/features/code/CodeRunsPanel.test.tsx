@@ -6,23 +6,27 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { CodeRunReading, CodeRunsPanel, SavedCodeArtifact } from "./CodeRunsPanel";
+import { ResearchResults } from "../analysis/ResearchResults";
+import { CodeRunReading, CodeRunsPanel, RunDirectory, SavedCodeArtifact } from "./CodeRunsPanel";
 import { useCodeRuns } from "./useCodeRuns";
 import { codeApi, type CodeRun } from "../../shared/api/code";
 vi.mock("../../shared/api/code", () => ({
   codeApi: {
+    findings: vi.fn(),
     read: vi.fn(),
     list: vi.fn(),
     stop: vi.fn(),
     text: vi.fn(),
+    results: vi.fn(),
     measurements: vi.fn(),
     saveMeasurement: vi.fn(),
   },
 }));
-vi.mock("./NativeCodeView", () => ({
+vi.mock("./LazyNativeCodeView", () => ({
   NativeChartPreview: () => null,
   NativeCodeView: ({ artifact, navigation }: {
     artifact: { view?: { title: string } };
@@ -50,13 +54,15 @@ const run = {
   ],
 } as unknown as CodeRun;
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
   vi.mocked(codeApi.list).mockResolvedValue([run]);
   vi.mocked(codeApi.read).mockResolvedValue(run);
   vi.mocked(codeApi.text).mockResolvedValue("language,value\na,2");
 });
 afterEach(() => {
   cleanup();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.useRealTimers();
 });
 it("distinguishes input preparation, queueing and actual work inside the execution record", () => {
@@ -95,6 +101,36 @@ it("opens the chart editor from a parsed table without requesting the original a
   expect(codeApi.text).toHaveBeenCalledOnce();
 });
 
+it("restores a row only after the original file version is available", async () => {
+  const props = {
+    research: "study-1",
+    busy: false,
+    error: "",
+    refresh: vi.fn(),
+    onOpen: vi.fn(),
+    onReference: vi.fn(),
+    reading: { run_id: run.id, artifact_name: "table.csv", row_indices: [0] },
+    expectedDigest: "digest",
+  };
+  const changed = {
+    ...run,
+    artifacts: run.artifacts!.map((file) => ({ ...file, sha256: "different-version" })),
+  };
+  const page = render(<CodeRunsPanel {...props} runs={[changed]} />);
+  expect(screen.getByRole("alert").textContent).toContain("与上次阅读的版本不一致");
+  expect(props.onReference).toHaveBeenLastCalledWith(null);
+  expect(codeApi.text).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "刷新产物" }));
+  expect(props.refresh).toHaveBeenCalledOnce();
+
+  page.rerender(<CodeRunsPanel {...props} runs={[run]} />);
+  await screen.findByRole("link", { name: "下载 table.csv" });
+  expect(props.onReference).toHaveBeenCalledWith(expect.objectContaining(props.reading));
+  page.rerender(<CodeRunsPanel {...props} runs={[{ ...run, artifacts: [] }]} />);
+  expect(props.onReference).toHaveBeenLastCalledWith(null);
+  expect(props.onOpen).not.toHaveBeenCalled();
+});
+
 it("reads the selected original table inline and sends artifact navigation to the display", async () => {
   const onOpen = vi.fn();
   render(
@@ -120,6 +156,91 @@ it("reads the selected original table inline and sends artifact navigation to th
   expect(screen.queryByText("print(2)")).toBeNull();
   expect(codeApi.read).not.toHaveBeenCalled();
 });
+it.each([false, true])("keeps one independent table heading and makes its calculation inspectable (tab title %s)", async (titleInTab) => {
+  const first = run.artifacts![0];
+  const current = titleInTab ? {
+    ...run,
+    artifacts: [first, {
+      ...first, name: "later.view.json", media_type: "application/json",
+      origin: "authored_view" as const, view: {
+        title: "后来保存的图", primary: true, description: "",
+        chart: {kind: "bar" as const, source: { artifact_name: first.name },
+          x: "language", y: "value", show_legend: false},
+      },
+    }],
+  } : run;
+  vi.mocked(codeApi.findings).mockResolvedValue([]);
+  vi.mocked(codeApi.read).mockResolvedValue(current);
+  const onOpen = vi.fn();
+  render(<ResearchResults research={run.research_id} runs={[current]} active
+    question={run.title} version="1" visualizations={[]} titleInTab={titleInTab}
+    busy={false} error="" refresh={vi.fn()} onDiscussion={vi.fn()} onOpen={onOpen}
+    reading={{run_id: run.id, artifact_name: first.name, row_indices: [0]}} />);
+  const header = screen.getByRole("heading", { name: run.title });
+  expect(header.classList.contains("sr-only")).toBe(false);
+  const original = await screen.findByRole("checkbox", {name: "选择第 1 条记录"});
+  expect((original as HTMLInputElement).checked).toBe(true);
+  expect(codeApi.read).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  expect(await screen.findByText(run.code)).toBeTruthy();
+  expect(screen.queryByRole("combobox", {name: "代码执行记录"})).toBeNull();
+  expect(screen.getByRole("link", {name: "下载原文件 table.csv"}).getAttribute("href")).toBe(first.url);
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  expect((original as HTMLInputElement).checked).toBe(true);
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
+it("never highlights a sibling as the current file when a citation is missing", () => {
+  const first = run.artifacts![0];
+  const second = {...first, name: "original.csv"};
+  const props = {
+    research: run.research_id, busy: false, error: "", onOpen: vi.fn(), refresh: vi.fn(),
+    reading: {run_id: run.id, artifact_name: "missing.csv"},
+  };
+  const view = render(<CodeRunsPanel {...props} runs={[{...run, artifacts: [first, second]}]} />);
+  const picker = screen.getByRole("combobox", {name: "选择本次产物"}) as HTMLSelectElement;
+  expect(picker.value).toBe("");
+  expect(picker.selectedOptions[0].disabled).toBe(true);
+  view.rerender(<CodeRunsPanel {...props} runs={[{...run, artifacts: [second, first]}]} />);
+  expect(picker.value).toBe("");
+  expect(codeApi.text).not.toHaveBeenCalled();
+  expect(props.onOpen).not.toHaveBeenCalled();
+  fireEvent.change(picker, {target: {value: second.name}});
+  expect(props.onOpen).toHaveBeenCalledWith(run.id, second.name);
+});
+
+it("keeps a single table's declared use visible even without a file picker", async () => {
+  const file = run.artifacts![0];
+  const revised = {...run, output_links: [{
+    name: "original", output: file.name, source_rows_column: "source", rowwise: true,
+  }]};
+  render(<CodeRunsPanel research={run.research_id} runs={[revised]} active
+    busy={false} error="" refresh={vi.fn()} onOpen={vi.fn()}
+    reading={{run_id: run.id, artifact_name: file.name}} />);
+  await screen.findByRole("table");
+  expect(screen.queryByRole("combobox", {name: "选择本次产物"})).toBeNull();
+  expect(screen.getByText("逐行整理")).toBeTruthy();
+});
+
+it("explains how to inspect a raw-file-only run without opening the first file", async () => {
+  const record = {
+    ...run,
+    artifacts: ["data.bin", "intermediate.bin"].map((name) => ({
+      ...run.artifacts![0], name, url: "/run/" + name, media_type: "application/octet-stream",
+    })),
+  };
+  const onOpen = vi.fn();
+  render(<CodeRunsPanel research={run.research_id} runs={[record]} active
+    busy={false} error="" refresh={vi.fn()} onOpen={onOpen} reading={{run_id: run.id}} />);
+  expect(screen.getByText(/在运行记录中查看或下载 2 个计算文件/)).toBeTruthy();
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(codeApi.read).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  const file = await screen.findByRole("link", {name: "下载原文件 intermediate.bin"});
+  expect(file.getAttribute("href")).toBe("/run/intermediate.bin");
+  expect(screen.queryByRole("combobox", {name: "代码执行记录"})).toBeNull();
+});
+
 it("shows the failed declaration on its original file while retaining the published main figure", () => {
   const good = {
     ...run.artifacts![0],
@@ -202,6 +323,139 @@ it("keeps an explicitly selected execution while another result arrives", async 
   );
   expect(screen.getByRole("link", {name:"下载 table.csv"}).getAttribute("href")).toBe(run.artifacts![0].url);
   expect(props.onOpen).not.toHaveBeenCalled();
+});
+
+it("opens this run's declared comparison table before its auxiliary files and leaves the earlier plot in its own run", async () => {
+  const original = run.artifacts![0];
+  const earlier = {
+    ...run, id: "earlier", title: "仅有继承规则的社会",
+    artifacts: [{
+      ...original, name: "plot.png", media_type: "image/png", url: "/earlier/plot.png",
+    }],
+  };
+  const denominators = { ...original, name: "contrast.csv", url: "/current/contrast.csv" };
+  const current = {
+    ...run,
+    title: "加回没有个人土地权的社会",
+    artifacts: [
+      { ...original, name: "bounds.csv" },
+      { ...original, name: "science.json", media_type: "application/json",
+        science: { title: "逐项估计", count: 2, kinds: {}, restricted: 0, unreadable: 0, unassigned: 0 } },
+      denominators,
+    ],
+    output_links: [{ name: "ea", output: denominators.name }],
+  };
+  vi.mocked(codeApi.text).mockResolvedValue("范围,分母\n有规则,42\n计入第1类,59");
+  const props = {
+    research: run.research_id, busy: false, error: "", refresh: vi.fn(), onOpen: vi.fn(),
+    onReference: vi.fn(), reading: { run_id: run.id, artifact_name: null },
+  };
+  const page = render(<CodeRunsPanel {...props} runs={[earlier, current]} />);
+  const table = await screen.findByRole("table");
+  expect(table.textContent).toContain("42");
+  expect(table.textContent).toContain("59");
+  expect(props.onOpen).toHaveBeenCalledWith(run.id, denominators.name);
+  expect(props.onReference).toHaveBeenLastCalledWith(expect.objectContaining({
+    run_id: run.id, artifact_name: denominators.name,
+  }));
+  expect(screen.queryByRole("navigation", { name: "研究图形" })).toBeNull();
+  expect(screen.queryByText("返回图表")).toBeNull();
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(codeApi.results).not.toHaveBeenCalled();
+  expect(codeApi.text).toHaveBeenCalledOnce();
+  expect(codeApi.text).toHaveBeenCalledWith(denominators.url, expect.any(AbortSignal));
+  page.rerender(<CodeRunsPanel {...props} runs={[current, earlier]} reading={{ run_id: "earlier" }} />);
+  expect(screen.getByRole("img").getAttribute("src")).toBe("/earlier/plot.png");
+  expect(codeApi.read).not.toHaveBeenCalled();
+});
+
+it("keeps both declared tables selectable when no unique result was specified", async () => {
+  const first = run.artifacts![0];
+  const other = { ...first, name: "summary.csv", url: "/second" };
+  const current = {
+    ...run, artifacts: [first, other],
+    output_links: [first, other].map((file) => ({ name: "original", output: file.name })),
+  };
+  vi.mocked(codeApi.read).mockResolvedValueOnce(current);
+  const props = {
+    research: run.research_id, busy: false, error: "", refresh: vi.fn(), onOpen: vi.fn(),
+    reading: { run_id: run.id },
+  };
+  const page = render(<CodeRunsPanel {...props} runs={[current]} />);
+  await screen.findByRole("button", { name: /summary.csv.*结果表/ });
+  page.rerender(<CodeRunsPanel {...props} runs={[{ ...current, artifacts: [other, first] }]} />);
+  expect(props.onOpen).not.toHaveBeenCalled();
+  expect(codeApi.text).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /table.csv.*结果表/ }));
+  expect(props.onOpen).toHaveBeenCalledWith(run.id, first.name);
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  await screen.findByText(run.code);
+  expect(codeApi.read).toHaveBeenCalledOnce();
+});
+
+it("does not let a late run response redirect an explicit file or a row", async () => {
+  let complete!: (value: CodeRun) => void;
+  vi.mocked(codeApi.read).mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+  const first = run.artifacts![0];
+  const other = { ...run, id: "other", artifacts: [first, { ...first, name: "more.csv" }] };
+  const props = {
+    research: run.research_id, busy: false, error: "", refresh: vi.fn(), onOpen: vi.fn(),
+    runs: [other, run],
+  };
+  const page = render(<CodeRunsPanel {...props} reading={{ run_id: other.id }} />);
+  expect(codeApi.text).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("文件、代码与运行记录"));
+  await waitFor(() => expect(codeApi.read).toHaveBeenCalledOnce());
+  page.rerender(<CodeRunsPanel {...props}
+    reading={{ run_id: run.id, artifact_name: first.name, row_indices: [0] }} />);
+  await act(async () => complete(other));
+  expect((await screen.findByRole("checkbox", { name: "选择第 1 条记录" }) as HTMLInputElement).checked).toBe(true);
+  expect(props.onOpen).not.toHaveBeenCalled();
+  expect(codeApi.text).toHaveBeenCalledOnce();
+});
+
+it("distinguishes the upload, its derived file, the plotting table, and the frozen command", async () => {
+  const file = run.artifacts![0];
+  const support = { ...file, name: "extra.bin", media_type: "application/octet-stream", url: "/frozen/extra.bin" };
+  const plotted = {
+    ...file, name: "figure.view.json", origin: "authored_view" as const, media_type: "application/json",
+    view: { title: "按 Gil 标准计数", primary: true, description: "", chart: {
+      source: { run_id: run.id, artifact_name: file.name }, x: "language", y: "value",
+      kind: "bar" as const, show_legend: true,
+    } },
+  };
+  const edited = { ...run, title: "量词分类表修订版", artifacts: [file, support] };
+  const other = { ...run, id: "plot", title: "同名表对照", artifacts: [file, plotted] };
+  const browse = vi.fn();
+  vi.mocked(codeApi.read).mockResolvedValueOnce({
+    ...edited, resolved_files: [{ name: "source", kind: "upload", sha256: "frozen" }],
+  } as CodeRun);
+  render(<RunDirectory runs={[edited, other]} onOpen={browse}
+    links={{ runs: [{
+      run_id: run.id, title: edited.title, status: "succeeded", inputs: [], analysis_id: "a",
+      originals: [{ title: "原始分类.csv", name: "source",
+        target: { kind: "upload", id: "source", version: "frozen" },
+        outputs: [{ name: file.name }] }],
+    }] }} />);
+  expect(codeApi.read).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: /上传原件.*原始分类.csv/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /table.csv.*作图依据/ }));
+  expect(browse).toHaveBeenLastCalledWith(run.id, file.name);
+  fireEvent.click(screen.getByRole("button", { name: /table.csv.*数表/ }));
+  expect(browse).toHaveBeenLastCalledWith("plot", file.name);
+  fireEvent.click(screen.getByRole("button", { name: /按 Gil 标准计数.*另存的图/ }));
+  expect(browse).toHaveBeenLastCalledWith("plot", plotted.name);
+  expect(screen.queryByText("extra.bin")).toBeNull();
+  fireEvent.click(screen.getAllByText("文件、代码与运行记录")[0]);
+  expect(await screen.findByText(run.code)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "查看冻结输入" })).toBeTruthy();
+  const download = screen.getByRole("link", {name: "下载原文件 extra.bin"});
+  expect(download.getAttribute("download")).toBe(support.name);
+  expect(download.getAttribute("href")).toBe(support.url);
+  fireEvent.click(screen.getByRole("button", { name: /extra.bin.*计算文件/ }));
+  expect(browse).toHaveBeenLastCalledWith(run.id, support.name);
+  expect(codeApi.read).toHaveBeenCalledOnce();
+  expect(codeApi.read).toHaveBeenCalledWith(run.research_id, run.id, expect.any(AbortSignal));
 });
 it("keeps an opened figure mounted across reading switches without navigating while inactive", async () => {
   const props = {
@@ -346,9 +600,9 @@ it("saves a declared measurement and refreshes the research, allowing removed ma
     />,
   );
   fireEvent.click(
-    await screen.findByRole("button", { name: "重新加入材料架" }),
+    await screen.findByRole("button", { name: "重新固定" }),
   );
-  await screen.findByRole("button", { name: "已在材料架" });
+  await screen.findByRole("button", { name: "已固定" });
   expect(codeApi.saveMeasurement).toHaveBeenCalledWith(
     "study-1",
     "run-1",
@@ -358,7 +612,7 @@ it("saves a declared measurement and refreshes the research, allowing removed ma
   expect(screen.getByText(/7 \/ 8 对象可用 · 1 缺失/)).toBeTruthy();
 });
 
-it("keeps measurement declarations behind source reading and refreshes shelf metadata when research changes", async () => {
+it.each(["workspace", "discussion"])("opens the sole measurement and refreshes shelf metadata in the %s", async (location) => {
   const name = "inventory.measurement.json";
   const declared = {
     ...run,
@@ -391,22 +645,15 @@ it("keeps measurement declarations behind source reading and refreshes shelf met
     onOpen: vi.fn(),
     reading: { run_id: run.id, artifact_name: name },
   };
-  const view = render(
-    <CodeRunsPanel {...props} measurementVersion="2026-10-22T00:00:00Z" />,
-  );
-  await screen.findByRole("button", { name: "保存到材料架" });
+  const reader = (measurementVersion: string) => location === "discussion"
+    ? <CodeRunReading run={declared} measurementVersion={measurementVersion} />
+    : <CodeRunsPanel {...props} measurementVersion={measurementVersion} />;
+  const view = render(reader("2026-10-22T00:00:00Z"));
+  await screen.findByRole("button", { name: "保存到研究" });
   expect(codeApi.text).not.toHaveBeenCalled();
   expect(screen.queryByRole("link", { name: `下载 ${name}` })).toBeNull();
-  view.rerender(
-    <CodeRunsPanel {...props} measurementVersion="2026-10-22T00:00:01Z" />,
-  );
-  await screen.findByRole("button", { name: "已在材料架" });
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
+  view.rerender(reader("2026-10-22T00:00:01Z"));
+  await screen.findByRole("button", { name: "已固定" });
   fireEvent.click(screen.getByRole("button", { name: "查看原测量文件" }));
   await screen.findByRole("link", { name: `下载 ${name}` });
   expect(codeApi.text).toHaveBeenCalled();
@@ -445,7 +692,7 @@ it.each(["workspace.requirement.read", "workspace.requirement.save"])(
   await waitFor(() =>
     expect(
       (
-        screen.getByRole("checkbox", {
+        within(screen.getByRole("dialog")).getByRole("checkbox", {
           name: "选择第 1 条记录",
         }) as HTMLInputElement
       ).checked,
@@ -567,9 +814,11 @@ it("defaults to the primary view but leaves replacement navigation to the worksp
   );
   expect(onOpen).not.toHaveBeenCalled();
   view.rerender(
-    <CodeRunsPanel {...props} runs={[current, run, unrelated, replacement]} />,
+    <CodeRunsPanel {...props} runs={[current, unrelated, replacement]} />,
   );
-  expect(onOpen).toHaveBeenCalledWith("new", "overview.view.json");
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(screen.getByRole("region", { name: "按计算查看成果" })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /研究概览/ })).toHaveLength(3);
 });
 
 it("navigates successful figures by title while keeping failed attempts and files in details", async () => {
@@ -622,7 +871,7 @@ it("navigates successful figures by title while keeping failed attempts and file
   expect(codeApi.stop).toHaveBeenCalledWith("study-1", "running");
 });
 
-it("opens an existing static figure before a failed attempt or a result file", () => {
+it("offers a saved static figure alongside its table without assuming which one to open", () => {
   const staticRun = {
     ...run,
     artifacts: [
@@ -641,8 +890,50 @@ it("opens an existing static figure before a failed attempt or a result file", (
       onOpen={onOpen}
     />,
   );
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(screen.queryByRole("img")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /comparison.png/ }));
   expect(onOpen).toHaveBeenCalledWith(run.id, "comparison.png");
-  expect(screen.getByRole("img")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /table.csv/ }));
+  expect(onOpen).toHaveBeenLastCalledWith(run.id, "table.csv");
+});
+
+it("opens the scientific reading ahead of raw draws, preserving an explicit table and primary chart", async () => {
+  const table = run.artifacts![0];
+  const title = "语言重抽的比较";
+  const summary = {
+    ...table, name: "unit.science.json", media_type: "application/json",
+    science: { title, count: 1, kinds: { resampling: 1 }, restricted: 0, unreadable: 0, unassigned: 0 },
+  };
+  const draws = { ...table, name: "unit.draws.csv" };
+  const members = { ...table, name: "unit.members.csv" };
+  const published = { ...run, artifacts: [table, draws, members, summary] };
+  vi.mocked(codeApi.results).mockResolvedValueOnce({
+    run_id: run.id, name: summary.name, title, unreadable: [], unassigned: [],
+    items: [{
+      position: 0, kind: "resampling", key: "equal", label: "语言等权", values: { point: 0.25 },
+      source: { run_id: run.id, role: "original", artifact_name: draws.name, sha256: draws.sha256 },
+      fields: {}, relations: [], diagnostics: [], references: [],
+    }],
+  });
+  const props = { research: run.research_id, busy: false, error: "", refresh: vi.fn(), onOpen: vi.fn() };
+  const page = render(<CodeRunsPanel {...props} runs={[published]} />);
+  expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
+  expect(props.onOpen).toHaveBeenLastCalledWith(run.id, summary.name);
+  expect(codeApi.text).not.toHaveBeenCalled();
+
+  page.rerender(<CodeRunsPanel {...props} runs={[published]}
+    reading={{ run_id: run.id, artifact_name: table.name }} />);
+  expect(await screen.findByRole("link", { name: "下载 table.csv" })).toBeTruthy();
+  expect(codeApi.text).toHaveBeenCalledWith(table.url, expect.any(AbortSignal));
+
+  const chart = {
+    ...summary, name: "main.view.json", science: null, view: { primary: true, title: "主要比较" },
+  } as NonNullable<CodeRun["artifacts"]>[number];
+  page.rerender(<CodeRunsPanel {...props} runs={[{ ...published, artifacts: [...published.artifacts, chart] }]} />);
+  expect(screen.getByRole("heading", { name: "主要比较" })).toBeTruthy();
+  expect(props.onOpen).toHaveBeenLastCalledWith(run.id, chart.name);
+  expect(codeApi.results).toHaveBeenCalledOnce();
 });
 
 it("limits navigation to unreplaced interactive views and still permits reading the original", () => {
@@ -796,4 +1087,47 @@ it("selects the original row when viewing only unresolved pairings", async () =>
   expect(screen.queryByText("a")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox",{name:"选择第 2 条记录"}));
   expect(screen.getByText("已勾选 1 条")).toBeTruthy();
+});
+
+it("finds a reported percentage, reads a sibling result and returns to the cited item", async () => {
+  const result = (name: string, title: string) => ({
+    ...run.artifacts![0], name, media_type: "application/json",
+    science: { title, count: 6, kinds: { estimate: 6 }, restricted: 0, unreadable: 0, unassigned: 0 },
+  });
+  const first = result("first.science.json", "遮盖后估计");
+  const second = result("other.science.json", "揭开后核查");
+  const base = {
+    source: { run_id: run.id, role: "original", artifact_name: "table.csv", sha256: "digest" },
+    fields: {}, relations: [], diagnostics: [], references: [], unit: "比例", kind: "estimate",
+  };
+  vi.mocked(codeApi.results).mockResolvedValueOnce({
+    run_id: run.id, name: first.name, title: first.science.title, unreadable: [], unassigned: [],
+    items: [
+      { ...base, label: "可见记录", key: "a", position: 0, values: { point: 35 / 58, numerator: 35, denominator: 58 } },
+      { ...base, label: "多层模型", key: "b", position: 1, values: { point: 0.5827439 } },
+      ...["c","d","e","f"].map((key, index) => ({
+        ...base, key, label: key, position: index + 2, unit: "百分点", values: { point: 0.5827439 },
+      })),
+    ],
+  }).mockResolvedValueOnce({
+    run_id: run.id, name: second.name, title: second.science.title, unreadable: [], unassigned: [],
+    items: [{ ...base, kind: "holdout", label: "揭开后的实测", key: "a", position: 0,
+      values: { n: 82, count: 51, groups: 12, masked: 24, events: 16 }, labels: { count: "实测事件" } }],
+  });
+  render(<CodeRunReading run={{ ...run, artifacts: [first, second] }} artifactName={first.name} />);
+  const filter = await screen.findByRole("searchbox");
+  fireEvent.change(filter, { target: { value: "35/58" } });
+  expect(screen.getByRole("heading", { name: "可见记录" })).toBeTruthy();
+  fireEvent.change(filter, { target: { value: "61.1%" } });
+  expect(screen.getByText("没有找到对应的结果。")).toBeTruthy();
+  fireEvent.change(filter, { target: { value: "58.3%" } });
+  expect(screen.getByRole("heading", { name: "多层模型" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^c / })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "揭开后核查" }));
+  await screen.findByRole("heading", { name: "揭开后的实测" });
+  expect(screen.getByText("实测事件").closest("details")).toBeNull();
+  expect(screen.getByText("51")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+  expect(screen.getByRole("heading", { name: "多层模型" })).toBeTruthy();
+  expect(codeApi.results).toHaveBeenCalledTimes(2);
 });

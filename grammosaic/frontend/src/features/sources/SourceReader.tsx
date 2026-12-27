@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { CiteSelection } from "../../shared/ResearchElement";
+import { libraryFileUrl, literatureAuthors } from "../../shared/literature";
 import type { ResearchObjectReference } from "../../shared/api/workspace";
 import {
   type Chapter,
@@ -32,14 +33,18 @@ type Unit = {
   bbox?: number[];
   role?: string;
   kind?: string;
+  navigation?: "work" | "chapter" | "heading" | "marginal";
   section?: string;
-  previous_id?: string;
-  next_id?: string;
-  block_ordinal?: number;
   anchor?: string;
   chapter?: Chapter;
   native_anchor?: string;
   table?: PublishedTable;
+};
+const navigationLabels = {
+  work: "作品入口",
+  chapter: "章节入口",
+  heading: "标题",
+  marginal: "版面信息",
 };
 export function SourceReader({
   study,
@@ -175,7 +180,7 @@ export function SourceReader({
   const content = value?.content as
     | {
         hit?: Unit;
-        adjacent_blocks?: Unit[];
+        adjacent_blocks?: (Unit & { direction: "previous" | "next" })[];
         related_units?: Unit[];
         units?: Unit[];
         next_offset?: number | null;
@@ -183,35 +188,13 @@ export function SourceReader({
         deferred_neighbor_ids?: string[];
       }
     | undefined;
-  const hit = content?.hit ?? (content as Unit | undefined);
-  const units =
-    content?.units ??
-    (content?.hit
-      ? [
-          ...(content.adjacent_blocks ?? []).filter(
-            (u) =>
-              u.id === hit?.previous_id ||
-              (u.chapter && (u.block_ordinal ?? 0) < (hit?.block_ordinal ?? 0)) ||
-              (u.page != null &&
-                (u.page < (hit?.page ?? hit?.pages?.[0] ?? 0) ||
-                  (u.page === hit?.page &&
-                    (u.block_ordinal ?? 0) < (hit?.block_ordinal ?? 0)))),
-          ),
-          content.hit,
-          ...(content.adjacent_blocks ?? []).filter(
-            (u) =>
-              u.id === hit?.next_id ||
-              (u.chapter && (u.block_ordinal ?? 0) > (hit?.block_ordinal ?? 0)) ||
-              (u.page != null &&
-                (u.page > (hit?.page ?? hit?.pages?.[0] ?? 0) ||
-                  (u.page === hit?.page &&
-                    (u.block_ordinal ?? 0) > (hit?.block_ordinal ?? 0)))),
-          ),
-          ...(content.related_units ?? []),
-        ]
-      : hit
-        ? [hit]
-        : []);
+  const hit = content?.hit ?? (content?.units ? undefined : content as Unit | undefined);
+  const neighbors = content?.adjacent_blocks ?? [];
+  // The library knows which notes or tables it passed to find the next prose block.
+  const previous = neighbors.filter(unit => unit.direction === "previous");
+  const next = neighbors.filter(unit => unit.direction !== "previous");
+  const units = content?.units ??
+    (hit ? [...previous, hit, ...next, ...(content?.related_units ?? [])] : []);
   const source = value?.source as
     | {
         title?: string;
@@ -227,7 +210,10 @@ export function SourceReader({
   const chapter = hit?.chapter ?? source?.chapter ?? units[0]?.chapter;
   const selected = reader.identity && hit?.id === reader.identity ? hit : undefined;
   const workId = source?.work_id;
-  const activeId = selected?.id;
+  const activeId = reader.mode === "pdf" && !html &&
+    (selected?.page || selected?.pages?.length) &&
+    selected.page !== reader.page && !selected.pages?.includes(reader.page)
+    ? undefined : selected?.id;
   const address = workId && activeId ? {
     kind: "literature" as const,
     work_id: workId,
@@ -236,15 +222,24 @@ export function SourceReader({
     identity: activeId,
   } : null;
   useLayoutEffect(() => {
-    onPassage?.(address);
+    onPassage?.(address ?? (workId && !reader.identity
+      ? { kind: "literature", work_id: workId, release: reader.release }
+      : null));
     return () => onPassage?.(null);
-  }, [workId, activeId, reader.document_id, reader.release, onPassage]);
+  }, [workId, activeId, reader.identity, reader.document_id, reader.release, onPassage]);
   const nativeAnchor = selected?.native_anchor ?? chapter?.anchor;
-  const byline = chapter ? chapterLabel(chapter) : "";
+  const volume = html && !reader.identity && !!source?.title;
+  const title = volume ? source.title : chapter?.title ?? source?.title;
+  const byline = volume ? literatureAuthors(source.authors ?? []) : chapter ? chapterLabel(chapter) : "";
   const info = source?.publication;
-  const openUnit = (identity: string) =>
-    patch({ identity, offset: 0, scroll: 0, mode: "text" });
-  const originalUrl = `/api/researches/${study.server.id}/sources/${encodeURIComponent(reader.document_id)}/file?release=${encodeURIComponent(reader.release)}`;
+  const openUnit = (identity: string, page?: number) =>
+    patch({ identity, offset: 0, scroll: 0, mode: "text", ...(page && { page }) });
+  const originalUrl = libraryFileUrl(study.server.id, {
+    document_id: reader.document_id, release: reader.release,
+  });
+  const focus = selected ?? units[0];
+  const focusPage = focus?.pages?.includes(reader.page)
+    ? reader.page : focus?.page ?? focus?.pages?.[0];
   return (
     <section className="source-reader" aria-label="来源阅读器">
       <header className="reader-header">
@@ -309,8 +304,8 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
           </button>
         )}
         <div>
-          <strong title={chapter?.title ?? source?.title}>
-            {chapter?.title ?? source?.title ?? "读取来源…"}
+          <strong title={title}>
+            {title ?? "读取来源…"}
           </strong>
           <small>{[byline, source?.year].filter(Boolean).join("　")}</small>
         </div>
@@ -348,7 +343,10 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
               key={mode}
               className={reader.mode === mode ? "selected" : ""}
               aria-pressed={reader.mode === mode}
-              onClick={() => patch({ mode })}
+              onClick={() => patch({
+                mode,
+                ...(mode === "pdf" && !html && mode !== reader.mode && focusPage && { page: focusPage }),
+              })}
             >
               {mode === "text" ? "正文" : html ? "HTML 原文" : "PDF 原文"}
             </button>
@@ -373,7 +371,7 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
           select={(item) => {
             patch({
               identity: html ? item.unit_id : null,
-              offset: item.offset,
+              offset: html ? 0 : item.offset,
               scroll: 0,
               mode: "text",
               page: item.page ?? reader.page,
@@ -424,35 +422,46 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
           {units.length === 0 && <p>该来源没有可展示的正文单元。</p>}
           {units.map((u, i) => {
             const page = u.page ?? u.pages?.[0];
+            const endPage = u.pages?.at(-1);
             const previousPage = i
               ? (units[i - 1].page ?? units[i - 1].pages?.[0])
               : undefined;
             const role = u.role ?? u.kind;
             const unitChapter = u.chapter ?? source?.chapter;
+            const relatedStart = u === content?.related_units?.[0];
+            const chapterStart = unitChapter?.id !== units[i - 1]?.chapter?.id;
             return (
               <article
                 key={u.id ?? i}
                 data-source-unit={u.id}
                 className={
-                  u.id === hit?.id ? "source-passage focused" : "source-passage"
+                  u === hit ? "source-passage focused" : "source-passage"
                 }
               >
-                {(i === 0 || page !== previousPage ||
-                  unitChapter?.id !== units[i - 1]?.chapter?.id) && (
+                {(i === 0 || page !== previousPage || chapterStart || relatedStart) && (
                   <div className="source-page-marker">
                     <span>
+                      {relatedStart && "关联材料，"}
                       {html
-                        ? (i === 0 && unitChapter?.title === chapter?.title
+                        ? (!volume && i === 0 && unitChapter?.title === chapter?.title
                           ? source?.title ?? "章节"
                           : unitChapter?.title ?? "章节")
-                        : `第 ${page ?? "—"} 页`}
+                        : `第 ${page ?? "—"}${endPage && endPage !== page ? "–" + endPage : ""} 页`}
                     </span>
-                    {page != null && (
-                      <button onClick={() => patch({ mode: "pdf", page })}>
+                    {(page != null || (html && unitChapter?.anchor)) && (
+                      <button onClick={() => patch({
+                        mode: "pdf",
+                        ...(page != null && { page }),
+                        ...(html && u.id && unitChapter?.anchor !== chapter?.anchor &&
+                          { identity: u.id, scroll: 0, offset: 0 }),
+                      })}>
                         {html ? "查看原章" : "查看原页"}
                       </button>
                     )}
                   </div>
+                )}
+                {u.navigation && (
+                  <small className="source-navigation">{navigationLabels[u.navigation]}，仅作定位</small>
                 )}
                 {u.table ? (
                   <PublicationTable value={u.table} />
@@ -465,8 +474,8 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
                     {u.source_text ?? u.text ?? "该来源单元没有可展示的正文。"}
                   </p>
                 )}
-                {html && u.id && u.id !== selected?.id && (
-                  <button type="button" className="passage-select" onClick={() => openUnit(u.id!)}>
+                {u.id && u.id !== selected?.id && (
+                  <button type="button" className="passage-select" onClick={() => openUnit(u.id!, page)}>
                     定位此处
                   </button>
                 )}
@@ -493,7 +502,7 @@ original && saved?.return_to?.kind === "reference" ? "原引用"
               下一段
             </button>
           )}
-          {offset > 0 && (
+          {!reader.identity && offset > 0 && (
             <button
               onClick={() =>
                 patch({ offset: Math.max(0, offset - 30), scroll: 0 })

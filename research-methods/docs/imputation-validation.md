@@ -36,3 +36,5 @@ Numeric predictions use the empirical median, mean absolute error in original un
 Entire-family and entire-area holdouts test transfer to unseen groups. The precise folds and donor restrictions belong to the study. [Roberts et al. (2017)](https://doi.org/10.1111/ecog.02881).
 
 The Brier score evaluates categorical probability predictions. The prediction scores evaluate known held-out units, while pooled intervals describe the uncertainty of the analysis estimate. [Gneiting & Raftery (2007)](https://doi.org/10.1198/016214506000001437), [Rubin (1987)](https://doi.org/10.1002/9780470316696).
+
+See [auxiliary event comparisons](auxiliary-prediction.md) for a fixed baseline, strict selection and per-record fallback on shared outer folds.

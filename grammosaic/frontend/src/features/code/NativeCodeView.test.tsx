@@ -1,3 +1,5 @@
+import { MemberLists } from "../../shared/MemberLists";
+import { ChartOverlapProvider } from "./ChartOverlap";
 // @vitest-environment jsdom
 import {
   act,
@@ -11,8 +13,10 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { NativeCodeView } from "./NativeCodeView";
 import { FigureComparison } from "./figureComparison";
+import { ReaderPlaceProvider, type ReaderPlaces } from "../../shared/readerPlace";
 import { RESEARCH_ATTACHMENT_EVENT, RESEARCH_ELEMENT_MIME } from "../../shared/ResearchElement";
 import { categoryColor } from "../../shared/scientificVisuals";
+import * as client from "../../shared/api/client";
 import {
   codeApi,
   type CodeRun,
@@ -290,7 +294,10 @@ it("follows a new mark immediately unless the researcher fixes the previous basi
   fireEvent.click(screen.getByRole("button",{name:"查看所选成员（1 条）"}));
   await screen.findByText("Alpha");
   fireEvent.click(screen.getByRole("button",{name:"固定依据"}));
-  expect(fix).toHaveBeenCalledWith(run.id, artifact.name, ["first"]);
+  expect(fix).toHaveBeenCalledWith({
+    kind: "code", run_id: run.id, artifact_name: artifact.name, selection_ids: ["first"],
+    member_focus: { role: "records", run_id: run.id, artifact_name: "people.csv", row_indices: [0] },
+  });
   view.rerender(reader(true));
   fireEvent.click(screen.getByRole("button",{name:"A，two: 0.75"}));
   expect(screen.getByText("Alpha")).toBeTruthy();
@@ -301,6 +308,62 @@ it("follows a new mark immediately unless the researcher fixes the previous basi
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({
     selection_ids:["second"],member_focus:expect.objectContaining({row_indices:[1]})}));
   expect(screen.queryByText("Alpha")).toBeNull();
+});
+
+it("keeps the pinned remainder and its reference group apart from another reading of the same mark", async () => {
+  const mark = value.selections![0];
+  const source = { run_id: run.id, artifact_name: "people.csv" };
+  const reference_rows = [0, 1, 2, 3];
+  const held = { ...source, role: "remainder" as const, row_indices: [3], reference_rows };
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, selections: [{ ...mark, sources: [
+      ...mark.sources,
+      { ...source, sample_members: true, member_role: "numerator", row_indices: [0, 1, 2] },
+      { ...source, sample_members: true, member_role: "denominator", row_indices: reference_rows },
+    ] }],
+  });
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...run, artifacts: [{ name: source.artifact_name, url: "/people", media_type: "text/csv" } as CodeArtifact],
+  });
+  vi.mocked(codeApi.text).mockResolvedValue("language\nA\nB\nC\nD");
+  const onReference = vi.fn();
+  const live: ReaderPlaces = {}, cursors: ReaderPlaces = {};
+  const pin = { research: run.research_id, run: run.id, artifact: artifact.name, sha256: artifact.sha256,
+    ids: [mark.id], memberFocus: held, cursors, showTable: vi.fn() };
+  render(<ReaderPlaceProvider value={live}><FigureComparison.Provider value={pin}>
+    <NativeCodeView run={run} artifact={artifact} activeReader onReference={onReference}
+      selectionIds={[mark.id]} memberFocus={{ ...source, role: "numerator", row_indices: [0, 1, 2], reference_rows }} />
+  </FigureComparison.Provider></ReaderPlaceProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "整组 4" }));
+  fireEvent.click(screen.getByRole("button", { name: "查看名单" }));
+  expect(await screen.findByRole("cell", { name: "D" })).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "A" })).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ member_focus: held }));
+  fireEvent.scroll(screen.getByRole("table").parentElement!, { target: { scrollLeft: 75, scrollTop: 19 } });
+  expect(Object.values(cursors)).toContainEqual(expect.objectContaining({left: 75, top: 19}));
+  expect(live).toEqual({});
+  fireEvent.click(screen.getByRole("button", { name: "收起数表" }));
+  expect(screen.getByRole("button", { name: "整组 4" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "查看名单" }));
+  expect((await screen.findByRole("table")).parentElement!.scrollLeft).toBe(75);
+});
+
+it("does not advertise the plotted table as the reference of an unavailable pinned mark", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue(value);
+  vi.mocked(codeApi.read).mockResolvedValue({
+    ...run, artifacts: [{ name: "data.csv", url: "/source", media_type: "text/csv" } as CodeArtifact],
+  });
+  vi.mocked(codeApi.text).mockResolvedValue("language\nA\nB");
+  const onReference = vi.fn();
+  const pin = { research: run.research_id, run: run.id, artifact: artifact.name, sha256: artifact.sha256,
+    ids: ["other-mark"], showTable: vi.fn() };
+  render(<FigureComparison.Provider value={pin}>
+    <NativeCodeView run={run} artifact={artifact} activeReader onReference={onReference} />
+  </FigureComparison.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "查看原始数表" }));
+  expect(await screen.findByText(/原选择包含未知对象/)).toBeTruthy();
+  await screen.findByRole("cell", {name:"A"});
+  expect(onReference).toHaveBeenLastCalledWith(null);
 });
 
 it("uses the space above figure notes and responds when the notes collapse", async () => {
@@ -540,8 +603,13 @@ it("only saves declared bindings when revising a chart with automatic rows", asy
   vi.mocked(codeApi.view).mockResolvedValue({
     ...value,
     generated_selection_ids: ["row:4"],
+    chart: {...value.chart, member_links: [{source_rows_column:"indices",member_unit:"语言"}]},
+    linked_rows: {original:[{run_id:"run",artifact_name:"other.csv",source_rows_column:"all",row_indices:[0,1]}]},
     selections: [
-      ...value.selections!,
+      {...value.selections![0], sources: [
+        {...value.selections![0].sources[0], derived_from:null},
+        {artifact_name:"members.csv", row_indices:[0], sample_members:true, derived_from:"indices", member_unit:"语言"},
+      ]},
       {
         id: "row:4", label: "第 5 行 · A", unit: "绘图记录",
         sources: [{ run_id: "run", artifact_name: "data.csv", row_indices: [4] }],
@@ -566,12 +634,14 @@ it("only saves declared bindings when revising a chart with automatic rows", asy
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith(artifact));
   expect(codeApi.saveChart).toHaveBeenCalledWith("study", "run", expect.objectContaining({
     selections: value.selections,
+    chart: expect.objectContaining({member_links:[{source_rows_column:"indices",member_unit:"语言"}]}),
     title: "保存的标题",
     replaces: { run_id: "run", artifact_name: artifact.name },
   }));
   expect(vi.mocked(codeApi.saveChart).mock.calls.at(-1)?.[2]).not.toHaveProperty(
     "generated_selection_ids",
   );
+  expect(vi.mocked(codeApi.saveChart).mock.calls.at(-1)?.[2]).not.toHaveProperty("linked_rows");
 });
 
 it("opens a mark from the research graph with selection actions only", async () => {
@@ -731,7 +801,9 @@ it("restores original selection and follows only explicit domain members", async
       linkedSelection={{ visualization_id: "domain", keys: ["society:2"] }}
     />,
   );
-  await waitFor(() => expect(mark.getAttribute("aria-pressed")).toBe("true"));
+  await waitFor(() => expect(mark.getAttribute("data-overlap")).toBe("true"));
+  expect(mark.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByRole("button",{name:"就此提问"})).toBeNull();
 });
 it.each(["point_interval", "scatter", "line"] as const)(
   "renders %s as native marks",
@@ -898,14 +970,81 @@ it.each([false, true])("attaches the bar's own denominator once (plotted counts 
   expect(ask()).toMatchObject({
     references:[{selection_ids:[mark.id],member_focus:{
       role:"numerator",run_id:"upstream",artifact_name:"members.csv",row_indices:[1,3,5],reference_rows:base,
-    }}], selectionLabel:withCounts ? "A，two　0.75（3/4），已选分子" : "A，two　0.75，这一档 3/4 条记录",
+    }}], selectionLabel:withCounts ? "A，two　0.75（3/4），已选分子" : "A，two　0.75，这一档 3 行，参照 4 行",
   });
   fireEvent.click(screen.getByRole("button", {name:"组内其余 1"}));
   const rest = ask();
   expect(rest.references[0].member_focus).toMatchObject({role:"remainder",row_indices:[7],reference_rows:base});
-  expect(rest.selectionLabel).toContain(withCounts ? "组内其余 1 条记录" : "组内其余 1/4 条记录");
+  expect(rest.selectionLabel).toContain(withCounts ? "组内其余 1 条记录" : "组内其余 1 行，参照 4 行");
   fireEvent.click(screen.getByRole("button", {name:"整组 4"}));
   expect(ask().references[0].member_focus).not.toHaveProperty("reference_rows");
+});
+
+it.each([false, true])("keeps the original rows and per-group weights when switching from a union to one bar (empty %s)", async empty => {
+  const source = {run_id:"other", artifact_name:"members.csv"};
+  const marks = [
+    {id:"one", plot:4, base:[3,7], hits:empty ? [] : [7], weight:empty ? 0 : 0.5, total:2},
+    {id:"two", plot:7, base:[1,9,21], hits:[1,9], weight:3, total:4},
+  ];
+  const weighted: NativeView = {
+    ...value,
+    rows: marks.map(m => ["A", String(m.weight/m.total), m.id]),
+    chart:{ ...value.chart, contributions:{
+      ...source, key:"language", label:"name", group:"group", scenario:"scenario", weight:"weight",
+      target:"yes", category:"category", groups:{one:"第一类", two:"第二类"}, scale:"fraction",
+    }},
+    selections:marks.map(m => ({id:m.id, label:m.id, unit:"语言", sources:[
+      {...value.chart.source, row_indices:[m.plot]},
+      {...source, sample_members:true, member_role:"denominator", row_indices:m.base},
+      ...(m.hits.length ? [{...source, sample_members:true, member_role:"numerator" as const, row_indices:m.hits}] : []),
+    ]})),
+    contribution_readings:marks.map(m => ({plot_row:m.plot, distinct:m.base.length, groups:[{
+      group:m.id, row_indices:m.base, positive:m.hits.length, positive_weight:m.weight,
+      weight_sum:m.total, rate:m.weight/m.total,
+    }]})),
+  };
+  vi.mocked(codeApi.view).mockResolvedValue(weighted);
+  const onReference = vi.fn();
+  const rendered = render(<NativeCodeView run={run} artifact={artifact} activeReader selectionIds={["two","one"]}
+    onReference={onReference}/>);
+  const picker = await screen.findByRole("combobox", {name:"查看成员"}) as HTMLSelectElement;
+  const ask = () => {
+    const listener = vi.fn();
+    window.addEventListener(RESEARCH_ATTACHMENT_EVENT, listener, {once:true});
+    fireEvent.click(screen.getByRole("button", {name:"就此提问"}));
+    return listener.mock.calls[0][0].detail;
+  };
+  const both = ask();
+  expect(both.references[0]).toMatchObject({selection_ids:["two","one"],member_focus:{
+    ...source,role:"numerator",row_indices:empty ? [1,9] : [1,7,9],reference_rows:[1,3,7,9,21],
+  }});
+  expect(both.selectionLabel).toContain(`所选档位 ${empty ? 2 : 3} 行，参照 5 行`);
+  expect(screen.getByText(/同一种语言可能重复/)).toBeTruthy();
+  expect(screen.getByText("3 / 4")).toBeTruthy();
+  const first = empty ? "0 / 2" : "0.5 / 2";
+  expect(screen.getByText(first)).toBeTruthy();
+  const change = (index: number) => fireEvent.change(picker,{target:{value:picker.options[index].value}});
+  change(2);
+  const single = ask();
+  expect(single.references[0]).toMatchObject({selection_ids:["one"],member_focus:{
+    ...source,role:"numerator",row_indices:marks[0].hits,reference_rows:marks[0].base,
+  }});
+  expect(screen.queryByText("3 / 4")).toBeNull();
+  expect(screen.getByText(first)).toBeTruthy();
+  expect(onReference.mock.lastCall?.[0]).toEqual(single.references[0]);
+  change(0);
+  expect(ask().references[0]).toEqual(both.references[0]);
+  change(1);
+  fireEvent.click(screen.getByRole("button",{name:"组内其余 1"}));
+  const rest = ask().references[0];
+  expect(rest).toMatchObject({selection_ids:["two"],member_focus:{
+    ...source,role:"remainder",row_indices:[21],reference_rows:[1,9,21],
+  }});
+  rendered.unmount();
+  render(<NativeCodeView run={run} artifact={artifact} activeReader selectionIds={rest.selection_ids}
+    memberFocus={rest.member_focus} onReference={onReference}/>);
+  expect((await screen.findByRole("button",{name:"组内其余 1"})).getAttribute("aria-pressed")).toBe("true");
+  expect(ask().references[0]).toEqual(rest);
 });
 
 it.each([
@@ -934,6 +1073,43 @@ it.each([
     expect.objectContaining({ selection_ids: [original.id], member_focus: memberFocus }),
     { label: "A，two　0.75，" + label + " 条记录" },
   );
+});
+
+it("preserves the numerator of a 100% group and opens its exact evidence, never a different population", async () => {
+  const source = { run_id: "upstream", artifact_name: "members.csv" };
+  const mark = value.selections![0];
+  const memberFocus = { ...source, role: "numerator" as const, row_indices: [1, 3], reference_rows: [1, 3] };
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value,
+    selections: [{ ...mark, sources: [
+      ...mark.sources,
+      { ...source, sample_members: true, member_role: "numerator", row_indices: [1, 3] },
+      { ...source, sample_members: true, member_role: "denominator", row_indices: [1, 3] },
+    ] }],
+  });
+  const onReference = vi.fn();
+  const props = { run, artifact, activeReader: true, selectionIds: [mark.id], onReference };
+  const ui = render(<NativeCodeView {...props} memberFocus={memberFocus} />);
+  expect((await screen.findByRole("button", { name: "这一档 2" })).getAttribute("aria-pressed")).toBe("true");
+  expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({ member_focus: memberFocus }), expect.anything());
+  const request = vi.spyOn(client, "request").mockImplementation(() => new Promise(() => {}));
+  const { showModal, close } = HTMLDialogElement.prototype;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "依据与引用" }));
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    expect(JSON.parse(request.mock.calls[0][1]!.body as string)).toEqual({
+      kind: "code", id: run.id, artifact_name: artifact.name, selection_ids: [mark.id], member_focus: memberFocus,
+    });
+    ui.rerender(<NativeCodeView {...props} memberFocus={{ ...memberFocus, reference_rows: [1, 3, 9] }} />);
+    expect(await screen.findByText(/无法核对这处引用/)).toBeTruthy();
+  } finally {
+    Object.assign(HTMLDialogElement.prototype, { showModal, close });
+    request.mockRestore();
+  }
+  expect(onReference).toHaveBeenLastCalledWith(null);
+  expect(screen.queryByRole("button", { name: "整组 2" })).toBeNull();
 });
 
 it("passes every explicit saved-view membership and clears each together", async () => {
@@ -1006,7 +1182,9 @@ it("highlights the aggregate without returning additional members to a domain se
     />,
   );
   const mark = await screen.findByRole("button", { name: "A，two: 0.75" });
-  await waitFor(() => expect(mark.getAttribute("aria-pressed")).toBe("true"));
+  await waitFor(() => expect(mark.getAttribute("data-overlap")).toBe("true"));
+  expect(mark.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.queryByRole("button",{name:"就此提问"})).toBeNull();
   expect(onObjects).not.toHaveBeenCalled();
   fireEvent.click(mark);
   expect(onObjects).toHaveBeenLastCalledWith(members);
@@ -1527,7 +1705,7 @@ it("opens each selected bar's own member rows for reading, discussion and geogra
     fireEvent.click(screen.getByRole("button", {name: "就此提问"}));
     fireEvent.click(screen.getByRole("checkbox", {name: "选择第 1 条记录"}));
     expect(attach.mock.lastCall?.[0].detail).toEqual({
-      researchId: "study", intent: "ask", selectionLabel: "原表第 3 行",
+      researchId: "study", intent: "ask", selectionLabel: "languages.csv 第 3 行",
       references: [{kind: "code", run_id:"run",artifact_name:"figure.view.json",selection_ids:["language","pair"],
         member_focus:{role:"records", run_id: "earlier", artifact_name: "languages.csv", row_indices: [2]}}],
     });
@@ -1566,4 +1744,253 @@ it("reads saved members with no mapped language column and offers only the avail
   expect(await screen.findByRole("cell", {name: "B"})).toBeTruthy();
   expect(screen.queryByRole("cell", {name: "A"})).toBeNull();
   expect(screen.queryByRole("button", {name: /探索.*分布/})).toBeNull();
+});
+
+it("compares exact original rows between charts without selecting highlighted marks, and cites either direction", async () => {
+  const rows = (n: number, offset = 0) => Array.from({length:n}, (_,i)=>i+offset);
+  const mark = value.selections![0];
+  const members = {run_id:"origin", artifact_name:"observations.csv", sample_members:true, member_unit:"条目", language_key_column:"name"};
+  const family = {...artifact, name:"family.view.json", sha256:"second"};
+  const view = (first: boolean): NativeView => ({
+    ...value,
+    chart: {...value.chart, group:null, category_labels:{B:first ? "都在名词后" : "汉藏语系（93）"}},
+    rows: [value.rows[0], ["B", first ? "510" : "29.5", "two"]],
+    selections: [{...mark, sources: [...mark.sources, ...(first ?
+      [{...members, row_indices:rows(510)}] :
+      [{...members, member_role:"numerator" as const, row_indices:rows(80,452)},
+       {...members, member_role:"denominator" as const, row_indices:rows(93,452)},
+       {...members, member_role:"excluded" as const, member_group:"缺少编码", row_indices:[13,20]}])]}],
+  });
+  vi.mocked(codeApi.view).mockResolvedValueOnce(view(true)).mockResolvedValueOnce(view(false));
+  vi.mocked(codeApi.read).mockClear().mockResolvedValue({
+    ...run, artifacts: [{name:members.artifact_name, url:"/sample", media_type:"text/csv"} as CodeArtifact],
+  });
+  vi.mocked(codeApi.text).mockResolvedValue(["name",...rows(545).map(i=>"row-"+i)].join("\n"));
+  const onReference = vi.fn();
+  const keep = vi.fn();
+  const charts = (first: boolean, reopen = false) => <MemberLists.Provider value={{keep,browse:vi.fn()}}><ChartOverlapProvider>
+    <NativeCodeView key={first ? "a" : reopen ? "restored" : "b"} artifact={first ? artifact : family} run={run}
+      selectionIds={first || reopen ? [mark.id] : undefined}
+      memberFocus={first ? {run_id:members.run_id, artifact_name:members.artifact_name,
+        role:"records", row_indices:rows(510)} : reopen ? keep.mock.lastCall?.[0].source.member_focus : undefined}
+      activeReader onReference={onReference}/>
+  </ChartOverlapProvider></MemberLists.Provider>;
+  const ui = render(charts(true));
+  await screen.findByRole("button",{name:"跨图核对 510 条"});
+  expect(screen.queryByRole("button",{name:/所选记录 510|全部成员 510|提问所选/})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"保存名单"}));
+  expect(keep.mock.lastCall?.[0]).toMatchObject({count:510,source:{member_focus:{role:"records",row_indices:rows(510)}}});
+  fireEvent.click(screen.getByRole("button",{name:"跨图核对 510 条"}));
+  ui.rerender(charts(false));
+  const bar = await screen.findByRole("button",{name:"汉藏语系（93）: 29.5"});
+  expect(bar.getAttribute("data-overlap")).toBe("true");
+  expect(bar.getAttribute("aria-pressed")).toBe("false");
+  expect(onReference.mock.lastCall?.[0].selection_ids).toBeNull();
+  fireEvent.click(bar);
+  expect(screen.getByRole("button",{name:"引用 58/80"})).toBeTruthy();
+  expect(screen.getByText("以「汉藏语系（93）」这一档为分母")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"绘图原表第 8 行"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"未纳入 · 缺少编码 2"}));
+  expect(onReference.mock.lastCall?.[0].member_focus).toMatchObject({role:"excluded",row_indices:[13,20]});
+  expect(screen.queryByText("引用 2/510")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"整组 93"}));
+  expect(screen.getByText("以「汉藏语系（93）」整组为分母")).toBeTruthy();
+  expect(screen.getByText("原图 29.5，原行 80/93")).toBeTruthy();
+  expect(screen.getByText("以「都在名词后」为分母")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"保存名单"}));
+  expect(keep.mock.lastCall?.[0]).toMatchObject({
+    count:58,
+    source:{artifact_name:family.name,member_focus:{role:"records",row_indices:rows(58,452),reference_rows:rows(93,452)}},
+    alongside:{artifact_name:artifact.name,member_focus:{role:"records",row_indices:rows(510)}},
+  });
+  for (const [n, base, other] of [[93,family,artifact],[510,artifact,family]] as const) {
+    const listener = vi.fn();
+    window.addEventListener(RESEARCH_ATTACHMENT_EVENT,listener,{once:true});
+    fireEvent.click(screen.getByRole("button",{name:"引用 58/"+n}));
+    expect(listener.mock.calls[0][0].detail.selectionLabel).toBe(n===93
+      ? "「汉藏语系（93）」整组中有 58/93 同属「都在名词后」"
+      : "「都在名词后」中有 58/510 同属「汉藏语系（93）」整组");
+    expect(listener.mock.calls[0][0].detail.references).toMatchObject([
+      {artifact_name:base.name, member_focus:{role:"records",row_indices:rows(58,452),
+        reference_rows:n===93 ? rows(93,452) : rows(510)}},
+      {artifact_name:other.name},
+    ]);
+  }
+  expect(codeApi.read).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"查看共同记录 58 条"}));
+  expect(await screen.findByRole("cell",{name:"row-452"})).toBeTruthy();
+  expect(screen.queryByRole("cell",{name:"row-451"})).toBeNull();
+  expect(onReference.mock.lastCall?.[0].member_focus.reference_rows).toHaveLength(93);
+  vi.mocked(codeApi.view).mockResolvedValueOnce(view(false));
+  ui.rerender(charts(false, true));
+  expect(await screen.findByRole("button",{name:"引用 58/93"})).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"引用 58/58"})).toBeNull();
+  const restoredCitation = vi.fn();
+  window.addEventListener(RESEARCH_ATTACHMENT_EVENT, restoredCitation, {once:true});
+  fireEvent.click(screen.getByRole("button",{name:"引用 58/510"}));
+  expect(restoredCitation.mock.calls[0][0].detail.references).toMatchObject([
+    {member_focus:{row_indices:rows(58,452),reference_rows:rows(510)}},
+    {member_focus:{row_indices:rows(93,452)}},
+  ]);
+});
+
+it("keeps repeated row numbers in different frozen runs apart even when both name the same Glottocode column", async () => {
+  const mark = value.selections![0];
+  const charts = (origin: string): NativeView => ({
+    ...value, selections:[{...mark,sources:[...mark.sources,{
+      run_id:origin, artifact_name:"observations.csv", glottocode_column:"language",
+      sample_members:true, member_unit:"语言", row_indices:[1,2],
+    }]}],
+  });
+  vi.mocked(codeApi.view).mockResolvedValueOnce(charts("one")).mockResolvedValueOnce(charts("two"));
+  render(<ChartOverlapProvider>
+    <NativeCodeView artifact={artifact} run={run}/>
+    <NativeCodeView artifact={{...artifact,name:"other.view.json"}} run={run}/>
+  </ChartOverlapProvider>);
+  const bars = await screen.findAllByRole("button",{name:"A，two: 0.75"});
+  fireEvent.click(bars[0]);
+  fireEvent.click(screen.getByRole("button",{name:"跨图核对 2 条"}));
+  expect(bars[1].hasAttribute("data-overlap")).toBe(false);
+  fireEvent.click(bars[1]);
+  expect(screen.getByText(/无法按原行核对/)).toBeTruthy();
+  expect(screen.queryByRole("button",{name:"引用 2/2"})).toBeNull();
+});
+
+it("restores an excluded subset without folding it into the denominator or assigning the whole exclusion list", async () => {
+  const mark = value.selections![0];
+  const source = {run_id:"origin", artifact_name:"observations.csv"};
+  const member = {...source, sample_members:true};
+  const memberFocus = {...source, role:"excluded" as const, row_indices:[11]};
+  const onReference = vi.fn();
+  vi.mocked(codeApi.view).mockResolvedValue({...value,selections:[{...mark,sources:[
+    ...mark.sources,
+    {...member,member_role:"denominator",row_indices:[0,1,3]},
+    {...member,member_role:"excluded",row_indices:[9,11],member_group:"缺测"},
+  ]}]});
+  render(<NativeCodeView artifact={artifact} run={run} selectionIds={[mark.id]}
+    memberFocus={memberFocus} onReference={onReference}/>);
+  await screen.findByRole("combobox",{name:"未纳入原因"});
+  expect(onReference.mock.lastCall?.[0].member_focus).toEqual(memberFocus);
+  fireEvent.click(screen.getByRole("button",{name:"未纳入 · 缺测 2"}));
+  expect(onReference.mock.lastCall?.[0].member_focus).toEqual({...memberFocus,row_indices:[9,11]});
+  fireEvent.click(screen.getByRole("button",{name:"整组 3"}));
+  expect(onReference.mock.lastCall?.[0].member_focus).toEqual({...source,role:"denominator",row_indices:[0,1,3]});
+});
+
+it("opens the 510 linked input rows of the selected word-order bar without inferring a member list", async () => {
+  const link = {run_id:"inputs",artifact_name:"observations.csv",source_rows_column:"positions"};
+  const indices = Array.from({length:510}, (_, i) => i+1);
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, chart:{...value.chart,group:null}, columns:["category","ratio"],
+    rows:[["均前","251"],["均后","510"]], row_indices:[0,1],
+    selections:["均前","均后"].map((id, i) => ({
+      id, label:id, unit:"类别", sources:[{artifact_name:"data.csv",row_indices:[i]}],
+    })),
+    linked_rows: {均后:[{...link,row_indices:indices}], 均前:[]},
+  });
+  vi.mocked(codeApi.read).mockImplementation(async (_, id) => ({
+    ...run, id, artifacts:[{name:id === "inputs" ? "observations.csv" : "data.csv",url:"/"+id} as CodeArtifact],
+  }));
+  vi.mocked(codeApi.text).mockImplementation(async url => url === "/inputs"
+    ? ["glottocode,language_name","abcd1234,Outside",...indices.map(i => "test1234,Inside"+i)].join("\n")
+    : "category,ratio\n均前,251\n均后,510");
+  const onReference = vi.fn();
+  const chart = (ids:string[]) => <NativeCodeView run={run} artifact={artifact} onReference={onReference} selectionIds={ids}/>;
+  const {rerender} = render(chart([]));
+  fireEvent.click(await screen.findByRole("button", {name:/均后.*510/}));
+  expect(screen.getByText(/计算原行（510 条）/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"查看原始数表"}));
+  const option = screen.getByRole("option", {name:/计算原行.*observations.csv（510 条）/}) as HTMLOptionElement;
+  expect(option.title).toBe("positions");
+  expect(option.textContent).not.toContain("positions");
+  fireEvent.change(screen.getByLabelText("核对的数表"), {target:{value:option.value}});
+  await screen.findByText("Inside1");
+  expect(screen.queryByText("Outside")).toBeNull();
+  expect(screen.queryByRole("button",{name:/探索.*分布/})).toBeNull();
+  expect(screen.queryByRole("option",{name:/成员名单/})).toBeNull();
+  expect(onReference.mock.lastCall?.[0]).toEqual({kind:"code",run_id:"inputs",artifact_name:"observations.csv",row_indices:indices});
+  rerender(chart(["均前"]));
+  await waitFor(() => expect(screen.queryByText("Inside1")).toBeNull());
+  expect(screen.queryByRole("option",{name:/计算原行/})).toBeNull();
+  expect(onReference.mock.lastCall?.[0]?.artifact_name).not.toBe("observations.csv");
+});
+
+it("selects a verified empty numerator with its denominator instead of selecting the whole group", async () => {
+  const table = {run_id:"run",artifact_name:"people.csv",member_unit:"语言",language_key_column:"key"};
+  const mark = value.selections![0];
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, rows:[["A","0.25","one"],["A","0","two"]],
+    selections:[{...mark,sources:[...mark.sources,
+      {...table,sample_members:true,member_role:"denominator",row_indices:[3,5],derived_from:"eligible"},
+    ]}],
+    empty_members:{original:[{records:0,...table,source_rows_column:"positive",member_role:"numerator"}]},
+  });
+  const onReference = vi.fn();
+  const read = vi.mocked(codeApi.read).mockClear();
+  render(<NativeCodeView run={run} artifact={artifact} onReference={onReference} selectionIds={["original"]}/>);
+  const zero = await screen.findByRole("button",{name:"这一档 0"});
+  expect(zero.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button",{name:"整组 2"}).getAttribute("aria-pressed")).toBe("false");
+  expect(onReference.mock.lastCall?.[0].member_focus).toMatchObject({
+    role:"numerator",artifact_name:"people.csv",row_indices:[],reference_rows:[3,5],
+  });
+  expect(screen.queryByRole("button",{name:/引用整表|探索选区分布/})).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"查看名单"}));
+  expect(screen.getByText("该范围有 0 条成员记录。")).toBeTruthy();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("shows an empty group without requesting or referencing the full table", async () => {
+  vi.mocked(codeApi.view).mockResolvedValue({
+    ...value, empty_members:{original:[{records:0,run_id:"run",artifact_name:"members.csv",
+      source_rows_column:"ids",member_unit:"语言"}]},
+  });
+  const read = vi.mocked(codeApi.read).mockClear();
+  const onReference = vi.fn();
+  render(<NativeCodeView run={run} artifact={artifact} onReference={onReference} selectionIds={["original"]}/>);
+  const open = await screen.findByRole("button",{name:"查看所选成员（0 条）"});
+  expect(onReference.mock.lastCall?.[0]).toEqual({kind:"code", run_id:"run", artifact_name:artifact.name, selection_ids:["original"]});
+  expect(screen.queryByRole("button",{name:"引用整表"})).toBeNull();
+  fireEvent.click(open);
+  expect(screen.getByText("该范围有 0 条成员记录。")).toBeTruthy();
+  expect(onReference.mock.lastCall?.[0]).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each(["numerator","remainder"] as const)("does not restore %s from the known operand of a mixed selection", async role => {
+  const source = {run_id:"run",artifact_name:"people.csv",sample_members:true};
+  const selections = ["known","unknown"].map((id,i) => ({
+    id,label:id,unit:"组",sources:[
+      {...value.chart.source,row_indices:[value.row_indices[i]]},
+      {...source,row_indices:[1,2],member_role:"denominator" as const},
+      ...(i ? [] : [{...source,row_indices:[1],member_role:"numerator" as const}]),
+    ],
+  }));
+  vi.mocked(codeApi.view).mockResolvedValue({...value,selections});
+  const onReference = vi.fn();
+  render(<NativeCodeView run={run} artifact={artifact} selectionIds={["known","unknown"]} onReference={onReference}
+    memberFocus={{run_id:"run",artifact_name:"people.csv",role,row_indices:[role==="numerator"?1:2],reference_rows:[1,2]}}/>);
+  await screen.findByText(/无法核对这处引用/);
+  expect(onReference.mock.lastCall?.[0]).toBeNull();
+  expect(screen.queryByRole("button",{name:"就此提问"})).toBeNull();
+});
+
+it("keeps a denominator-only table inspectable without highlighting it as a shared outcome", async () => {
+  const source = {run_id:"run",artifact_name:"people.csv",sample_members:true,row_indices:[1,2]};
+  const mark = value.selections![0];
+  vi.mocked(codeApi.view)
+    .mockResolvedValueOnce({...value,selections:[{...mark,sources:[...mark.sources,source]}]})
+    .mockResolvedValueOnce({...value,selections:[{...mark,sources:[...mark.sources,{...source,member_role:"denominator"}]}]});
+  const onReference = vi.fn();
+  render(<ChartOverlapProvider>
+    <NativeCodeView artifact={artifact} run={run}/>
+    <NativeCodeView artifact={{...artifact,name:"other.view.json"}} run={run} onReference={onReference}/>
+  </ChartOverlapProvider>);
+  const bars = await screen.findAllByRole("button",{name:"A，two: 0.75"});
+  fireEvent.click(bars[0]);
+  fireEvent.click(screen.getByRole("button",{name:"跨图核对 2 条"}));
+  expect(bars[1].hasAttribute("data-overlap")).toBe(false);
+  fireEvent.click(bars[1]);
+  expect(onReference.mock.lastCall?.[0].member_focus).toMatchObject({role:"denominator",row_indices:[1,2]});
+  expect(screen.queryByRole("button",{name:/组内其余|这一档/})).toBeNull();
 });

@@ -19,8 +19,10 @@ def test_literature_hybrid_does_not_contaminate_shared_variable_encoder():
     calls = []
     service = Retrieval(SimpleNamespace(runtime_root=Path(".")))
     service._encoder = encoder
-    hit = {"hit": {"ordinal": 1}}
-    def rank(*, vector, **kwargs):
+    hit = {"source": {"title": "Book", "pdf_path": "/local/book.pdf"}, "hit": {"ordinal": 1}}
+
+    def rank(*, vector, trace, **kwargs):
+        trace.update(channels=["lexical", "semantic"], status="matches")
         calls.append({**kwargs, "vector": vector()})
         return [hit]
 
@@ -35,7 +37,11 @@ def test_literature_hybrid_does_not_contaminate_shared_variable_encoder():
     result = LiteratureTools.hybrid(host, None, args)
     after = encoder.encode("possession")
 
-    assert result == {"items": [hit]}
+    assert result == {
+        "items": [{"source": {"title": "Book"}, "hit": hit["hit"]}],
+        "retrieval": {"channels": ["lexical", "semantic"], "status": "matches"},
+    }
+    assert "pdf_path" in hit["source"]
     assert calls == [
         {
             **arguments,

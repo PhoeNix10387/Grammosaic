@@ -69,6 +69,8 @@ Glottolog 分类边与 EDGE 内部边没有一一对应。按 Glottolog 原分�
 
 ### 3.1 身份与排除
 
+`reader.evidence(object_id)` 一次返回原对象 `object`、从根到该对象主码的 `lineage`、主码直接命中的 `edge_matches` 及采用的 `reference`。分类路径用 Glottocode 和父节点区分同名节点。方言继承的参照可能本身是原叶，也可能是补枝，必须同时核对 `object.match_kind`、`object.inherited_from` 和 `reference.kind`。继承不会给方言增添原叶。Python 明细默认包含被排除对象，无法定位主码时分类路径为空，无分析参照时 `reference` 为空。
+
 对应索引保留来源 ID、所属来源及 D-PLACE 社会集。默认分析读取排除：
 
 - 缺少主 Glottocode 的记录。

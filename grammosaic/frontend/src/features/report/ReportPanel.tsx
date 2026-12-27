@@ -8,6 +8,7 @@ import "./report.css";
 import { ReportDownload } from "./ReportDownload";
 import { SavedReportPreview, reportKey, type EditionPosition, type ReportPositions } from "./SavedReportPreview";
 import type { Study } from "../../shared/study";
+import type { ViewState } from "../../shared/api/client";
 import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import {
   reportApi,
@@ -26,6 +27,7 @@ export function ReportPanel({
   onGenerate,
   work,
   reportId,
+  initialPlace,
   request,
   onLeave,
   onReportChange,
@@ -42,6 +44,7 @@ export function ReportPanel({
   savedEvent?: string;
   findingVersion?: string;
   reportId?: string;
+  initialPlace?: NonNullable<ViewState["reading_place"]>["report"];
   request?: { manual: boolean };
   onLeave?: () => void;
   onReportChange?: (report: ProgressReport | null) => void;
@@ -60,7 +63,9 @@ export function ReportPanel({
   const { view } = separate;
   const active = inWorkbench || !!view;
   const [positions] = useState<ReportPositions>(() => {
-    const saved = study.context?.reading_place?.report;
+    // With an analysis in front, the report tab's own bookmark survives a
+    // reload even though the active page no longer points to a report.
+    const saved = study.context?.reading_place?.report ?? initialPlace;
     const map: ReportPositions = new Map();
     if (saved) map.set(reportKey(research, saved.report_id), {
       anchor: saved.anchor ?? -1, top: saved.top ?? 0, scroll: saved.scroll ?? 0,

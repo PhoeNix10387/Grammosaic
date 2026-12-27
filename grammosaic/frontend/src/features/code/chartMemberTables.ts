@@ -3,7 +3,17 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 
 export type FigureReference = Extract<ResearchObjectReference, {kind:"code"}>;
 type Focus = NonNullable<FigureReference["member_focus"]>;
-export const scopeNames = {numerator:"这一档", remainder:"组内其余", denominator:"整组", records:"所选记录"};
+export const scopeNames = {numerator:"这一档", remainder:"组内其余", denominator:"整组", excluded:"未纳入", records:"所选记录"};
+const jointNames = {numerator:"所选档位", remainder:"其余记录", denominator:"全部参照", excluded:"未纳入", records:"所选记录"};
+
+/** These are original row counts. A union need not count independent observations or weights. */
+export function memberFocusLabel(focus: Focus, multiple = false) {
+  const {role, row_indices: rows, reference_rows: base} = focus;
+  const label = role === "records" && rows.length === 1
+    ? `原表第 ${rows[0] + 1} 行`
+    : `${(multiple ? jointNames : scopeNames)[role]} ${rows.length} 行`;
+  return base ? `${label}，参照 ${base.length} 行` : label;
+}
 
 export function memberReference(mark: FigureReference, table: {runId:string; name:string; proportion?: Proportion}, rows: number[],
   role: Focus["role"] = "records"): FigureReference {
@@ -22,7 +32,7 @@ export function focusRows(ref: FigureReference | undefined, rows: number[]) {
   if (!rows.every(row => allowed.has(row))) return;
   if (rows.length === allowed.size) return ref;
   return {...ref, member_focus:{
-    ...focus, role:"records" as const, row_indices:rows,
+    ...focus, role:focus.role === "excluded" ? "excluded" as const : "records" as const, row_indices:rows,
     ...(focus.role === "denominator" && {reference_rows:focus.row_indices}),
   }};
 }
@@ -44,13 +54,18 @@ export type TableExploration = {
   tableText?: string;
   label?: string;
 };
-type Proportion = {numerator?: number[]; denominator?: number[]};
+type Proportion = {excluded?: number[]; numerator?: number[]; denominator?: number[]};
+type GroupWeight = {label: string; positive: number; total: number};
 type MemberTable = {
   key: string; identity: string; label: string; runId: string; name: string;
   companion?: BoundTable;
   memberUnit?: string | null; glottocodeColumn: string | null;
   languageKeyColumn?: string | null;
-  derived?: boolean;
+  societyKeyColumn?: string | null;
+  excludedGroups?: Scope[];
+  markId?: string;
+  multipleBases?: boolean;
+  weights?: GroupWeight[];
   figureDenominators?: number[];
   rows: number[]; groups: Scope[]; proportion?: Proportion;
 };
@@ -79,16 +94,42 @@ export function relatedTables(marks: Mark[], figureRun: string, plot: NativeView
   return [...result.values()].map(t => ({ ...t, rows: originalRows(t.rows) }));
 }
 
-function tablesForMark(mark: Mark, figureRun: string, plot?: NativeView["chart"]["source"]): MemberTable[] {
+/** Calculation inputs can include exclusions or references. Keep them out of
+ * both the member lists and the explicit companion bindings for each mark. */
+export function calculationTables(marks: Mark[], links: NativeView["linked_rows"]) {
+  const result = new Map<string, BoundTable & {sourceRowsColumn: string}>();
+  if (!links) return [];
+  for (const {id} of marks) {
+    if (!Object.hasOwn(links, id)) continue;
+    for (const {run_id: runId, artifact_name: name, source_rows_column: sourceRowsColumn, row_indices} of links[id]) {
+      const key = JSON.stringify([runId, name, sourceRowsColumn]);
+      const table = result.get(key) ?? {runId, name, sourceRowsColumn, rows: []};
+      for (const row of row_indices) table.rows.push(row);
+      result.set(key, table);
+    }
+  }
+  return [...result.values()].map(table => ({
+    ...table, rows: [...new Set(table.rows)], calculation: true,
+  }));
+}
+
+function tablesForMark(mark: Mark, figureRun: string, view?: NativeView): MemberTable[] {
+  const plot = view?.chart.source;
   // Only a sibling binding on this exact mark can supply a comparison.
   // The file name or its position in the run's inventory proves nothing.
   const companions = plot ? relatedTables([mark], figureRun, plot) : [];
   const companion = companions.length === 1 ? companions[0] : undefined;
   const tables = new Map<string, typeof mark.sources>();
-  for (const source of mark.sources) {
+  // Only the resolver can distinguish an empty binding from an absent one.
+  // Keep these empty sets local to the reader, outside editable mark sources.
+  const empty = view?.empty_members;
+  const bindings = empty && Object.hasOwn(empty, mark.id)
+    ? [...mark.sources, ...empty[mark.id].map(link => ({...link, sample_members: true, row_indices: []}))]
+    : mark.sources;
+  for (const source of bindings) {
     if (!source.sample_members) continue;
     const identity = JSON.stringify([source.run_id ?? figureRun, source.artifact_name,
-      source.glottocode_column ?? null, source.member_unit ?? null, source.language_key_column ?? null]);
+      source.glottocode_column ?? null, source.member_unit ?? null, source.language_key_column ?? null, source.society_key_column ?? null]);
     const sources = tables.get(identity) ?? [];
     sources.push(source);
     tables.set(identity, sources);
@@ -96,91 +137,34 @@ function tablesForMark(mark: Mark, figureRun: string, plot?: NativeView["chart"]
   return [...tables].map(([identity, sources]) => {
     const first = sources[0];
     const groups = new Map<string, number[]>();
+    const excluded = new Map<string, number[]>();
     const roles: Proportion = {};
     for (const {member_group, member_role, row_indices} of sources) {
-      if (member_group) groups.set(member_group, [...(groups.get(member_group) ?? []), ...row_indices]);
+      const names = member_role === "excluded" ? excluded : groups;
+      if (member_group) names.set(member_group, [...(names.get(member_group) ?? []), ...row_indices]);
       if (member_role) roles[member_role] = originalRows([...(roles[member_role] ?? []), ...row_indices]);
     }
     return {
-      key: JSON.stringify([mark.id, identity]), identity, label: mark.label,
+      key: JSON.stringify([mark.id, identity]), identity, label: mark.label, markId: mark.id,
       companion: companion && (companion.name !== first.artifact_name ||
         companion.runId !== (first.run_id ?? figureRun)) ? companion : undefined,
       runId: first.run_id ?? figureRun, name: first.artifact_name,
       memberUnit: first.member_unit, glottocodeColumn: first.glottocode_column ?? null,
-      languageKeyColumn: first.language_key_column,
-      rows: originalRows(sources.flatMap(source => source.row_indices)),
+      languageKeyColumn: first.language_key_column, societyKeyColumn: first.society_key_column,
+      excludedGroups: [...excluded].map(([label, rows]) => ({label, rows: originalRows(rows)})),
+      rows: originalRows(sources.filter(s => s.member_role !== "excluded").flatMap(source => source.row_indices)),
       groups: [...groups].map(([label, rows]) => ({label, rows: originalRows(rows)})),
       proportion: Object.keys(roles).length ? roles : undefined,
     };
   });
 }
 
-/** Older charts can bind mutually exclusive outcomes on separate marks of a stratum. */
-function groupedProportions(view: NativeView, figureRun: string, marks: Mark[], tables: Map<Mark, MemberTable[]>) {
-  const byMark = new Map<Mark, MemberTable[]>();
-  const {chart, columns} = view;
-  if (chart.kind !== "bar" || !chart.group || chart.denominator_columns?.length !== 1) return byMark;
-  const x = columns.indexOf(chart.x), group = columns.indexOf(chart.group);
-  const y = columns.indexOf(chart.y), denominator = columns.indexOf(chart.denominator_columns[0]);
-  const marksByRow = new Map<number, Mark | null>();
-  for (const mark of marks) {
-    const positions = plottingRows(mark, figureRun, chart.source);
-    // Multi-row objects and shared marks do not identify a unique plotted proportion.
-    for (const index of positions) {
-      marksByRow.set(index, positions.length === 1 && !marksByRow.has(index) ? mark : null);
-    }
-  }
-  const strata = new Map<string, number[]>();
-  view.rows.forEach((row, i) => {
-    const indices = strata.get(row[x]) ?? [];
-    indices.push(i);
-    strata.set(row[x], indices);
-  });
-  for (const indices of strata.values()) {
-    const total = Number(view.rows[indices[0]][denominator]);
-    if (!Number.isSafeInteger(total) || total <= 0 || indices.length < 2) continue;
-    const categories = new Set<string>();
-    const seen = new Set<number>();
-    const cells: {mark: Mark; table?: MemberTable; rows: number[]; value: number}[] = [];
-    let origin: MemberTable | undefined;
-    for (const i of indices) {
-      const row = view.rows[i], rawGroup = row[group], value = Number(row[y]);
-      const mark = marksByRow.get(view.row_indices[i]);
-      if (!mark || categories.has(rawGroup) || Number(row[denominator]) !== total
-          || !row[y]?.trim() || !Number.isFinite(value)) break;
-      categories.add(rawGroup);
-      const bound = tables.get(mark)!;
-      if (bound.length > 1 || bound[0]?.proportion) break;
-      const table = bound[0];
-      if (table && origin && table.identity !== origin.identity) break;
-      origin ??= table;
-      const matching = table?.groups.filter(g => g.label === rawGroup || g.label === chart.group_labels?.[rawGroup]) ?? [];
-      if (matching.length > 1 || (!matching.length && value !== 0)) break;
-      const rows = matching[0]?.rows ?? [];
-      if (rows.some(index => seen.has(index))) break;
-      for (const index of rows) seen.add(index);
-      cells.push({mark, table, rows, value});
-    }
-    if (!origin || cells.length !== indices.length || seen.size !== total) continue;
-    // The same proportion scale must hold throughout, and every other bound row must belong to this population.
-    if (![1, 100].some(scale => cells.every(cell => Math.abs(cell.value - scale * cell.rows.length / total) < 1e-7))
-        || cells.some(cell => cell.table?.rows.some(index => !seen.has(index)))) continue;
-    const population = originalRows(seen);
-    for (const {mark, table, rows} of cells) {
-      const member = table ?? {...origin, label: mark.label, key: JSON.stringify([mark.id, origin.identity]), groups: []};
-      byMark.set(mark, [{...member, derived:true, rows: population, proportion: {numerator: rows, denominator: population}}]);
-    }
-  }
-  return byMark;
-}
-
 export function chartMemberTables(marks: Mark[], figureRun: string, view?: NativeView,
   emptyNumerators?: ReadonlyMap<number, number>) {
   if (!marks.length) return [];
   const allMarks = view?.selections ?? marks;
-  const tables = new Map(allMarks.map(mark => [mark, tablesForMark(mark, figureRun, view?.chart.source)]));
-  const grouped = view && groupedProportions(view, figureRun, allMarks, tables);
-  const resolved = (mark: Mark) => grouped?.get(mark) ?? tables.get(mark) ?? [];
+  const tables = new Map(allMarks.map(mark => [mark, tablesForMark(mark, figureRun, view)]));
+  const resolved = (mark: Mark) => tables.get(mark) ?? [];
   const selected = marks.flatMap(resolved);
   // Only compare original row identities across complete, like-for-like bindings.
   // A row outside this union may have been excluded, or may concern a different study.
@@ -194,34 +178,42 @@ export function chartMemberTables(marks: Mark[], figureRun: string, view?: Nativ
       for (const table of selected) table.figureDenominators = union;
     }
   }
-  if (emptyNumerators?.size && view) {
+  // A rate belongs to one plotted row. A partition flag alone cannot
+  // establish the numerator of every selected table.
+  if (view && (emptyNumerators?.size || view.group_rates)) {
+    const cells = new Map(view.row_indices.map((row, i) => [row, view.group_rates?.cells[i]]));
     for (const mark of marks) {
       const group = resolved(mark);
       const rows = plottingRows(mark, figureRun, view.chart.source);
       const role = group.length === 1 && group[0].proportion;
-      if (role && rows.length === 1 && !role.numerator && role.denominator &&
-          emptyNumerators.get(rows[0]) === role.denominator.length) role.numerator = [];
+      if (!role || rows.length !== 1 || role.numerator || !role.denominator?.length) continue;
+      const cell = cells.get(rows[0]);
+      const verified = cell
+        ? cell.count === 0 && cell.total === role.denominator.length &&
+          (!view.group_rates?.unit || view.group_rates.unit === group[0].memberUnit)
+        : emptyNumerators?.get(rows[0]) === role.denominator.length;
+      if (verified) role.numerator = [];
     }
   }
   if (view?.chart.contributions && view.contribution_readings?.length) {
     const spec = view.chart.contributions;
-    const empty = new Map(view.contribution_readings.flatMap(row =>
-      row.groups.length === 1 && !row.groups[0].positive
-        ? [[row.plot_row, row.groups[0].row_indices] as const] : []));
+    const shares = new Map(view.contribution_readings.flatMap(row =>
+      row.groups.length === 1 ? [[row.plot_row, row.groups[0]] as const] : []));
     for (const mark of marks) {
       const rows = plottingRows(mark, figureRun, view.chart.source);
-      const complete = rows.length === 1 && empty.get(rows[0]);
-      if (!complete) continue;
+      const share = rows.length === 1 && shares.get(rows[0]);
+      if (!share) continue;
       for (const table of resolved(mark)) {
         const role = table.proportion;
-        if (role?.denominator && !role.numerator && table.name === spec.artifact_name &&
-            table.runId === (spec.run_id ?? figureRun) && complete.length === role.denominator.length &&
-            complete.every((index,i) => index === role.denominator![i])) role.numerator = [];
+        const base = role?.denominator;
+        if (!base || table.name !== spec.artifact_name || table.runId !== (spec.run_id ?? figureRun) ||
+            share.row_indices.length !== base.length || !share.row_indices.every((index,i) => index === base[i])) continue;
+        if (share.positive === 0 && !role.numerator) role.numerator = [];
+        if (spec.weight && role.numerator?.length === share.positive) {
+          table.weights = [{label: spec.groups[share.group], positive: share.positive_weight, total: share.weight_sum}];
+        }
       }
     }
-  }
-  if (view?.group_rates?.partition) for (const table of selected) {
-    if (table.proportion?.denominator && !table.proportion.numerator) table.proportion.numerator = [];
   }
   return selected;
 }
@@ -229,12 +221,42 @@ export function chartMemberTables(marks: Mark[], figureRun: string, view?: Nativ
 /** Retain the ordered operands. Only pool like-for-like original member rows. */
 export function jointMemberTable(tables: MemberTable[], count: number): MemberTable | undefined {
   if (count < 2 || tables.length !== count || !tables.every(t =>
-    t.identity === tables[0].identity && !t.derived && t.proportion?.numerator && t.proportion?.denominator)) return;
-  const numerator = originalRows(tables.flatMap(t => t.proportion!.numerator!));
+    t.identity === tables[0].identity && t.proportion?.denominator?.length)) return;
+  const numerator = tables.every(t => t.proportion?.numerator !== undefined)
+    ? originalRows(tables.flatMap(t => t.proportion!.numerator!)) : undefined;
   const denominator = originalRows(tables.flatMap(t => t.proportion!.denominator!));
   const same = tables.every(t => t.proportion!.denominator!.length === denominator.length);
-  return {...tables[0], key: JSON.stringify(tables.map(t => t.key)), groups:[], companion:undefined,
+  return {...tables[0], key: JSON.stringify(tables.map(t => t.key)), groups:[], excludedGroups:[], companion:undefined,
+    markId:undefined, multipleBases:!same,
+    weights:tables.every(t => t.weights) ? tables.flatMap(t => t.weights!) : undefined,
     label: same ? "同组所选各档" : "合并所选各组", rows:denominator, proportion:{numerator,denominator}};
+}
+
+/** Row numbers can repeat across runs and across groups drawn from one file. */
+export function matchesMemberFocus(table: MemberTable, focus: Focus) {
+  if (table.runId !== focus.run_id || table.name !== focus.artifact_name) return false;
+  const excluded = new Set(table.proportion?.excluded);
+  if (focus.role === "excluded") return !focus.reference_rows && excluded.size > 0 &&
+    focus.row_indices.length > 0 && focus.row_indices.every(i => excluded.has(i));
+  const members = new Set(table.rows);
+  if (!focus.row_indices.every(i => members.has(i)) ||
+    focus.reference_rows?.some(i => !members.has(i))) return false;
+  if (focus.role === "records") return focus.row_indices.length > 0;
+  const { numerator, denominator } = table.proportion ?? {};
+  if (!denominator?.length || (!numerator && focus.role !== "denominator")) return false;
+  if (focus.role !== "denominator") {
+    const base = new Set(denominator);
+    if (numerator?.some(row => !base.has(row))) return false;
+  }
+  if (focus.reference_rows) {
+    const base = new Set(denominator);
+    if (base.size !== focus.reference_rows.length || focus.reference_rows.some(i => !base.delete(i))) return false;
+  }
+  const selected = new Set(numerator);
+  const scope = focus.role === "denominator" ? denominator
+    : focus.role === "numerator" ? numerator : denominator.filter(i => !selected.has(i));
+  const same = new Set(scope);
+  return same.size === focus.row_indices.length && focus.row_indices.every(i => same.delete(i));
 }
 
 export function memberScopes(table: MemberTable) {
@@ -245,21 +267,28 @@ export function memberScopes(table: MemberTable) {
   const { numerator, denominator } = table.proportion ?? {};
   const same = numerator && denominator &&
     numerator.length === denominator.length && numerator.every((n,i) => n === denominator[i]);
-  if (!same) add("numerator", scopeNames.numerator, numerator);
+  const names = table.multipleBases ? jointNames : scopeNames;
+  if (!same) add("numerator", names.numerator, numerator);
   if (numerator?.length && denominator && numerator.length < denominator.length) {
     const selected = new Set(numerator);
     if (denominator.filter(i => selected.has(i)).length === selected.size)
-      add("remainder", scopeNames.remainder, denominator.filter(i => !selected.has(i)));
+      add("remainder", names.remainder, denominator.filter(i => !selected.has(i)));
   }
-  add("denominator", scopeNames.denominator, denominator);
+  add("denominator", names.denominator, denominator);
   const alreadyListed = (rows: number[]) => scopes.some(scope =>
     scope.rows.length === rows.length && scope.rows.every((index, i) => index === rows[i]));
   // A single named set that covers the entire binding already names the population
   // (e.g. excluded records). Do not also present those rows as a second set.
   const named = !table.proportion && table.groups.length===1 && table.groups[0].rows.length===table.rows.length;
-  if (!named && !alreadyListed(table.rows)) add("all", "全部成员", table.rows);
+  if ((table.rows.length || (!table.proportion && !table.groups.length)) && !named && !alreadyListed(table.rows)) add("all", "全部成员", table.rows);
   for (const group of table.groups) {
     if (!alreadyListed(group.rows)) add("group:" + group.label, group.label, group.rows);
+  }
+  const reason = table.excludedGroups?.length === 1 ? table.excludedGroups[0] : undefined;
+  add("excluded", reason && reason.rows.length === table.proportion?.excluded?.length
+    ? names.excluded + " · " + reason.label : names.excluded, table.proportion?.excluded);
+  for (const group of table.excludedGroups ?? []) {
+    if (!alreadyListed(group.rows)) add("excluded:" + group.label, "未纳入 · " + group.label, group.rows);
   }
   return scopes;
 }

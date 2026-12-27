@@ -317,7 +317,7 @@ _OWNED_EVIDENCE_OBJECTS = text("""
 
 def task_citation_index(session, research_id, task_id, output, issued=None):
     """Resolve the actual citations once at delivery. Never fetch unrelated observations."""
-    from grammosaic.app.evidence.references import original_evidence_location, resolve
+    from grammosaic.research.evidence_readings import original_evidence_location, resolve
 
     claims = [claim for _, claim in reply_findings(output)]
     refs = dict.fromkeys(
@@ -432,7 +432,10 @@ def read_record_relations(session, research, *, targets=None):
     The overview reads the full relation index. A focused assistant turn needs only
     citation locations for the addressed objects. Neither reader loads source files.
     """
-    searchable = {target.id for target in targets or () if target.kind in {"code", "common_sample"}}
+    searchable = {
+        target.id for target in targets or ()
+        if target.kind in {"code", "common_sample"} or target.source_record
+    }
     entries = read_records(
         session,
         research,
@@ -1102,7 +1105,7 @@ def _save_feedback(entries, item, feedback, previous=()):
 
 def _cited_observations(session, research_id, evidence, references):
     """Locate the immutable original behind each owned whole or fragment read."""
-    from grammosaic.app.evidence.references import original_evidence_location
+    from grammosaic.research.evidence_readings import original_evidence_location
 
     cache = dict(evidence)
 
@@ -1213,21 +1216,9 @@ def save(
         evidence = validate_references(session, research_id, command.evidence_refs, service=service, owner=owner)
         targets = [*command.targets, *command.motivates]
         validate_targets(session, research, targets)
-        from grammosaic.research.code_views import read_view
+        from grammosaic.research.code_views import verify_selections
 
-        chart_selections = {}
-        for target in targets:
-            if target.selection_ids:
-                chart_selections.setdefault((target.id, target.artifact_name), set()).update(
-                    target.selection_ids
-                )
-        for (run_id, name), ids in chart_selections.items():
-            chart = read_view(service, owner, research_id, run_id, name)
-            if ids.difference(mark.id for mark in chart.selections):
-                raise InvalidInputError(
-                    "Unknown selection_ids for the specified chart revision. "
-                    "Use code.artifact with this run_id, name and mark_query to find original IDs."
-                )
+        verify_selections(service, research, targets)
         records = (
             read_records(session, research)
             if command.supersedes
@@ -1371,12 +1362,12 @@ def save(
             raise InvalidInputError("研究发现需要引用已读取的依据或已有研究记录。")
         if effective_refs != command.evidence_refs:
             evidence = validate_references(session, research_id, effective_refs, service=service, owner=owner)
-        from grammosaic.app.evidence.references import selected_source_observation
+        from grammosaic.research.evidence_readings import selected_source_observation
 
         observations = list(_cited_observations(session, research_id, evidence, effective_refs))
         originals = []
         for _, original, pointer in observations:
-            for target in cited_objects(original, pointer):
+            for target in cited_objects(original, pointer, for_write=True):
                 if target not in originals:
                     originals.append(target)
         source_readings = [

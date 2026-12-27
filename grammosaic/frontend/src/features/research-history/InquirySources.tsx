@@ -3,7 +3,7 @@ import type { components } from "../../shared/api/generated";
 import { request } from "../../shared/api/client";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { formatPoints } from "../../shared/formatNumber";
-import type { Visit } from "./inquiryLayout";
+import { roles, type Branch, type Visit } from "./inquiryLayout";
 import type { Reading, Source, BasisCard } from "./inquiryReadings";
 
 type Schema = components["schemas"];
@@ -90,22 +90,52 @@ function Passages({ entries, research, visit }: { entries: Source[]; research?: 
   );
   return (
     <div className="graph-passages">
-      {entries.slice(0, 3).map(({ target, fact }) => {
+      {entries.slice(0, 3).map(({ target, fact }, i) => {
         const title = titles.get(target.id + "#" + target.pointer) || fact.title || fact.statement;
+        const label = entries.some((entry, j) => j !== i && entry.target.id === target.id)
+          ? "引文 " + (i + 1) + "　" + title : title;
         return (
           <button
             type="button"
-            key={fact.id}
-            title={title}
-            onClick={() => visit({ kind: "evidence", id: target.id, location: target }, title)}
+            key={JSON.stringify([fact.id, target.id, target.version, target.pointer])}
+            title={label}
+            onClick={() => visit({ kind: "evidence", id: target.id, location: target }, label)}
           >
-            <span>{title}</span>
+            <span>{label}</span>
             <Icon name="chevron-right" size={14} />
           </button>
         );
       })}
     </div>
   );
+}
+
+export function OriginalLinks({ branch, visit, compact, more, sources }: {
+  sources?: NonNullable<Branch["content"]["evidence_uses"]>;
+  branch: Branch; visit: Visit; compact?: boolean; more?: () => void;
+}) {
+  const entries = sources ?? branch.content.evidence_uses ?? [];
+  if (!entries.length) return null;
+  return <div className={compact ? "graph-passages" : "graph-evidence-uses"}>
+    {entries.slice(0, compact ? 2 : undefined).map((entry, i) => {
+      const { target, title, purpose, role } = entry;
+      const action = role ? roles[role] : "";
+      const name = title || target.artifact_name || "原始资料";
+      const line = [...new Set([action, name, purpose].filter(Boolean))].join("　");
+      return <button key={i} type="button" title={line}
+        data-evidence={JSON.stringify(target)}
+        onClick={() => visit({kind:"evidence", id: target.id, location:target}, name, branch.id)}>
+        <span>
+          {action && <small>{action}　</small>}{name}
+          {!compact && purpose !== action && purpose !== name && <span className="graph-original-use">{purpose}</span>}
+        </span>
+        <Icon name="chevron-right" size={14} />
+      </button>;
+    })}
+    {compact && entries.length > 2 && <button type="button" onClick={more}>
+      查看全部 {entries.length} 处原件
+    </button>}
+  </div>;
 }
 
 export function InquirySource({
@@ -137,12 +167,14 @@ export function InquirySource({
       className={"graph-card graph-source" + (outside ? " outside" : "")}
     >
       <button type="button" className="graph-card-head" onClick={open}>
-        <Icon name={sample ? "table" : "book"} size={16} />
-        <h4>{sample ? "共同样本" : "文献依据"}</h4>
+        <Icon name={sample ? "table" : card.kind === "originals" ? "link" : "book"} size={16} />
+        <h4>{sample ? "共同样本" : card.kind === "originals" ? (card.cited ? "判断引用的资料" : "直接引用的资料") : "文献依据"}</h4>
         <Icon name="undock" size={14} />
       </button>
       {!compact &&
-        (sample ? (
+        (card.kind === "originals" ? (
+          <OriginalLinks branch={card.branch} compact more={detail} visit={visit} sources={card.entries} />
+        ) : sample ? (
           <SampleBars target={target} research={research} open={open} />
         ) : (
           <Passages entries={card.entries} research={research} visit={visit} />

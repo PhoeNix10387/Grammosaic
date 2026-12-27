@@ -1,5 +1,9 @@
 """Loss-explicit model-facing views; full authoritative results stay addressable by result_ref."""
 
+import re
+
+from research_literature.reading.chunks import navigation_kind
+
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
 from grammosaic.assistant.workflows.literature_feedback import (
@@ -19,14 +23,16 @@ from grammosaic.assistant.workflows.report_reading import report_feedback
 
 from . import sample_validation_feedback
 from .bulk_feedback import BULK_READS, bulk_feedback, bulk_parent
-from .code_feedback import code_run_feedback, code_target_reads
+from .code_feedback import code_run_feedback, code_target_reads, trace_selection
 from .evidence_directory import attachment_kind
 from .evidence_directory import evidence_reading as evidence_reading
+from .object_facts import compact_table
 from .operation_feedback import transform_comparison_view
 from .sample_feedback import (
     candidate_card_view,
     candidate_definition_summaries,
     exploration_feedback,
+    matrix_location,
     sample_comparison_feedback,
     variable_read_view,
     variable_search_feedback,
@@ -65,6 +71,31 @@ _PARENT_READS = (
         "literature.keyword",
         "literature.hybrid",
     }
+)
+_VARIABLE_SEARCHES = {"variables.keyword", "variables.semantic", "variables.source.search"}
+_WHOLE_READS = _PARENT_READS | _VARIABLE_SEARCHES | {
+    "research.memory",
+    "research.ask",
+    "evidence.result",
+    "research.context",
+    "workspace.read",
+    "workspace.literature.add",
+    "workspace.literature.remove",
+    "workspace.bag.add",
+    "workspace.bag.remove",
+    "workspace.material.exclude",
+    "workspace.material.rename",
+    "workspace.exclusion.restore",
+    "materials.reduction.select",
+    "workspace.requirement.save",
+    "workspace.requirement.remove",
+    "workspace.goal.save",
+    "workspace.delegation.start",
+    "workspace.proposal.resolve",
+}
+_DEFINITION_NOTE = (
+    "Read each selected definition_ref with evidence.result for the original "
+    "definition, codes and source context."
 )
 _INNER_OVERVIEW_PATHS = {
     "exploration.compare": {"/left", "/right"},
@@ -118,6 +149,56 @@ def _reduction_view(value, base):
     }
 
 
+def _inquiry_feedback(receipt):
+    """Question uses retain their issued reader even when the case list is very large."""
+    from grammosaic.assistant.tasks.discussion_scope import analysis_use
+
+    from .object_facts import large_code_position
+
+    def project(item, path):
+        content = item.get("content") or {}
+        if content.get("kind") != "question" or not content.get("uses"):
+            return item
+        uses = [
+            analysis_use(use, item["id"], item["version"], index, include_short=True)
+            for index, use in enumerate(content["uses"])
+        ]
+        if uses == content["uses"]:
+            return item
+        return {
+            **item,
+            "content": {**content, "uses": uses},
+            "uses_read": evidence_read(path + "/content/uses"),
+        }
+
+    data, base = receipt["data"], receipt["result_ref"] + "#/data"
+    if receipt["tool"] == "workspace.inquiry.save":
+        value = project(data["value"], base + "/value")
+        if value is data["value"]:
+            return receipt
+        return {
+            **{k: v for k, v in receipt.items() if k != "input"},
+            "data": {**data, "value": value},
+        }
+    inquiry = dict(data["inquiry"])
+    for key in ("items", "findings"):
+        if not inquiry.get(key):
+            continue
+        rows = []
+        for index, item in enumerate(inquiry[key]):
+            path = f"{base}/inquiry/{key}/{index}"
+            if key == "items":
+                item = project(item, path)
+            elif any(large_code_position(t) for t in item.get("readings", [])):
+                item = {
+                    **{k: v for k, v in item.items() if k != "readings"},
+                    "readings_read": evidence_read(path + "/readings"),
+                }
+            rows.append(item)
+        inquiry[key] = rows
+    return {**receipt, "data": {**data, "inquiry": inquiry}}
+
+
 def _saved_passage_index(original):
     """Locate text in the saved edition. Indices are local to this receipt."""
     page = (original.get("data") or {}).get("value") or {}
@@ -145,11 +226,7 @@ def _saved_passage_index(original):
         if field == "units":
             heading = tuple(item.get("section_path") or ())
             page_number = item.get("page")
-            is_text = (
-                bool(item.get("text"))
-                and item.get("role") != "marginal"
-                and item.get("kind") != "paragraph_title"
-            )
+            is_text = bool(item.get("text")) and not navigation_kind(item)
             pointer = f"{base}/{index}/text"
         else:
             is_heading = item.lstrip().startswith("#")
@@ -183,17 +260,9 @@ def _saved_passage_index(original):
     }
 
 
-def _evidence_parent(reference, raw_value, result_lookup, original=None):
+def _evidence_parent(reference, raw_value, original):
     """Apply the original reader's view at named containers, keeping deep reads exact."""
     root, _, pointer = reference.partition("#")
-    if not pointer:
-        if isinstance(raw_value, dict) and (
-            raw_value.get("tool") in _PARENT_READS | {"evidence.result"}
-            or attachment_kind(raw_value) == "reduction"
-        ):
-            return compact(raw_value, result_lookup=result_lookup), {}
-        return None
-    original = original if original is not None else result_lookup(root)
     name = original["tool"]
     if name in {
         "code.artifact", "research.record.read", "research.record.save",
@@ -205,7 +274,9 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         if readings and not isinstance(raw_value, (dict, list)):
             return raw_value, {"quantity_readings": [q.model_dump(mode="json") for q in readings]}
     if name in sample_validation_feedback.READERS:
-        view = sample_validation_feedback.detail_view(original["data"]["value"], pointer, root + "#/data/value")
+        view = sample_validation_feedback.detail_view(
+            original["data"]["value"], pointer, root + "#/data/value"
+        )
         return (raw_value if view is None else view), {}
     if name == "exploration.missing_records":
         from .sample_feedback import missing_records_reading
@@ -227,7 +298,7 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         return bulk_parent(name, original, pointer, raw_value, reference), {}
     if name in {"code.read", "code.execute"} and pointer.startswith("/data/value/"):
         return raw_value, {}
-    if name == "variables.read" and pointer.startswith("/data/items/") and pointer[len("/data/items/"):].isdecimal():
+    if name == "variables.read" and re.fullmatch(r"/data/items/[0-9]+", pointer):
         return raw_value, {"projection": "selected_measurement_definition"}
     if attachment_kind(original) == "reduction" and pointer in {
         "/data",
@@ -240,10 +311,13 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
             return view, context
         projected = {**attachment, "value": view}
         return ({"value": projected} if pointer == "/data" else projected), context
-    if name in {"literature.read", "literature.web", "research.files"} and pointer in {"/data", "/data/value"}:
-        if document_directory(original):
-            view = compact(original)["data"]
-            return (view if pointer == "/data" else view["value"]), {}
+    if (
+        name in {"literature.read", "literature.web", "research.files"}
+        and pointer in {"/data", "/data/value"}
+        and document_directory(original)
+    ):
+        view = compact(original)["data"]
+        return (view if pointer == "/data" else view["value"]), {}
     if name in {"literature.contents", "web.fetch"} and pointer in {"/data", "/data/value"}:
         index = _saved_passage_index(original)
         if index is not None:
@@ -255,7 +329,9 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
         parts = pointer.split("/")
         if len(parts) == 4 and parts[1:3] == ["data", "items"] and parts[3].isdecimal():
             release = (original.get("resource_versions") or {}).get("literature")
-            return search_passage(raw_value, reference, release=release), {"projection": "selected_search_passage"}
+            passage = search_passage(raw_value, reference, release=release)
+            scope = "citation_only" if passage.get("navigation") else "selected_search_passage"
+            return passage, {"projection": scope}
 
     if name == "literature.catalogue" and pointer in {"/data", "/data/items"}:
         # Collection reads retain their semantic view; selected item paths stay exact.
@@ -313,6 +389,128 @@ def _evidence_parent(reference, raw_value, result_lookup, original=None):
     return value, context
 
 
+def _evidence_feedback(result, *, candidate_read, result_lookup):
+    """Select a view by the issuing reader and original location, never by payload keys."""
+    from grammosaic.research.evidence_readings import resolve_reading_source
+
+    requested = result.get("object_ref") or (result.get("input") or {}).get("result_ref")
+    if not requested:
+        return result
+    data = result["data"]
+    value = data["value"]
+    root, _, pointer = requested.partition("#")
+    if pointer:
+        parent = result_lookup(root) if result_lookup else None
+    else:
+        # A whole receipt is already authorized. Do not load it a second time.
+        parent = value if isinstance(value, dict) and value.get("result_ref") == root else None
+    reference = requested
+    if not result.get("object_ref"):
+        parent, reference, value = resolve_reading_source(parent, result_lookup, requested, value)
+    if reference != requested:
+        data = {**data, "value": value}
+        result = {**result, "input": {"result_ref": reference}, "data": data}
+
+    root, _, pointer = reference.partition("#")
+    if not parent or parent.get("result_ref") != root or parent.get("status") != "ok":
+        return result
+    tool = parent["tool"]
+
+    def reading(selected, **details):
+        return {**result, "data": {**data, "value": selected, **details}}
+
+    if not pointer:
+        if tool in {"literature.read", "literature.web", "research.files"} and document_directory(
+            parent
+        ):
+            return reading(compact(parent)["data"]["value"])
+        if tool in {"literature.contents", "web.fetch"}:
+            index = _saved_passage_index(parent)
+            if index is not None:
+                return reading(index)
+        if tool == "variables.read":
+            return reading(
+                {**parent, "data": variable_read_view(parent, directory=True)},
+                reading_note=_DEFINITION_NOTE,
+            )
+        if tool in _WHOLE_READS or attachment_kind(parent) == "reduction":
+            return reading(
+                compact(parent, candidate_read=candidate_read, result_lookup=result_lookup)
+            )
+        return result
+
+    if tool == "variables.read" and pointer in {"/data", "/data/items"}:
+        items = value["items"] if pointer == "/data" else value
+        summaries = candidate_definition_summaries(items, root + "#/data/items", directory=True)
+        selected = {**value, "items": summaries} if pointer == "/data" else summaries
+        return reading(selected, reading_note=_DEFINITION_NOTE)
+    if candidate_read and tool in _VARIABLE_SEARCHES and isinstance(value, dict):
+        if re.fullmatch(r"/data/items/[0-9]+", pointer) and isinstance(value.get("card"), dict):
+            return reading(candidate_card_view(value, reference))
+        if re.fullmatch(r"/data/items/[0-9]+/card", pointer) and {
+            "parameter", "codes", "context"
+        } <= value.keys():
+            projected = candidate_card_view({"card": value}, reference, card_reference=reference)
+            return reading(projected["card"], reading_note=projected["reading_note"])
+    if tool == "analysis.result" and pointer == "/data/value/facts":
+        # Archived analysis observations carry fact addresses relative to the result.
+        return reading([{**fact, "id": root + "#/data/value" + fact["pointer"]} for fact in value])
+
+    view = _evidence_parent(reference, value, parent)
+    if view is None:
+        return result
+    selected, context = view
+    # The source reader establishes which directories in this projection the host
+    # authored. A raw fragment never establishes that by containing a "tool" key.
+    if selected is not value:
+        context = {**context, "reading_tool": tool}
+    return {**reading(selected), **context}
+
+
+def _member_list_hint(snapshot, result_ref):
+    request = snapshot.get("request") or {}
+    if snapshot["kind"] == "exploration":
+        if not request.get("common_sample_ref") or not request.get("object_keys"):
+            return {}
+        intersection = ""
+    elif snapshot["kind"] == "code":
+        marks = (snapshot.get("visual_selection") or {}).get("items", [])
+        if not any(
+            source.get("sample_members")
+            and (source.get("language_key_column") or source.get("society_key_column"))
+            for mark in marks for source in mark["sources"]
+        ):
+            return {}
+        intersection = " For intersections, set command.alongside_ref to the other result_ref."
+    else:
+        return {}
+    return {
+        "reuse_selection": (
+            "To keep these originals across measurements, use exploration.lists.save with "
+            f"command.source_ref={result_ref} and command.title.{intersection} "
+            "Pass the saved ref as query.member_list_ref in exploration.read."
+        )
+    }
+
+
+def _selected_table_feedback(result, table):
+    """Preserve exact rows and the executable workspace target; link duplicate coordinates."""
+    rows = (table.get("selection") or {}).get("row_indices")
+    if result["tool"] == "code.artifact" and rows and not compact_table(rows):
+        root = result["result_ref"]
+        mount = table.get("selected_file") or {}
+        if (
+            mount.get("kind") == "artifact" and mount.get("run_id") == table.get("run_id")
+            and mount.get("artifact_name") == table.get("name") and mount.get("row_indices") == rows
+        ):
+            selector = {"selection_ref": root + "#/data/value/selection/row_indices"}
+            table = {**table, "selected_file": {**mount, "row_indices": selector}}
+        if (result.get("input") or {}).get("row_indices") == rows:
+            result = {k: v for k, v in result.items() if k != "input"}
+            result["input_read"] = evidence_read(root + "#/input")
+    return {**result, "data": {**result["data"], "value": table}}
+
+
 def compact(result, *, candidate_read=False, result_lookup=None):
     name, data = result["tool"], result["data"]
     if name in {"code.workspace", "code.edit"}:
@@ -320,6 +518,13 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     # Rejected reads carry public issues rather than the successful reader shape.
     if result.get("status") == "error" or data is None:
         return result
+    if name == "workspace.read" and data.get("evidence") and result.get("result_ref"):
+        return trace_selection(result)
+    if result.get("result_ref") and (
+        (name == "workspace.read" and data.get("inquiry"))
+        or (name == "workspace.inquiry.save" and data.get("value"))
+    ):
+        return _inquiry_feedback(result)
     if (
         name == "code.list"
         and result.get("status") == "no_matches"
@@ -341,7 +546,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "evidence.find_passages" and "matched_passages" in data["value"]:
         return passage_matches_view(result)
     if name in sample_validation_feedback.READERS:
-        view = sample_validation_feedback.overview(data["value"], result["result_ref"] + "#/data/value")
+        view = sample_validation_feedback.overview(
+            data["value"], result["result_ref"] + "#/data/value"
+        )
         return {**result, "data": {"value": view}}
     if name in BULK_READS:
         return bulk_feedback(result)
@@ -358,8 +565,11 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         value = data["value"]
         table = tabular_overview(result) or value
         return {**result, "data": {**data, "value": {**table, "visual_selection":
-            chart_selection_reading(value["visual_selection"], result["result_ref"] + "#/data/value/visual_selection",
-                                    run_id=value.get("run_id"), artifact_name=value.get("name"))
+            chart_selection_reading(
+                value["visual_selection"],
+                result["result_ref"] + "#/data/value/visual_selection",
+                run_id=value.get("run_id"), artifact_name=value.get("name"),
+            )
         }}}
     if name in {"literature.contents", "literature.read", "research.files", "literature.web"}:
         directory = document_directory(result)
@@ -368,13 +578,20 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             origin = (result.get("input") or {}).get("source_ref")
             if name == "literature.read" and origin and result_lookup:
                 root, _, path = origin.partition("#")
-                if path in {"", "/data/value", "/data/value/passages"} and page.get("source", {}).get("kind") == "web":
+                if (
+                    path in {"", "/data/value", "/data/value/passages"}
+                    and page.get("source", {}).get("kind") == "web"
+                ):
                     saved = result_lookup(root)
                     if saved and saved.get("tool") == "web.fetch":
                         view = compact(saved)["data"]["value"]
-                        return {**result, "data": {"value": {**view, "source": page["source"], "reading": page.get("reading")}}}
-            metadata = {k: page[k] for k in ("source", "reading", "total", "offset", "next_offset", "view",
-                                              "file", "missing_page_count") if k in page}
+                        return {**result, "data": {"value": {
+                            **view, "source": page["source"], "reading": page.get("reading")
+                        }}}
+            metadata = {k: page[k] for k in (
+                "source", "reading", "total", "offset", "next_offset", "view",
+                "file", "missing_page_count",
+            ) if k in page}
             suffix = "/units" if name == "literature.contents" else ""
             if name == "literature.contents":
                 directory.update(selected_wording(page, result["result_ref"]))
@@ -391,7 +608,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name in {"research.files", "code.artifact"}:
         table = tabular_overview(result)
         if table is not None:
-            return {**result, "data": {**data, "value": table}}
+            return _selected_table_feedback(result, table)
     if name == "measurement.read" and (data.get("value") or {}).get("publication"):
         from .literature_feedback import publication_view
 
@@ -402,7 +619,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "variables.source" and isinstance(data.get("items"), list):
         return measurement_sources(result)
     if name == "web.fetch":
-        from grammosaic.app.evidence.references import public_document_reading
+        from grammosaic.research.evidence_readings import public_document_reading
         from grammosaic.research.passages import verification_only
 
         page = data["value"]
@@ -416,15 +633,29 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         scope = page.get("reading_scope")
         if not scope:
             reading = public_document_reading(result, "")
-            scope = "title_only" if reading and reading["reading"]["scope"] == "title_only" else "returned_page_text"
-        overview = {"title": page["title"], "url": page["url"], "returned_text_ref": base + "/passages",
-                    "reading_scope": scope, "passage_count": len(passages)}
-        overview.update({k: page[k] for k in ("format", "page_count", "missing_text_pages", "sha256", "final_url") if k in page})
-        if links := page.get("data_links"):
-            overview.update(data_links=links[:12], data_links_total=len(links),
-                            data_links_ref=base + "/data_links")
-            if page.get("next_page"):
-                overview["next_page"] = page["next_page"]
+            scope = (
+                "title_only" if reading and reading["reading"]["scope"] == "title_only"
+                else "returned_page_text"
+            )
+        overview = {
+            "title": page["title"], "url": page["url"], "returned_text_ref": base + "/passages",
+            "reading_scope": scope, "passage_count": len(passages),
+        }
+        overview.update({
+            k: page[k]
+            for k in ("format", "page_count", "missing_text_pages", "sha256", "final_url")
+            if k in page
+        })
+        for key in ("data_links", "reading_links", "external_links"):
+            if links := page.get(key):
+                overview[key] = links[:12]
+                overview[key + "_total"] = len(links)
+                overview[key + "_ref"] = base + "/" + key
+        if page.get("next_page"):
+            overview["next_page"] = page["next_page"]
+        if scope == "links_only":
+            overview.pop("returned_text_ref")
+            return {**result, "data": {"value": overview}}
         if page.get("format") == "json":
             # File names and links are leads. No listed dataset has been read yet.
             overview.pop("returned_text_ref")
@@ -478,7 +709,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                 "tool": "evidence.result",
                 "arguments": {"result_ref": result["result_ref"] + "#/data/value/content"},
             }
-        code_reads = code_target_reads([*value.get("evidence_objects", []), *value.get("targets", [])])
+        code_reads = code_target_reads(
+            [*value.get("evidence_objects", []), *value.get("targets", [])]
+        )
         return {
             **{key: item for key, item in result.items() if key != "input"},
             "data": {**data, "value": view},
@@ -525,77 +758,9 @@ def compact(result, *, candidate_read=False, result_lookup=None):
     if name == "exploration.read":
         return exploration_feedback(result, data, value)
     if name == "evidence.result":
-        from grammosaic.app.evidence.references import resolve_reading_source
-
-        requested = (result.get("input") or {}).get("result_ref", "")
-        root, _, pointer = requested.partition("#")
-        # Whole snapshots already contain the authorized source. A selected field
-        # can only be interpreted using the identity of its stored parent.
-        parent = None
-        if not pointer and isinstance(value, dict) and value.get("result_ref") == root:
-            parent = value
-        elif pointer and result_lookup is not None:
-            parent = result_lookup(root)
-        reference = requested
-        if not result.get("object_ref"):
-            parent, reference, value = resolve_reading_source(parent, result_lookup, requested, value)
-        if reference != requested:
-            result = {**result, "input": {"result_ref": reference}, "data": {**data, "value": value}}
-            data = result["data"]
-        whole = not reference.partition("#")[2] and isinstance(value, dict) and value.get("result_ref") == reference
-        if whole and value.get("tool") in {"literature.read", "literature.web", "research.files"} and document_directory(value):
-            return {**result, "data": {**data, "value": compact(value)["data"]["value"]}}
-        if whole and value.get("tool") in {"literature.contents", "web.fetch"}:
-            index = _saved_passage_index(value)
-            if index is not None:
-                return {**result, "data": {**data, "value": index}}
-        if result_lookup is not None and (reference.partition("#")[2] or reference != requested):
-            reading = _evidence_parent(reference, value, result_lookup, parent)
-            if reading is not None:
-                selected, context = reading
-                return {**result, "data": {**data, "value": selected}, **context}
-        if whole and value.get("tool") in BULK_READS | sample_validation_feedback.READERS:
-            return {**result, "data": {**data, "value": compact(value)}}
-        if attachment_kind(value) == "reduction":
-            return {**result, "data": {**data, "value": compact(value)}}
-        # Rereading a saved collection gives a directory. Explicit definition
-        # reads retain the measurement and its current semantic interpretation.
-        definition_note = (
-            "Read each selected definition_ref with evidence.result for the original "
-            "definition, codes and source context."
+        return _evidence_feedback(
+            result, candidate_read=candidate_read, result_lookup=result_lookup
         )
-        if (
-            whole and value.get("tool") == "variables.read"
-        ):
-            return {
-                **result,
-                "data": {
-                    **data,
-                    "value": {**value, "data": variable_read_view(value, directory=True)},
-                    "reading_note": definition_note,
-                },
-            }
-        items = value.get("items") if isinstance(value, dict) else value
-        if (
-            isinstance(items, list)
-            and items
-            and all(
-                isinstance(item, dict) and {"measurement", "definition"} <= item.keys()
-                for item in items
-            )
-        ):
-            summaries = candidate_definition_summaries(
-                items, reference + "/items" if isinstance(value, dict) else reference, directory=True
-            )
-            view = {**value, "items": summaries} if isinstance(value, dict) else summaries
-            return {
-                **result,
-                "data": {
-                    **data,
-                    "value": view,
-                    "reading_note": definition_note,
-                },
-            }
     if "reading" in data:
         # Shared object reads and write receipts use the same domain directory.
         # Keep the original artifact addressable, including editable trial content.
@@ -650,22 +815,46 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             **cell_actions(located, result["result_ref"] + "#/data/value/value"),
             "original_read": evidence_read(result["result_ref"] + "#/data/value"),
         }
-    if name in {"workspace.reference", "workspace.visualization.read"} and value.get("kind") in {"exploration", "visualization"}:
+    if name in {"workspace.reference", "workspace.visualization.read"} and value.get("kind") in {
+        "exploration",
+        "visualization",
+    }:
+        if (
+            value.get("members") is None and (value.get("request") or {}).get("matrix_base")
+            and (query := value.get("read_query"))
+        ):
+            return {
+                **{k: v for k, v in result.items() if k != "input"},
+                "data": {
+                    "kind": value["kind"],
+                    **fields(value, "analysis", "deliver"),
+                    **matrix_location(value["request"], query),
+                    "columns": {m["id"]: m["name"] for m in value.get("materials", [])},
+                    "original_read": evidence_read(result["result_ref"] + "#/data/value"),
+                },
+            }
         if value.get("members") is not None:
             from .sample_feedback import selected_exploration_reading
 
             return {
                 **{key: item for key, item in result.items() if key != "input"},
                 "data": {"kind": value["kind"], **fields(value, "analysis", "deliver"),
-                         **selected_exploration_reading(value, result["result_ref"] + "#/data/value/members"),
-                         **({"members_read": evidence_read(result["result_ref"] + "#/data/value/members")}
+                         **selected_exploration_reading(
+                             value, result["result_ref"] + "#/data/value/members"
+                         ),
+                         **_member_list_hint(value, result["result_ref"]),
+                         **({"members_read": evidence_read(
+                                result["result_ref"] + "#/data/value/members"
+                            )}
                             if not value["members"].get("missing_diagnosis") else {})},
             }
     if name == "workspace.reference" and value.get("kind") == "reduction":
         view, context = _reduction_view(value["value"], result["result_ref"] + "#/data/value/value")
         return {**result, "data": {"value": {**value, "value": view}}, **context}
     if name == "workspace.reference" and value.get("kind") == "report":
-        view = report_feedback(result, value["value"], value_ref=result["result_ref"] + "#/data/value/value")
+        view = report_feedback(
+            result, value["value"], value_ref=result["result_ref"] + "#/data/value/value"
+        )
         return {**result, "data": {"value": {**value, "value": view["data"]["value"]}}}
     if name == "workspace.reference" and value.get("kind") == "code":
         run = value["value"]
@@ -698,6 +887,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
                         member_focus=value["request"].get("member_focus"),
                     ),
                     "execution": execution,
+                    **_member_list_hint(value, result["result_ref"]),
                     **access,
                 }
             },
@@ -716,7 +906,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             "projection": "saved_reduction_overview",
             **context,
         }
-    if name in {"variables.keyword", "variables.semantic", "variables.source.search"}:
+    if name in _VARIABLE_SEARCHES:
         return variable_search_feedback(result, data)
     if (
         name == "workspace.transform.read"
@@ -742,88 +932,14 @@ def compact(result, *, candidate_read=False, result_lookup=None):
             **result,
             "data": {
                 **variable_read_view(result),
-                "reading_note": "Use definition_ref for the field and provenance. A publication locates the original table and scoped sections. Read the relevant wording before relying on coding rules or exceptions.",
+                "reading_note": (
+                    "Use definition_ref for the field and provenance. A publication "
+                    "locates the original table and scoped sections. Read the relevant wording "
+                    "before relying on coding rules or exceptions."
+                ),
             },
         }
-    if (
-        name == "evidence.result"
-        and isinstance(value, dict)
-        and value.get("tool")
-        in {
-            "code.execute",
-            "code.read",
-            "variables.keyword",
-            "variables.semantic",
-            "research.memory",
-            "research.record.save",
-            "research.record.read",
-            "research.ask",
-            "evidence.result",
-            "research.context",
-            "workspace.read",
-            "workspace.literature.add",
-            "workspace.literature.remove",
-            "workspace.bag.add",
-            "workspace.bag.remove",
-            "workspace.material.exclude",
-            "workspace.material.rename",
-            "workspace.exclusion.restore",
-            "materials.reduction.select",
-            "workspace.requirement.save",
-            "workspace.requirement.remove",
-            "workspace.goal.save",
-            "workspace.delegation.start",
-            "workspace.proposal.resolve",
-        }
-        | _PARENT_READS
-        and value.get("result_ref")
-    ):
-        return {
-            **result,
-            "data": {
-                **data,
-                "value": compact(value, candidate_read=candidate_read, result_lookup=result_lookup),
-            },
-        }
-    elif (
-        name == "evidence.result"
-        and result.get("input", {}).get("result_ref", "").partition("#")[2] == "/data/value/facts"
-        and isinstance(value, list)
-    ):
-        root = result["input"]["result_ref"].partition("#")[0]
-        return {
-            **result,
-            "data": {
-                **data,
-                "value": [
-                    {**fact, "id": root + "#/data/value" + fact["pointer"]} for fact in value
-                ],
-            },
-        }
-    elif name == "evidence.result" and candidate_read and isinstance(value, dict):
-        if "measurement" in value and "card" in value:
-            return {
-                **result,
-                "data": {
-                    **data,
-                    "value": candidate_card_view(value, result["result_ref"] + "#/data/value"),
-                },
-            }
-        if {"parameter", "codes", "context"} <= value.keys():
-            projected = candidate_card_view(
-                {"card": value},
-                result["result_ref"] + "#/data/value",
-                card_reference=result["result_ref"] + "#/data/value",
-            )
-            return {
-                **result,
-                "data": {
-                    **data,
-                    "value": projected["card"],
-                    "reading_note": projected["reading_note"],
-                },
-            }
-    elif name == "research.memory":
+    if name == "research.memory":
         from grammosaic.assistant.tasks.memory import directory
 
         return {
@@ -851,6 +967,7 @@ def compact(result, *, candidate_read=False, result_lookup=None):
         out = {
             "source": value["source"],
             "content": source_block(content) if "hit" not in content else source_context(content),
+            **({"reading": value["reading"]} if value.get("reading") else {}),
         }
     if out is None:
         return result

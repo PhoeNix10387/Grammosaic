@@ -2,11 +2,11 @@
 
 import hashlib
 import json
-import re
 
 from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.research.knowledge.models import Anchor
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.table_locations import table_target, unique_column, upload_table
 
 
 def fingerprint(value):
@@ -19,8 +19,12 @@ def fingerprint(value):
 
 def canonical(ctx, target):
     """Translate a receipt position back to the native file, table cell or publication."""
-    from grammosaic.app.evidence.references import read_saved_evidence, resolve_owned
     from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.evidence_readings import (
+        original_evidence_location,
+        read_saved_evidence,
+        resolve_owned,
+    )
 
     if target.kind not in {"passage", "observation", "measurement"} or target.version:
         return target, None
@@ -36,8 +40,19 @@ def canonical(ctx, target):
     if pointer != "/data" and not pointer.startswith("/data/"):
         raise InvalidInputError("请选择实际读到的来源位置。")
     try:
-        resolve_owned(*ctx, saved, target.id + "#" + pointer)
-        locations = cited_objects(saved, pointer)
+        reference = target.id + "#" + pointer
+        resolve_owned(*ctx, saved, reference)
+        if saved.get("tool") == "evidence.result":
+            saved, address = original_evidence_location(
+                saved, lambda root: read_saved_evidence(*ctx, root), reference
+            )
+            root, _, pointer = address.partition("#")
+            if not saved or saved.get("research_id") != ctx[2] or saved.get("result_ref") != root:
+                raise NotFoundError()
+            pointer = pointer or "/data"
+            target = target.model_copy(update={"id": root, "pointer": pointer})
+            resolve_owned(*ctx, saved, address)
+        locations = cited_objects(saved, pointer, for_write=True)
     except (KeyError, IndexError, ValueError, TypeError) as exc:
         raise NotFoundError("无法定位这处记录。") from exc
     if len(locations) == 1 and locations[0].kind in {
@@ -52,7 +67,7 @@ def canonical(ctx, target):
 
 
 def _from_receipt(saved, target):
-    from grammosaic.app.evidence.references import upload_reading
+    from grammosaic.research.evidence_readings import upload_reading
 
     value = saved["data"].get("value") or {}
     if saved["tool"] == "research.files" and isinstance(value, dict):
@@ -62,19 +77,20 @@ def _from_receipt(saved, target):
         address = {"type": "upload", "sha256": item["sha256"]}
         if path := (item.get("archive") or {}).get("path"):
             address["member"] = path
-        part = re.fullmatch(r"/data/value/rows/(\d+)(?:/(\d+))?", target.pointer)
-        if part:
-            index = int(part[1])
-            numbers = value.get("row_numbers")
-            address["rows"] = [numbers[index] - 2 if numbers else value["offset"] + index]
+        if target.pointer.startswith("/data/value/rows/"):
+            # Sheet-specific readings retain the sheet as well as original row numbers.
+            selected = table_target(
+                RecordTarget(kind="upload", id=item["id"]),
+                upload_table(value),
+                target.pointer.removeprefix("/data/value"),
+            )
+            if selected is None:
+                raise InvalidInputError("请在原表中选择可唯一定位的行和列。")
+            address["rows"] = selected.row_indices
             if value.get("sheet"):
                 address["sheet"] = value["sheet"]
-            if part[2]:
-                header = value.get("columns") or []
-                column = int(part[2])
-                if column >= len(header) or header.count(header[column]) != 1:
-                    raise InvalidInputError("所选列没有唯一的列名。")
-                address["field"] = header[column]
+            if selected.column:
+                address["field"] = selected.column
         elif data := upload_reading(value, target.pointer):
             address.update(data["reading"]["location"])
             if len(address) == 2:
@@ -86,6 +102,10 @@ def _from_receipt(saved, target):
         from grammosaic.research.knowledge.scope import sample_address
 
         return sample_address(value, target.pointer)
+    if saved["tool"] == "variables.source":
+        from grammosaic.research.knowledge.scope import document_address
+
+        return document_address(saved["data"], target.pointer)
     return None
 
 
@@ -117,17 +137,89 @@ def _table_value(trace):
         return None
     if field:
         cols = table["columns"]
-        if cols.count(field) != 1 or any(len(row) <= cols.index(field) for row in table["rows"]):
+        if not unique_column(cols, field):
             raise InvalidInputError("所选字段在原表中无法唯一定位。")
-        cells = [row[cols.index(field)] for row in table["rows"]]
+        index = cols.index(field)
+        if any(len(row) <= index for row in table["rows"]):
+            raise InvalidInputError("所选记录中缺少这个字段。")
+        cells = [row[index] for row in table["rows"]]
         return cells[0] if len(cells) == 1 else cells
     return {"columns": table["columns"], "rows": table["rows"]}
 
 
 def locate(ctx, choice):
-    from grammosaic.research.evidence_trace import read_original
+    return _locate(ctx, choice, *canonical(ctx, choice.target))
+
+
+def _available_definitions(saved, pointer):
+    """Use the definition pinned in the reading, not a catalogue hash or today's version."""
+    from grammosaic.data.measurements.models import ContentReference
+
+    data = saved["data"]
+    if saved["tool"] == "variables.read":
+        readings = (
+            (f"/data/items/{i}", item, "definition")
+            for i, item in enumerate(data.get("items") or [])
+        )
+    else:
+        readings = [("/data/value", data.get("value"), "measurement")]
+    for path, item, field in readings:
+        if not isinstance(item, dict):
+            continue
+        # Interpretations, publications, and source table metadata are not
+        # definitions, even if returned alongside the same measurement.
+        if pointer in {"/data", "/data/items", path}:
+            selected = f"{path}/{field}"
+        elif any(
+            pointer == key or pointer.startswith(key + "/")
+            for key in (f"{path}/{field}", path + "/measurement_ref")
+        ):
+            selected = pointer
+        else:
+            continue
+        try:
+            ref = ContentReference.model_validate(item.get("measurement_ref"))
+        except ValueError:
+            yield None
+            continue
+        definition = item.get(field)
+        if not isinstance(definition, dict) or definition.get("id") != ref.id:
+            yield None
+            continue
+        yield {
+            "type": "measurement", "source": ref.id, "version": ref.digest, "pointer": selected
+        }
+
+
+def input_addresses(ctx, choice):
+    """Describe available inputs without claiming that they contributed to an output row."""
+    from grammosaic.research.knowledge.scope import feature_addresses
 
     target, saved = canonical(ctx, choice.target)
+    if (
+        saved
+        and saved["tool"] in {"variables.read", "measurement.read"}
+        and (definitions := list(_available_definitions(saved, target.pointer)))
+    ):
+        return definitions
+    if saved and saved["tool"] == "data.connections" and target.kind == "observation":
+        value = saved["data"].get("value")
+        if isinstance(value, dict) and value.get("kind") == "object_features":
+            return list(feature_addresses(value, target.pointer)) or [None]
+    origin = _locate(ctx, choice, target, saved)
+    address = origin.address
+    if address.get("local"):
+        return [None]
+    return [{
+        **address,
+        "source": address.get("source") or address.get("measurement") or origin.label,
+        "version": address.get("version") or address.get("sha256") or origin.key,
+    }]
+
+
+def _locate(ctx, choice, target, saved):
+    from grammosaic.research.evidence_trace import read_original
+
     if target.kind not in {
         "passage",
         "observation",
@@ -188,23 +280,21 @@ def locate(ctx, choice):
             "type": target.kind,
             "local": fingerprint([ctx[2], target.model_dump(mode="json", exclude_none=True)]),
         }
+    if excerpt is None and saved and address["type"] == "upload" and address.get("rows"):
+        excerpt = meta.get("value", meta.get("text"))
     if choice.quote is not None:
-        if not any(
-            choice.quote in text
-            for text in _text(
-                [
-                    excerpt,
-                    meta.get("text"),
-                    meta.get("value"),
-                    meta.get("web_excerpt"),
-                    meta.get("passages"),
-                ]
-            )
-        ):
+        # A table may be returned with its edition's statement and neighbouring
+        # cells. Only the data at the chosen address may support a quotation.
+        if target.row_indices or target.column or address.get("rows"):
+            selected = excerpt.get("rows", excerpt) if isinstance(excerpt, dict) else excerpt
+        else:
+            selected = [
+                excerpt, meta.get("text"), meta.get("value"), meta.get("web_excerpt"),
+                meta.get("passages"),
+            ]
+        if not any(choice.quote in text for text in _text(selected)):
             raise InvalidInputError("引文未出现在所选位置。可选择更准确的原文，或将转述写入注释。")
         excerpt = choice.quote
-    elif excerpt is None and saved and address["type"] == "upload" and address.get("rows"):
-        excerpt = meta.get("value", meta.get("text"))
     from grammosaic.research.knowledge.scope import native_identity
 
     identity = native_identity(address)

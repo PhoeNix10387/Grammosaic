@@ -9,6 +9,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    func,
     literal_column,
     text,
 )
@@ -27,6 +28,18 @@ class ResearchRecord(Base):
     payload: Mapped[dict] = mapped_column(JSON)
     view: Mapped[dict] = mapped_column(JSON)
     updated_at: Mapped[str] = mapped_column(String)
+
+
+class ProcessingDraftRow(Base):
+    """One independently edited page. Discard keeps only its identity and revision."""
+
+    __tablename__ = "workspace_processing_drafts"
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
+    )
+    page_id: Mapped[str] = mapped_column(String, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class ProposalRecord(Base):
@@ -202,6 +215,7 @@ TABLES = [
     PrivacyDomain.__table__,
     ResearchDeletion.__table__,
     ResearchRecord.__table__,
+    ProcessingDraftRow.__table__,
     ProposalRecord.__table__,
     RevisionRecord.__table__,
     InquiryRevisionRow.__table__,
@@ -223,6 +237,18 @@ class CommonSampleRow(Base):
     ref: Mapped[str] = mapped_column(String, primary_key=True)
     basis: Mapped[dict] = mapped_column(JSON)
     members: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class MemberListRow(Base):
+    """An explicitly kept selection. Every reuse addresses one immutable edition."""
+
+    __tablename__ = "workspace_member_lists"
+    research_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_researches.id", ondelete="CASCADE"), primary_key=True
+    )
+    ref: Mapped[str] = mapped_column(String, primary_key=True)
+    summary: Mapped[dict] = mapped_column(JSON)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class SampleDesignRow(Base):
@@ -294,6 +320,7 @@ class PairingScenarioPage(Base):
 TABLES.extend(
     [
         CommonSampleRow.__table__,
+        MemberListRow.__table__,
         SampleFormationPage.__table__,
         SampleDesignRow.__table__,
         PairingScenarioRow.__table__,
@@ -538,6 +565,23 @@ class CodeRunRow(Base):
     payload: Mapped[dict] = mapped_column(JSON)
 
 
+# Use identical SQLite expressions for the index and readers. JSON key bind
+# parameters would prevent the query planner from using a partial index.
+def _owner_field(field):
+    return func.coalesce(*(
+        func.json_extract(CodeRunRow.payload, literal_column(f"'$.{context}.{field}'"))
+        for context in ("delivery_context", "task_context")
+    ))
+
+
+BACKGROUND_RUN = func.json_extract(CodeRunRow.payload, literal_column("'$.background'")).is_(True)
+RUN_RESPONSIBILITY = _owner_field("task_id"), _owner_field("generation")
+BACKGROUND_RUN_INDEX = Index(
+    "ix_workspace_background_turn", CodeRunRow.research_id, *RUN_RESPONSIBILITY,
+    sqlite_where=BACKGROUND_RUN,
+)
+
+
 class CodeExitRow(Base):
     """Transient proof of exit until the run and its products commit together."""
 
@@ -695,7 +739,14 @@ for _source in _WORKBENCH_SOURCES:
 
 @event.listens_for(WorkbenchRevisionRow.__table__, "after_create")
 def _install_workbench_revisions(table, connection, **kwargs):
+    ensure_workbench_triggers(connection)
+
+
+def ensure_workbench_triggers(connection, *, repair=True):
     """Cover ORM, bulk and direct SQLite writes, including deletions and rollback."""
+    installed = dict(connection.exec_driver_sql(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
+    ).all())
     for source, predicate in _WORKBENCH_SOURCES.items():
         for operation, rows in (
             ("insert", ("NEW",)), ("update", ("NEW", "OLD")), ("delete", ("OLD",))
@@ -710,12 +761,23 @@ def _install_workbench_revisions(table, connection, **kwargs):
                 f"(SELECT research_id FROM workspace_tasks WHERE id={row}.task_id)"
                 if source is EventRow else f"{row}.research_id"
             )
-            connection.exec_driver_sql(f"""
-                CREATE TRIGGER {source.__tablename__}_feed_{operation}
+            name = f"{source.__tablename__}_feed_{operation}"
+            statement = f"""
+                CREATE TRIGGER {name}
                 AFTER {operation} ON {source.__tablename__} {when}
                 BEGIN
-                    INSERT INTO {table.name} (research_id, revision)
+                    INSERT INTO {WorkbenchRevisionRow.__tablename__} (research_id, revision)
                     SELECT id, 1 FROM workspace_researches WHERE id = {study}
                     ON CONFLICT(research_id) DO UPDATE SET revision = revision + 1;
                 END
-            """)
+            """.strip()
+            if installed.get(name) == statement:
+                continue
+            if not repair:
+                raise RuntimeError(
+                    f"Invalid workbench trigger {name}. Stop the service and run "
+                    "python -m scripts.ops.initialize_workspace before restarting."
+                )
+            if name in installed:
+                connection.exec_driver_sql(f"DROP TRIGGER {name}")
+            connection.exec_driver_sql(statement)

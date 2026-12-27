@@ -69,6 +69,7 @@ def cited_quantities(reference, artifact, pointer):
         return []
     if tool == "knowledge.contrast" and owned.get("collection") == "study":
         from grammosaic.research.knowledge.quantities import readings
+
         return readings(reference, artifact, owned, pointer)
     if tool in {"research.record.read", "research.record.save"}:
         readings = owned.get("quantity_readings") or []
@@ -182,6 +183,8 @@ def _sample_quantities(reference, artifact, owned, pointer):
         return []
     target = targets[0]
     loc = target.sample_reading
+    if loc and loc.estimate and sample.get("estimate"):
+        return _contrast_reading(reference, target, sample, pointer)
     if not loc or not loc.cell or not loc.axes:
         return []
     row, column = loc.cell
@@ -248,6 +251,105 @@ def _sample_quantities(reference, artifact, owned, pointer):
             },
         )
     ]
+
+
+def _contrast_reading(reference, target, sample, pointer):
+    """Preserve the actual two denominators even for a citation of the difference alone."""
+    base = pointer.removeprefix("/data/value")
+    if base.startswith("/value"):
+        base = base.removeprefix("/value")
+    if (
+        pointer not in _ROOTS
+        and not re.fullmatch(
+            r"/estimate(?:/estimate|/groups(?:/[01](?:/(?:estimate|weight_denominator|"
+            r"weighted_numerator|event_rows|rows|languages))?)?)?",
+            base,
+        )
+        and base != ""
+    ):
+        return []
+    estimate = sample["estimate"]
+    reading = target.sample_reading
+    spec = reading.estimate
+    groups = estimate["groups"]
+    values = {"point": estimate["estimate"]}
+    for name, group in zip(("reference", "focal"), groups, strict=True):
+        values.update(
+            {
+                name + "_denominator": group["rows"],
+                name + "_denominator_weight": group["weight_denominator"],
+                name + "_numerator_weight": group["weighted_numerator"],
+                name + "_point": group["estimate"],
+            }
+        )
+        if group.get("event_rows") is not None:
+            values[name + "_numerator"] = group["event_rows"]
+    columns = sample.get("columns") or {}
+    outcome = columns.get(spec.outcome_id) or {}
+    return [
+        CitedQuantity(
+            reference=reference,
+            kind="sample_contrast",
+            values=values,
+            semantics={
+                "unit": "fraction" if estimate["statistic"] == "proportion" else "original",
+                "statistic": estimate["statistic"],
+                "weighting": reading.weighting,
+                "outcome": outcome.get("name", spec.outcome_id),
+                "event": estimate.get("event_label") or spec.category,
+                "group": (columns.get(spec.contrast.column) or {}).get(
+                    "name", spec.contrast.column
+                ),
+                "reference": groups[0]["label"],
+                "focal": groups[1]["label"],
+                "direction": estimate["direction"],
+                "exact": bool(sample.get("match_filter")),
+                "retain_parent_weights": spec.retain_parent_weights,
+            },
+            context={
+                "target": target.model_dump(mode="json", exclude_none=True),
+                "allocation_rows": estimate["allocation_rows"],
+                "compared_rows": estimate["compared_rows"],
+                "shared_languages": estimate["shared_languages"],
+                **_present(sample, "comparison"),
+            },
+        )
+    ]
+
+
+def _contrast_text(meaning, values):
+    weighted = meaning["weighting"] != "members"
+    order = {
+        "members": "每行一份",
+        "equal_language": "先按语言分配，再分组",
+        "equal_language_within_group": "先分组，再按语言分配",
+    }[meaning["weighting"]]
+    if meaning["exact"]:
+        order += (
+            "，仅精确配对"
+            + ("，保留原权重" if meaning["retain_parent_weights"] else "，在保留行上重分")
+            if weighted
+            else "，仅精确配对"
+        )
+    proportion = meaning["statistic"] == "proportion"
+
+    def term(group):
+        label = meaning[group]
+        denominator = values.get(group + "_denominator_weight")
+        numerator = values.get(group + "_numerator_weight")
+        if not denominator or numerator is None:
+            return f"{label}（无有效分母）"
+        return f"{label}（{numerator:.6g} / {denominator:.6g}）"
+
+    outcome = meaning["outcome"] + (f"取“{meaning['event']}”的比例" if proportion else "的均值")
+    kind = "分子和分母按权重合计" if weighted else "分母为行数"
+    point = values.get("point")
+    delta = (
+        ""
+        if point is None
+        else (f"，差 {100 * point:+.4g} 个百分点" if proportion else f"，差 {point:+.5g}")
+    )
+    return f"{outcome}，{order}。{term('focal')}减去{term('reference')}{delta}。{kind}。"
 
 
 def _code_quantities(reference, artifact, owned, pointer):
@@ -343,12 +445,13 @@ def _plotted_quantity(reference, visual, item, target, owned):
     )
     support = item.get("support") or {}
     if support.get("row_index") == index:
-        values.update(
-            _present(support, "numerator", "denominator", "numerator_weight", "denominator_weight")
-        )
+        values.update(_present(support, *sorted(_BASE)))
         terms = {
             **_present(support, "unit", "scope", "outcome", "weighting", "count_unit", "rounded"),
             **terms,
+            # The checked subtraction is in the actual group order, even when
+            # the display labels have been edited independently.
+            **_present(support, "focal", "reference"),
         }
         fields.update(support.get("fields", {}))
     if chart.get("denominator_columns"):
@@ -383,8 +486,11 @@ def quantity_text(reading):
     """A local note at an evidence link. Never interpret a raw field as a rate."""
     meaning = reading.semantics
     values = {**(reading.context.get("basis") or {}), **reading.values}
+    if reading.kind == "sample_contrast":
+        return _contrast_text(meaning, values)
     if reading.kind == "coding_contrast":
         from grammosaic.research.knowledge.quantities import describe
+
         return describe(reading, values)
     if reading.kind == "table_cell":
         return f"{meaning['label']} = {values['value']}（原表值）"
@@ -425,15 +531,30 @@ def quantity_text(reading):
     weighting = meaning.get("weighting")
     if weighting and weighting != "members":
         text.append("每种语言等权" if weighting == "equal_language" else f"权重规则为{weighting}")
+    for side in ("focal", "reference"):
+        for suffix, label in (("_weight", "权重和"), ("", "记录数")):
+            num, den = side + "_numerator" + suffix, side + "_denominator" + suffix
+            if num in values and den in values and side in meaning:
+                text.append(f"{meaning[side]}的分子与分母{label}为 {values[num]}/{values[den]}")
     if "numerator" in values and "denominator" in values:
         text.append(f"分子与分母为 {values['numerator']}/{values['denominator']}")
     elif "numerator_weight" in values and "denominator_weight" in values:
-        text.append(
-            f"分子与分母的权重和为 {values['numerator_weight']}/{values['denominator_weight']}"
-        )
+        from grammosaic.research.key_comparisons import weight_text
+
+        def weight(key):
+            raw = str(values[key])
+            try:
+                number = Decimal(raw)
+            except InvalidOperation:
+                return raw
+            return weight_text(number) if number.is_finite() else raw
+
+        sums = f"{weight('numerator_weight')}/{weight('denominator_weight')}"
+        text.append(f"分子与分母的权重和为 {sums}")
     elif meaning.get("denominator_columns"):
         text.extend(
-            f"原表分母列 {key} 为 {value}" for key, value in meaning["denominator_columns"].items()
+            f"制图时标为分母的列 {key} 为 {value}"
+            for key, value in meaning["denominator_columns"].items()
         )
     for field, role in (("fit_count", "用于拟合"), ("average_count", "用于计算平均值")):
         if field in values:

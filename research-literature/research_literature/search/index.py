@@ -13,8 +13,9 @@ import numpy as np
 
 from research_literature.errors import LiteratureUnavailableError
 from research_literature.reading.identity import sha256, text_hash
-from research_literature.reading.validation import catalog_signature
+from research_literature.reading.validation import catalog_signature, file_signature, validate_file
 from research_literature.search.fusion import fuse_rrf
+from research_literature.search.postings import check_postings, probe_postings
 from research_literature.search.profile import PROFILE
 
 
@@ -29,31 +30,52 @@ def _index_files(folder: Path) -> tuple[dict, Path]:
         spec, path, complete = manifest["search"], folder / "search.sqlite", "complete"
     else:
         spec, path, complete = manifest, folder / "index.sqlite", "complete_not_selected"
-    if spec["status"] != complete or spec["profile"] != PROFILE["id"]:
+    if not isinstance(spec, dict) or (
+        spec.get("status") != complete or spec.get("profile") != PROFILE["id"]
+    ):
         raise ValueError("Unsupported literature search release")
+    if not spec.get("database_sha256"):
+        raise ValueError("Literature search release lacks a database checksum")
     return spec, path
 
 
-def verify_release(release: Path) -> dict:
+def _sealed_signature(database: Path) -> tuple:
+    # The release digest covers one file. Do not silently ignore unmerged writes.
+    main, wal = catalog_signature(database)
+    if wal or database.with_name(database.name + "-journal").exists():
+        raise ValueError("Search index has unsealed SQLite changes")
+    return main
+
+
+def _sealed_connection(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+
+
+def verify_release(release: Path, *, digest=sha256) -> dict:
     """Read back a published index without changing its bytes."""
     release = Path(release)
     manifest, database = _index_files(release)
-    if sha256(release / "vectors.npy") != manifest["vectors_sha256"]:
+    initial = _sealed_signature(database)
+    vector_path = release / "vectors.npy"
+    vector_stamp = file_signature(vector_path)
+    if digest(vector_path) != manifest.get("vectors_sha256"):
         raise ValueError("Vector index checksum changed")
-    if sha256(database) != manifest["database_sha256"]:
+    if digest(database) != manifest["database_sha256"]:
         raise ValueError("BM25 index checksum changed")
-    vectors = np.load(release / "vectors.npy", mmap_mode="r", allow_pickle=False)
+    vectors = np.load(vector_path, mmap_mode="r", allow_pickle=False)
     if (
         vectors.shape != (manifest["rows"], manifest["vector_dimension"])
         or vectors.dtype != np.float32
     ):
         raise ValueError("Vector index shape or dtype changed")
-    if not np.isfinite(vectors).all() or not np.allclose(
-        np.linalg.norm(vectors, axis=1), 1.0, atol=2e-4
-    ):
-        raise ValueError("Vector index contains invalid or non-unit rows")
+    for offset in range(0, len(vectors), 4096):
+        block = vectors[offset : offset + 4096]
+        if not np.isfinite(block).all() or not np.allclose(
+            np.linalg.norm(block, axis=1), 1.0, atol=2e-4
+        ):
+            raise ValueError("Vector index contains invalid or non-unit rows")
     structural = {}
-    with closing(_readonly(database)) as db:
+    with closing(_sealed_connection(database)) as db:
         if database.name == "search.sqlite":
             count = db.execute("SELECT count(*) FROM structures").fetchone()[0]
             if manifest.get("fields") != count:
@@ -65,17 +87,23 @@ def verify_release(release: Path) -> dict:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("BM25 index integrity failed")
         expected = 0
-        for ordinal, text, digest in db.execute(
+        for ordinal, text, expected_hash in db.execute(
             "SELECT ordinal,text,text_sha256 FROM passages ORDER BY ordinal"
         ):
-            if ordinal != expected or text_hash(text) != digest:
+            if ordinal != expected or text_hash(text) != expected_hash:
                 raise ValueError("Passage row/text identity changed")
             expected += 1
         if expected != manifest["rows"]:
             raise ValueError("Passage coverage differs from manifest")
-        for table in ("fts_words", "fts_trigrams"):
-            if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != expected:
-                raise ValueError(f"{table} coverage differs")
+        fields = database.name == "search.sqlite"
+        probe_postings(db, fields=fields)
+        # FTS5 exposes the full source comparison only as an INSERT. Keep this
+        # explicit audit off the query path and never make a sealed source writable.
+        with closing(sqlite3.connect("")) as scratch:
+            db.backup(scratch)
+            check_postings(scratch, fields=fields)
+    if initial != _sealed_signature(database) or vector_stamp != file_signature(vector_path):
+        raise ValueError("Search index changed during audit")
     return {
         **structural,
         "status": "verified",
@@ -119,7 +147,7 @@ _COMMON = {
 @lru_cache(maxsize=4)
 def _han_vocabulary(signature: tuple) -> tuple[str, ...]:
     """Expand short Han fragments inside unicode61 words without scanning all passages."""
-    with closing(_readonly(Path(signature[0][0]))) as db:
+    with closing(_sealed_connection(Path(signature[0]))) as db:
         db.execute("CREATE VIRTUAL TABLE temp.tokens USING fts5vocab('main','fts_words','row')")
         return tuple(
             r[0] for r in db.execute("SELECT term FROM tokens WHERE term GLOB '*[㐀-鿿]*'")
@@ -129,38 +157,60 @@ def _han_vocabulary(signature: tuple) -> tuple[str, ...]:
 class LiteratureSearchIndex:
     """Read-only index access; query encoding and reranking remain separate adapters."""
 
-    def __init__(self, release: Path):
+    def __init__(self, release: Path, *, selected_search=None):
         self.root = Path(release)
         self.manifest, database = _index_files(self.root)
-        self.db = _readonly(database)
+        if selected_search is not None and self.manifest != selected_search:
+            raise ValueError("Search manifest differs from the selected release")
         self._database = database
+        self._db_signature = _sealed_signature(database)
+        if validate_file(database, self.manifest["database_sha256"], sha256) != self._db_signature:
+            raise ValueError("Search index changed during open")
+        self._db = _sealed_connection(database)
         self._vectors = None
+
+    def _checked_signature(self):
+        if _sealed_signature(self._database) != self._db_signature:
+            raise ValueError("Search index changed while open")
+        return self._db_signature
+
+    @property
+    def db(self):
+        self._checked_signature()
+        return self._db
+
+    def probe(self):
+        probe_postings(self.db, fields=self._database.name == "search.sqlite")
 
     @property
     def vectors(self):
         """Load dense assets only when a caller requests the vector channel."""
+        path = self.root / "vectors.npy"
         if self._vectors is None:
-            path = self.root / "vectors.npy"
             try:
-                vectors = np.load(path, mmap_mode="r", allow_pickle=False)
+                signature = file_signature(path)
             except FileNotFoundError as exc:
                 raise LiteratureUnavailableError(
                     "Dense literature search requires vector index; "
                     "keyword search remains available"
                 ) from exc
+            if not self.manifest.get("vectors_sha256"):
+                raise ValueError("Literature search release lacks a vector checksum")
+            if validate_file(path, self.manifest["vectors_sha256"], sha256) != signature:
+                raise ValueError("Vector index changed during open")
+            vectors = np.load(path, mmap_mode="r", allow_pickle=False)
             if vectors.shape != (self.manifest["rows"], self.manifest["vector_dimension"]):
                 raise ValueError("Vector index shape differs from manifest")
             if vectors.dtype != np.float32:
                 raise ValueError("Vector index dtype differs from float32")
+            self._vector_signature = signature
             self._vectors = vectors
+        if file_signature(path) != self._vector_signature:
+            raise ValueError("Vector index changed while open")
         return self._vectors
 
-    @vectors.setter
-    def vectors(self, vectors):
-        self._vectors = vectors
-
     def close(self) -> None:
-        self.db.close()
+        self._db.close()
 
     def __enter__(self) -> LiteratureSearchIndex:
         return self
@@ -209,7 +259,8 @@ class LiteratureSearchIndex:
         if norm == 0:
             raise ValueError("Zero query vector")
         query = (query / norm).astype(np.float32, copy=False)
-        limit = max(0, min(limit, len(self.vectors)))
+        vectors = self.vectors
+        limit = max(0, min(limit, len(vectors)))
         if not limit:
             return []
         if chapter_id is not None:
@@ -217,7 +268,7 @@ class LiteratureSearchIndex:
             count = len(ordinals)
         elif work_ids is None:
             ordinals = None
-            count = len(self.vectors)
+            count = len(vectors)
         else:
             ordinals = np.fromiter(
                 (
@@ -238,9 +289,7 @@ class LiteratureSearchIndex:
                 if ordinals is None
                 else ordinals[start : start + 4096]
             )
-            matrix = (
-                self.vectors[start : start + 4096] if ordinals is None else self.vectors[selected]
-            )
+            matrix = vectors[start : start + 4096] if ordinals is None else vectors[selected]
             scores = np.asarray(matrix) @ query
             # selected is ascending. Stable selection also resolves ties on the
             # cutoff itself, before this block is merged with earlier blocks.
@@ -356,7 +405,7 @@ class LiteratureSearchIndex:
         if short := {term for term in han if len(term) < 3}:
             words.extend(
                 word
-                for word in _han_vocabulary(catalog_signature(self._database))
+                for word in _han_vocabulary(self._checked_signature())
                 if any(term in word for term in short)
             )
         allowed = None if work_ids is None else set(work_ids)

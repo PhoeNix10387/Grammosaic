@@ -68,3 +68,19 @@ for(x in -1:1) {
   wanted <- diff(c(0,plogis(c(-.7,1.2)-.65*x),1))
   stopifnot(max(abs(p-wanted))<.035)
 }
+
+# Fixed internal coordinates are absent from INLA's random hyperparameter draws.
+d$likelihood_hyper <- list(theta2=list(initial=log(1.9),fixed=TRUE),
+                           theta1=list(initial=-.7,fixed=TRUE))
+prior <- regression_prior_draws(d,5L,13L)
+fixed <- regression_joint_draws(fit_regression_input(d),128L,17L)
+for (draws in list(prior,fixed)) {
+  stopifnot(all(draws$thresholds[,1]==-.7),
+            max(abs(draws$thresholds[,2]-1.2))<1e-12)
+}
+stopifnot(abs(median(fixed$beta)-.65)<.1)
+d <- read_regression_input(args[3])
+d$likelihood_hyper <- list(theta1=list(fixed=TRUE,initial=-2*log(.4)))
+prior <- regression_prior_draws(d,5L,13L)
+fixed <- regression_joint_draws(fit_regression_input(d),128L,17L)
+stopifnot(all(abs(prior$sigma-.4)<1e-12),all(abs(fixed$sigma-.4)<1e-12))

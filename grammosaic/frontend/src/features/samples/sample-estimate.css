@@ -1,0 +1,205 @@
+.modal.modal-reading.common-sample-dialog:has(.sample-estimate) {
+  width: min(76rem, 94vw);
+}
+.sample-estimate,
+.estimate-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-content: start;
+  font-variant-numeric: tabular-nums;
+}
+.sample-estimate {
+  container: estimate / inline-size;
+}
+.sample-estimate .estimate-populations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  color: var(--color-text);
+  font-size: var(--text-body);
+  margin-bottom: 4px;
+}
+.estimate-rows caption b {
+  color: var(--color-data-primary);
+  font-size: var(--text-body);
+}
+.sample-estimate p,
+.sample-estimate figure {
+  margin: 0;
+}
+.sample-estimate .read-feedback:empty {
+  display: none;
+}
+.estimate-actions,
+.estimate-actions label,
+.estimate-intro,
+.estimate-rules,
+.estimate-restriction,
+.estimate-rows nav {
+  display: flex;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+}
+.estimate-actions label {
+  flex-wrap: nowrap;
+  gap: 7px;
+  white-space: nowrap;
+}
+.estimate-actions select,
+.estimate-actions input {
+  max-width: 100%;
+}
+.estimate-intro {
+  align-items: baseline;
+}
+.estimate-intro > span {
+  flex: 1 1 18rem;
+  line-height: 1.65;
+}
+.estimate-columns {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+}
+.estimate-columns label {
+  display: grid;
+  gap: 4px;
+  color: var(--color-text-secondary);
+}
+.estimate-columns select {
+  width: 100%;
+}
+.estimate-rules {
+  gap: 4px;
+}
+.sample-estimate button[aria-pressed="true"] {
+  color: var(--color-primary-hover);
+  background: var(--color-selected-surface);
+  border-color: var(--color-data-primary);
+}
+.estimate-figure {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 15rem;
+  gap: 18px;
+  border-block: 1px solid var(--color-border);
+  padding-block: 12px;
+}
+.estimate-figure figcaption {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  border-inline-start: 1px solid var(--color-border);
+}
+.estimate-figure figcaption strong {
+  font-size: 19px;
+  color: var(--color-data-primary);
+}
+.estimate-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(6rem, 1fr) minmax(10rem, 0.85fr);
+  gap: 12px;
+  align-items: center;
+  padding-block: 8px;
+}
+.estimate-side small,
+.estimate-rows small,
+.sample-estimate .estimate-note {
+  display: block;
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}
+.estimate-measure b {
+  font-size: var(--text-section);
+}
+.estimate-track {
+  background: var(--color-border);
+  height: 7px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.estimate-track span {
+  display: block;
+  height: 100%;
+  background: var(--color-data-primary);
+}
+.estimate-side[data-side="reference"] .estimate-track span {
+  background: var(--color-text-secondary);
+}
+.estimate-fraction {
+  text-align: center;
+}
+.estimate-fraction button {
+  background: none;
+  color: var(--color-primary);
+  padding: 2px 4px;
+  min-height: 26px;
+  border: 1px solid transparent;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.estimate-restriction {
+  background: var(--color-surface-soft);
+  padding: 8px 12px;
+  gap: 6px 8px;
+}
+.estimate-actions .estimate-attach {
+  margin-inline-start: auto;
+  color: var(--color-primary);
+}
+.estimate-rows nav {
+  justify-content: center;
+}
+.estimate-rows table {
+  width: 100%;
+}
+.estimate-rows :is(th, td) {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: start;
+}
+.estimate-rows th {
+  background: var(--color-surface-soft);
+}
+.estimate-rows caption {
+  color: var(--color-text-secondary);
+  text-align: start;
+  padding-bottom: 6px;
+}
+.estimate-rows .sample-scroll {
+  max-height: 38vh;
+}
+@container estimate (max-width: 55rem) {
+  .estimate-figure {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .estimate-figure figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 12px;
+    border: 0;
+  }
+}
+@container estimate (max-width: 36rem) {
+  .estimate-side {
+    grid-template-columns: minmax(0, 1fr) minmax(7rem, 1fr);
+    gap: 6px;
+  }
+  .estimate-side > span {
+    grid-column: span 2;
+  }
+  .estimate-side > span small {
+    display: inline;
+    margin-inline-end: 8px;
+  }
+  .estimate-rows table {
+    min-width: 37rem;
+  }
+}

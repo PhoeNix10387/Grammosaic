@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProgressReport } from "../../shared/api/report";
 import { isStudyUploadLink } from "../../shared/api/files";
 import { linkReportOriginals, reportOriginal } from "./reportOriginals";
@@ -266,7 +266,7 @@ export const reportKey = (research: string, id: string) => JSON.stringify([resea
 function useReportPosition(content: Document | undefined, key: string, active: boolean, positions: ReportPositions,
   onRead?: (position: EditionPosition) => void) {
   const notify = useRef(onRead);
-  const recordReview = useRef<((review?: string) => void) | null>(null);
+  const record = useRef<((review?: string, link?: Element) => void) | null>(null);
   notify.current = onRead;
   useLayoutEffect(() => {
     const view = content?.defaultView;
@@ -279,17 +279,16 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     let engaged = false;
     let frame = 0;
     const engage = () => { engaged = true; };
-    const remember = (review: string | undefined, publish: boolean) => {
+    const remember = (review: string | undefined, publish: boolean, link?: Element) => {
       if (!width || width !== view.innerWidth || !view.innerHeight) return;
       const edge = readingInset(content);
       const visible = (el: Element) => {
         const box = el.getBoundingClientRect();
         return box.bottom > edge && box.top < view.innerHeight;
       };
-      const focused = content.activeElement;
-      const anchor = focused?.matches(evidenceSelector) && visible(focused)
-        ? anchors.indexOf(focused)
-        : view.scrollY ? anchors.findIndex(visible) : -1;
+      const focused = link ?? content.activeElement;
+      const index = focused?.matches(evidenceSelector) && visible(focused) ? anchors.indexOf(focused) : -1;
+      const anchor = index >= 0 || !view.scrollY ? index : anchors.findIndex(visible);
       const position = {
         review,
         anchor, top: anchors[anchor]?.getBoundingClientRect().top ?? 0,
@@ -300,7 +299,7 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     };
     // The review controls are outside the frame. They need not trigger an
     // in-frame gesture or a scroll. Save the passage and its position together.
-    recordReview.current = review => remember(review, true);
+    record.current = (review, link) => remember(review, true, link);
     const schedule = () => {
       if (!frame) frame = view.requestAnimationFrame(() => {
         frame = 0;
@@ -332,7 +331,7 @@ function useReportPosition(content: Document | undefined, key: string, active: b
     content.addEventListener("focusin", schedule);
     content.addEventListener("toggle", schedule, true);
     return () => {
-      recordReview.current = null;
+      record.current = null;
       if (frame) view.cancelAnimationFrame(frame);
       for (const action of actions) view.removeEventListener(action, engage, true);
       view.removeEventListener("scroll", schedule);
@@ -341,7 +340,10 @@ function useReportPosition(content: Document | undefined, key: string, active: b
       content.removeEventListener("toggle", schedule, true);
     };
   }, [content, key, active, positions]);
-  return (review?: string) => recordReview.current?.(review);
+  const rememberLink = useCallback((link: Element) => {
+    record.current?.(positions.get(key)?.review, link);
+  }, [key, positions]);
+  return { rememberReview: (review?: string) => record.current?.(review), rememberLink };
 }
 
 export function SavedReportPreview({
@@ -424,7 +426,7 @@ export function SavedReportPreview({
   } | null>(null);
   const [places] = useState<ReportPositions>(() => positions ?? new Map());
   const editionKey = reportKey(report.research_id, report.id);
-  const rememberReview = useReportPosition(content, editionKey, active, places, onRead);
+  const { rememberReview, rememberLink } = useReportPosition(content, editionKey, active, places, onRead);
   useEffect(() => {
     if (!active || !content) return;
     return followContents(content);
@@ -480,6 +482,8 @@ export function SavedReportPreview({
         return;
       }
       setError("");
+      // Navigation can hide the frame before its next scroll/focus event.
+      rememberLink(link);
       content.querySelector("[data-checking]")?.removeAttribute("data-checking");
       link.setAttribute("data-checking", "");
       bookmark.current = {
@@ -493,7 +497,7 @@ export function SavedReportPreview({
     };
     content.addEventListener("click", open);
     return () => content.removeEventListener("click", open);
-  }, [active, content, report, preview, onOriginal]);
+  }, [active, content, report, preview, onOriginal, rememberLink]);
 
   useEffect(() => {
     const place = bookmark.current;

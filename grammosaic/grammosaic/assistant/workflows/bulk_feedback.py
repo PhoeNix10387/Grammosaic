@@ -61,7 +61,8 @@ _IDENTITIES = {
         "arms",
         "support",
     ),
-    "exploration.sample": ("language_key", "society_key", "object_key", "qualification"),
+    "exploration.sample": ("language_key", "society_key", "object_key", "qualification",
+        "parent_index","side","event","share_denominator"),
 }
 
 

@@ -594,6 +594,35 @@ def test_challenges_keep_exact_target_without_falsifying_or_following_replacemen
         assert tools.call(ctx, "research.record.save", command(**changes)).status == "error"
 
 
+def test_agent_correction_preserves_evidence_and_omitted_caveats(tools, active):
+    from grammosaic.assistant.workflows.runner import CallStep, ResearchAgent
+
+    ctx, store = active
+    agent = ResearchAgent(tools, ctx)
+    source = call(tools, ctx, "workspace.read")
+    assert store.write(
+        ctx.task_id, ctx.task_generation, "tool_completed", {},
+        artifact=source.model_dump(mode="json"),
+    )
+
+    def save(**fields):
+        arguments = command(**fields)
+        del arguments["operation_id"]
+        step = CallStep(kind="tool", name="research.record.save", arguments=arguments)
+        return call(tools, ctx, step.name, **agent.call_arguments(step)).data["value"]
+
+    original = save(qualification="Original sample only", limitations=["Sparse sample"],
+                    reconsider_when="New observations", evidence_refs=[source.result_ref])
+    preserved = save(action="correct", supersedes=original["id"], content="Corrected wording.")
+    for field in ("qualification", "limitations", "reconsider_when", "evidence_refs"):
+        assert preserved[field] == original[field]
+    cleared = save(action="correct", supersedes=preserved["id"], qualification="",
+                   limitations=[], reconsider_when=None, evidence_refs=[])
+    assert cleared["qualification"] == ""
+    assert cleared["limitations"] == cleared["evidence_refs"] == []
+    assert cleared["reconsider_when"] is None
+
+
 def test_correction_preserves_omitted_caveats_and_allows_explicit_clear(tools, active):
     ctx, _ = active
     original = call(

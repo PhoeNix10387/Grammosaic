@@ -5,6 +5,7 @@ import type {
   PathNode,
   PathTarget,
 } from "../../shared/api/workspace";
+import { codePart, fileReading, readingKey } from "../evidence/codeLocator";
 
 export type Analysis = InquiryOverview["analyses"][number] & { runLabel?: string };
 export type Fact = NonNullable<InquiryOverview["findings"]>[number];
@@ -16,19 +17,29 @@ export type Concept = InquiryItem & {
   content: Extract<InquiryContent, { kind: "concept" }>;
 };
 export type Usage = NonNullable<Branch["content"]["uses"]>[number];
-export type Open = (node: PathNode) => void;
-export type Visit = (target: PathTarget, title: string) => void;
+export type AnalysisReading = NonNullable<Usage["table"]>;
+export type Open = (node: PathNode, questionId?: string) => void;
+export type Visit = (target: PathTarget, title: string, questionId?: string) => void;
 
 // Prefer a saved title to repeating the initial message. A particular figure
 // can stand for the preview only when it is the one that the reading cites.
-export function analysisName(analysis: Analysis, overview: InquiryOverview, fact?: Fact) {
+export function analysisName(analysis: Analysis, overview: InquiryOverview, fact?: Fact, question?: Branch) {
   const { title, figures } = analysis;
+  const owners = branchesOf(overview).filter(q => relations(q, analysis.id).length);
+  if (owners.length > 1) {
+    if ([overview.interest?.text, overview.title, ...owners.map(q => q.content.text),
+        ...(overview.findings ?? []).filter(f => f.analysis_ids.includes(analysis.id)).map(f => f.title)].includes(title)) {
+      if (question && fact && position(fact, question.id)) return fact.title;
+      return "同一项分析的不同用途";
+    }
+    return title;
+  }
   if (title !== overview.interest?.text && title !== overview.title) return title;
-  const cited = figures?.find(v => fact?.cited_files.some(([run, file]) =>
-    v.run_id === run && v.artifact_name === file));
+  const cited = citedFigure(analysis, fact);
   if (cited) return cited.title;
   if (fact) return fact.title || "分析依据";
-  return figures?.length === 1 ? figures[0].title : analysis.runLabel || title;
+  const only = figures?.length === 1 && !analysis.tables.length && !owners.length;
+  return (only ? figures[0].title : analysis.runLabel) || title;
 }
 
 export const roles = {
@@ -40,8 +51,21 @@ export const roles = {
   subject: "待解释",
 } satisfies Record<NonNullable<Usage["role"]>, string>;
 
-export function sameTable(a: Analysis["tables"][number], b: Analysis["tables"][number]) {
+export function sameFile(a: AnalysisReading, b: AnalysisReading) {
   return a.run_id === b.run_id && a.artifact_name === b.artifact_name;
+}
+
+export function citedLocations(fact?: Fact) {
+  return (fact?.readings ?? []).flatMap((target) => fileReading(target) ?? []);
+}
+
+// A whole-chart preview must not stand in for a particular subset, a
+// differently weighted reading, or a choice between several cited charts.
+export function citedFigure(analysis: Analysis, fact?: Fact) {
+  const locations = citedLocations(fact);
+  if (locations.some(codePart)) return;
+  const matches = analysis.figures?.filter(v => locations.some(t => sameFile(v, t)));
+  return matches?.length === 1 ? matches[0] : undefined;
 }
 
 export function measurementKey(value: InquiryOverview["measurements"][number]["measurement"]) {
@@ -52,12 +76,34 @@ export function position(fact: Fact, id?: string) {
   return fact.positions.find((u) => u.question_id === id);
 }
 
+/** A use can be current without the researcher having endorsed the interpretation. */
+export function findingLabel(
+  fact: Pick<Fact, "basis" | "judgment_kind" | "origin">,
+  use?: Pick<Fact["positions"][number], "status" | "researcher_confirmed" | "decision">,
+) {
+  if (use?.status === "pending") return "需复核";
+  if (use?.researcher_confirmed)
+    return use.decision === "narrow" ? "研究者限定范围" : "研究者已确认";
+  if (fact.judgment_kind === "hypothesis") return "待检验的解释";
+  if (fact.basis === "program_fact" && fact.judgment_kind !== "interpretation") return "计算结果";
+  if (fact.basis === "source" && fact.judgment_kind !== "interpretation") return "原始资料";
+  if (fact.origin?.actor === "user") return "研究者提出";
+  if (fact.origin?.actor === "assistant")
+    return fact.judgment_kind === "interpretation" || fact.basis === "inference" ? "助手提出的解释" : "助手提出";
+  return fact.judgment_kind === "observation" ? "观察结果" : "研究判断";
+}
+
 export function branchesOf(overview: InquiryOverview) {
   return overview.items.filter((x): x is Branch => x.content.kind === "question");
 }
 
+export function relations(branch: Branch, analysis: string) {
+  return branch.content.uses?.filter((u) => u.analysis_id === analysis) ?? [];
+}
+
 export function relation(branch: Branch, analysis: string) {
-  return branch.content.uses?.find((u) => u.analysis_id === analysis);
+  const uses = relations(branch, analysis);
+  return uses.length === 1 ? uses[0] : undefined;
 }
 
 export function factsOf(overview: InquiryOverview, branch?: Branch) {
@@ -90,7 +136,7 @@ export function analysisQuestions(overview: InquiryOverview, questions = branche
   // participating branch. An explicit question use takes precedence over placement.
   const declared = new Set(questions.flatMap((q) => q.content.uses?.map((u) => u.analysis_id) ?? []));
   const owns = (q: Branch, facts: Fact[], id: string) =>
-    !!relation(q, id) ||
+    !!relations(q, id).length ||
     (!declared.has(id) && facts.some((f) => f.analysis_ids.length === 1 && f.analysis_ids[0] === id));
   return new Map(overview.analyses.map(({ id }) => [id, readings.filter(({ q, facts }) => owns(q, facts, id))]));
 }
@@ -119,9 +165,10 @@ export function graphPage(
         here.reduce((sum, item) => sum + branches.indexOf(item.q), 0) / Math.max(1, here.length);
       const owner = here.find((item) => item.q === current);
       const scoped = owner ?? here[0];
-      const usage = scoped && relation(scoped.q, analysis.id);
       const reading = (group?: typeof scoped) => {
-        const use = group && relation(group.q, analysis.id);
+        const purposes = group ? relations(group.q, analysis.id) : [];
+        const usage = purposes.length === 1 ? purposes[0] : undefined;
+        const locations = purposes.flatMap(u => u.table ? [u.table] : []);
         const eligible = (group?.facts ?? factsOf(overview)).filter(
           (f) =>
             f.analysis_ids.length === 1 &&
@@ -129,30 +176,33 @@ export function graphPage(
             position(f, group?.q.id)?.status !== "pending" &&
             f.judgment_kind !== "hypothesis",
         );
-        // One analysis can answer another question in a different figure or table.
-        // Prefer the record that actually cites a figure before naming a figure preview.
-        const fact = eligible.find(f => f.id === revealFact)
-          ?? eligible.find(f => analysis.figures?.some(v =>
-            f.cited_files.some(([r, n]) => v.run_id === r && v.artifact_name === n)))
-          ?? eligible.find(f => f.comparisons?.length) ?? eligible[0];
-        return { question: group?.q, usage: use, fact };
+        // Keep the purpose's actual selection. An unrelated whole figure
+        // or a different row of the same table cannot label this reading.
+        const scoped = locations.length ? eligible.filter(f => citedLocations(f).some(c =>
+          locations.some(t => readingKey(t) === readingKey(c)))) : eligible;
+        // A finding on the shared analysis can still have no file citation of
+        // its own. It can supply a statement, never a substitute file.
+        const unlocated = !scoped.length && eligible.length === 1 && !eligible[0].readings?.length;
+        const fact = scoped.find(f => f.id === revealFact) ??
+          (scoped.length === 1 ? scoped[0] : unlocated ? eligible[0] : undefined);
+        return { question: group?.q, usage, purposes, locations, fact };
       };
       const uses = here.map(reading);
       const first = uses[0];
       // Do not present one question's evidence as the reading for all questions.
-      const distinct = uses.some(
-        (u) =>
-          u.fact?.id !== first.fact?.id ||
-          u.usage?.table?.run_id !== first.usage?.table?.run_id ||
-          u.usage?.table?.artifact_name !== first.usage?.table?.artifact_name,
+      const distinct = uses.some((u) =>
+        u.fact?.id !== first.fact?.id ||
+        u.locations.length !== first.locations.length ||
+        u.locations.some((t, i) => readingKey(t) !== readingKey(first.locations[i])),
       );
+      const currentReading = uses.find(u => u.question === scoped?.q) ?? reading(scoped);
       return {
         analysis,
         all,
         here,
         center,
-        usage,
-        reading: reading(scoped),
+        usage: currentReading.usage,
+        reading: currentReading,
         uses,
         distinct,
         owner,
@@ -231,8 +281,10 @@ export function graphPage(
   const samePurpose = applications.every(
     (s) => !s?.clarified && s?.text === applications[0]?.text && s?.label === applications[0]?.label,
   );
-  const common =
-    shared && samePurpose && applications.every((s) => s?.reason === applications[0]?.reason);
+  const scopes = groups.map(g => position(g.facts[0], g.q?.id));
+  const common = shared && samePurpose && applications.every((s) => s?.reason === applications[0]?.reason) &&
+    scopes.every(use => use?.researcher_confirmed === scopes[0]?.researcher_confirmed &&
+      use?.scope_limit === scopes[0]?.scope_limit && use?.scope_basis === scopes[0]?.scope_basis);
   const displayed = (common ? groups.slice(0, 1) : groups).map((group, i) => {
     const use = applications[i];
     const scope =

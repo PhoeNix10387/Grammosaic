@@ -43,6 +43,10 @@ class LanguageContributions(Model):
         default=None, description="Column naming the linked records or societies."
     )
     glottocode_column: str | None = None
+    language_key_column: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="Explicit namespaced object key. The within-group key need not be one.",
+    )
 
 
 class GroupShare(Model):
@@ -69,8 +73,12 @@ def resolve_contributions(spec, chart, columns, rows, table):
             "For a difference, set focal to the first group in the subtraction. "
             "For separate proportions, set chart.group to the column of original group codes."
         )
-    if grouped_rates and chart.measure and chart.measure.unit != spec.scale:
-        raise InvalidInputError("Separate group proportions must use their declared scale.")
+    difference = len(group_order) == 2 and spec.focal is not None
+    unit = spec.scale
+    if difference:
+        unit = "percentage_points" if spec.scale == "percent" else "difference"
+    if chart.measure and chart.measure.unit != unit:
+        raise InvalidInputError(f"Use the declared contribution scale and direction: {unit}.")
     if spec.focal is not None and spec.focal not in spec.groups:
         raise InvalidInputError("Identify the focal group by its original group code.")
     if spec.focal is not None:
@@ -84,6 +92,7 @@ def resolve_contributions(spec, chart, columns, rows, table):
         spec.stratum,
         spec.partners,
         spec.glottocode_column,
+        spec.language_key_column,
         spec.weight,
     )
     if missing := [

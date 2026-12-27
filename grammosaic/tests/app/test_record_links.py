@@ -159,7 +159,7 @@ def test_aggregate_reads_frozen_input_rows_across_pages_aliases_and_same_named_u
     assert b.post(root + "/evidence/trace", json=source).status_code == 404
     assert a.post(root + "/evidence/trace", json={**source, "row_indices": [99]}).status_code == 409
     mistake = next(f for f in result["artifacts"] if f["name"] == "mistake.csv")
-    assert mistake["unresolved_row_links"] == ["raw"]
+    assert mistake["unresolved_row_links"] == [{"name": "raw", "source_rows_column": "index"}]
     partial = trace(a, root, {**selected, "artifact_name": "mistake.csv"})
     assert any(i["role"] == "unknown" for i in partial["inputs"])
     again = run(
@@ -249,9 +249,9 @@ open('outputs/unlinked.csv','w').write('members\\n0\\n')
                == "rates.csv" and x["role"] == "declared" for x in read["uses"])
     assert list(code_basis.inputs_for(result, "rates.csv"))[0]["artifact_name"] == "detail.csv"
     unresolved = next(x for x in result["artifacts"] if x["name"] == "unlinked.csv")
-    assert set(unresolved["unresolved_row_links"]) == {
-        "outputs/unlinked.csv",
-        "outputs/missing.csv",
+    assert {(e["name"], e["source_rows_column"]) for e in unresolved["unresolved_row_links"]} == {
+        ("outputs/unlinked.csv", "members"),
+        ("outputs/missing.csv", "members"),
     }
     assert not list(code_basis.inputs_for(result, "unlinked.csv"))
     assert not [x for x in trace(client, root, {**a, "artifact_name": "unlinked.csv"})["inputs"]
@@ -264,6 +264,241 @@ open('outputs/unlinked.csv','w').write('members\\n0\\n')
     affected = answers(client, root, q)
     assert affected["a"]["causes"][0]["kind"] == "fact"
     assert affected["b"]["status"] != "pending"
+
+
+def test_plot_uses_original_mount_positions_once_even_for_manual_marks(clients):
+    from grammosaic.research.code_views import (
+        SaveChart,
+        read_view,
+        read_visual_selection,
+        save_chart,
+    )
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = f"/api/researches/{rid}"
+    ctx = client.app.state.research, ok(client.get("/api/auth/me"))["id"], rid
+    detail = run(
+        client, root, [], r"open('outputs/detail.csv','w').write('lang\na\nb\nc\nd\n')",
+    )
+    summary = run(
+        client, root,
+        [dict(kind="artifact", name="raw", run_id=detail["id"],
+              artifact_name="detail.csv", row_indices=[3, 1, 0])],
+        r"""open('outputs/group.csv','w').write('g,n,used\nA,2,"[2,0,2]"\nB,1,[1]\nC,0,[]\n')""",
+        dict(name="raw", output="group.csv", source_rows_column="used"),
+    )
+    chart = dict(kind="bar", source=dict(artifact_name="group.csv"), x="g", y="n")
+    item = dict(
+        id="manual", label="A", unit="组",
+        sources=[dict(artifact_name="group.csv", row_indices=[0])],
+    )
+    spec = SaveChart(operation_id="test", title="各组记录", chart=chart, selections=[item])
+    saved = save_chart(*ctx, summary["id"], spec)
+    args = *ctx, summary["id"], saved.name
+    view = read_view(*args)
+    assert view.linked_rows["manual"][0].row_indices == [0, 3]
+    assert view.linked_rows["row:2"][0].row_indices == []
+    selection = read_visual_selection(*args, ["manual"])
+    mark, = selection.items
+    assert not any(s.sample_members for s in mark.sources)
+    link, = mark.linked_rows
+    assert (link.run_id, link.artifact_name, link.row_indices) == (
+        detail["id"], "detail.csv", [0, 3],
+    )
+    target = dict(kind="code", id=summary["id"], artifact_name=saved.name)
+    records = trace(client, root, {**target, "selection_ids": ["manual"]})["inputs"]
+    evidence, = [i for i in records if i["label"] == "计算原记录"]
+    assert trace(client, root, evidence["target"])["original"]["table"]["rows"] == [["a"], ["d"]]
+    empty = trace(client, root, {**target, "selection_ids": ["row:2"]})
+    # The file is still listed among the mounts available to this program.
+    # An empty positional link must not promote the mount into a used record set.
+    assert not any(
+        i["role"] != "available" and (i.get("target") or {}).get("id") == detail["id"]
+        for i in empty["inputs"]
+    ), empty["inputs"]
+    # The run saving a new chart may differ from the run that made its CSV.
+    linked = SaveChart(operation_id="other", title="记录", chart={
+        **chart, "source": {**chart["source"], "run_id": summary["id"]},
+        "member_links": [dict(source_rows_column="used", member_unit="记录")],
+    })
+    other = save_chart(*ctx, detail["id"], linked)
+    member, = read_visual_selection(*ctx, detail["id"], other.name, ["row:0"]).items
+    assert member.sources[-1].selection.rows == [["a"], ["d"]]
+    assert member.sources[-1].sample_members and not member.linked_rows
+
+
+def test_verified_count_members_work_at_publication_and_revision(clients):
+    from grammosaic.assistant.workflows.code_feedback import _chart_source
+    from grammosaic.research.code_views import (
+        SaveChart,
+        read_view,
+        read_visual_selection,
+        save_chart,
+    )
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = f"/api/researches/{rid}"
+    ctx = client.app.state.research, ok(client.get("/api/auth/me"))["id"], rid
+    result = run(
+        client, root, [],
+        r"""import json
+open('outputs/detail.csv','w').write('key,glottocode\nwals:a,aaab1111\nwals:b,aaab1111\nwals:c,\n')
+open('outputs/pct.csv','w').write('g,pct,yes,all\nA,50,[1],"[1,0]"\nB,0,[],[2]\n')
+links=[dict(source_rows_column=c, member_role=r, member_unit="语言", language_key_column="key")
+       for c,r in [('yes','numerator'),('all','denominator')]]
+view=dict(title='分组',chart=dict(kind='bar', source=dict(artifact_name='pct.csv'),
+          x='g',y='pct',member_links=links),
+          selections=[dict(id='one',label='甲',unit='组',
+              sources=[dict(artifact_name='pct.csv',row_indices=[0])])])
+open('outputs/pct.view.json','w').write(json.dumps(view))
+""",
+        *[dict(name="outputs/detail.csv", output="pct.csv", source_rows_column=k)
+          for k in ("yes", "all")],
+    )
+    assert _chart_source(result, ["pct.csv"])["linked_records"] == {
+        "pct.csv": {"yes": "outputs/detail.csv", "all": "outputs/detail.csv"}
+    }
+    artifact, = (a for a in result["artifacts"] if a["name"] == "pct.view.json")
+    assert artifact["view"], artifact.get("view_error")
+    args = *ctx, result["id"], artifact["name"]
+    view = read_view(*args)
+    assert not view.linked_rows
+    mark, other = view.selections
+    assert [s.derived_from for s in mark.sources] == [None, "yes", "all"]
+    assert mark.sources[-1].language_key_column == "key"
+    assert mark.sources[-1].glottocode_column == "glottocode"
+    assert [s.row_indices for s in mark.sources] == [[0], [1], [1, 0]]
+    assert [s.member_role for s in other.sources] == [None, "denominator"]
+    assert len(other.sources) == 2 and other.sources[1].row_indices == [2]
+    empty, = view.empty_members[other.id]
+    assert (empty.artifact_name, empty.member_role, empty.records) == ("detail.csv", "numerator", 0)
+    assert read_visual_selection(*args, [other.id]).items[0].empty_members == [empty]
+    assert [(cell.count, cell.total) for cell in view.group_rates.cells] == [(1, 2), (0, 1)]
+    manifest = view.original_manifest()
+    first, = manifest["selections"]
+    assert len(first["sources"]) == 1 and "linked_rows" not in manifest
+    updated = save_chart(*ctx, result["id"], SaveChart(operation_id="second", **manifest))
+    assert read_view(*ctx, result["id"], updated.name).selections == view.selections
+    current = read_visual_selection(*ctx, result["id"], updated.name, ["one"])
+    assert current.items[0].sources[-1].selection.rows == [
+        ["wals:b", "aaab1111"], ["wals:a", "aaab1111"],
+    ]
+
+
+def test_invalid_or_ambiguous_positions_do_not_silently_create_members(clients):
+    from grammosaic.assistant.workflows.code_feedback import _chart_source
+    from grammosaic.errors import InvalidInputError
+    from grammosaic.research.code_views import SaveChart, read_view, save_chart
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = f"/api/researches/{rid}"
+    ctx = client.app.state.research, ok(client.get("/api/auth/me"))["id"], rid
+    value = run(
+        client, root, [],
+        r"""open('outputs/d.csv','w').write('key\none\ntwo\n')
+open('outputs/g.csv','w').write('g,n,rows,ambiguous,empty,bad\nA,1,0,1,[],99\n')
+""",
+        *[dict(name="outputs/d.csv", output="g.csv", source_rows_column=c)
+          for c in ("rows", "ambiguous", "empty", "bad")],
+        dict(name="outputs/absent.csv", output="g.csv", source_rows_column="ambiguous"),
+    )
+
+    def save(*specs):
+        links = [dict(source_rows_column=col, member_role=role, member_unit="条")
+                 for col, role in specs]
+        chart = dict(kind="bar", source=dict(artifact_name="g.csv"), x="g", y="n",
+                     member_links=links)
+        cmd = SaveChart(operation_id=uuid4().hex, title="条数", chart=chart)
+        return save_chart(*ctx, value["id"], cmd)
+
+    available = _chart_source(value, ["g.csv"])["linked_records"]["g.csv"]
+    assert set(available) == {"rows", "empty"}
+    g = next(a for a in value["artifacts"] if a["name"] == "g.csv")
+    assert g["unresolved_row_links"] == [
+        {"name": "outputs/d.csv", "source_rows_column": "bad"},
+        {"name": "outputs/absent.csv", "source_rows_column": "ambiguous"},
+    ]
+    plain = read_view(*ctx, value["id"], save().name)
+    assert all(x.source_rows_column != "bad" for x in plain.linked_rows["row:0"])
+    for column in ("ambiguous", "bad", "unknown"):
+        with pytest.raises(InvalidInputError, match="one verified CSV source"):
+            save((column, None))
+    with pytest.raises(InvalidInputError, match="complete denominator"):
+        save(("rows", "numerator"), ("empty", "denominator"))
+
+
+def test_link_identity_and_order_survive_unknown_and_explicitly_empty_subsets(clients):
+    from grammosaic.errors import ConflictError
+    from grammosaic.research.code_views import SaveChart, read_visual_selection, save_chart
+    from grammosaic.research.objects import ChartMemberFocus
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = f"/api/researches/{rid}"
+    ctx = client.app.state.research, ok(client.get("/api/auth/me"))["id"], rid
+    result = run(
+        client, root, [],
+        r"""open('outputs/d.csv','w').write('first,second\nwals:a,wals:x\nwals:b,wals:y\nwals:c,wals:z\n')
+open('outputs/g.csv','w').write('g,p,all,reverse,yes,other\nA,50,"[0,1]","[1,0]",[1],[]\nB,0,[2],[2],[],[]\n')
+""",
+        *[dict(name="outputs/d.csv", output="g.csv", source_rows_column=k)
+          for k in ("reverse", "yes", "other", "all")],
+    )
+    run_id = result["id"]
+    base = dict(source_rows_column="all", member_role="denominator",
+                member_unit="language", language_key_column="first")
+
+    def read(*links, selections=None):
+        spec = SaveChart(
+            operation_id=uuid4().hex, title="两组比例", selections=selections or [],
+            chart=dict(kind="bar", source=dict(artifact_name="g.csv"), x="g", y="p",
+                       member_links=[base, *links]),
+        )
+        saved = save_chart(*ctx, run_id, spec)
+        ids = ["a" if selections else "row:0", "row:1"]
+        return read_visual_selection(*ctx, run_id, saved.name, ids)
+
+    def focus(role, indices, comparison):
+        return ChartMemberFocus(run_id=run_id, artifact_name="d.csv", role=role,
+                                row_indices=indices, reference_rows=comparison)
+
+    selection = read()
+    first = selection.model_copy(update={"items": selection.items[:1]})
+    first.verify_focus(focus("denominator", [0, 1], [0, 1]))
+    for role, rows in (("numerator", []), ("remainder", [0, 1])):
+        with pytest.raises(ConflictError):
+            first.verify_focus(focus(role, rows, [0, 1]))
+    num = dict(source_rows_column="yes", member_role="numerator",
+               member_unit="language", language_key_column="first")
+    both = read(num)
+    assert {link.source_rows_column: link.row_indices for link in both.items[0].linked_rows} == {
+        "reverse": [1, 0], "other": [],
+    }
+    assert {link.source_rows_column: link.row_indices for link in both.items[1].linked_rows} == {
+        "reverse": [2], "other": [],
+    }
+    both.verify_focus(focus("remainder", [0, 2], [0, 1, 2]))
+    second = both.model_copy(update={"items": both.items[1:]})
+    second.verify_focus(focus("numerator", [], [2]))
+    second.verify_focus(focus("remainder", [2], [2]))
+    for changed in ({"member_unit": "variety"}, {"language_key_column": "second"}):
+        mismatch = read({**num, **changed})
+        other = mismatch.model_copy(update={"items": mismatch.items[1:]})
+        with pytest.raises(ConflictError):
+            other.verify_focus(focus("remainder", [2], [2]))
+    # A known numerator for A does not establish the missing one for B.
+    partial = read(selections=[dict(id="a", label="A", unit="组", sources=[
+        dict(artifact_name="g.csv", row_indices=[0]),
+        dict(artifact_name="d.csv", row_indices=[1], sample_members=True,
+             member_role="numerator", member_unit="language", language_key_column="first"),
+    ])])
+    partial.verify_focus(focus("denominator", [0, 1, 2], [0, 1, 2]))
+    for role, rows in (("numerator", [1]), ("remainder", [0, 2])):
+        with pytest.raises(ConflictError):
+            partial.verify_focus(focus(role, rows, [0, 1, 2]))
 
 
 def test_correction_tracks_only_declared_rows_and_their_plotted_marks(clients, monkeypatch):

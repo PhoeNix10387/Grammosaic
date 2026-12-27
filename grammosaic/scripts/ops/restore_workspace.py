@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,16 +15,46 @@ from sqlalchemy import select, text
 
 from grammosaic.app.storage import TABLES, PrivacyDomain
 from grammosaic.platform.database import Database
+from grammosaic.research.archives import public_original
 from grammosaic.research.privacy import (
     apply_decisions,
     journal_path,
     read_decisions,
     write_decisions,
 )
+from grammosaic.research.upload_jobs import is_literature_pdf, restore_text
+from scripts.ops.initialize_workspace import repair_workspace_schema
+from scripts.ops.workspace_maintenance import live_database, maintenance, read_database
 
 
-def _open_readonly(path):
-    return closing(sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True))
+def _authority(current):
+    if current is None:
+        return None
+    path = current.resolve(strict=True)
+    if path.is_file():
+        if path.stat().st_nlink != 1:
+            raise ValueError("A linked backup cannot certify current deletion decisions")
+        root = path.parent.parent
+        if path == root / "privacy/deletions.json" and (root / "state/accounts.sqlite3").is_file():
+            # A committed withdrawal may still be waiting for its journal write.
+            return root
+    return path
+
+
+@contextmanager
+def _recovery_window(current, source=None):
+    """Coordinate installed runtimes without writing locks to sealed or off-site media."""
+    current = _authority(current)
+    roots = set()
+    if current is not None and current.is_dir():
+        roots.add(current.resolve(strict=True))
+    if source is not None and (source / "service.lock").exists():
+        roots.add(source.resolve(strict=True))
+    with ExitStack() as stack:
+        for root in sorted(roots):
+            if not (root / "snapshot.json").exists():
+                stack.enter_context(maintenance(root, offline=True))
+        yield current
 
 
 def _current_decisions(authority, database=None):
@@ -39,10 +69,11 @@ def _current_decisions(authority, database=None):
         raise ValueError("A backup cannot certify current deletion decisions")
     if authority.is_file():
         return read_decisions(authority)
-    with _open_readonly(database or authority / "state/accounts.sqlite3") as current:
-        domain, started = current.execute(
+    with read_database(database or authority / "state/accounts.sqlite3") as current:
+        current.execute("BEGIN")
+        [(domain, started)] = current.execute(
             "SELECT id, journal_started FROM privacy_domain"
-        ).fetchone()
+        )
         saved = dict(current.execute("SELECT research_id, deleted_at FROM privacy_deletions"))
         saved.update(
             current.execute(
@@ -58,12 +89,12 @@ def _current_decisions(authority, database=None):
     return domain, saved
 
 
-def _apply(database_file, authority, *, authority_database=None):
-    domain, decisions = _current_decisions(authority, authority_database)
+def _apply(database_file, domain, decisions):
     db = Database("sqlite+pysqlite:///" + database_file.as_uri() + "?mode=rw&uri=true")
     try:
         with db.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            repair_workspace_schema(session.connection())
             merged = apply_decisions(session, domain, decisions)
             # A token valid at backup time may since have been revoked. This
             # applies to copies only, never to an in-place software handover.
@@ -77,13 +108,16 @@ def _apply(database_file, authority, *, authority_database=None):
     with closing(sqlite3.connect(database_file)) as conn:
         conn.execute("VACUUM")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if conn.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+            raise ValueError("Could not seal the recovered database")
         if conn.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Recovery source contains broken database references")
-    return domain, merged
+    return merged
 
 
 def _stage_database(backup, destination, authority, *, require_workspace, authority_database=None):
-    with _open_readonly(backup) as source:
+    with read_database(backup) as source:
+        source.execute("BEGIN")
         if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Recovery source failed SQLite integrity check")
         tables = {
@@ -101,22 +135,73 @@ def _stage_database(backup, destination, authority, *, require_workspace, author
         with closing(sqlite3.connect(destination)) as db:
             source.backup(db)
     if workspace:
-        return _apply(destination, authority, authority_database=authority_database)
+        original = _current_decisions(authority, authority_database)
+        merged = _apply(destination, *original)
+        return original, merged
 
 
 def restore(backup: Path, target: Path, *, current=None):
     """Recover a database for inspection. No unfiltered database appears at the target."""
     backup = backup.resolve(strict=True)
-    if backup.parent.name == "state" and backup.name == "accounts.sqlite3":
-        _check_snapshot(backup.parent.parent, current)
+    runtime = (backup.parent.parent if backup.parent.name == "state"
+               and backup.name == "accounts.sqlite3" else None)
     target = target.absolute()
     if target.exists() or target.is_symlink():
         raise FileExistsError("Choose a new destination; existing records are never overwritten")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=target.parent) as staging:
+    with (
+        _recovery_window(current, runtime) as authority,
+        TemporaryDirectory(dir=target.parent) as staging,
+    ):
+        if runtime:
+            _check_snapshot(runtime, current)
         staged = Path(staging) / "database.sqlite3"
-        _stage_database(backup, staged, current, require_workspace=False)
+        decisions = _stage_database(backup, staged, authority, require_workspace=False)
+        if decisions and decisions[0] != _current_decisions(authority):
+            raise ValueError("Deletion decisions changed during recovery")
         os.link(staged, target)
+
+
+def _public_archives(uploads, execute, owner, research_id):
+    """Each public ZIP registers its original indirectly through its members."""
+    members = {item["id"] for item in uploads}
+    operations, archives = {}, {}
+    for item in uploads:
+        source = item.get("public_source") or {}
+        archive = item.get("archive")
+        key = source.get("archive_file_id")
+        if archive is None and key is None:
+            continue
+        if not archive or not isinstance(archive.get("id"), str) or not archive["id"]:
+            raise ValueError("Invalid archive operation")
+        operation = archive["id"]
+        if operations.setdefault(operation, key) != key:
+            raise ValueError("Inconsistent archive references")
+        if item.get("public_source") is None:
+            continue  # Local ZIP imports store only the accepted members.
+        if not isinstance(key, str) or not key or key in members:
+            raise ValueError("Invalid public archive reference")
+        record = {"operation": operation, **public_original(item)}
+        if type(record["size"]) is not int or not record["sha256"] or not record["filename"]:
+            raise ValueError("Incomplete public archive record")
+        if archives.setdefault(key, record) != record:
+            raise ValueError("Inconsistent public archive records")
+    # Losing public_source on every surviving member makes a public import look
+    # local. Check only that operation's receipt, never restore files from it.
+    for operation, key in operations.items():
+        if key is not None:
+            continue
+        recorded = execute(
+            """SELECT f.value ->> '$.id'
+               FROM workspace_receipts r, json_each(r.result, '$.archive.files') f
+               WHERE r.owner_id = ? AND r.operation_id = ?
+                 AND r.result ->> '$.research_id' = ?
+                 AND f.value ->> '$.public_source.archive_file_id' IS NOT NULL""",
+            (owner, operation, research_id),
+        )
+        if any(file_id in members for file_id, in recorded):
+            raise ValueError("Missing public archive reference recorded at import")
+    return archives
 
 
 def _copy_assets(source, root):
@@ -153,13 +238,30 @@ def _copy_assets(source, root):
         copy(*parts)
         verify(root.joinpath(*parts), item)
 
-    with _open_readonly(root / "state/accounts.sqlite3") as db:
-        for rid, uploads in db.execute("SELECT id, payload -> '$.files' FROM workspace_researches"):
-            for item in json.loads(uploads or "null") or ():
-                tracked = ("original", "prepare", "text.json", "metadata.json", "passages.sqlite3")
-                for name in tracked:
-                    copy("uploads", rid, item["id"], name)
-                verify(root / "uploads" / rid / item["id"] / "original", item)
+    counts = {"registered_files": 0, "public_archives": 0}
+    with read_database(root / "state/accounts.sqlite3") as db:
+        for rid, owner, uploads in db.execute(
+            "SELECT id, owner_id, payload -> '$.files' FROM workspace_researches"
+        ):
+            items = json.loads(uploads or "null") or ()
+            for key, archive in _public_archives(items, db.execute, owner, rid).items():
+                copy("uploads", rid, key, "original")
+                path = root / "uploads" / rid / key / "original"
+                verify(path, archive)
+                if path.stat().st_size != archive["size"]:
+                    raise ValueError("Recovery file differs from its public archive size")
+                counts["public_archives"] += 1
+            for item in items:
+                copy("uploads", rid, item["id"], "original")
+                original = root / "uploads" / rid / item["id"] / "original"
+                verify(original, item)
+                if original.stat().st_size != item["size"]:
+                    raise ValueError("Recovery file differs from its registered size")
+                if is_literature_pdf(item):
+                    for name in ("prepare", "text.json", "metadata.json", "passages.sqlite3"):
+                        copy("uploads", rid, item["id"], name)
+                    restore_text(original.parent, db.execute)
+                counts["registered_files"] += 1
         environments = set()
         for rid, run, inputs, outputs, recovery, environment, pending in db.execute(
             "SELECT r.research_id, r.id, r.payload -> '$.resolved_files', "
@@ -210,6 +312,7 @@ def _copy_assets(source, root):
         for key in environments:
             copy("code-runs", "environments", key + ".json")
             verify(root / "code-runs/environments" / (key + ".json"), {"sha256": key})
+    return counts
 
 
 def _verify_invocation(directory, verify):
@@ -233,8 +336,16 @@ def snapshot_runtime(source: Path, target: Path, *, database=None, foundation=No
     """Create a private, self-contained copy of the registered study files of a stopped store."""
     if (source / "snapshot.json").exists():
         raise ValueError("Recover the snapshot with current deletion decisions first")
+    with maintenance(source, offline=True, database=database):
+        return snapshot_stopped(
+            source, target, database=database, foundation=foundation, release=release
+        )
+
+
+def snapshot_stopped(source, target, *, database, foundation, release):
+    """The caller holds the publication barrier and has shut down all workers."""
     database = database or source / "state/accounts.sqlite3"
-    with _open_readonly(database) as watcher:
+    with live_database(database) as watcher:
         original = watcher.execute("PRAGMA data_version").fetchone()
         info = {
             "created_at": datetime.now(UTC).isoformat(),
@@ -242,11 +353,11 @@ def snapshot_runtime(source: Path, target: Path, *, database=None, foundation=No
             "foundation": foundation,
         }
 
-        def seal(root, domain, decisions):
+        def seal(root, counts):
+            info["uploads"] = counts
             info["database_sha256"] = _hash(root / "state/accounts.sqlite3")
             (root / "snapshot.json").write_text(json.dumps(info, indent=2))
-            if (watcher.execute("PRAGMA data_version").fetchone() != original
-                    or _current_decisions(source, database) != (domain, decisions)):
+            if watcher.execute("PRAGMA data_version").fetchone() != original:
                 raise ValueError("The installation changed during backup")
 
         _materialize(source, target, current=source, database=database, seal=seal)
@@ -271,8 +382,9 @@ def _check_snapshot(source, current, foundation=None):
 def restore_runtime(source: Path, target: Path, *, current, foundation=None):
     """Recover a stopped snapshot using decisions from the present installation."""
     source = source.resolve(strict=True)
-    _check_snapshot(source, current, foundation)
-    _materialize(source, target, current=current)
+    with _recovery_window(current, source) as authority:
+        _check_snapshot(source, current, foundation)
+        _materialize(source, target, current=authority)
 
 
 def _materialize(source, target, *, current, database=None, seal=None):
@@ -283,17 +395,19 @@ def _materialize(source, target, *, current, database=None, seal=None):
     with TemporaryDirectory(dir=target.parent.resolve()) as staging:
         root = Path(staging) / "runtime"
         root.mkdir(mode=0o700)
-        domain, decisions = _stage_database(
+        original, decisions = _stage_database(
             database or source / "state/accounts.sqlite3",
             root / "state/accounts.sqlite3",
             current,
             require_workspace=True,
             authority_database=database,
         )
-        write_decisions(journal_path(root), domain, decisions)
-        _copy_assets(source, root)
+        write_decisions(journal_path(root), original[0], decisions)
+        counts = _copy_assets(source, root)
         if seal:
-            seal(root, domain, decisions)
+            seal(root, counts)
+        if _current_decisions(current, database) != original:
+            raise ValueError("Deletion decisions changed during recovery")
         root.rename(target)
 
 

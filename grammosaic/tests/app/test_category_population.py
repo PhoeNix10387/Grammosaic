@@ -108,6 +108,7 @@ def test_shared_source_read_is_cached_before_independent_material_selection(
 ):
     from grammosaic.data.measurements.store import content_reference
     from grammosaic.research import material_description
+    from grammosaic.research.measurement_interpretations import ExplorationInputs
 
     population = explore_data(*exploration, {"variables": ["grambank:Y1"]})
     variable = population.variables[0]
@@ -147,7 +148,7 @@ def test_shared_source_read_is_cached_before_independent_material_selection(
         limit=100,
     )
     result = material_description.read_material_population(
-        None, None, request, [(m, reading) for m in materials], {}
+        None, None, request, ExplorationInputs([(m, reading) for m in materials], None), {}
     )
     assert len(calls) == 1
     assert [v.selected_units for v in result.variables] == [1, 0]

@@ -1,35 +1,43 @@
 # 常用命令
 
-在应用目录（仓库下的 `grammosaic/`）先执行 `source scripts/dev/env.sh`，复用维护中的 Python 3.12、Node 24 和 R。日常开发不重复安装依赖，不自动下载模型或重建科学资产。
-
-开发与验收以当前数据结构和接口为准。只有项目负责人明确提出时，才为旧版研究产物实现兼容读取或迁移。线上服务的运行状态不改变这一约定。历史请求可用作离线回放样本。
+本页适用于已有的开发环境。首次在新机器上使用独立虚拟环境，见[从干净副本部署](install.md)。
 
 ## 隔离开发环境
 
-每项检查选择自己的目录。以下设置将研究数据库与输出隔离，同时只读复用现有科学资产：
+从仓库根目录打开新 Bash 终端。下例在载入环境前禁用默认凭据文件，为每项检查建立独立目录。把 `my-task` 换成任务名，并按本机安装调整公开数据、文献和检索目录。
 
 ```bash
-source scripts/dev/env.sh
+export GRAMMOSAIC_SECRETS_FILE=/dev/null
+source grammosaic/scripts/dev/env.sh || exit 1
+cd grammosaic
 task_dir=$(bash scripts/dev/new_experiment.sh my-task) || exit 1
 export GRAMMOSAIC_RUNTIME_ROOT="$task_dir"
-export GRAMMOSAIC_DATABASE_URL_OVERRIDE="sqlite+pysqlite:///$GRAMMOSAIC_RUNTIME_ROOT/state/accounts.sqlite3"
-export GRAMMOSAIC_RESEARCH_DATA_ROOT="$PWD/../research-data"
+export GRAMMOSAIC_DATABASE_URL_OVERRIDE="sqlite+pysqlite:///$task_dir/state/accounts.sqlite3"
+export GRAMMOSAIC_RESEARCH_DATA_ROOT="$HOME/grammosaic-assets/public-area-v2"
+export RESEARCH_DATA_ROOT="$GRAMMOSAIC_RESEARCH_DATA_ROOT"
 export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$PWD/runtime/data/foundation-search"
+export GRAMMOSAIC_LITERATURE_ROOT="$PWD/../research-literature/library"
+export CUDA_VISIBLE_DEVICES=-1
 ```
 
-将 `my-task` 换成任务名。每次执行都会创建独立目录。需要应用数据库时，执行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"` 初始化当前结构与索引。使用 pytest 临时库的测试不需要另行指定运行目录或数据库地址。
+`env.sh` 载入本机 `scripts/dev/env.local.sh`，优先采用调用者显式指定的 `GRAMMOSAIC_SECRETS_FILE`。它检查 Conda 环境 `grammosaic` 的 Python 3.12 和 Node 24。R 和扩展包另行准备。上述设置不清除终端已导出的凭据，也不禁用应用目录的 `.env`。开发 API 需要注册时，改用独立的私有配置文件。
+
+下文命令均在应用目录执行。需要空研究库时运行 `python -m scripts.ops.initialize_workspace --runtime-root "$GRAMMOSAIC_RUNTIME_ROOT"`。pytest 自建临时库的用例无需初始化。未安装文献时可改用 `export GRAMMOSAIC_LITERATURE_ROOT="$task_dir/library"`，再运行 `python -m research_literature.commands.empty_library "$GRAMMOSAIC_LITERATURE_ROOT"`。
+
+工作台与数据包应读取同一份公开资料。地理关联需要 v2，升级见[独立重建地理关联](../../../research-data/docs/geographic-areas.md#独立重建地理关联)。核对资料身份、等距候选及配套检索索引后，发布时显式选择新安装。已有研究保留原绑定。
+
+变量检索目录须有与当前资料相符的关键词索引。预热和发布检查不创建或替换它。需要独立建库时，先执行 `export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$task_dir/data/foundation-search"`，再运行 `python -m scripts.ops.install_data_assets`。加 `--help` 可只查看用途。
 
 ### 从干净源码复核
 
-在独立的仓库副本中，从应用目录执行下列命令。先按[公开数据说明](../../../research-data/README.md)准备六个来源和三类关联，指向同一份安装目录。Python 依赖取自四项目共用的锁文件，R 及其包、Node 和系统库需单独准备。
+在独立的干净副本中完成上面的隔离设置，准备好[公开资料](../../../research-data/README.md)和共享或空文献库。用应用的锁文件安装四个项目，另行准备 R、Node 和系统库。
 
 ```bash
-source scripts/dev/env.sh
+unset PYTHONPATH
 uv lock --check
-uv sync --frozen --extra dev
+uv sync --frozen --extra dev --python 3.12
 export PATH="$PWD/.venv/bin:$PATH"
-export GRAMMOSAIC_RESEARCH_DATA_ROOT=/path/to/public-data
-export RESEARCH_DATA_ROOT="$GRAMMOSAIC_RESEARCH_DATA_ROOT"
+export GRAMMOSAIC_VARIABLE_SEARCH_ROOT="$task_dir/data/foundation-search"
 uv pip check --python "$PWD/.venv/bin/python"
 python -m scripts.ops.install_data_assets
 npm ci --prefix frontend
@@ -53,12 +61,12 @@ done
 | 四项目当前文档链接与锚点 | `python -m scripts.check.docs` |
 | 本机历史验收记录的链接 | `python -m scripts.check.docs --records` |
 | 代码依赖与文档检查 | `python -m scripts.check.structure` |
-| 定向后端测试 | `python -m pytest tests/app/test_wide_bridge.py`，替换为受影响文件 |
+| 定向后端测试 | `python -m pytest tests/development/test_dev_entries.py`，替换为受影响文件 |
 | 定向 Python lint | `ruff check path/to/changed.py` |
 | Python 锁声明一致性 | `uv lock --check --offline` |
 | 前端类型检查 | `npm run typecheck --prefix frontend` |
-| 根据源码选择相关测试 | `npm run test:focused --prefix frontend -- src/shared/researchVariables.ts` |
-| 指定前端测试文件 | `npm test --prefix frontend -- src/path/to/file.test.tsx` |
+| 根据源码选择相关测试 | `npm run test:focused --prefix frontend -- src/shared/study.ts` |
+| 指定前端测试文件 | `npm test --prefix frontend -- src/shared/study.test.ts` |
 | 构建当前前端 | `npm run build --prefix frontend` |
 | 导出 HTTP 契约 | `python -m scripts.dev.export_openapi` |
 | 生成前端类型（HTTP 契约导出后） | `npm run generate:api --prefix frontend` |
@@ -66,7 +74,7 @@ done
 
 四项目同级放置时，文档检查同时核对仓库首页、三个科研基础项目的维护文档、系统设计说明和接口说明。分发前在只含入库文件的干净副本中再运行同一命令，可发现依赖本机研究记录或资产的失效链接。
 
-相关测试命令接收源码路径；指定测试文件使用下一行命令。不默认全量检查、数据重建或拟合。契约导出应在上述隔离环境执行，生成的科学资源清单放在任务 runtime，不提交到 docs。
+相关测试命令接收源码路径，指定测试文件使用下一行命令。契约导出应在上述隔离环境执行，生成的科学资源清单放在任务 runtime，不提交到 docs。
 
 ## 助手行为验收
 
@@ -81,16 +89,16 @@ done
 
 ## 启动与安装
 
-初始化隔离研究库后，在两个终端分别运行 `bash scripts/dev/run_api.sh` 和 `npm --prefix frontend run dev`。开发 API 默认监听 **127.0.0.1:9022**，Vite 在 **127.0.0.1:5187** 提供热更新并转发同源 API 请求。修改 API 端口时，在两个终端设置相同的 `GRAMMOSAIC_API_PORT`。只调试前端时可用 `GRAMMOSAIC_API_TARGET` 显式指定现有 API。开发脚本只接受任务目录内的 SQLite 研究库。
+初始化隔离研究库并在[开发目录登录 CLI](operations.md#模型连接)后，在原终端运行 `bash scripts/dev/run_api.sh`。第二个终端从仓库根目录载入同一开发环境，进入应用目录运行 `npm --prefix frontend run dev`。开发 API 默认监听 **127.0.0.1:9022**，Vite 在 **127.0.0.1:5187** 提供热更新并转发同源 API 请求。修改 API 端口时，在两个终端设置相同的 `GRAMMOSAIC_API_PORT`。只调试前端时可用 `GRAMMOSAIC_API_TARGET` 显式指定现有 API。开发脚本只接受任务目录内的 SQLite 研究库。
 
-开发 API 使用当前运行根目录的 `cli-state/development`，首次启动需按模型连接说明在这个目录完成 CLI 登录。开发 API 通过已登录的 Codex CLI 使用 GPT-6.3 Astra（高推理强度） 持续线程。集成测试通常注入受控模型响应；通过开发工作台提交真实助手任务会使用服务账户的模型额度。盲读试验可在隔离研究库显式运行 `GRAMMOSAIC_CODEX_MODE=blind bash scripts/dev/run_api.sh`，每个模型步骤使用独立会话。[模型连接](operations.md#模型连接)
+开发 API 使用当前运行根目录的 `cli-state/development`。集成测试通常注入受控模型响应；通过开发工作台提交真实助手任务会使用服务账户的模型额度。盲读试验可在隔离研究库显式运行 `GRAMMOSAIC_CODEX_MODE=blind bash scripts/dev/run_api.sh`，每个模型步骤使用独立会话。[模型连接](operations.md#模型连接)
 
-正式内部发布使用 `python -m scripts.ops.publish_internal`，需要单独的发布请求；从开发 shell 发布前应移除本次隔离配置，检查实际目标，不能把测试库发布为正式研究库。发布与恢复说明见[运行说明](operations.md)。
+正式发布需明确授权，另开终端核对目标安装和数据库。见[内部发布](operations.md#内部发布)。
 
-`bash scripts/dev/setup.sh` 只在需要安装 Python 开发依赖时运行。它对现有环境可编辑安装相邻`../research-data`、`../research-literature`、`../research-methods`及本项目，不安装 Node 依赖、R 包、数据或模型；前端安装在明确安装任务中使用 `npm ci --prefix frontend`。`uv.lock` 记录 Python 解析版本，`setup.sh` 按声明安装，不保证已安装环境逐包等同锁文件。依赖调整应同时更新声明与锁文件。
+`bash scripts/dev/setup.sh` 只在需要安装 Python 开发依赖时运行。它对现有环境可编辑安装相邻的三个科研项目和本项目，不安装 Node 依赖、R 包、数据或模型；前端安装在明确安装任务中使用 `npm ci --prefix frontend`。`uv.lock` 记录 Python 解析版本，`setup.sh` 按声明安装，不保证已安装环境逐包等同锁文件。依赖调整应同时更新声明与锁文件。
 
-语义检索额外需要与本机CUDA匹配的Torch／Transformers，依赖声明在`research-literature[encoding]`。需要安装时可显式执行`uv pip install --python "$(command -v python)" -e '../research-literature[encoding]'`；该命令安装软件，不生成向量或下载模型权重。现有GPU环境不随普通开发安装重新配置。MinerU解析环境与文献核心读取依赖分开，安装说明见子项目。
+语义检索额外需要与本机 CUDA 匹配的 Torch 和 Transformers，依赖声明在 `research-literature[encoding]`。需要安装时可显式执行 `uv pip install --python "$(command -v python)" -e '../research-literature[encoding]'`；该命令安装软件，不生成向量或下载模型权重。现有 GPU 环境不随普通开发安装重新配置。MinerU 解析环境与文献核心读取依赖分开，安装说明见子项目。
 
 `python -m scripts.ops.install_data_assets` 核查 research-data 的六源及三类关联，并准备应用关键词索引，仅在明确安装任务中执行；它不生产公共数据库、配对、Area 或树。变量语义向量单独构建并通过检索目录的 `current.json` 选择。数据工具见 [scripts/data](../../scripts/data/README.md)，文献维护及独立 MinerU 环境见 [独立文献维护](../../../research-literature/docs/commands.md)。
 
-关系模型预测评分需要 R 包 `loo`（当前维护版本2.10.1）。按需检查：`Rscript -e 'stopifnot(requireNamespace("loo", quietly=TRUE)); print(packageVersion("loo"))'`。应用运行时不安装包或替换方法。
+关系模型预测评分需要 R 包 `loo`（当前维护版本 2.10.1）。按需检查：`Rscript -e 'stopifnot(requireNamespace("loo", quietly=TRUE)); print(packageVersion("loo"))'`。应用运行时不安装包或替换方法。

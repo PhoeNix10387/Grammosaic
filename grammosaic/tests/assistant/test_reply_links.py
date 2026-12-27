@@ -241,6 +241,71 @@ def test_only_links_the_issued_published_report_and_its_own_edition():
     assert not evidence_links("different", text, handles, results.get)
 
 
+def test_grouped_reading_opens_only_the_returned_text_and_its_exact_sources(tools):  # noqa: F811
+    store = TaskStore(tools.service, tools.config)
+    ctx = begin(tools)
+    task(tools, ctx, store)
+    body = ["Intro. Definition.", "Not read.", "Table note."]
+    doc = source(ctx, store, "web.fetch", {
+        "url": "https://example.org/grammar.pdf", "title": "A language",
+        "passages": body, "locations": [{"page": i} for i in (20, 21, 22)],
+    })
+    refs = [f"{doc}#/data/value/passages/0/@7:18", f"{doc}#/data/value/passages/2"]
+    hit = {
+        "matched_passages": refs,
+        "locations": [
+            {"page": page, "start_line": i, "end_line": i} for page, i in [(20, 8), (22, 12)]
+        ],
+    }
+    index = source(ctx, store, "evidence.find_passages", hit)
+    selection = source(ctx, store, "evidence.find_passages", {
+        **hit, "original_text": dict(zip(refs, ["Definition.", "Table note."], strict=True)),
+    })
+    handles = ResearchAgent(tools, ctx).handles
+    view = handles.references[selection] + "#/data/value"
+    individual = view + "/passages/0/text"
+    answer = " ".join(f"[text]({k})" for k in (
+        view, individual, view + "/passages/9/text", handles.references[index],
+    ))
+    links = evidence_links(ctx.research_id, answer, handles, ctx.results.get)
+    assert set(links) == {view, individual}
+    handles.locations.clear()
+
+    def read(position):
+        target = RecordTarget.model_validate(position)
+        return read_trace(tools.service, ctx.owner, ctx.research_id, target)
+
+    trace = read(links[view]["location"])
+    parts = trace.original["passage_selection"]
+    assert [(p["page"], p["text"]) for p in parts] == [(20, "Definition."), (22, "Table note.")]
+    assert parts[0]["target"] == links[individual]["location"]
+    assert [read(p["target"]).original["text"] for p in parts] == ["Definition.", "Table note."]
+
+
+def test_chart_save_cites_the_saved_edition_only():
+    handles = EvidenceHandles()
+    chart = {"kind": "code", "id": "run", "artifact_name": "edited.view.json"}
+    result = {
+        "result_ref": "result:plot", "status": "ok", "tool": "chart.save",
+        "research_id": "s", "input": {"run_id": "run", "name": "original.view.json"},
+        "data": {"value": {
+            "record_target": chart, "artifact": {"name": "edited.view.json"},
+            "activity_source": {"kind": "code", "id": "run"},
+        }},
+    }
+    handles.register(result)
+    text = (
+        "[Figure](E1) [Chart](E1#/data/value/record_target) [Run](E1#/data/value/activity_source)"
+    )
+    lookup = {result["result_ref"]: result}.get
+    links = evidence_links("s", text, handles, lookup)
+    assert set(links) == {"E1", "E1#/data/value/record_target"}
+    assert all(link["location"] == chart for link in links.values())
+    assert not evidence_links("other", text, handles, lookup)
+    result["data"]["value"]["artifact"]["name"] = "mismatch.view.json"
+    assert not evidence_links("s", text, handles, lookup)
+
+
 def test_link_requires_issued_alias_and_owned_original_across_a_reread():
     ptr = "/data/value/units/0/text"
     parent = {"tool": "literature.contents", "status": "ok", "result_ref": "result:parent",

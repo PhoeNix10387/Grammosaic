@@ -147,3 +147,19 @@ def test_existing_full_bibliography_is_not_duplicated(tmp_path):
     result = build_book(source, output, expected_chapters=2)
     native = (output / result["document"]["source_path"]).read_text()
     assert native.count(entry) == 1
+
+
+def test_broken_local_fragments_are_reported_and_preserved(tmp_path):
+    source = fixture_cldf(tmp_path)
+    path = source / "docs/chapter_1.html"
+    path.write_text(
+        path.read_text().replace(
+            "</body>",
+            '<a name="target"></a><a href="#target">OK</a><a href="#missing">Missing</a></body>',
+        )
+    )
+    output = tmp_path / "isolated"
+    result = build_book(source, output, expected_chapters=2)
+    assert result["broken_fragments"] == [{"chapter_id": "1", "href": "#missing"}]
+    assert result["counts"]["broken_fragments"] == 1
+    assert 'href="#chapter-1-missing"' in (output / result["document"]["source_path"]).read_text()

@@ -103,6 +103,20 @@ def test_pages_replay_and_overview(tool_store):
     assert {row["language_id"] for row in items} == {"l1", "d1", "f1"}
 
 
+def test_repeated_wide_fields_and_mixed_unknown_members(tool_store):
+    _, path = tool_store
+    with pytest.raises(ValueError, match="unique"):
+        tools.data_read(
+            database="grambank", form="wide", variable_ids=["GB001"],
+            columns=["GB001", "GB001"], path=path,
+        )
+    with access.open_database("grambank", path=path) as reader:
+        with pytest.raises(KeyError, match="typo"):
+            list(reader.languages(language_ids=["l1", "typo"]))
+        with pytest.raises(ValueError, match="unique"):
+            list(reader.observations(columns=["code_label", "code_label"]))
+
+
 def test_identity_labels_missing_and_subset_coverage(tool_store):
     _, path = tool_store
     language = read(path, language_ids=["l1"], mode="full")

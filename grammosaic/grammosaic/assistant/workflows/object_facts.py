@@ -55,6 +55,34 @@ def compact_table(rows):
     )
 
 
+def large_code_position(target):
+    """Report counts and role separately from an address. Never emit a widened locator."""
+    if target.get("kind", "code") != "code":
+        return None
+    group = target.get("member_focus") or {}
+    rows = group.get("row_indices") if group else target.get("row_indices")
+    reference = group.get("reference_rows")
+    marks = target.get("selection_ids")
+    if all(not values or compact_table(values) for values in (rows, reference, marks)):
+        return None
+    position = {
+        k: v for k, v in target.items() if k not in {"member_focus", "row_indices", "selection_ids"}
+    }
+    if rows is not None:
+        position["records"] = len(rows)
+    if marks:
+        if compact_table(marks):
+            position["selection_ids"] = marks
+        else:
+            position["marks"] = len(marks)
+    if group:
+        position["role"] = group["role"]
+        position["source"] = fields(group, "run_id", "artifact_name")
+    if reference:
+        position["reference_records"] = len(reference)
+    return position
+
+
 def condition_value(value):
     if isinstance(value, list) and not compact_table(value):
         return {"item_count": len(value), "detail_view": "overview"}
@@ -150,6 +178,10 @@ def common_sample_locator(tool, value):
             "comparison",
         )
     )
+    from grammosaic.research.sample_table import descriptive_table
+    table_read = sample.get("table_read") or descriptive_table(sample)
+    if table_read:
+        result["table_read"] = {"tool":"exploration.sample", "arguments":table_read}
     if sample.get("diagnosis"):
         result["diagnosis"] = diagnosis_locator(sample["diagnosis"])
     if sample.get("design_refs"):
@@ -170,6 +202,11 @@ def common_sample_locator(tool, value):
                 fields(cell, "row", "column", "members", "weight") for cell in cells
             ]
         result["tables"] = [reading]
+        if not (sample.get("sample_reading") or {}).get("cell"):
+            result["table_read"] = {"tool":"exploration.sample", "arguments":{
+                "sample_ref":sample["sample_ref"],"view":"table","weighting":weighting,"column_ids":axes,
+                **fields(sample.get("sample_reading") or {},"design"),
+            }}
     return result
 
 
@@ -185,6 +222,16 @@ def diagnosis_locator(value):
 def cell_actions(sample, reference):
     """Routes for the exact saved reading, without copying the table into later turns."""
     focus = sample.get("sample_reading") or {}
+    if focus.get("estimate"):
+        args = {
+            "sample_ref": sample["sample_ref"],
+            **fields(focus,"design","weighting","estimate"),
+        }
+        return {
+            "selected_ref": reference + "/estimate",
+            "members_read": {"tool":"exploration.sample", "arguments":{**args, "view":"members"}},
+            "code_file":{"kind":"common_sample","name":"sample.json",**args},
+        }
     if not focus.get("cell"):
         return {}
     args = {

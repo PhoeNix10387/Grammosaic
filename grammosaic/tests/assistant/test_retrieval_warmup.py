@@ -63,7 +63,7 @@ def test_bad_gpu_transfer_also_disables_cached_embedding_and_keeps_keyword(tmp_p
     def keyword():
         service._keyword_state = "ready"
 
-    monkeypatch.setattr(service, "_foundation_lexical", keyword)
+    monkeypatch.setattr(service, "keyword_index", keyword)
     monkeypatch.setattr(service, "check", lambda: None)
     seen = []
 
@@ -103,7 +103,7 @@ def test_warmup_loads_existing_resources_once_and_reports_stages(tmp_path, monke
         calls.append("keyword")
         service._keyword_state = "ready"
 
-    monkeypatch.setattr(service, "_foundation_lexical", keyword)
+    monkeypatch.setattr(service, "keyword_index", keyword)
     monkeypatch.setattr(service, "check", lambda: calls.append("check"))
     service.manifest_path = Path(tmp_path) / "manifest.json"
 
@@ -135,7 +135,7 @@ def test_warmup_loads_existing_resources_once_and_reports_stages(tmp_path, monke
 def test_shutdown_during_embedding_load_skips_gpu_transfer_and_reranker(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     service = retrieval(tmp_path)
-    monkeypatch.setattr(service, "_foundation_lexical", lambda: None)
+    monkeypatch.setattr(service, "keyword_index", lambda: None)
     monkeypatch.setattr(service, "check", lambda: None)
     started, release = threading.Event(), threading.Event()
     calls = []
@@ -171,7 +171,7 @@ def test_model_failure_keeps_keyword_ready(tmp_path, monkeypatch):
     def fail(*args):
         raise OSError("offline model unavailable")
 
-    monkeypatch.setattr(service, "_foundation_lexical", keyword)
+    monkeypatch.setattr(service, "keyword_index", keyword)
     monkeypatch.setattr(service, "check", lambda: None)
     monkeypatch.setattr(service, "encoder", fail)
     with pytest.raises(OSError, match="offline model unavailable"):
@@ -188,7 +188,7 @@ def test_failure_keeps_stage_and_does_not_expose_exception(tmp_path, monkeypatch
     def fail():
         raise OSError("private /local/model/path token=secret")
 
-    monkeypatch.setattr(service, "_foundation_lexical", fail)
+    monkeypatch.setattr(service, "keyword_index", fail)
     with pytest.raises(OSError, match="private"):
         service.warmup()
     status = service.status()
@@ -465,7 +465,7 @@ def test_optional_device_failure_keeps_keyword_lookup_ready(tmp_path, monkeypatc
     from research_literature.errors import SemanticRetrievalUnavailable
     service = retrieval(tmp_path)
     monkeypatch.setattr(
-        service, "_foundation_lexical", lambda: setattr(service, "_keyword_state", "ready")
+        service, "keyword_index", lambda: setattr(service, "_keyword_state", "ready")
     )
     monkeypatch.setattr(service, "check", lambda: None)
     def no_device(*args):
@@ -482,7 +482,7 @@ def test_planned_keyword_only_search_does_not_warm_an_encoder(tmp_path, monkeypa
     service = retrieval(tmp_path)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     monkeypatch.setattr(
-        service, "_foundation_lexical", lambda: setattr(service, "_keyword_state", "ready")
+        service, "keyword_index", lambda: setattr(service, "_keyword_state", "ready")
     )
     monkeypatch.setattr(service, "encoder", lambda *args: pytest.fail("Disabled encoder"))
     monkeypatch.setattr(service, "check", lambda: pytest.fail("Disabled semantic index"))

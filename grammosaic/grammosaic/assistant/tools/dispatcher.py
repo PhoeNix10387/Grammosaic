@@ -15,7 +15,6 @@ from research_literature.errors import (
 )
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-from grammosaic.app.evidence.references import LocatedValue, original_read, snapshot_location
 from grammosaic.assistant.tools import contracts as c
 from grammosaic.assistant.tools.handlers.actions import ActionTools
 from grammosaic.assistant.tools.handlers.activities import ActivityTools
@@ -34,7 +33,6 @@ from grammosaic.assistant.tools.types import (
     IssuedObservation,
     ToolFailure,
     digest,
-    public,
     tool_effect,
 )
 from grammosaic.assistant.tools.worker_scope import check_worker_call
@@ -49,6 +47,7 @@ from grammosaic.errors import (
     StaleVersionError,
     diagnostic,
 )
+from grammosaic.research.evidence_readings import LocatedValue, original_read, snapshot_location
 from grammosaic.research.passages import verification_only
 
 # These tools read pinned sources without depending on the submitted research selection.
@@ -136,9 +135,11 @@ class ResearchTools(
         if name.startswith("variables."):
             self.evidence.check()
         if name.startswith("literature."):
-            if (
-                self.config.literature_root / "current.json"
-            ).read_bytes() != self._literature_pointer:
+            try:
+                pointer = (self.config.literature_root / "current.json").read_bytes()
+            except FileNotFoundError:
+                pointer = None
+            if pointer != self._literature_pointer:
                 raise ToolFailure("stale_version", "Selected knowledge-base release changed")
         if name not in {"variables.keyword", "variables.semantic", "variables.source.search"}:
             return
@@ -276,10 +277,10 @@ class ResearchTools(
             if name in {"variables.keyword", "variables.semantic", "variables.source.search"}:
                 retrieval = self.retrieval_service()
                 if name in {"variables.keyword", "variables.source.search"} and callable(
-                    getattr(retrieval, "_foundation_lexical", None)
+                    getattr(retrieval, "keyword_index", None)
                 ):
                     try:
-                        retrieval._foundation_lexical()
+                        retrieval.keyword_index(local_build=True)
                     except sqlite3.Error as exc:
                         raise ValueError("Saved keyword index is unavailable or invalid") from exc
                 else:
@@ -380,7 +381,7 @@ class ResearchTools(
             object_ref = raw.object_ref if isinstance(raw, LocatedValue) else None
             if isinstance(raw, LocatedValue):
                 raw = {"value": raw.value}
-            data = public(tool.output.model_validate(raw).model_dump(mode="json"))
+            data = tool.output.model_validate(raw).model_dump(mode="json")
             # Frozen reads retain their original identity across unrelated workspace edits.
             # The saved envelope still identifies the research, arguments and resource versions.
             if name in FROZEN_IDENTITY_READS or (name == "code.read" and data["value"].get("matching_file")):
@@ -399,7 +400,8 @@ class ResearchTools(
             else:
                 identity = [ctx.research_id, ctx.research, name]
             ref = "result:" + digest([*identity, identity_input, data])
-            status = "no_matches" if data.get("items") == [] else "ok"
+            overview = name == "literature.catalogue" and data.get("holdings") is not None
+            status = "no_matches" if data.get("items") == [] and not overview else "ok"
             if status == "ok" and effect == "read" and object_ref is None:
                 object_ref = snapshot_location(ref, data)
             result = c.ToolResult(
@@ -537,10 +539,15 @@ class ResearchTools(
 
     def library(self):
         reader = getattr(self._readers, "library", None)
-        if reader is None:
-            reader = self._readers.library = LiteratureKnowledgeBase(self.config.literature_root)
         try:
+            if reader is None:
+                reader = LiteratureKnowledgeBase(self.config.literature_root)
+                self._readers.library = reader
             reader.check()
+        except FileNotFoundError as error:
+            raise LiteratureUnavailableError(
+                "The local literature collection is not available. No search was performed."
+            ) from error
         except ValueError as error:
             raise ToolFailure("stale_version", "Selected literature changed") from error
         return reader

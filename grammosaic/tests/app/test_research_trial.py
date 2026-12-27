@@ -37,7 +37,6 @@ def test_transform_preserves_drafts_and_analysis_and_can_be_reopened(journey, mo
         return execute_transform(*args, **kwargs)
 
     monkeypatch.setattr("grammosaic.data.exploration.transforms.execute_transform", process)
-    monkeypatch.setattr("grammosaic.data.exploration.transforms.execute_transform", process)
     command = op(
         input_variable_ids=[material["id"]],
         method={"kind": "affine", "multiplier": 0.1, "unit": "tens"},
@@ -61,22 +60,14 @@ def test_transform_preserves_drafts_and_analysis_and_can_be_reopened(journey, mo
     assert f.a.get(root).json()["products"] == [product]
 
     def edit_while_processing(*args, **kwargs):
-        current = f.a.get(root).json()
-        view = {
-            **current["view"],
-            "processing_pages": [
-                {
-                    "id": "other-draft",
-                    "title": "Other draft",
-                    "material_ids": [material["id"]],
-                    "mode": "transform",
-                    "draft": {"editor": "incomplete"},
-                }
-            ],
+        page = {
+            "id": "other-draft",
+            "title": "Other draft",
+            "material_ids": [material["id"]],
+            "mode": "transform",
+            "draft": {"editor": "incomplete"},
         }
-        changed = f.a.put(
-            root + "/view", json=op(expected_version=current["view_version"], view=view)
-        )
+        changed = f.a.put(root + "/processing-drafts", json=op(page=page))
         assert changed.status_code == 200, changed.text
         return process(*args, **kwargs)
 
@@ -90,5 +81,5 @@ def test_transform_preserves_drafts_and_analysis_and_can_be_reopened(journey, mo
     assert response.status_code == 200, response.text
     later = f.a.get(root).json()
     assert len(later["products"]) == 2
-    assert later["view"]["processing_pages"][0]["draft"]["editor"] == "incomplete"
+    assert later["processing_drafts"][0]["draft"]["editor"] == "incomplete"
     assert later["analyses"] == [analysis]

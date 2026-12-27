@@ -4,36 +4,71 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from math import fsum, isfinite
 
-import numpy as np
+from .contrast_support import concentration, observed_sides
+from .contributions import _allocated_rows, _member_key
+from .measurement_values import _category, _cluster_key, _identifier, _native
+from .method_references import method_references
+from .sampling import _estimated_series, _frame_binding, draw_units, resampling_interval
 
 
 @dataclass(frozen=True)
 class _Row:
     value: float | None
     weight: float
-    group: str | None
+    group: tuple
     language_id: str | None
     assignment_key: str | None
-    observed_value: float | str | None
+    observed_value: tuple
+    observation: str | tuple | None
 
 
-def _index_rows(rows, statistic, category):
+def _outcome_code(value, empty_string_is_category):
+    """Only an explicitly declared outcome alphabet may include the empty string."""
+    value = _native(value)
+    if empty_string_is_category and isinstance(value, str) and value == "":
+        return _category(value)
+    return _identifier(value)
+
+
+def _validate_target(statistic, category, contrast, empty_string_is_category):
+    if statistic not in ("mean", "proportion"):
+        raise ValueError("Sensitivity supports a mean or fixed-code proportion")
+    if type(empty_string_is_category) is not bool or (
+        empty_string_is_category and statistic != "proportion"
+    ):
+        raise ValueError("Declare empty_string_is_category=True only for a proportion")
+    if statistic == "proportion":
+        _outcome_code(category, empty_string_is_category)
+    elif category is not None:
+        raise ValueError("A category code applies only to proportion sensitivity")
+    if contrast is not None and (
+        not isinstance(contrast, (tuple, list))
+        or len(contrast) != 2
+        or len(set(map(_identifier, contrast))) != 2
+    ):
+        raise ValueError("A contrast requires two distinct group codes in reference order")
+
+
+def _index_rows(rows, statistic, category, empty_string_is_category):
     indexed = {}
+    event = _category(category) if statistic == "proportion" else None
     for row in rows:
-        key = row["unit_key"]
-        if not isinstance(key, str) or not key.strip() or key in indexed:
+        key = _member_key(row["unit_key"])
+        if key in indexed:
             raise ValueError("Sensitivity requires unique nonempty unit keys in each scenario")
         language_id, group = row.get("language_id"), row.get("group")
         assignment = row.get("assignment_key")
         if any(
             item is not None and (not isinstance(item, str) or not item.strip())
-            for item in (language_id, group, assignment)
+            for item in (language_id, assignment)
         ):
-            raise ValueError("Language, group and assignment identifiers must be nonempty strings")
+            raise ValueError("Language and assignment identifiers must be nonempty strings")
+        if group is not None:
+            _identifier(group)
         weight = float(row["weight"])
         if not isfinite(weight) or weight < 0:
             raise ValueError("Sensitivity weights must be finite and nonnegative")
-        observed_value = row["value"]
+        observed_value = _native(row["value"])
         value = None
         if observed_value is not None:
             if statistic == "mean":
@@ -43,11 +78,38 @@ def _index_rows(rows, statistic, category):
                 if not isfinite(value):
                     raise ValueError("Mean sensitivity requires finite numeric values")
             else:
-                if not isinstance(observed_value, str):
-                    raise ValueError("Proportion sensitivity requires string category codes")
-                value = float(observed_value == category)
-        indexed[key] = _Row(value, weight, group, language_id, assignment, observed_value)
-    return dict(sorted(indexed.items()))
+                value = float(_outcome_code(observed_value, empty_string_is_category) == event)
+        indexed[key] = _Row(
+            value,
+            weight,
+            _category(group),
+            language_id,
+            assignment,
+            _category(observed_value),
+            _member_key(row["outcome_observation"])
+            if row.get("outcome_observation") is not None
+            else None,
+        )
+    return dict(sorted(indexed.items(), key=lambda item: _cluster_key(item[0])))
+
+
+def _check_selected_types(scenarios, category, contrast):
+    """Detect accidental text selectors without rejecting a real zero in one scenario."""
+
+    def check(selected, available):
+        for code in selected:
+            if _category(code) not in available and any(
+                str(v) == str(code) for _, v in available if v is not None
+            ):
+                raise ValueError(
+                    f"Code {code!r} only matches the display text. "
+                    "Supply the original code with its observed type."
+                )
+
+    if category is not None:
+        check([category], {row.observed_value for data in scenarios for row in data.values()})
+    if contrast is not None:
+        check(contrast, {row.group for data in scenarios for row in data.values()})
 
 
 def _finite_sum(values):
@@ -58,13 +120,13 @@ def _finite_sum(values):
     return total if isfinite(total) else None
 
 
-def _estimate(rows, contrast, multiplicities=None, *, proportion=False):
-    groups = (None,) if contrast is None else contrast
+def _estimate(rows, contrast, multiplicities=None, *, proportion=False, fixed_reference=False):
+    groups = (_category(None),) if contrast is None else tuple(map(_identifier, contrast))
     weights = {group: [] for group in groups}
     observed = Counter()
     events = Counter()
     for row in rows:
-        group = None if contrast is None else row.group
+        group = groups[0] if contrast is None else row.group
         if row.value is None or group not in weights:
             continue
         if multiplicities is None:
@@ -72,19 +134,32 @@ def _estimate(rows, contrast, multiplicities=None, *, proportion=False):
             events[group] += int(proportion and row.value == 1)
         if row.weight == 0:
             continue
-        count = 1 if multiplicities is None else multiplicities.get(row.language_id, 0)
+        count = (
+            1
+            if multiplicities is None or (fixed_reference and group == groups[0])
+            else multiplicities.get(row.language_id, 0)
+        )
         if count:
             weights[group].append((row.value, row.weight, count))
 
     estimates = []
+    origin = min((v for members in weights.values() for v, _, _ in members), key=abs, default=0)
+    if any((v < 0) != (origin < 0) for members in weights.values() for v, _, _ in members):
+        origin = 0
+    deviations = []
     for group, members in weights.items():
-        value = None
+        deviation = None
         if members:
             scale = max(weight for _, weight, _ in members)
             scaled = [(v, weight / scale * n) for v, weight, n in members]
             total = fsum(weight for _, weight in scaled)
-            value = fsum(v * (weight / total) for v, weight in scaled)
-        estimate = dict(group=group, estimate=value, contributing_units=len(members))
+            deviation = fsum((v - origin) * (weight / total) for v, weight in scaled)
+        deviations.append(deviation)
+        estimate = dict(
+            group=group[1],
+            estimate=origin + deviation if deviation is not None else None,
+            contributing_units=len(members),
+        )
         if multiplicities is None:
             estimate.update(
                 observed_units=observed[group],
@@ -96,7 +171,7 @@ def _estimate(rows, contrast, multiplicities=None, *, proportion=False):
 
     value = estimates[0]["estimate"]
     if contrast is not None:
-        value = _difference(value, estimates[1]["estimate"])
+        value = _difference(*deviations)
     return dict(
         estimate=value,
         status="estimated" if value is not None else "insufficient_support",
@@ -108,12 +183,99 @@ def _difference(before, after):
     return None if before is None or after is None else _finite_sum([after, -before])
 
 
+def _contrast_members(
+    rows, known, positions, contrast, *, proportion, observation, minimum, require_disjoint
+):
+    """Keep the actual row contributions separate from a distinct-observation check."""
+    indexed = {i: known[_member_key(rows[i]["unit_key"])] for i in positions}
+    result = _estimate(indexed.values(), contrast, proportion=proportion)
+    sides = set(map(_identifier, contrast))
+    excluded = {"other_group": [], "missing_value": [], "zero_weight": []}
+    active = []
+    for i, row in indexed.items():
+        if row.group not in sides:
+            excluded["other_group"].append(i)
+        elif row.value is None:
+            excluded["missing_value"].append(i)
+        elif row.weight == 0:
+            excluded["zero_weight"].append(i)
+        else:
+            active.append(i)
+    for side in result["groups"]:
+        code = _identifier(side["group"])
+        side["rows"] = [i for i in active if indexed[i].group == code]
+        if proportion:
+            side["event_rows"] = [i for i in side["rows"] if indexed[i].value == 1]
+    support = observed_sides(
+        [rows[i]["group"] for i in active],
+        [
+            _member_key(rows[i]["unit_key"]) if observation == "unit_key" else rows[i][observation]
+            for i in active
+        ],
+        contrast=contrast,
+        minimum=minimum,
+        require_disjoint=require_disjoint,
+    )
+    support.update(minimum=minimum, require_disjoint=require_disjoint)
+    support["positions"] = [active[i] for i in support["positions"]]
+    return result, active, support, excluded
+
+
+def estimate_contrast(
+    allocation,
+    *,
+    statistic,
+    contrast,
+    observation,
+    category=None,
+    positions=None,
+    empty_string_is_category=False,
+):
+    """Estimate comparison minus reference, retaining the allocated weight of every row.
+
+    Both sets of positions address the original frame. An observation may occur
+    on both sides. Its overlap is descriptive and does not filter the estimate.
+    """
+    if contrast is None:
+        raise ValueError("Supply reference and comparison groups")
+    if not isinstance(observation, str) or not observation.strip():
+        raise ValueError("Specify the observation column for overlap counts")
+    _validate_target(statistic, category, contrast, empty_string_is_category)
+    contrast = tuple(map(_native, contrast))
+    records, scope = _allocated_rows(allocation, positions)
+    known = _index_rows(records.values(), statistic, category, empty_string_is_category)
+    _check_selected_types((known,), category, contrast)
+    result, active, support, excluded = _contrast_members(
+        records,
+        known,
+        scope["selected_rows"],
+        contrast,
+        proportion=statistic == "proportion",
+        observation=observation,
+        minimum=1,
+        require_disjoint=True,
+    )
+    scope["excluded_rows"].update(excluded)
+    return dict(
+        **result,
+        **scope,
+        statistic=statistic,
+        category=_native(category),
+        **({"empty_string_is_category": True} if empty_string_is_category else {}),
+        contrast=contrast,
+        direction="comparison_minus_reference",
+        rows=active,
+        observation=observation,
+        observations=support,
+    )
+
+
 def _decompose(before, after, baseline_estimate, alternative_estimate, contrast, *, proportion):
-    shared = sorted(before.keys() & after.keys())
+    shared = sorted(before.keys() & after.keys(), key=_cluster_key)
     support = dict(
         shared=shared,
-        baseline_only=sorted(before.keys() - after.keys()),
-        alternative_only=sorted(after.keys() - before.keys()),
+        baseline_only=sorted(before.keys() - after.keys(), key=_cluster_key),
+        alternative_only=sorted(after.keys() - before.keys(), key=_cluster_key),
         assignment_changed=[
             key
             for key in shared
@@ -123,6 +285,9 @@ def _decompose(before, after, baseline_estimate, alternative_estimate, contrast,
         ],
         value_changed=[
             key for key in shared if before[key].observed_value != after[key].observed_value
+        ],
+        outcome_observation_changed=[
+            key for key in shared if before[key].observation != after[key].observation
         ],
         group_changed=[key for key in shared if before[key].group != after[key].group],
         weight_changed=[key for key in shared if before[key].weight != after[key].weight],
@@ -185,81 +350,238 @@ def _decompose(before, after, baseline_estimate, alternative_estimate, contrast,
     )
 
 
+def _endpoint(rows, contrast, fixed_reference):
+    groups = tuple(map(_identifier, contrast)) if contrast is not None else (None,)
+    # Partition each input separately, before pooling the two random frames.
+    # A fixed arm still contributes to the estimate and its weight denominator.
+    arms = {group: {} for group in groups}
+    excluded = {"other_group": [], "missing_group": [], "missing_value": [], "zero_weight": []}
+    for key, row in rows.items():
+        group = row.group if contrast is not None else None
+        if group not in arms:
+            excluded["missing_group" if row.group[1] is None else "other_group"].append(row)
+        elif row.value is None:
+            excluded["missing_value"].append(row)
+        elif row.weight == 0:
+            excluded["zero_weight"].append(row)
+        else:
+            arms[group][key] = row
+
+    active = {}
+    support = []
+    languages = []
+    for i, (group, members) in enumerate(arms.items()):
+        units = {r.language_id for r in members.values()}
+        observations = {r.observation for r in members.values()}
+        fixed = fixed_reference and i == 0
+        mass = concentration(
+            [r.language_id for r in members.values()],
+            weights=[r.weight for r in members.values()],
+        )
+        support.append(
+            dict(
+                group=group[1] if group is not None else None,
+                contributing_rows=len(members),
+                weight_denominator=_finite_sum(r.weight for r in members.values()),
+                observations=len(observations) if None not in observations else None,
+                languages=mass["groups"],
+                unknown_language_rows=mass["unknown_rows"],
+                largest_language_share=mass["largest_share"],
+                fixed=fixed,
+            )
+        )
+        languages.append(units - {None})
+        if not fixed:
+            active.update(members)
+    shared = len(languages[0] & languages[1]) if contrast is not None else None
+    included = set.union(*languages)
+    scope = dict(
+        input_rows=len(rows),
+        input_weight=_finite_sum(r.weight for r in rows.values()),
+        contributing_rows=sum(map(len, arms.values())),
+        contributing_weight=_finite_sum(r.weight for arm in arms.values() for r in arm.values()),
+        contributing_languages=len(included),
+        excluded={
+            reason: dict(
+                rows=len(records),
+                weight=_finite_sum(r.weight for r in records),
+                shared_languages=len(included.intersection(r.language_id for r in records)),
+            )
+            for reason, records in excluded.items()
+        },
+    )
+    return active, dict(arms=support, shared_languages=shared, weight_scope=scope)
+
+
+def _bootstrap_frame(left, right, *, fixed=False):
+    """Keep both contributions at one address for every aligned original unit."""
+    frame = []
+    for key in sorted(left.keys() | right.keys(), key=_cluster_key):
+        record = dict(unit_key=key)
+        if not fixed:
+            record["language_id"] = (left.get(key) or right[key]).language_id
+        for name, data in (("baseline", left), ("alternative", right)):
+            if row := data.get(key):
+                if fixed:
+                    record[name + "_language_id"] = row.language_id
+                record.update(
+                    {
+                        name + "_value": row.observed_value[1],
+                        name + "_weight": row.weight,
+                        name + "_group": row.group[1],
+                        name + "_observation": row.observation,
+                    }
+                )
+        frame.append(record)
+    return frame
+
+
+def _failed_endpoint(name, estimate):
+    if estimate["estimate"] is not None:
+        return ""
+    arms = estimate["groups"]
+    labels = ("reference", "comparison") if len(arms) == 2 else ("sample",)
+    absent = [
+        label for label, arm in zip(labels, arms, strict=True) if not arm["contributing_units"]
+    ]
+    return name + "." + ("+".join(absent) if absent else "nonfinite")
+
+
 def _clustered_bootstrap(
-    before, after, contrast, replicates, seed, confidence_level, *, clusters_changed
+    before,
+    after,
+    contrast,
+    replicates,
+    seed,
+    confidence_level,
+    *,
+    fixed_reference,
+    keep_draws,
 ):
+    left, a = _endpoint(before, contrast, fixed_reference)
+    right, b = _endpoint(after, contrast, fixed_reference)
+    endpoints = {"baseline": a, "alternative": b}
+    ids = [{r.language_id for r in data.values()} for data in (left, right)]
+    contributing = ids[0] | ids[1]
+    counts = {
+        key: [arm["languages"] for arm in side["arms"] if not arm["fixed"]]
+        for key, side in endpoints.items()
+    }
+    counts["delta"] = counts["baseline"] + counts["alternative"]
+    cluster_by_observation = {}
+    shared_observations = set()
+    for side in (left, right):
+        for row in side.values():
+            if row.observation is not None:
+                cluster = cluster_by_observation.setdefault(row.observation, row.language_id)
+                if cluster != row.language_id:
+                    shared_observations.add(row.observation)
     result = dict(
         method="paired_language_cluster_percentile",
+        references=method_references("bootstrap"),
         requested_replicates=replicates,
         seed=seed,
         confidence_level=confidence_level,
-        clusters=None,
-    )
-
-    def contributors(rows):
-        return {
-            row.language_id
-            for row in rows
-            if row.value is not None
-            and row.weight > 0
-            and (contrast is None or row.group in contrast)
-        }
-
-    left, right = contributors(before), contributors(after)
-    contributing = left | right
-    # A second sample adds resampling units to the joint draw, never to the
-    # observed support of the other estimate.
-    support = {
-        "baseline": len(left - {None}),
-        "alternative": len(right - {None}),
-    }
-    result["endpoint_clusters"] = support
-    sufficient = {name: n >= 2 for name, n in support.items()}
-    sufficient["delta"] = all(sufficient.values())
-    intervals = dict(baseline=[], alternative=[], delta=[])
-    clusters = sorted(contributing - {None})
-    result["clusters"] = len(clusters)
-    if None in contributing:
-        status = "missing_language_cluster"
-    elif clusters_changed:
-        status = "changed_language_cluster"
-    elif len(clusters) < 2:
-        status = "insufficient_language_clusters"
-    else:
-        rng = np.random.default_rng(seed)
-        for _ in range(replicates):
-            counts = Counter(
-                clusters[index] for index in rng.integers(len(clusters), size=len(clusters))
-            )
-            baseline = _estimate(before, contrast, counts)["estimate"]
-            alternative = _estimate(after, contrast, counts)["estimate"]
-            for name, value in (
-                ("baseline", baseline),
-                ("alternative", alternative),
-                ("delta", _difference(baseline, alternative)),
-            ):
-                if value is not None:
-                    intervals[name].append(value)
-        if not sufficient["delta"]:
-            status = "insufficient_language_clusters"
-        else:
-            status = (
-                "estimated" if len(intervals["delta"]) >= 2 else "insufficient_estimable_replicates"
-            )
-    alpha = (1 - confidence_level) / 2
-    return {
-        **result,
-        "status": status,
-        **{
-            name: dict(
-                successful_replicates=len(values),
-                interval=np.quantile(values, [alpha, 1 - alpha]).tolist()
-                if sufficient[name] and len(values) >= 2
-                else None,
-            )
-            for name, values in intervals.items()
+        clusters=len(contributing - {None}),
+        observations_across_clusters=len(shared_observations),
+        endpoint_clusters={
+            name: len(keys - {None}) for name, keys in zip(endpoints, ids, strict=True)
         },
-    }
+        support=endpoints,
+        reference_mode="fixed" if fixed_reference else "resampled" if contrast else None,
+    )
+    if None in contributing:
+        blocked = "missing_language_cluster"
+    elif any(left[k].language_id != right[k].language_id for k in left.keys() & right.keys()):
+        blocked = "changed_language_cluster"
+    elif shared_observations:
+        blocked = "observation_across_language_clusters"
+    elif not contributing:
+        blocked = "insufficient_language_clusters"
+    else:
+        blocked = None
+
+    estimates = {name: [] for name in counts}
+    failures = {name: [] for name in counts}
+    if not blocked:
+        frame = _bootstrap_frame(left, right)
+        plan = draw_units(
+            frame,
+            unit="language_id",
+            quota=len(contributing),
+            repeats=replicates,
+            seed=seed,
+            replacement=True,
+            generator="PCG64",
+        )
+        # The cluster bootstrap samples the union of languages with replacement.
+        # It has no stratum allocation. Weight construction belongs to the caller.
+        plan.design["references"] = result["references"]
+        # A language can have several aligned records. Count its first record
+        # only. The whole set of rows travels together on each selection.
+        leaders = {u["rows"][0]: u["unit"] for u in plan.units}
+        for draw in plan.draws:
+            multiplicity = Counter(leaders[i] for i in draw.rows if i in leaders)
+            pair = [
+                _estimate(rows.values(), contrast, multiplicity, fixed_reference=fixed_reference)
+                for rows in (before, after)
+            ]
+            base, alternative = (outcome["estimate"] for outcome in pair)
+            estimates["baseline"].append(base)
+            estimates["alternative"].append(alternative)
+            estimates["delta"].append(_difference(base, alternative))
+            if keep_draws:
+                missing = []
+                for name, outcome in zip(endpoints, pair, strict=True):
+                    failure = _failed_endpoint(name, outcome)
+                    failures[name].append(failure)
+                    if failure:
+                        missing.append(failure)
+                failures["delta"].append("|".join(missing) or "delta.nonfinite")
+    for name, values in estimates.items():
+        diagnostic = resampling_interval(
+            values,
+            independent_counts=counts[name],
+            confidence_level=confidence_level,
+            identical=name == "delta" and before == after,
+        )
+        if blocked:
+            diagnostic["interpretation"] = blocked
+        result[name] = diagnostic
+    if blocked:
+        status = blocked
+    elif min(counts["delta"]) < 2:
+        status = "insufficient_language_clusters"
+    elif result["delta"]["successful_replicates"] < 2:
+        status = "insufficient_estimable_replicates"
+    else:
+        status = "estimated" if result["delta"]["interval"] else result["delta"]["interpretation"]
+    result["status"] = status
+    if keep_draws and not blocked:
+        series = {}
+        for name, entries in estimates.items():
+            series[name] = _estimated_series(
+                plan,
+                (
+                    v if v is not None else why
+                    for v, why in zip(entries, failures[name], strict=True)
+                ),
+            )
+        result["trace"] = dict(frame=frame, series=series)
+        if fixed_reference:
+            ref = _identifier(contrast[0])
+            result["trace"]["fixed"] = _bootstrap_frame(
+                *(
+                    {
+                        k: r
+                        for k, r in rows.items()
+                        if r.group == ref and r.value is not None and r.weight > 0
+                    }
+                    for rows in (before, after)
+                ),
+                fixed=True,
+            )
+    return result
 
 
 def compare_sensitivity(
@@ -269,32 +591,38 @@ def compare_sensitivity(
     target_key,
     statistic="mean",
     category=None,
+    empty_string_is_category=False,
     contrast=None,
     bootstrap_replicates=0,
     seed=0,
     confidence_level=0.95,
+    fixed_reference=False,
+    keep_draws=False,
 ):
     """Compare fixed-target means or fixed-code proportions across scenarios.
 
     Supply row mappings with unit_key, value, weight and optional language_id,
     group and assignment_key. Use a stable unit identity across reassignments.
-    A contrast is (reference_group, comparison_group). See docs/sensitivity.md.
+    Set empty_string_is_category=True only for a declared empty outcome code.
+    A contrast is (reference_group, comparison_group). fixed_reference=True
+    conditions on the first group's observed value in each scenario. A
+    bootstrap endpoint's support.weight_scope counts the input and contributing
+    records before sampling, including a fixed reference. The supplied weights
+    are never reallocated after filtering. Shared languages count known IDs
+    only and do not establish how the caller originally allocated the weights.
+    With keep_draws=True, bootstrap.trace retains the aligned frame and three
+    SamplingSeries objects for inspection or export. See docs/sensitivity.md.
     """
     if not isinstance(target_key, str) or not target_key:
         raise ValueError("Sensitivity requires a fixed target key")
-    if statistic not in ("mean", "proportion"):
-        raise ValueError("Sensitivity supports a mean or fixed-code proportion")
-    if statistic == "proportion" and (not isinstance(category, str) or not category):
-        raise ValueError("Proportion sensitivity requires a fixed category code")
-    if statistic == "mean" and category is not None:
-        raise ValueError("A category code applies only to proportion sensitivity")
-    if contrast is not None and (
-        not isinstance(contrast, (tuple, list))
-        or len(contrast) != 2
-        or any(not isinstance(group, str) or not group.strip() for group in contrast)
-        or contrast[0] == contrast[1]
-    ):
-        raise ValueError("A contrast requires two distinct group codes in reference order")
+    _validate_target(statistic, category, contrast, empty_string_is_category)
+    category = _native(category)
+    if contrast is not None:
+        contrast = tuple(map(_native, contrast))
+    if type(fixed_reference) is not bool or (fixed_reference and contrast is None):
+        raise ValueError("A fixed reference requires an explicit two-arm contrast")
+    if type(keep_draws) is not bool or (keep_draws and not bootstrap_replicates):
+        raise ValueError("Retaining draws requires a positive bootstrap replicate count")
     if type(bootstrap_replicates) is not int or bootstrap_replicates < 0:
         raise ValueError("Bootstrap replicates must be a nonnegative integer")
     if type(seed) is not int or seed < 0:
@@ -304,12 +632,16 @@ def compare_sensitivity(
     if any(not isinstance(key, str) or not key for key in alternatives):
         raise ValueError("Sensitivity requires named alternatives")
 
-    before = _index_rows(baseline, statistic, category)
+    before = _index_rows(baseline, statistic, category, empty_string_is_category)
+    indexed = {
+        key: _index_rows(rows, statistic, category, empty_string_is_category)
+        for key, rows in sorted(alternatives.items())
+    }
+    _check_selected_types((before, *indexed.values()), category, contrast)
     proportion = statistic == "proportion"
     baseline_result = _estimate(before.values(), contrast, proportion=proportion)
     comparisons = {}
-    for scenario_id, rows in sorted(alternatives.items()):
-        after = _index_rows(rows, statistic, category)
+    for scenario_id, after in indexed.items():
         alternative = _estimate(after.values(), contrast, proportion=proportion)
         support, decomposition = _decompose(
             before,
@@ -325,22 +657,49 @@ def compare_sensitivity(
             support=support,
             decomposition=decomposition,
             bootstrap=_clustered_bootstrap(
-                tuple(before.values()),
-                tuple(after.values()),
+                before,
+                after,
                 contrast,
                 bootstrap_replicates,
                 seed,
                 confidence_level,
-                clusters_changed=bool(support["language_cluster_changed"]),
+                fixed_reference=fixed_reference,
+                keep_draws=keep_draws,
             )
             if bootstrap_replicates
             else None,
         )
+        if keep_draws and (trace := comparisons[scenario_id]["bootstrap"].get("trace")):
+            item = comparisons[scenario_id]
+            boot = item["bootstrap"]
+            fixed = _frame_binding(trace["fixed"]) if "fixed" in trace else None
+            for key, series in trace["series"].items():
+                if "fixed" in trace:
+                    series.design["fixed_rows"] = trace["fixed"]
+                    series.design["fixed_frame"] = fixed
+                observed = {
+                    "baseline": baseline_result["estimate"],
+                    "alternative": alternative["estimate"],
+                    "delta": item["delta"],
+                }[key]
+                series.design["inference"] = dict(
+                    statistic=statistic,
+                    category=category,
+                    contrast=contrast,
+                    target_key=target_key,
+                    endpoint=key,
+                    observed=observed,
+                    confidence_level=confidence_level,
+                    reference_mode=boot["reference_mode"],
+                    support=boot["support"] if key == "delta" else {key: boot["support"][key]},
+                    **boot[key],
+                )
     return dict(
         estimand=dict(
             target_key=target_key,
             statistic=statistic,
             category=category,
+            **({"empty_string_is_category": True} if empty_string_is_category else {}),
             contrast=(
                 dict(reference_group=contrast[0], comparison_group=contrast[1])
                 if contrast is not None

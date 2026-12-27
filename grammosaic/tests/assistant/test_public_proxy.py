@@ -342,3 +342,41 @@ def test_total_deadline_advances_by_received_bytes_not_claimed_length(network, m
     with pytest.raises(httpcore.RemoteProtocolError):
         asyncio.run(public_text._transfer(SITE, None, deadline))
     assert deadline.advances == [] and broken.closed
+
+
+@pytest.mark.parametrize("address", [
+    "socks5://user:secret@proxy.example:1080",
+    "http://proxy.example:0",
+    "https://proxy.example:-1",
+    "http://proxy.example:65536",
+    "http://proxy.example:invalid",
+    "http://:8080",
+])
+def test_invalid_project_proxy_is_rejected_before_connect(monkeypatch, address):
+    import httpx
+
+    from scripts.ops.serve_workspace import check_proxy
+
+    monkeypatch.setenv(PROXY, address)
+    monkeypatch.setattr(socket, "create_connection", lambda *_a, **_kw: pytest.fail("TCP"))
+    with pytest.raises(httpx.ProxyError, match="^Invalid project proxy configuration$"):
+        public_text.PublicProxyTransport(address)
+    with pytest.raises(RuntimeError, match="^Invalid project proxy configuration$"):
+        check_proxy()
+
+
+@pytest.mark.parametrize(("address", "endpoint"), [
+    ("http://proxy.example", ("proxy.example", 80)),
+    ("https://user:secret@proxy.example", ("proxy.example", 443)),
+    ("https://[::1]:8080", ("::1", 8080)),
+])
+def test_proxy_probe_uses_transport_endpoint(monkeypatch, address, endpoint):
+    from unittest.mock import patch
+
+    from scripts.ops.serve_workspace import check_proxy
+
+    monkeypatch.setenv(PROXY, address)
+    public_text.PublicProxyTransport(address)
+    with patch.object(socket, "create_connection") as connect:
+        assert check_proxy()
+    connect.assert_called_once_with(endpoint, timeout=3)

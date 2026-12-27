@@ -1,6 +1,7 @@
 """Build row selections and column definitions from the prepared sources."""
 
-from .source_catalog import MEASUREMENT_SOURCES, PUBLIC_SOURCES
+from .selection import column_names
+from .source_catalog import MEASUREMENT_SOURCES, PUBLIC_SOURCES, record_kind_metadata
 
 SUPPLEMENTAL = set(PUBLIC_SOURCES).difference(MEASUREMENT_SOURCES)
 
@@ -86,9 +87,7 @@ def source_rows(data, query):
             ["language_id"] if grambank else ["society_id", "society_collection_id"]
         )
         available = [*identity, *[c["variable_id"] for c in result["columns"]]]
-        names = available if selected is None else selected
-        if not names or set(names) - set(available):
-            raise ValueError(f"Select columns from {available}")
+        names = available if selected is None else column_names(selected, available)
         fields = {name: {"datatype": "string"} for name in identity}
         fields.update({col["variable_id"]: col for col in result["columns"]})
         definitions = [{"field": name, **fields[name]} for name in names]
@@ -204,7 +203,8 @@ def source_rows(data, query):
         if query["table"] is None:
             raise ValueError("table is required for form=table")
         rows = data.table(query["table"], selected, query["filters"], raw=query["raw"])
-        return rows, _columns(data, query["table"], selected, raw=query["raw"]), {}
+        fields = _columns(data, query["table"], selected, raw=query["raw"])
+        return rows, fields, record_kind_metadata(data.schema(query["table"]))
     raise ValueError("form must be long, wide, table or coverage")
 
 

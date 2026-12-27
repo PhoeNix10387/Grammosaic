@@ -66,7 +66,15 @@ class ReportMaterials(BaseModel):
         return value.model_dump(mode="json") if isinstance(value, ReportDraft) else value
 
 
-class ProgressReport(ReportSummary):
+class _ReportWithEvidence(ReportSummary):
+    """Live annotations returned alongside the original edition."""
+
+    evidence_updates: dict[str, list[ReviewCause]] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+
+
+class ProgressReport(_ReportWithEvidence):
     html: str
     materials: ReportMaterials
     _checked_caption_changes: dict | None = PrivateAttr(default=None)
@@ -79,14 +87,11 @@ class ReportPreview(ReportSummary):
     )
 
 
-class ReportDiscussion(ReportSummary):
+class ReportDiscussion(_ReportWithEvidence):
     judgment_citations: list[ReportCitation] = Field(
         default_factory=list, exclude_if=lambda v: not v
     )
     judgment_updates: dict[str, ReportJudgmentUpdate] = Field(
-        default_factory=dict, exclude_if=lambda v: not v
-    )
-    evidence_updates: dict[str, list[ReviewCause]] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )
     narrative: dict[str, JsonValue] | None = None

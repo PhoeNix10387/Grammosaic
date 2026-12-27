@@ -1,5 +1,6 @@
-"""A discussion index over the same immutable messages, decisions and work as the graph."""
+"""A chronological index over the same messages, versions and work as the graph."""
 
+import json
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Literal
@@ -12,17 +13,25 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.activities import _overview
 from grammosaic.research.delivery import DeliveryArtifact, saved_visualization_readings
+from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.history_reading import (
-    HistoryReadingSource,
     _excerpt,
     _moment,
     _text,
     discussion_messages,
     history_filter,
 )
+from grammosaic.research.history_work import (
+    HistoryReadingSource,
+    QuestionUses,
+    TurnLink,
+    revision_links,
+    saved_sources,
+)
 from grammosaic.research.judgment_state import Reading
 from grammosaic.research.memory_contracts import record_reading
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.path import PathTarget
 from grammosaic.research.records import project_evidence_objects, read_records
 
 
@@ -37,6 +46,10 @@ class TurnNote(Model):
     id: str
     kind: Literal[
         "question",
+        "organization",
+        "concept",
+        "comparison",
+        "sample_design",
         "clarify",
         "adopt",
         "apply",
@@ -67,6 +80,8 @@ class TurnNote(Model):
     analysis_id: str | None = None
     record_id: str | None = None
     previous_id: str | None = None
+    edition: RecordTarget | None = Field(default=None, exclude_if=lambda v: v is None)
+    links: list[TurnLink] = Field(default_factory=list, exclude_if=lambda v: not v)
     scopes: list[TurnScope] = Field(default_factory=list)
     status: Literal["current", "pending", "history", "context", "closure"] | None = None
 
@@ -142,35 +157,92 @@ def _statement(entry):
     return entry.summary or entry.content or entry.text
 
 
-def _annotations(session, research_id, entries, decisions):
+def _designs(session, research_id):
+    """Temporary common samples never appear here. Only a frozen plan has a design."""
+    row = s.SampleDesignRow
+    uses = func.json_each(row.description, "$.receipt.uses").table_valued("value")
+    labels = select(func.json_group_array(func.json_extract(uses.c.value, "$.label"))).select_from(
+        uses
+    ).correlate(row).scalar_subquery()
+    for design in session.execute(
+        select(
+            row.ref, row.joint_ref,
+            row.description["created_at"].as_string().label("at"),
+            row.description["origin"].label("origin"),
+            row.description["rule"]["question_id"].as_string().label("question"),
+            row.description["rule"]["target_population"].as_string().label("population"),
+            row.description["receipt"]["joint"]["weighting"].as_string().label("weighting"),
+            labels.label("labels"),
+        ).where(row.research_id == research_id)
+    ):
+        origin = design.origin or {}
+        title = "、".join(json.loads(design.labels)) or "样本方案"
+        yield (
+            origin.get("task_id"),
+            origin.get("message_event_id"),
+            TurnNote(
+                id=design.ref, at=design.at, kind="sample_design",
+                actor=origin.get("actor"), question_id=design.question,
+                text=title, reason=design.population,
+                links=[TurnLink(
+                    target=PathTarget(
+                        kind="common_sample", id=design.joint_ref, design_ref=design.ref,
+                        sample_reading=SampleReading(weighting=design.weighting)
+                        if design.weighting else None,
+                    ),
+                    title="查看样本方案", purpose=title,
+                )],
+            ),
+        )
+
+
+def _annotations(session, research_id, entries, decisions, titles, uses):
+    yield from _designs(session, research_id)
     row = s.InquiryRevisionRow
     previous = {}
     wording = {}
-    for rev in session.scalars(
-        select(row)
+    latest = func.max(row.version).over(partition_by=row.subject_id)
+    for rev, last in session.execute(
+        select(row, latest)
         .where(row.research_id == research_id, inquiry.visible_revision())
         .order_by(row.subject_id, row.version)
     ):
         item = inquiry._item(rev)
-        if item.content.kind != "question":
+        content = item.content
+        old, prior = previous.get(item.id, (None, []))
+        links = list(revision_links(content, titles))
+        previous[item.id] = (content, links)
+        question = item.id if content.kind == "question" else getattr(content, "question_id", None)
+        uses.index(question, links, latest=item.version == last)
+        kind = content.kind
+        text = getattr(content, "text", None) or content.name
+        reason = getattr(content, "reason", None) or getattr(content, "definition", None)
+        if content.kind == "question":
+            wording[item.id, item.version] = text
+            current = {link.use_key(): link for link in links}
+            earlier = {link.use_key(): link for link in prior}
+            links = [
+                *(link for key, link in current.items() if key not in earlier),
+                *(
+                    link.model_copy(update={"removed": True})
+                    for key, link in earlier.items() if key not in current
+                ),
+            ]
+            if old is not None and not item.clarification and not links:
+                continue  # Reordering, layout and wording edits do not create scientific decisions.
+            kind = "clarify" if item.clarification else "organization" if old else "question"
+            reason = item.clarification
+        elif old == content:
             continue
-        wording[item.id, item.version] = item.content.text
-        old = previous.get(item.id)
-        previous[item.id] = item.content.text
-        if old is not None and not item.clarification:
-            continue  # Layout, wording and analysis links are not scientific corrections.
         yield (
             item.origin.task_id,
             item.origin.message_event_id,
             TurnNote(
-                id=f"{item.id}:{item.version}",
-                kind="clarify" if item.clarification else "question",
-                at=item.updated_at,
-                actor=item.origin.actor,
-                question_id=item.id,
-                text=item.content.text,
-                previous=old,
-                reason=item.clarification,
+                id=f"{item.id}:{item.version}", kind=kind, at=item.updated_at,
+                actor=item.origin.actor, question_id=question, text=text,
+                previous=old.text if old and item.clarification else None, reason=reason,
+                edition=RecordTarget(kind="inquiry", id=item.id, version=str(item.version)),
+                links=links,
             ),
         )
     for entry in entries.values():
@@ -349,7 +421,10 @@ def _turns(session, record, needle):
         for identity in a.get(field, [])
     }
     views = {}
-    for src in overview.sources:
+    work_turns = {}
+    sources, note_groups = saved_sources(session, record, overview.sources, entries.values())
+    titles = {(src.ref.kind, src.ref.id): src.title for src in overview.sources}
+    for src in sources:
         kind, identity = src.ref.kind, src.ref.id
         if kind == "visualization":
             views[identity] = src
@@ -366,18 +441,21 @@ def _turns(session, record, needle):
         if not text.strip() or not (src.created_at or src.task_id):
             continue
         key = f"{kind}:{identity}"
+        operation = src.details.get("operation_ref")
+        group = f"operation:{operation}" if operation else key
         turn = locate(
             src.task_id,
-            key,
+            group,
             src.created_at,
             generation=event.generation if event else src.details.get("generation"),
             message_id=src.details.get("message_event_id"),
         )
+        work_turns[group] = turn
         if not turn:
             continue
         excerpt = (_question_excerpt(text) if event and event.kind == "message" and not needle
                    else _excerpt(text, needle))
-        item = HistoryReadingSource(**src.model_dump(), excerpt=excerpt)
+        item = HistoryReadingSource(**src.model_dump(exclude={"excerpt"}), excerpt=excerpt)
         if event:
             item.read = f"/api/researches/{rid}/history/messages/{identity}"
         if (kind, identity) in owners:
@@ -387,7 +465,9 @@ def _turns(session, record, needle):
             (
                 key,
                 item.created_at,
-                [text, src.title, *(activities.get(i, "") for i in src.activity_ids)],
+                [text, src.title, item.work_label, item.details.get("measurement_id"),
+                 *(m.title for m in item.base_materials),
+                 *(activities.get(i, "") for i in src.activity_ids)],
             )
         )
 
@@ -411,8 +491,14 @@ def _turns(session, record, needle):
             search[turn.id].append((key, turn.at, [product.label, source.title]))
 
     clarifications = {}
-    for task_id, event_id, note in _annotations(session, rid, entries, decisions):
-        turn = locate(task_id, note.id, note.at, message_id=event_id)
+    uses = QuestionUses()
+    for task_id, event_id, note in _annotations(session, rid, entries, decisions, titles, uses):
+        # A rationale may carry no task metadata. Follow its own saved work, even
+        # if the corresponding task was withdrawn and is no longer visible.
+        group = note_groups.get(note.id)
+        turn = work_turns[group] if group in work_turns else locate(
+            task_id, group or note.id, note.at, message_id=event_id
+        )
         if not turn:
             continue
         if note.question_id and note.question_id not in turn.question_ids:
@@ -426,6 +512,7 @@ def _turns(session, record, needle):
             note.previous,
             note.qualification,
             note.question_at_time,
+            *(value for link in note.links for value in (link.title, link.purpose)),
         ]
         if entry and needle:
             for text in (entry.title, entry.text, entry.content):
@@ -500,18 +587,23 @@ def _turns(session, record, needle):
             and _moment(clarifications[q].at) > _moment(turn.at)
             and clarifications[q] not in turn.notes
         ]
-    return groups, search
+    uses.bind_materials(session, rid)
+    return groups, search, uses
 
 
 def read_turns(
-    service, owner, research_id, *, query=None, after=None, before=None, offset=0, limit=30
+    service, owner, research_id, *, query=None, question_id=None, after=None, before=None,
+    offset=0, limit=30,
 ):
     """Match individual events, then page whole turns. No stored timeline or generated narrative."""
     needle, lower, upper = history_filter(query, after, before, offset, limit)
     with service.database.session() as session:
-        groups, search = _turns(session, service.owned(session, owner, research_id), needle)
+        groups, search, uses = _turns(session, service.owned(session, owner, research_id), needle)
     selected = []
     for key, turn in groups.items():
+        related = uses.apply(turn)
+        if question_id and question_id not in related:
+            continue
         if needle or lower or upper:
             for identity, at, texts in search[key]:
                 stamp = _moment(at)

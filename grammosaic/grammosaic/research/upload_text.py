@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sqlite3
 import tempfile
 import unicodedata
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 
 import pymupdf
@@ -47,7 +50,9 @@ def _search_text(text: str) -> str:
     return unicodedata.normalize("NFC", " ".join(text.casefold().split()))
 
 
-def build_index(pdf_path: str | Path, index_path: str | Path) -> dict:
+def build_index(
+    pdf_path: str | Path, index_path: str | Path, *, expected_anchors=None, readings=()
+) -> dict:
     """Extract embedded text and atomically publish the complete SQLite index."""
     destination = Path(index_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -95,6 +100,10 @@ def build_index(pdf_path: str | Path, index_path: str | Path) -> dict:
                         ),
                     )
             summary = _summary(db)
+            if expected_anchors is not None or readings:
+                digest = _anchors(db, readings)
+                if expected_anchors is not None and digest != expected_anchors:
+                    raise ValueError("Recovered PDF passage anchors have changed")
         os.replace(temporary, destination)
         return summary
     finally:
@@ -118,9 +127,76 @@ def _summary(db: sqlite3.Connection) -> dict:
 
 def _reader(index_path: str | Path) -> sqlite3.Connection:
     uri = Path(index_path).resolve().as_uri()
-    db = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+    # Publication always replaces a closed, standalone file.
+    db = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
     db.row_factory = sqlite3.Row
     return db
+
+
+def reading_digest(passage_id, page, text):
+    return hashlib.sha256(json.dumps([passage_id, page, text]).encode()).hexdigest()
+
+
+def _anchors(db, readings=()):
+    """Bind each reusable position to its exact wording and PDF coordinates."""
+    digest = hashlib.sha256()
+    pages = dict(db.execute("SELECT page, passage_count FROM page ORDER BY page"))
+    if not pages or list(pages) != list(range(1, len(pages) + 1)):
+        raise ValueError("Invalid PDF page sequence")
+    counts = dict.fromkeys(pages, 0)
+    missing = set(readings)
+    rows = db.execute(
+        f"SELECT {_PASSAGE_COLUMNS}, search_text FROM passage JOIN page USING(page) "
+        "ORDER BY passage.page, block"
+    )
+    for row in rows:
+        identity, page, _, block, *bounds, text, search_text = row
+        counts[page] += 1
+        if (
+            block != counts[page]
+            or identity != f"p{page}-b{block}"
+            or not isinstance(text, str)
+            or not text.strip()
+            or _search_text(text) != search_text
+        ):
+            raise ValueError("Invalid PDF passage")
+        digest.update(json.dumps(row[:-1], ensure_ascii=False, allow_nan=False).encode())
+        if missing:
+            missing.discard(reading_digest(identity, page, text))
+    if missing:
+        raise ValueError("Recovered PDF passages differ from saved readings")
+    if counts != pages or db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("Incomplete PDF passage coverage")
+    return digest.hexdigest()
+
+
+def checked_state(index_path: Path) -> dict:
+    """Run the full check once per immutable file version, including after replacement."""
+    stat = index_path.stat()
+    return _checked_state(
+        index_path.resolve(), stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns
+    )
+
+
+@lru_cache(maxsize=256)
+def _checked_state(path, *version):
+    with closing(_reader(path)) as db:
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("Corrupt PDF text index")
+        summary = _summary(db)
+        anchors = _anchors(db)
+        # Include the real bookmark, direct reading and substring search paths.
+        db.execute("SELECT level, title, page FROM bookmark ORDER BY position").fetchall()
+        first = db.execute("SELECT passage_id, text FROM passage ORDER BY page, block").fetchone()
+        if first:
+            matches = _matching_passages(db, _search_text(first["text"])[:40], 0, 1)
+            if not matches or matches[0] != passage(path, first["passage_id"]):
+                raise ValueError("Unreadable PDF passage")
+        return {
+            "status": "ready" if first else "no_text",
+            **summary,
+            "anchors_sha256": anchors,
+        }
 
 
 def contents(index_path: str | Path) -> dict:

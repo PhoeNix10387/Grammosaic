@@ -137,7 +137,9 @@ def _row_map(shard, document_id):
     return rows
 
 
-def add_reading(output, root, parsed, chunk, shard, vectors, *, expected_rows=None):
+def add_reading(
+    output, root, parsed, chunk, shard, vectors, *, expected_rows, expected_vectors_sha256
+):
     """Publish one self-contained reading and its local-order vector map."""
     did = parsed["document_id"]
     if any(parsed[key] != chunk[key] for key in ("file_sha256", "document_id", "preferred")):
@@ -178,9 +180,7 @@ def add_reading(output, root, parsed, chunk, shard, vectors, *, expected_rows=No
             )
         files["content.sqlite"] = sha256(content)
         rows = _row_map(content, did)
-        if len(rows) != chunk["counts"]["prose_blocks"] or (
-            expected_rows is not None and rows != expected_rows
-        ):
+        if len(rows) != chunk["counts"]["prose_blocks"] or rows != expected_rows:
             raise ValueError(f"Embedding row mapping differs: {did}")
         record.update(
             files=files,
@@ -192,7 +192,9 @@ def add_reading(output, root, parsed, chunk, shard, vectors, *, expected_rows=No
         rid = _place(folder, output, record, lambda x: reading_path({"reading_id": x}))
         folder = Path(tmp) / "vectors"
         folder.mkdir()
-        matrix = np.load(vectors, mmap_mode="r", allow_pickle=False)
+        destination = folder / "vectors.npy"
+        checked_copy(vectors, destination, expected_vectors_sha256)
+        matrix = np.load(destination, mmap_mode="r", allow_pickle=False)
         if matrix.dtype != np.float32 or matrix.shape != (
             len(rows),
             PROFILE["embedding"]["dimension"],
@@ -203,9 +205,8 @@ def add_reading(output, root, parsed, chunk, shard, vectors, *, expected_rows=No
             "document_id": did,
             "file_sha256": parsed["file_sha256"],
             "rows": rows,
-            "vectors_sha256": sha256(vectors),
+            "vectors_sha256": expected_vectors_sha256,
         }
-        checked_copy(vectors, folder / "vectors.npy", info["vectors_sha256"])
         eid = _place(
             folder, output, info, lambda x: embedding_path(PROFILE["id"], {"embedding_id": x})
         )
@@ -256,6 +257,7 @@ def prepared_readings(root, output, parsed, chunk_root, chunks, vector_root, emb
                 inside(chunk_root, chunk["relative_path"]),
                 folder / "vectors.npy",
                 expected_rows=[[r["chunk_id"], r["text_sha256"]] for r in rows],
+                expected_vectors_sha256=record["vectors_sha256"],
             )
         )
         if len(items) % 100 == 0:

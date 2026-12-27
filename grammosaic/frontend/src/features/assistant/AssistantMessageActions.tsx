@@ -1,5 +1,6 @@
 import { Icon } from "../../shared/Icon";
-import { useState, type Ref } from "react";
+import { useState, type ComponentProps, type Ref } from "react";
+import { MessageDiscussion } from "../../shared/MessageDiscussion";
 
 export async function copyMessage(text: string, button: HTMLButtonElement) {
   const document = button.ownerDocument;
@@ -54,16 +55,15 @@ export async function copyMessage(text: string, button: HTMLButtonElement) {
 export function AssistantMessageActions({
   text,
   onAttach,
-  onDiscuss,
   onEdit,
   editButtonRef,
+  ...discussion
 }: {
   text: string;
-  onDiscuss: (excerpt: string) => void;
   onEdit?: () => void;
   onAttach?: () => void;
   editButtonRef?: Ref<HTMLButtonElement>;
-}) {
+} & ComponentProps<typeof MessageDiscussion>) {
   const [copyStatus, setCopyStatus] = useState("");
   return (
     <div className="assistant-message-actions" role="group" aria-label="消息操作">
@@ -87,25 +87,7 @@ export function AssistantMessageActions({
       >
         <Icon name={copyStatus === "已复制" ? "check" : "copy"} size={15} />
       </button>
-      <button
-        type="button"
-        aria-label="从这里继续讨论"
-        title="从这里继续讨论，可先选中一段原话"
-        onMouseDown={(event) => {
-          if (event.button === 0) event.preventDefault();
-        }}
-        onClick={(event) => {
-          const message = event.currentTarget.closest(".assistant-message");
-          const controls = event.currentTarget.closest(".assistant-message-actions");
-          const selection = event.currentTarget.ownerDocument.getSelection();
-          const range = selection?.rangeCount === 1 ? selection.getRangeAt(0) : undefined;
-          const excerpt = range && !range.collapsed && message?.contains(range.commonAncestorContainer)
-            && controls && !range.intersectsNode(controls) ? selection?.toString() : undefined;
-          onDiscuss(excerpt?.trim() ? excerpt : text);
-        }}
-      >
-        <Icon name="reply" size={15} />
-      </button>
+      <MessageDiscussion {...discussion} />
       <span className={copyStatus === "复制失败" ? undefined : "sr-only"} aria-live="polite">{copyStatus}</span>
     </div>
   );

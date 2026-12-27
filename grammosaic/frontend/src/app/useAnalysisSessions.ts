@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { Study } from "../shared/study";
 import type { ViewState } from "../shared/api/client";
 import type { ResearchAnalysis } from "../shared/api/workspace";
+import type { Stop } from "./readingTrail";
 
 const analysisReadingFields = [
   "analysis_section",
@@ -26,9 +27,11 @@ export function useAnalysisSessions(
   study: Study,
   currentAnalysis: ResearchAnalysis | undefined,
   activeTab: string,
+  saved: Stop[] = [],
 ) {
-  const analysisReadings = useRef(new Map<string, Partial<ViewState>>());
-  const [visitedAnalyses, setVisitedAnalyses] = useState<string[]>([]);
+  const [analysisReadings] = useState(() => new Map<string, Partial<ViewState>>(
+    saved.flatMap(stop => stop.page.kind === "analysis" ? [[stop.id, stop.page.reading]] : []),
+  ));
   const analyses = study.server.analyses ?? [];
   const context = study.context;
   const openAnalyses = [
@@ -40,20 +43,10 @@ export function useAnalysisSessions(
     const value = analyses.find((a) => a.id === id);
     return value ? [value] : [];
   });
-  const visibleAnalyses = analyses.filter(
-    (a) =>
-      visitedAnalyses.includes(a.id) ||
-      openAnalyses.some((open) => open.id === a.id),
-  );
-  useEffect(() => {
-    setVisitedAnalyses((previous) => [
-      ...new Set([...previous, ...openAnalyses.map((a) => a.id)]),
-    ]);
-  }, [openAnalyses.map((a) => a.id).join("|")]);
   if (currentAnalysis && activeTab === currentAnalysis.id)
-    analysisReadings.current.set(currentAnalysis.id, analysisReading(context));
+    analysisReadings.set(currentAnalysis.id, analysisReading(context));
   const readingForOpen = (analysis: ResearchAnalysis): Partial<ViewState> =>
-    analysisReadings.current.get(analysis.id) ?? {
+    analysisReadings.get(analysis.id) ?? {
       ...emptyAnalysisReading(),
       analysis_section: "results",
     };
@@ -66,14 +59,14 @@ export function useAnalysisSessions(
       : {
           ...context,
           ...emptyAnalysisReading(),
-          ...analysisReadings.current.get(analysis.id),
+          ...analysisReadings.get(analysis.id),
           active_analysis_id: analysis.id,
         };
     return {
       ...study,
       context: reading,
       updateContext: (patch) => {
-        analysisReadings.current.set(
+        analysisReadings.set(
           analysis.id,
           analysisReading({ ...reading, ...patch }),
         );
@@ -81,5 +74,5 @@ export function useAnalysisSessions(
       },
     };
   };
-  return { openAnalyses, visibleAnalyses, readingForOpen, studyForAnalysis };
+  return { openAnalyses, readingForOpen, studyForAnalysis };
 }

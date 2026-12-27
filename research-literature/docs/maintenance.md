@@ -14,6 +14,10 @@
 | 知识库全链审计与新选择 | `verify_knowledge_base.py`、`lock_knowledge_base.py` |
 | 一致资源快照、验证与隔离恢复 | `recovery.py snapshot/verify/restore` |
 
+## 审计范围
+
+`manage audit` 流式核对每份原件的摘要。已有 `current.json` 时，`coverage` 按选中版本的清单、阅读分片及 `search.sqlite`、`vectors.npy` 是否安装统计。`selected_readings` 是清单的读件数，`readable_documents` 是本地可读件数，`lexical_documents`、`lexical_rows`、`hybrid_documents` 只计已安装的相应检索资产可覆盖的正文。`index_verified` 和 `hybrid_runtime_checked` 均为假。全链核验用 `verify_knowledge_base`，模型可用性另测。尚未选版的生产目录保留旧词法构建与检查入口，已选版统一用 [LiteratureKnowledgeBase](reading.md) 检索。
+
 ## 导出和分类
 
 目录数据库是作品、文件、分类及处理资格的权威来源。`manage export` 导出项目引用及原 edition mapping；它不是全库分类清单。`curation export` 导出当前 classifications 与 parsing plans。对已发布版本使用只读命令。写入分类和元数据时，使用独立的生产工作目录及待发布的书目快照。以下命令从项目根目录执行。
@@ -44,6 +48,14 @@ compare/adjudicate 的批次、原编码及 verdict 参数见脚本 `--help`。�
 
 文件资格、排队和实际可读性分别记录。`verify_knowledge_base` 显式核查目录、原件、解析、分块、文献向量、索引行及出版关系。`lock_knowledge_base` 从制作 PDF 的工作目录封装一套新馆藏，在发布新目录前完成完整审计。已有版本增补整书时按[原生书籍导入](production.md#原生html书籍与增量入库)操作。两种命令均在指定的新目录生成 `current.json`，不会切换工作台所用目录。
 
-`recovery snapshot ROOT PACKAGE` 将选中的版本及其实际依赖写入一个新包。`verify PACKAGE` 校验包，`restore PACKAGE NEW_ROOT` 在新目录恢复。恢复后用 `NEW_ROOT/literature` 作为阅读根目录，`NEW_ROOT/docs/catalog.json` 为独立引用导出。包不含研究账户、模型权重或解析任务日志。没有发布指针的生产工作目录使用独立的目录快照。详细命令见[维护命令](commands.md)。
+正文表有记录时，全文检索仍可能漏掉这些记录。构建时对单词、三字符片段和结构字段逐一比较倒排索引与来源表，并用原文中的词组查询指定行。显式验收在临时副本上执行 SQLite FTS5 的完整比对，原库只读。无标题字段或正文不足三个字符时，相应通道允许没有可查的词。向量按块检查维度、数值和长度，逐篇来源与合并顺序由馆藏核验另行确认。
+
+日常读取以所选版本清单为准。首次打开检索库时核对文件摘要，首次使用向量时再核对向量文件。同一进程可按文件版本和预期摘要复用检查结果。文件变更会使原有读者失效。缺少向量时仍能查词、按定位读原文，索引损坏也不能作为检索无命中的依据。
+
+`recovery snapshot ROOT PACKAGE` 创建新包，`verify PACKAGE` 原地只读核验，`restore PACKAGE NEW_ROOT` 在临时目录核验恢复出的副本。快照和恢复的目标必须在来源目录之外且尚不存在。核验失败时不发布目标。恢复后用 `NEW_ROOT/literature` 作为阅读根目录，`NEW_ROOT/docs/catalog.json` 为独立引用导出。详细命令见[维护命令](commands.md#常用只读与恢复命令)。
+
+- 已发布馆藏以 `current.json` 选定的版本为准。按书目复制全部登记原件（包括未解析的文献），按逐篇清单复制正文分片、解析文件、插图和向量，再保存本版检索库与整库向量。未登记的原件、清单外的附件、其他版本、账户和模型权重均不入包。
+- 对已发布馆藏，三个命令都按发布时的摘要和书目核验内容，核对正文单元、向量和索引行的对应关系，并用原文查询全文索引。仅重算 `recovery-manifest.json` 内的摘要不能修复损坏的分片。空馆藏无需检索库。核验不运行模型，需为全文库的临时副本预留空间。
+- 没有发布指针的独立生产工作目录保留目录库、登记原件及 `parsed/` 和 `chunks/` 的全部工作文件，不带检索索引和向量。应先结束写入并检查这两个目录的范围。快照在副本中合并已提交的 SQLite WAL 记录。此类工作目录恢复后仍需单独封装、验收和发布。
 
 版本安装前核对应用和资料格式。单独改变工作台程序不会恢复文献库。程序和馆藏需要共同切换时，先在隔离目录验证候选版本，停止现网读写后再切换。旧服务只能在恢复其可读取的资料版本后启动。

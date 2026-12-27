@@ -34,13 +34,17 @@ def test_new_receipts_only_and_reopening_after_tools_and_stage_transition():
         {"path": ["current_work", "job"], "value": "ready"}
     ]
     assert step[1]["output"]["value"] == "original-row-1"
-    prompt.extend([{"type": "function_call", "name": "finish", "call_id": "done", "arguments": "{}"}])
+    prompt.extend(
+        [{"type": "function_call", "name": "finish", "call_id": "done", "arguments": "{}"}]
+    )
     prompt.append_output("done", {"disposition": "continue"})
     prompt.handoff(0, [], "task1", 1)
     latest = render(prompt, {**frame, **prompt.frame})
     assert "original-row" not in str(latest) and "continue" in str(latest)
     resumed = HostedPrompt({}, [], None, prompt.state, handles)
-    assert render(resumed, {**frame, **prompt.frame}, "Why?") == [{"role": "user", "content": "Why?"}]
+    assert render(resumed, {**frame, **prompt.frame}, "Why?") == [
+        {"role": "user", "content": "Why?"}
+    ]
 
 
 def test_cli_transports_structured_receipts_once_preserving_literal_text():
@@ -114,6 +118,34 @@ def test_reading_focus_changes_preserve_judgment_scope_and_expert_corrections():
     assert removed["content"]["research_state_changes"] == [
         {"path": ["research_memory", "record_links_in_focus"], "remove": True},
     ]
+
+
+def test_large_record_positions_keep_the_denominator_without_widening_to_a_whole_chart():
+    prompt = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    focus = {
+        "run_id": "source",
+        "artifact_name": "original.csv",
+        "role": "records",
+        "row_indices": list(range(58)),
+        "reference_rows": list(range(93)),
+    }
+    target = {
+        "kind": "code",
+        "id": "figure",
+        "artifact_name": "count.view.json",
+        "selection_ids": ["subset"],
+        "member_focus": focus,
+    }
+    record = {"id": "claim", "targets": [target]}
+    state = {"research_memory": {"entries": [record]}}
+    message = render(prompt, state)[1]
+    [claim] = message["content"]["research_context"]["research_memory"]["entries"]
+    [item] = claim["targets"]
+    assert item["position"]["records"] == 58
+    assert item["position"]["reference_records"] == 93
+    assert item["record_read"]["arguments"] == {"record_id": "claim"}
+    assert "row_indices" not in str(message)
+    assert record["targets"][0]["member_focus"]["row_indices"] == list(range(58))
 
 
 def test_selected_direction_survives_cli_delta_and_compaction_without_unsent_draft():
@@ -283,6 +315,81 @@ def _hosted_menu(agent):
     return {tool["name"]: tool["parameters"] for tool in agent.native_surface(hosted=True)[0]}
 
 
+def test_research_reply_can_organize_findings_without_a_menu_or_a_second_round():
+    agent = driver()
+    agent.brief_delivery = True
+    agent.requirements.discoverable_tools.extend(
+        ["workspace.inquiry.save", "workspace.judgment.save"]
+    )
+    for _ in range(2):
+        finish = _hosted_menu(agent)["finish"]
+        assert {"direction", "report"} <= finish["properties"].keys()
+        assert "instruction" in finish["$defs"]["FindingUse"]["properties"]
+        assert "ReplyClaim" in finish["$defs"]
+        assert not {"ActivityUpdate", "LiteratureSynthesis"} & finish["$defs"].keys()
+        agent.close_stage_contracts()
+    assert not agent.ctx.trace
+    agent.requirements.background_delivery = True
+    assert "direction" not in _hosted_menu(agent)["finish"]["properties"]
+
+
+def test_named_groups_open_the_minimal_usable_inputs_and_explicit_names_restore_every_field():
+    agent = driver()
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+
+    def request(*names):
+        return agent.apply(Decision(step={"kind": "tools", "names": list(names)}))
+
+    request("report", "save readings", "research questions", "save finding", "visualization",
+            "source lookup table")
+    first = _hosted_menu(agent)
+    assert not {"code__edit", "code__workspace"} & first.keys()
+    assert first["code__execute"]["properties"]["files"]["items"] == {
+        "$ref": "#/$defs/SourceTableInput"
+    }
+    assert first["workspace__report__generate"]["required"] == ["report"]
+    assert first["workspace__report__generate"]["properties"]["complete"]["enum"] == [False]
+    assert first["research__record__save"]["properties"]["record_type"]["enum"] == ["finding"]
+    assert "evidence" not in first["workspace__read"]["properties"]["part"]["enum"]
+    assert "table" not in first["knowledge__save"]["$defs"]["ReadingDraft"]["properties"]
+    assert "contributions" not in first["chart__save"]["$defs"]["ChartSettings"]["properties"]
+    assert "comparison_refs" in first["chart__save"]["properties"]
+    assert not {"workspace__inquiry__save", "workspace__judgment__save"} & first.keys()
+
+    precise = ["workspace.report.generate", "knowledge.save", "workspace.read", "chart.save",
+               "research.record.save", "code.execute"]
+    expansion = request("report", "code execution", "research questions", *precise)
+    assert set(precise) <= set(expansion["opened_tools"])
+    full = _hosted_menu(agent)
+    control = driver()
+    control.requirements.allowed_tools = list(precise)
+    contracts = _hosted_menu(control)
+    for name in precise:
+        key = name.replace(".", "__")
+        assert first[key] != full[key] == contracts[key]
+    request("report", "source lookup table", "save readings")
+    assert full == _hosted_menu(agent)
+
+
+def test_requested_groups_compose_and_script_and_source_inputs_survive_together():
+    agent = driver()
+    agent.requirements.discoverable_tools = list(agent.tools.tools)
+    agent.apply(Decision(step={
+        "kind": "tools",
+        "names": ["reusable source files", "source lookup table", "save coding table"],
+    }))
+    menu = _hosted_menu(agent)
+    fields = menu["code__execute"]["properties"]
+    assert {"files", "workspace_entry", "workspace_snapshot"} <= fields.keys()
+    assert "assessment" not in fields
+    assert "table" in menu["knowledge__save"]["$defs"]["ReadingDraft"]["properties"]
+    from grammosaic.assistant.workflows.research_guidance import MISSINGNESS_SCOPE
+
+    code = next(t for t in agent.native_surface(hosted=True)[0] if t["name"] == "code__execute")
+    assert code["description"].count(MISSINGNESS_SCOPE) == 1
+    assert agent.tools.tools["code.execute"].description.count(MISSINGNESS_SCOPE) == 1
+
+
 def test_plain_delivery_keeps_suggestions_and_opens_only_the_selected_record():
     agent = driver()
     agent.brief_delivery = True
@@ -333,7 +440,7 @@ def test_script_table_and_full_inputs_share_the_same_executor_with_scoped_permis
     assert "SourceTableInput" in table["$defs"] and "PredictionStudy" not in table["$defs"]
     agent.close_stage_contracts()
     assert "code__execute" not in _hosted_menu(agent)
-    agent.apply(Decision(step={"kind": "tools", "names": ["code.edit", "code.execute"]}))
+    agent.apply(Decision(step={"kind": "tools", "names": ["reusable source files"]}))
     script = _hosted_menu(agent)["code__execute"]
     required = {
         "workspace_entry", "workspace_snapshot", "inherit_inputs_from_run_id", "science_choices"
@@ -342,6 +449,12 @@ def test_script_table_and_full_inputs_share_the_same_executor_with_scoped_permis
     assert not {"files", "assessment"} & script["properties"].keys()
     assert "SourceTableInput" not in script["$defs"]
     receipt = agent.apply(Decision(step={"kind": "tools", "names": ["code execution"]}))
+    assert "code.execute" in receipt["opened_tools"]
+    general = _hosted_menu(agent)["code__execute"]
+    assert {"SourceTableInput", "UploadInput", "FrozenRunInput"} <= general["$defs"].keys()
+    assert required <= general["properties"].keys()
+    assert not {"assessment", "cases", "case_keys"} & general["properties"].keys()
+    receipt = agent.apply(Decision(step={"kind": "tools", "names": ["code.edit", "code.execute"]}))
     assert "code.execute" in receipt["opened_tools"]
     full = _hosted_menu(agent)["code__execute"]
     bindings = {"SourceTableInput", "UploadInput", "CommonSampleInput", "PredictionStudy"}
@@ -397,7 +510,7 @@ def test_project_only_current_file_kinds_and_expand_the_same_executor_on_request
     ].keys()
     assert "PredictionStudy" not in multiple["$defs"]
     assert "inherit_inputs_from_run_id" in multiple["properties"]
-    before = agent.apply(Decision(step={"kind": "tools", "names": ["code execution"]}))
+    before = agent.apply(Decision(step={"kind": "tools", "names": ["code__execute"]}))
     assert "code.execute" in before["opened_tools"]
     full = _hosted_menu(agent)["code__execute"]
     assert {"cases", "case_keys", "assessment"} <= full["properties"].keys()
@@ -433,7 +546,8 @@ def test_attachment_and_reading_agree_after_compaction_without_hiding_another_sc
 
 def test_evidence_addresses_retain_meaning_across_new_tasks():
     handles = EvidenceHandles()
-    evidence = lambda ref: {"result_ref": ref, "status": "ok", "data": {}, "tool": "code.artifact"}
+    def evidence(ref):
+        return {"result_ref": ref, "status": "ok", "data": {}, "tool": "code.artifact"}
     handles.register(evidence("result:first"))
     snapshot = handles.thread_addresses()
     new_handles = EvidenceHandles()
@@ -451,7 +565,9 @@ def test_detached_receipts_restore_effective_inputs_and_script_without_replaying
     result = {"tool": "code.execute", "status": "ok", "input": effective,
               "data": {"value": {"id": "run", "code": submitted["code"], "estimate": 0.5}}}
     for interrupted in (False, True):
-        surface = HostedPrompt({"current_request": {"text": "Compare"}}, [], SkillRegistry(), {}, EvidenceHandles())
+        surface = HostedPrompt(
+            {"current_request": {"text": "Compare"}}, [], SkillRegistry(), {}, EvidenceHandles()
+        )
         surface.messages("guidance", [], [])
         surface.extend([{"type": "function_call", "name": "code__execute",
                          "call_id": "c1", "arguments": json.dumps(submitted)}])
@@ -481,7 +597,9 @@ def test_seen_writing_source_keeps_reading_scope_without_resending_the_passage()
     }}}
     entry = source_entries({"E1": result})["E1"]
     prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
-    prompt.extend([{"type": "function_call", "name": "web__fetch", "call_id": "fetch", "arguments": "{}"}])
+    prompt.extend(
+        [{"type": "function_call", "name": "web__fetch", "call_id": "fetch", "arguments": "{}"}]
+    )
     prompt.append_output("fetch", result)
     messages = prompt.messages("guidance", [], [entry])
     frame = messages[1]["content"]["research_context"]
@@ -562,7 +680,8 @@ def test_missing_thread_restores_current_work_without_resubmitting_a_finished_op
         async with factory(Client(), SimpleNamespace(owner="alice"), frame={
             "current_request": {"text": "Revise my original script"},
             "completed_work": {"saved_work": ["run:previous"]},
-        }, history=[], skills=SkillRegistry(), thinking="low", saved=None, check_active=lambda: None) as turn:
+        }, history=[], skills=SkillRegistry(), thinking="low", saved=None,
+           check_active=lambda: None) as turn:
             def messages():
                 return turn.surface.messages("Use the saved inputs", [], [])
             await turn.respond(messages(), [], None)
@@ -575,8 +694,103 @@ def test_missing_thread_restores_current_work_without_resubmitting_a_finished_op
     assert len(requests) == 3 and len(writes) == 2
     assert len(requests[1]) == 1 and requests[1][0]["type"] == "function_call_output"
     rebuilt = requests[2]
-    assert sum(m.get("role") == "user" and m["content"] == "Revise my original script" for m in rebuilt) == 1
+    assert (
+        sum(
+            m.get("role") == "user" and m["content"] == "Revise my original script" for m in rebuilt
+        )
+        == 1
+    )
     assert "run:previous" in str(rebuilt)
     assert not any("type" in message for message in rebuilt)
     assert rebuilt[-1]["content"]["completed_operations"] == [
         {"operation": "code.execute", "outcome": {"result_ref": "run:revised", "status": "ok"}}]
+
+
+def test_reactivate_only_the_same_guide_and_references_on_this_thread():
+    guide = {"id": "a", "part": "sample", "content": "sample instructions",
+             "method_references": [{"url": "https://example.org/v1"}]}
+    other = {"id": "b", "part": "sample", "content": "other instructions"}
+    original = HostedPrompt({}, [], None, {}, EvidenceHandles())
+    render(original, {"active_skills": [guide, other]})
+    removed, = render(original, {"active_skills": [other]})
+    assert removed["content"]["research_state_changes"] == [
+        {"path": ["active_skills"], "key_fields": ["id", "part"], "remove_keys": [["a", "sample"]]}
+    ]
+    cursor = json.loads(json.dumps(original.state))
+    assert guide["content"] not in str(cursor) and "example.org" not in str(cursor)
+    for update in ({}, {"content": "new instructions"}, {"method_references": []},
+                   {"method_references": [{"url": "https://example.org/v2"}]}):
+        prompt = HostedPrompt({}, [], None, cursor, EvidenceHandles())
+        current = {**guide, **update}
+        active = {"active_skills": [current, other]}
+        change, = render(prompt, active)[0]["content"]["research_state_changes"]
+        assert change["order"] == [["a", "sample"], ["b", "sample"]]
+        item, = change["upsert"]
+        if update:
+            assert item == current
+        else:
+            assert item["id"] == "a" and item["part"] == "sample"
+            assert "method references" in item["reactivate"]
+            assert "content" not in item and "method_references" not in item
+        assert active["active_skills"] == [current, other]
+        assert render(prompt, active) == []
+        render(prompt, {"active_skills": []})
+        restored, = render(prompt, {"active_skills": [guide]})
+        item, = restored["content"]["research_state_changes"][0]["value"]
+        if update:
+            assert item == guide
+        else:
+            assert "reactivate" in item
+
+
+def test_removed_guides_require_delivery_and_surviving_thread_context():
+    guide = SkillRegistry().load("materials", "sample-validation")
+    url = guide["method_references"][0]["url"]
+    prompt = HostedPrompt({}, [], SkillRegistry(), {}, EvidenceHandles())
+
+    def project(*skills):
+        return prompt.messages("guidance", list(skills), [])
+
+    project()
+    empty_branch = prompt.state
+    assert url in str(project(guide))
+    prompt.discard_unsent()
+    assert prompt.state == empty_branch
+    assert url in str(project(guide))
+    project()
+    assert "reactivate" in str(project(guide))
+    prompt.discard_unsent()
+    assert "reactivate" in str(project(guide))
+    assert url in str(prompt.recover([]))
+    project()
+    prompt.state["compacted"] = True
+    project()
+    assert url in str(project(guide))
+    project()
+    prompt.state = empty_branch
+    assert url in str(project(guide))
+
+
+def test_interrupted_feedback_cannot_confirm_guide_delivery():
+    from grammosaic.assistant.workflows.hosted_prompt import HostedConversation
+
+    class Client:
+        async def respond(self, **kwargs):
+            return {"status": "interrupted"}, {"codex_interrupted": True}
+
+    handles = EvidenceHandles()
+    prompt = HostedPrompt({}, [], None, {}, handles)
+    guide = {"id": "a", "part": "sample", "content": "sample instructions"}
+    active = {"active_skills": [guide]}
+    saved = []
+    conversation = HostedConversation(Client(), "alice", prompt, "high", None, lambda: None)
+    conversation.save_state = saved.append
+    conversation.handles = handles
+    asyncio.run(conversation.respond(render(prompt, active), [], None))
+    for skills in ([], [guide]):
+        resumed = HostedPrompt({}, [], None, saved[0], handles)
+        change, = render(resumed, {"active_skills": skills})[0]["content"]["research_state_changes"]
+        assert change == {"path": ["active_skills"], "value": skills}
+        render(resumed, {"active_skills": []})
+        if not skills:
+            assert guide["content"] in str(render(resumed, active))

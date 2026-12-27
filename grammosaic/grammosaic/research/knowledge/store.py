@@ -145,6 +145,8 @@ def catalog(session, model, where, query, key):
         stmt = stmt.where(tuple_(model.series, model.revision).in_(latest))
     if query.kind:
         stmt = stmt.where(model.kind == query.kind)
+    if query.tables_only:
+        stmt = stmt.where(model.payload["table"]["rows"].as_integer().is_not(None))
     for term in normalized(query.query).split():
         stmt = stmt.where(model.search_text.contains(term, autoescape=True))
     if key:

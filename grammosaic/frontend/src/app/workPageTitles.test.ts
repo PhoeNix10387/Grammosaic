@@ -17,6 +17,20 @@ it("labels repeated questions by saved work and keeps distinct short titles", ()
   ] as CodeRunSummary[];
   const names = analysisPageTitles(study, runs, a => a.title);
   expect([...names.values()]).toEqual([
-    "抽样轮次", "语系权重", "原始比例", "分析 4 · " + title, "分析 5 · " + title,
+    "抽样轮次", "语系权重", "原始比例", title + "（分析 4）", title + "（分析 5）",
   ]);
+});
+
+it("does not borrow a run or figure title for a multi-run analysis", () => {
+  const title = "总体与组内是否相同？";
+  const runs = [{id: "a", title: "总体同侧率"}, {id: "b", title: "系内比较"}] as CodeRunSummary[];
+  const analyses = [title, "两个尺度的同侧率", runs[0].title].map((label, i) => ({
+    id: String(i), title: label, question: "", code_run_ids: ["a", "b"],
+  }));
+  const study = { title, analyses } as unknown as Research;
+  for (const item of analyses) {
+    const names = analysisPageTitles(study, runs, a => a.title);
+    expect([...names.values()]).toEqual(["分析 1", "两个尺度的同侧率", "分析 3"]);
+    item.code_run_ids.reverse();
+  }
 });

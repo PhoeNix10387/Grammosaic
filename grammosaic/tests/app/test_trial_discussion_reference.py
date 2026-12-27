@@ -163,7 +163,7 @@ def test_trial_attachment_rejects_unadopted_measurement(draft_service):
     draft = {k: v for k, v in record.payload["trial"].items() if k not in {"id", "version"}}
     draft = deepcopy(draft)
     draft["variables"][0]["measurement"] = dict(id="dplace:foreign", sha256="foreign")
-    with pytest.raises(ConflictError, match="采用"):
+    with pytest.raises(ConflictError, match="所选变量保存到本研究"):
         freeze_reference(service, "owner", "study", TrialReference(draft=draft))
 
 

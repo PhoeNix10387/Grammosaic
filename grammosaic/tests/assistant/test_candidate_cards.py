@@ -5,10 +5,10 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tasks.store import TaskResult
 from grammosaic.assistant.variables.review import CandidateReview, review_groups
+from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -198,7 +198,7 @@ def test_measurement_read_preserves_definition_codes_and_evidence_locations():
     }
     before = deepcopy(original)
     shown = compact(original, candidate_read=True)["data"]["items"][0]
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     exact = resolve({original["result_ref"]: original}, shown["definition_ref"])
     assert exact == item
@@ -289,9 +289,12 @@ def test_normalized_descriptor_review_and_feedback_preserve_source_facts():
         "tool": "evidence.result",
         "status": "ok",
         "result_ref": "result:expanded-flat",
+        "input": {"result_ref": "result:flat#/data/items/0"},
         "data": {"value": item},
     }
-    assert compact(expanded, candidate_read=True)["data"]["value"]["card"] == descriptor
+    full = compact(expanded, candidate_read=True, result_lookup={"result:flat": result}.get)
+    assert full["data"]["value"]["card"] == descriptor
+    assert "search descriptor" in full["data"]["value"]["reading_note"]
     assert result == before
     assert definition({"definition": "Direct definition"}) == "Direct definition"
 

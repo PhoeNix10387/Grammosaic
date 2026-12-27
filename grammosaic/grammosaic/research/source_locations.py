@@ -1,11 +1,45 @@
-"""Resolve chapter and passage addresses from receipts without opening a live library."""
+"""Identify web sources and published passages without consulting a live library."""
 
+import hashlib
 import re
+from urllib.parse import urlsplit
 
 from pydantic import Field
+from research_literature.catalog.bibliography import doi
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research.library_readings import library_reading, library_receipt
 from grammosaic.research.publication import publication_origin
+
+
+def source_identity(kind, *parts):
+    return kind + ":" + hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def web_source(url, title):
+    """A URL identifies an acquired source. A fragment can select a place inside it."""
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        return None
+    try:
+        address = urlsplit(url)
+        if (
+            address.scheme not in {"https", "http"}
+            or not address.hostname
+            or address.username is not None
+            or address.password is not None
+        ):
+            return None
+        _ = address.port  # Validate malformed ports before publishing a link.
+    except ValueError:
+        return None
+    return {
+        "kind": "web",
+        "authors": [],
+        "source_id": source_identity("web", url.partition("#")[0]),
+        "title": title or url,
+        "url": url,
+        **({"doi": doi(url)} if doi(url) else {}),
+    }
 
 
 class SourceReference(Model):
@@ -67,53 +101,16 @@ def located_source(value, reference=None):
     tool = value["tool"]
     ref = reference or value.get("result_ref") or ""
     pointer = ref.partition("#")[2]
-    data = value.get("data") or {}
     if tool == "variables.source":
         selection = selected_publication_text(value, pointer)
-        if not selection:
-            return None
-        source = selection["source"]
-        hit = selection["reading"]["location"]
-    elif tool in {"literature.keyword", "literature.hybrid"}:
-        items = data.get("items") or []
-        match = re.match(r"^/data/items/(0|[1-9][0-9]*)(?:/|$)", pointer)
-        if not match or int(match[1]) >= len(items):
-            return None
-        item = items[int(match[1])]
-        source = item.get("source") or {}
-        hit = (item.get("context") or {}).get("hit") or {}
-    elif tool in {"literature.read", "literature.contents", "literature.quote"}:
-        entry = data.get("value") or {}
-        source = entry.get("source") or {}
-        if source.get("kind") in {"web", "upload"}:
-            return None
-        if tool == "literature.contents":
-            units = entry.get("units") or []
-            match = re.match(r"^/data/value/units/(0|[1-9][0-9]*)(?:/|$)", pointer)
-            if match and int(match[1]) < len(units):
-                hit = units[int(match[1])]
-            elif (
-                source.get("chapter")
-                and units
-                and pointer in {"", "/data", "/data/value", "/data/value/units"}
-            ):
-                hit = units[0]
-            else:
-                return None
-        elif tool == "literature.quote":
-            hit = {**entry, "id": entry.get("unit_id")}
-        else:
-            content = entry.get("content") or {}
-            hit = content.get("hit", content)
-            neighbor = re.match(
-                r"^/data/value/content/(adjacent_blocks|related_units)/(\d+)(?:/|$)", pointer
-            )
-            if neighbor and int(neighbor[2]) < len(content.get(neighbor[1], [])):
-                hit = content[neighbor[1]][int(neighbor[2])]
-            if not hit.get("id") and (position := (entry.get("reading") or {}).get("location")):
-                hit = {**position, "id": position.get("id") or position.get("unit_id")}
+    elif library_receipt(value):
+        selection = library_reading(value, pointer)
     else:
         return None
+    if not selection:
+        return None
+    source = selection["source"]
+    hit = selection["reading"].get("location") or {}
     if (
         source.get("kind") in {"web", "upload"}
         or not hit.get("id")
@@ -133,6 +130,6 @@ def located_source(value, reference=None):
             "identity": hit["id"],
             "chapter": chapter,
             "section": heading if chapter and heading != chapter.get("title") else None,
-            "page": None if chapter else hit.get("page") or (hit.get("pages") or [None])[0],
+            "page": None if chapter else hit.get("page", (hit.get("pages") or [None])[0]),
         }
     ).model_dump()

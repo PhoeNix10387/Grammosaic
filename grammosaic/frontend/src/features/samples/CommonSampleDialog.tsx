@@ -4,19 +4,37 @@ import { formatNumber } from "../../shared/formatNumber";
 import { TraceButton } from "../evidence/EvidenceReader";
 import { request } from "../../shared/api/client";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { requestResearchAttachment } from "../../shared/ResearchElement";
-import { Modal } from "../../shared/Modal";
+import { dispatchResearchAttachment } from "../../shared/ResearchElement";
+import { ParallelWindow, type EmbeddedSample } from "../evidence/ParallelWindow";
 import { ModalAssistantContext } from "../../shared/ModalAssistant";
 import { useObjectRead } from "../../shared/useObjectRead";
+import { useReaderControls } from "../../shared/readerPlace";
 import { SampleDiagnosis } from "./SampleDiagnosis";
 import { SampleDesignPanel } from "./SampleDesignPanel";
+import { SampleEstimatePanel } from "./SampleEstimatePanel";
+import type { PairingReuse } from "./PairingReview";
 import { CommonSampleFormation, type Sample } from "./CommonSampleFormation";
-import { correspondence, denominators, proportion } from "./sampleReadings";
+import { correspondence, denominators, proportion, selectedCellTitle } from "./sampleReadings";
+import { MemberName, MemberRelationships, type MemberSelection } from "./MemberRelationships";
 import "./common-sample.css";
 
 type Reading = components["schemas"]["SampleReading"];
 
+type SampleControls = {
+  exact: boolean;
+  axes?: string[];
+  showRows: boolean;
+  weighting: Reading["weighting"];
+  cell?: Reading["cell"];
+  member?: Reading["member_index"];
+  metric?: Reading["metric"];
+  denominator: boolean;
+  offset: number;
+  comparison: Reading | null;
+};
+
 export function CommonSampleDialog({
+  onReusePairing,
   research,
   sampleRef,
   axes: supplied,
@@ -24,57 +42,72 @@ export function CommonSampleDialog({
   paired: knownPaired,
   scenarioRef,
   designRef,
+  startWithPairing,
   startWithFormation = !!scenarioRef || !!designRef,
+  embedded,
   close,
 }: {
+  embedded?: EmbeddedSample;
+  onReusePairing?: (ref: PairingReuse) => void;
   research: string;
   sampleRef: string;
   axes?: string[];
   focus?: Reading | null;
   paired?: boolean;
+  startWithPairing?: boolean;
   startWithFormation?: boolean;
   scenarioRef?: string;
   designRef?: string;
   close: () => void;
 }) {
+  const [endpoint, inspect] = useState<MemberSelection>();
   const [otherScope, openScope] = useState<{
     sample_ref: string;
     weighting: Reading["weighting"];
   }>();
-  const [exact, setExact] = useState(false);
-  const [axes, setAxes] = useState(focus?.axes ?? supplied);
-  const [showRows, setShowRows] = useState(
-    focus?.member_index != null || axes?.length !== 2,
+  const initialAxes = focus?.axes ?? supplied;
+  const [controls, change, savePlace] = useReaderControls<SampleControls>(
+    JSON.stringify(["samplePanel", research, sampleRef, supplied, focus, designRef, scenarioRef, knownPaired]),
+    {
+      exact: false,
+      axes: initialAxes,
+      showRows: !!embedded?.display?.members || focus?.member_index != null || initialAxes?.length !== 2,
+      // An audit counts records. Return to the weighting of the exploration.
+      weighting:
+        focus?.weighting === "equal_language_within_group" ||
+        (knownPaired && (!focus || focus.audit))
+          ? "equal_language"
+          : (focus?.weighting ?? "members"),
+      cell: focus?.cell,
+      member: focus?.member_index,
+      metric: focus?.metric,
+      denominator: embedded?.display?.members === "denominator",
+      offset: embedded?.display?.offset ?? Math.floor((focus?.member_index ?? 0) / 20) * 20,
+      comparison: focus?.estimate ? focus : null,
+    },
+    // A direct citation or a request to inspect formation determines its own scope.
+    !!embedded || (!focus && !startWithPairing && !startWithFormation),
   );
-  const [weighting, setWeighting] = useState<Reading["weighting"]>(
-    // A candidate audit counts records. Returning to the distribution restores
-    // the weighting of the source exploration, not that of the audit rows.
-    knownPaired && (!focus || focus.audit) ? "equal_language" : focus?.weighting ?? "members",
-  );
-  const [cell, setCell] = useState<Reading["cell"]>(focus?.cell);
-  const [member, setMember] = useState(focus?.member_index);
-  const [metric, setMetric] = useState(focus?.metric);
-  const [denominator, setDenominator] = useState(false);
+  const { exact, axes, showRows, weighting, cell, member, metric, denominator, offset, comparison } = controls;
   const selected = cell ? proportion(metric) : undefined;
-  const showMembers = (open: boolean, whole = false) => {
-    setShowRows(open);
-    setDenominator(whole);
-    setMember(null);
-    setOffset(0);
-  };
+  const showMembers = (open: boolean, whole = false) =>
+    change({ showRows: open, denominator: whole, member: null, offset: 0 });
   const clearPosition = () => {
-    setCell(null);
-    setMetric(null);
+    change({ cell: null, metric: null });
     showMembers(showRows);
+  };
+  const closeComparison = () => {
+    // Reloading an open comparison resumes it. After an explicit close, "查看原表"
+    // opens that table; the event and groups are still there under "比较两组".
+    savePlace({ ...controls, comparison: null });
+    close();
   };
   const [auditOpen, openAudit] = useState(!!focus?.audit);
   const [showFormation, setShowFormation] = useState(startWithFormation);
-  const [offset, setOffset] = useState(
-    Math.floor((focus?.member_index ?? 0) / 20) * 20,
-  );
   const table = axes?.length === 2 && !showRows;
   const body = JSON.stringify({
     sample_ref: sampleRef,
+    ...(focus?.design && !focus.estimate && { design: focus.design }),
     exact_only: exact,
     view: table ? "table" : "members",
     column_ids: table || cell ? axes : undefined,
@@ -88,6 +121,7 @@ export function CommonSampleDialog({
   const read = useObjectRead(research + body, (signal) =>
     request<Sample>(`/researches/${research}/samples/read`, {
       method: "POST",
+      readOnly: true,
       body,
       signal,
     }),
@@ -104,6 +138,7 @@ export function CommonSampleDialog({
   const paired = knownPaired ?? value?.unit === "language_society_pair";
   const part: Reading = {
     weighting,
+    ...(focus?.design && { design: focus.design }),
     ...(axes?.length === 2 && (table || cell) && { axes: [axes[0], axes[1]] }),
     ...(cell && { cell }),
     ...(member != null && { member_index: member }),
@@ -136,9 +171,13 @@ export function CommonSampleDialog({
     <button
       className="text-button sample-continue"
       onClick={() => {
-        if (reference) {
+        if (value && reference) {
           close();
-          requestResearchAttachment(research, reference);
+          dispatchResearchAttachment({
+            researchId: research,
+            references: [reference],
+            selectionLabel: selectedCellTitle(value, part),
+          });
         }
       }}
     >
@@ -153,23 +192,50 @@ export function CommonSampleDialog({
   const scale = new Map<string, number>();
   for (const c of cells?.cells ?? [])
     scale.set(c.row, (scale.get(c.row) ?? 0) + c.members);
+  if (comparison)
+    return (
+      <ModalAssistantContext.Provider value={null}>
+        <ParallelWindow
+          key="comparison"
+          research={research}
+          embedded={embedded}
+          title="比较两组"
+          close={closeComparison}
+        >
+          <ReadFeedback label={title} {...read} />
+          {value && (
+            <SampleEstimatePanel
+              research={research}
+              sample={value}
+              initial={comparison}
+              initialOffset={focus?.estimate ? embedded?.display?.offset : undefined}
+              designRef={designRef}
+              back={() => change({ comparison: null })}
+              close={closeComparison}
+            />
+          )}
+        </ParallelWindow>
+      </ModalAssistantContext.Provider>
+    );
   if (auditOpen)
     return (
       <ModalAssistantContext.Provider value={null}>
-        <Modal
+        <ParallelWindow
+          key="audit"
+          research={research}
+          embedded={embedded}
           title="核查样本"
           close={close}
-          layout="reading"
-          className="research-detail-window common-sample-dialog"
         >
           <SampleDiagnosis
             research={research}
             sampleRef={sampleRef}
             initial={focus?.audit}
+            initialOffset={focus?.audit ? embedded?.display?.offset : undefined}
             back={() => openAudit(false)}
             close={close}
           />
-        </Modal>
+        </ParallelWindow>
       </ModalAssistantContext.Provider>
     );
   if (otherScope)
@@ -178,16 +244,22 @@ export function CommonSampleDialog({
         research={research}
         sampleRef={otherScope.sample_ref}
         focus={{ weighting: otherScope.weighting }}
+        embedded={embedded}
         close={() => openScope(undefined)}
       />
     );
   return (
     <ModalAssistantContext.Provider value={null}>
-      <Modal
+      <ParallelWindow
+        research={research}
+        embedded={embedded}
         title={title}
         close={close}
-        layout="reading"
-        className="research-detail-window common-sample-dialog"
+        reference={showFormation ? undefined : reference}
+        display={showRows ? {
+          offset,
+          ...(cell && { members: denominator ? "denominator" : "numerator" }),
+        } : undefined}
       >
         <section className="common-sample-reading">
           <div className="common-sample-controls">
@@ -199,7 +271,7 @@ export function CommonSampleDialog({
                   <select
                     value={exact ? "exact" : "all"}
                     onChange={(e) => {
-                      setExact(e.target.value === "exact");
+                      change({ exact: e.target.value === "exact" });
                       clearPosition();
                     }}
                   >
@@ -214,11 +286,7 @@ export function CommonSampleDialog({
                 <select
                   value={weighting}
                   onChange={(event) =>
-                    setWeighting(
-                      event.target.value === "equal_language"
-                        ? "equal_language"
-                        : "members",
-                    )
+                    change({ weighting: event.target.value === "equal_language" ? "equal_language" : "members" })
                   }
                 >
                   <option value="members">每对等权</option>
@@ -230,13 +298,24 @@ export function CommonSampleDialog({
               <button
                 className="text-button"
                 onClick={() => {
-                  if (axes?.length !== 2)
-                    setAxes(categories.map(([key]) => key));
+                  change({
+                    axes: axes?.length === 2 ? axes : categories.map(([key]) => key),
+                    metric: null,
+                  });
                   showMembers(!showRows);
-                  setMetric(null);
                 }}
               >
                 {showRows ? "看交叉分布" : "查看成员"}
+              </button>
+            )}
+            {value && !single && categories.length > 0 && (
+              <button
+                className="text-button"
+                onClick={() =>
+                  change({ comparison: { ...part, design: focus?.design } })
+                }
+              >
+                比较两组
               </button>
             )}
             {cell && !showFormation && (
@@ -286,6 +365,8 @@ export function CommonSampleDialog({
           ) : null}
           {value && showFormation && (
             <CommonSampleFormation
+              startWithPairing={startWithPairing}
+              onReusePairing={onReusePairing}
               scenario={scenarioRef}
               research={research}
               sample={value}
@@ -338,8 +419,7 @@ export function CommonSampleDialog({
                         type="button"
                         aria-pressed={selected === rate.metric}
                         onClick={() => {
-                          setMetric(rate.metric);
-                          setOffset(0);
+                          change({ metric: rate.metric, offset: 0 });
                         }}
                       >
                         <span>{rate.group}</span>
@@ -391,7 +471,8 @@ export function CommonSampleDialog({
                   <table>
                     <caption>
                       {value.columns[cells.axes[0]].name} ×{" "}
-                      {value.columns[cells.axes[1]].name}{"　"}
+                      {value.columns[cells.axes[1]].name}
+                      {"　"}
                       {weighted
                         ? "各格显示权重。"
                         : "每格上方是观察数，下方是该行中的比例和完整分母。"}
@@ -435,9 +516,7 @@ export function CommonSampleDialog({
                                       cell?.[0] === row && cell?.[1] === col
                                     }
                                     onClick={() => {
-                                      setCell([row, col]);
-                                      setMetric(null);
-                                      setOffset(0);
+                                      change({ cell: [row, col], metric: null, offset: 0 });
                                     }}
                                   >
                                     <span>
@@ -505,14 +584,12 @@ export function CommonSampleDialog({
                             <tr data-focus={member === index} key={index}>
                               {value.unit !== "original_society" && (
                                 <td title={String(row.language_key)}>
-                                  {String(
-                                    row.language_name || row.language_key,
-                                  )}
+                                  <MemberName sample={value} row={row} side="language" inspect={inspect} />
                                 </td>
                               )}
                               {value.unit !== "original_language" && (
                                 <td title={String(row.society_key)}>
-                                  {String(row.society_name || row.society_key)}
+                                  <MemberName sample={value} row={row} side="society" inspect={inspect} />
                                 </td>
                               )}
                               {paired && (
@@ -559,9 +636,7 @@ export function CommonSampleDialog({
                       <button
                         disabled={!offset}
                         onClick={() => {
-                          setMember(null);
-                          if (!cell) setMetric(null);
-                          setOffset(offset - 20);
+                          change({ member: null, metric: cell ? metric : null, offset: offset - 20 });
                         }}
                       >
                         上一页
@@ -572,9 +647,7 @@ export function CommonSampleDialog({
                       <button
                         disabled={offset + 20 >= total}
                         onClick={() => {
-                          setMember(null);
-                          if (!cell) setMetric(null);
-                          setOffset(offset + 20);
+                          change({ member: null, metric: cell ? metric : null, offset: offset + 20 });
                         }}
                       >
                         下一页
@@ -594,7 +667,10 @@ export function CommonSampleDialog({
             </>
           )}
         </section>
-      </Modal>
+      </ParallelWindow>
+      {endpoint && endpoint.sampleRef === value?.sample_ref && (
+        <MemberRelationships research={research} selection={endpoint} close={() => inspect(undefined)} />
+      )}
     </ModalAssistantContext.Provider>
   );
 }

@@ -39,6 +39,7 @@ def test_alternative_change_decomposes_on_aligned_units():
         alternative_only=["d"],
         assignment_changed=["a"],
         value_changed=["a", "b"],
+        outcome_observation_changed=[],
         group_changed=[],
         weight_changed=["b"],
         language_cluster_changed=[],
@@ -100,12 +101,72 @@ def test_weighted_fixed_code_contrast_preserves_zero_and_missing_group():
 
 def test_mean_can_be_estimated_when_raw_weighted_totals_overflow():
     rows = [row("a", 2, 1e308), row("b", 2, 1e308)]
-    result = compare_sensitivity(rows, {"alt": rows}, target_key="weight")
+    result = compare_sensitivity(rows, {"alt": rows}, target_key="weight", bootstrap_replicates=5)
     assert result["baseline"]["estimate"] == 2
     group = result["baseline"]["groups"][0]
     assert group["weighted_numerator"] is None
     assert group["weight_denominator"] is None
+    support = result["alternatives"]["alt"]["bootstrap"]["support"]["baseline"]
+    assert support["weight_scope"]["contributing_weight"] is None
+    assert support["weight_scope"]["input_weight"] is None
+    assert support["arms"][0]["weight_denominator"] is None
     json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_supplied_weights_remain_scoped_to_each_input_outside_the_random_frame(fixed):
+    before = [
+        row("a", 10, language="L1", group="ref"),
+        row("b", 0, language="L2", group="ref"),
+        row("c", 5, language="L1", group="cmp"),
+        row("d", 8, language="L3", group="cmp"),
+        row("out", 9, language="L2", group="third"),
+        row("out2", None, 8, language="L2", group="third"),
+        row("unassigned", 10, 5, language="L3"),
+        row("blank", None, 2, language="L3", group="cmp"),
+        row("zero", 20, 0, language="L1", group="ref"),
+    ]
+    after = [dict(r, weight=w) for r, w in zip(before[:4], [0.2, 0.3, 1.2, 2.4], strict=True)]
+    result = compare_sensitivity(
+        before,
+        {"custom": after},
+        target_key="score",
+        contrast=("ref", "cmp"),
+        fixed_reference=fixed,
+        keep_draws=True,
+        bootstrap_replicates=15,
+    )
+    alt = result["alternatives"]["custom"]
+    assert result["baseline"]["estimate"] == 1.5
+    assert alt["estimate"] == pytest.approx(3)
+    boot = alt["bootstrap"]
+    base, other = (boot["support"][key] for key in ("baseline", "alternative"))
+    assert base["weight_scope"] == {
+        "input_rows": 9,
+        "input_weight": 20,
+        "contributing_rows": 4,
+        "contributing_weight": 4,
+        "contributing_languages": 3,
+        "excluded": {
+            "other_group": dict(rows=2, weight=9, shared_languages=1),
+            "missing_group": dict(rows=1, weight=5, shared_languages=1),
+            "missing_value": dict(rows=1, weight=2, shared_languages=1),
+            "zero_weight": dict(rows=1, weight=0, shared_languages=1),
+        },
+    }
+    assert [arm["weight_denominator"] for arm in other["arms"]] == pytest.approx([0.5, 3.6])
+    assert other["weight_scope"]["input_rows"] == 4
+    assert other["weight_scope"]["contributing_weight"] == pytest.approx(4.1)
+    assert not any(v["rows"] for v in other["weight_scope"]["excluded"].values())
+    trace = boot["trace"]
+    assert {r["unit_key"] for r in trace["frame"]} == ({"c", "d"} if fixed else set("abcd"))
+    assert {r["unit_key"] for r in trace.get("fixed", [])} == ({"a", "b"} if fixed else set())
+    assert boot["clusters"] == (2 if fixed else 3)
+    for endpoint, series in trace["series"].items():
+        saved = series.design["inference"]["support"]
+        assert saved == (
+            boot["support"] if endpoint == "delta" else {endpoint: boot["support"][endpoint]}
+        )
 
 
 def test_disjoint_support_can_estimate_delta_but_cannot_decompose():
@@ -126,8 +187,12 @@ def test_bootstrap_draws_languages_jointly_and_is_order_invariant():
     json.dumps(result, allow_nan=False)
     bootstrap = result["alternatives"]["alt"]["bootstrap"]
     assert bootstrap["clusters"] == 2
-    assert bootstrap["baseline"]["interval"] == pytest.approx([5, 5])
-    assert bootstrap["delta"]["interval"] == pytest.approx([2, 2])
+    assert bootstrap["baseline"]["observed_range"] == pytest.approx([5, 5])
+    assert bootstrap["baseline"]["interval"] is None
+    assert bootstrap["baseline"]["interpretation"] == "collapsed_percentiles"
+    assert bootstrap["delta"]["observed_range"] == pytest.approx([2, 2])
+    assert bootstrap["delta"]["interval"] is None
+    assert bootstrap["delta"]["interpretation"] == "collapsed_percentiles"
     assert bootstrap["delta"]["successful_replicates"] == 200
 
 
@@ -144,10 +209,14 @@ def test_bootstrap_reports_sparsity_and_untagged_language():
     )
     sparse = result["alternatives"]["sparse"]["bootstrap"]
     assert 2 <= sparse["delta"]["successful_replicates"] < 100
-    assert sparse["delta"]["interval"] == [0, 0]
+    assert sparse["delta"]["interval"] is None
+    assert sparse["delta"]["observed_range"] == [0, 0]
+    assert sparse["delta"]["interpretation"] == "identity"
     society = result["alternatives"]["society"]["bootstrap"]
     assert society["status"] == "missing_language_cluster"
-    assert society["delta"] == dict(successful_replicates=0, interval=None)
+    assert society["delta"]["successful_replicates"] == 0
+    assert society["delta"]["interval"] is None
+    assert society["delta"]["interpretation"] == "missing_language_cluster"
 
 
 def test_rejects_nonunique_units():

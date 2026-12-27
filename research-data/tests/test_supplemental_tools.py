@@ -118,6 +118,23 @@ def test_export_and_protected_paths(source_database, tmp_path):
         assert not forbidden.exists()
 
 
+def test_source_ids_checked_before_filters_even_on_empty_paths(source_database):
+    database, _, path = source_database
+    with open_database(database, path=path) as data:
+        if database == "glottolog":
+            with pytest.raises(KeyError, match="typo"):
+                list(data.nodes(glottocodes=["root1234", "typo"], level="dialect"))
+            with pytest.raises(ValueError, match="unique"):
+                data.ancestors("root1234", columns=["name", "name"])
+            assert list(data.nodes(glottocodes=[])) == []
+        else:
+            with pytest.raises(KeyError, match="typo"):
+                list(data.languages(language_ids=["1", "typo"]))
+            with pytest.raises(ValueError):
+                list(data.languages(language_ids=[True]))
+            assert list(data.languages(language_ids=[])) == []
+
+
 def test_source_specific_directories_and_trees(source_database):
     database, _, _path = source_database
     kinds = {

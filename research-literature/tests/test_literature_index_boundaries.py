@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from research_literature.preparation.search_index import _schema
-from research_literature.reading.identity import text_hash
+from research_literature.reading.identity import sha256, text_hash
 from research_literature.search.index import LiteratureSearchIndex
 from research_literature.search.profile import PROFILE
 
@@ -41,10 +41,19 @@ def release(tmp_path):
                 "profile": PROFILE["id"],
                 "rows": 1,
                 "vector_dimension": 2,
+                "database_sha256": sha256(tmp_path / "index.sqlite"),
             }
         )
     )
     return tmp_path
+
+
+def save_vectors(release, vectors):
+    np.save(release / "vectors.npy", vectors)
+    path = release / "manifest.json"
+    info = json.loads(path.read_bytes())
+    info["vectors_sha256"] = sha256(release / "vectors.npy")
+    path.write_text(json.dumps(info))
 
 
 def test_sqlite_reading_and_lexical_search_without_vectors(release):
@@ -70,7 +79,7 @@ def test_sqlite_reading_and_lexical_search_without_vectors(release):
     ],
 )
 def test_vector_validation_waits_for_dense_access(release, vectors, error):
-    np.save(release / "vectors.npy", vectors)
+    save_vectors(release, vectors)
     with LiteratureSearchIndex(release) as index:
         assert index.lexical("kinship")[0][0] == 0
         with pytest.raises(ValueError, match=error):
@@ -78,7 +87,7 @@ def test_vector_validation_waits_for_dense_access(release, vectors, error):
 
 
 def test_vectors_are_loaded_on_first_access_and_cached(release, monkeypatch):
-    np.save(release / "vectors.npy", np.array([[1, 0]], dtype=np.float32))
+    save_vectors(release, np.array([[1, 0]], dtype=np.float32))
     load = np.load
     calls = []
 

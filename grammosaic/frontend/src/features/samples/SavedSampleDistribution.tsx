@@ -25,7 +25,8 @@ import {
 } from "./sampleRecords";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { ExplorationTopology } from "./ExplorationTopology";
-import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
+import { FrozenRecordMap } from "./FrozenRecordMap";
+import { readerPlaceKey, useReaderControls } from "../../shared/readerPlace";
 import "./saved-sample.css";
 
 export function tableDistributionPath(
@@ -106,22 +107,27 @@ function Distribution({
   origin: "图表" | "数表" | "结果";
   back: () => void;
 }) {
-  const [group, setGroup] = useState(initialGroup ?? "");
+  const sampleKey = readerPlaceKey("distribution", path, initialRows, initialGroup,
+    source, chartReference, contextReference, groups, companion);
+  const [{ group, catalogOnly }, changeSource] = useReaderControls("source:" + sampleKey, {
+    group: initialGroup ?? "", catalogOnly: false,
+  });
+  const spatialId = readerPlaceKey(sampleKey, group, catalogOnly);
   const scope = group === "" ? undefined : groups?.[Number(group)];
   const rows = scope?.rows ?? initialRows;
   const [inspect, setInspect] = useState(false);
-  const [catalogOnly, setCatalogOnly] = useState(false);
   const url = catalogOnly ? path + (path.includes("?") ? "&" : "?") + "glottolog_only=true" : path;
   const read = useObjectRead(JSON.stringify([url, rows]), (signal) =>
     request<Sample>(url, rows ? { signal, method: "POST", body: JSON.stringify(rows) } : { signal }),
   );
-  const [viewport, setViewport] = useState(worldViewport);
   const [choice, setChoice] = useState<Choice>({ ids: [] });
-  const [reading, setReading] = useState<Reading>("space");
-  const [direction, setDirection] = useState("");
+  const [{ view, reading, direction, recordsFilter }, changeView] = useReaderControls<{
+    view: SpatialLayout; reading: Reading; direction: string; recordsFilter: RecordFilter;
+  }>("distribution:" + spatialId, {
+    view: "split", reading: "space", direction: "", recordsFilter: "all",
+  });
+  const setReading = (next: Reading) => changeView({ reading: next });
   const [visitedRecords, setVisitedRecords] = useState(false);
-  const [recordsFilter, setRecordsFilter] = useState<RecordFilter>("all");
-  const [view, setView] = useState<SpatialLayout>("split");
   const [mode, setMode] = useState<"dim" | "isolate">("dim");
   const sample = read.value;
   const sharedIdentifiers = Object.values(sample?.source_rows_by_language ?? {})
@@ -161,9 +167,7 @@ function Distribution({
   const changeGroup = (next: string) => {
     if (next === group) return;
     clear();
-    setReading("space");
-    setDirection("");
-    setGroup(next);
+    changeSource({ group: next });
   };
   const selectRows = (
     items: number[],
@@ -193,7 +197,7 @@ function Distribution({
     }
   };
   const canCompare = !scope && !!companion && !!source;
-  const table = useSampleTable(canCompare || visitedRecords || (memberRows?.length === 1 && tableText !== undefined)
+  const table = useSampleTable(canCompare || reading === "members" || visitedRecords || (memberRows?.length === 1 && tableText !== undefined)
     ? source : undefined, tableText);
   const other = useSampleTable(canCompare ? { ...companion!, researchId: source!.researchId } : undefined);
   const valid =
@@ -287,8 +291,7 @@ function Distribution({
     }) ?? [];
   const openRecords = (filter: typeof recordsFilter) => {
     setVisitedRecords(true);
-    setRecordsFilter(filter);
-    setReading("members");
+    changeView({ recordsFilter: filter, reading: "members" });
   };
   const detail =
     reading === "areas" && compare && chartReference && source ? (
@@ -304,7 +307,7 @@ function Distribution({
         selectRows={selectRows}
         colors={groupIndex.colors}
         direction={direction}
-        filter={setDirection}
+        filter={(next) => changeView({ direction: next })}
         onReadPair={() => openRecords("selected")}
       />
     ) : reading === "members" && source ? (
@@ -312,7 +315,8 @@ function Distribution({
         <p role="status">正在读取成员原行…</p>
       ) : valid && table.value ? (
         <RecordReading
-          key={recordsFilter}
+          key={spatialId + recordsFilter}
+          placeKey={spatialId}
           data={table.value}
           indices={indices}
           source={source}
@@ -370,7 +374,7 @@ function Distribution({
       {read.error && (
         <p role="alert">
           {read.error} <button onClick={read.retry}>重新读取</button>
-          {catalogOnly && <button onClick={() => setCatalogOnly(false)}>恢复原表优先</button>}
+          {catalogOnly && <button onClick={() => changeSource({ catalogOnly: false })}>恢复原表优先</button>}
         </p>
       )}
       {sample && (
@@ -400,7 +404,7 @@ function Distribution({
                   可在成员表逐条查看原因。</p>}
                 {(!!tablePositions.size || !!catalogPositions.size || catalogOnly) && <label>坐标来源
                   <select aria-label="坐标来源" value={catalogOnly ? "catalog" : "table"}
-                    onChange={e => { setCatalogOnly(e.target.value === "catalog"); setInspect(false); }}>
+                    onChange={e => { changeSource({ catalogOnly: e.target.value === "catalog" }); setInspect(false); }}>
                     <option value="table">优先原表{catalogNames && "与 " + catalogNames}，缺少时用 Glottolog</option>
                     <option value="catalog">仅用 Glottolog</option>
                   </select>
@@ -435,11 +439,10 @@ function Distribution({
             )}
           </div>
           <SpatialWorkbench
+            key={spatialId}
+            placeKey={spatialId}
             view={view}
-            onView={(layout) => {
-              setReading("space");
-              setView(layout);
-            }}
+            onView={(layout) => changeView({ reading: "space", view: layout })}
             reading={detail}
             controls={
               source && (
@@ -496,12 +499,11 @@ function Distribution({
             map={
               points.length > 0 && (
                 <FrozenRecordMap
+                  placeKey={spatialId}
                   groupNearby
                   label="样本地理分布"
                   points={points}
                   selectionMode={hasSelection ? mode : "dim"}
-                  viewport={viewport}
-                  onViewport={setViewport}
                   onSelection={choosePoints}
                   onChoose={(key) => choosePoints([key], "replace")}
                 />
@@ -510,6 +512,7 @@ function Distribution({
             tree={
               sample.topology.languages.length > 0 && (
                 <ExplorationTopology
+                  placeKey={spatialId}
                   sampleOverview
                   topology={sample.topology}
                   highlightedLanguageIds={selected.size ? choice.ids : null}

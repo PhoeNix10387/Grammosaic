@@ -151,7 +151,7 @@ def command(source, **changes):
 
 
 def test_finding_can_target_issued_sample_handle(tools, active):
-    from grammosaic.app.evidence.references import EvidenceHandles
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 
     ctx, store, _ = active
     coverage = call(tools, ctx, "data.connections", kind="coverage",

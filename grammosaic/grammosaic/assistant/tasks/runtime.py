@@ -9,7 +9,8 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 
 from sqlalchemy.exc import OperationalError
 
-from grammosaic import assistant
+from grammosaic import policy
+from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tasks.actions import (
     read_discussion,
@@ -27,10 +28,10 @@ from grammosaic.assistant.tasks.execution import (
     DurableTools,
     LoggedClient,
     ResearchModelSlots,
+    web_allowed,
 )
 from grammosaic.assistant.tasks.retrieval import Retrieval
-from grammosaic.assistant.tasks.store import ACTIVE, TaskResult, TaskStore
-from grammosaic.research.source_locations import located_source
+from grammosaic.assistant.tasks.store import TaskResult, TaskStore, observe_journal
 from grammosaic.assistant.tasks.surrogate_threads import (
     ResearchThreadBinding,
     ResearchThreadClaimRejected,
@@ -42,9 +43,11 @@ from grammosaic.assistant.tools.native_bindings import direct_readers, opening_t
 from grammosaic.assistant.tools.types import supports_read
 from grammosaic.assistant.workflows.runner import ResearchAgent, TaskRequirements
 from grammosaic.config import ResourceConfig
-from grammosaic.errors import ConflictError
+from grammosaic.errors import ConflictError, diagnostic
 from grammosaic.platform.codex_cli import REASONING_EFFORT, CodexClient, ContinuousCodexClient
 from grammosaic.platform.study_queue import StudyQueue
+from grammosaic.research.source_locations import located_source
+from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 
 RESEARCH_TASK_WORKERS = 4
 
@@ -71,6 +74,7 @@ class AssistantRuntime:
         self.retrieval = Retrieval(config, catalog=service.evidence)
         self.lock = threading.RLock()
         self.active = {}
+        self.pending_failures = set()
         self.contexts = {}
         self.closing = False
         self.receipt_deadline = 0.0
@@ -98,7 +102,7 @@ class AssistantRuntime:
     def submit(self, owner, research_id, task):
         if task["status"] != "queued":
             return
-        if not assistant.MULTI_AGENT_ENABLED and task.get("worker"):
+        if not policy.MULTI_AGENT_ENABLED and task.get("worker"):
             self.store.write(
                 task["id"],
                 task["generation"],
@@ -111,7 +115,7 @@ class AssistantRuntime:
         with self.lock:
             if self.closing:
                 return
-            if key in self.active:
+            if key in self.active or key in self.pending_failures:
                 return
             if link := task.get("interrupted_work"):
                 original = self.contexts.get((link["task_id"], link["generation"]))
@@ -119,14 +123,44 @@ class AssistantRuntime:
                     wake = original.notify_question
                     if wake:
                         wake()
-            future = self.turns.submit(research_id, self._execute, owner, research_id, task)
+            try:
+                future = self.turns.submit(research_id, self._execute, owner, research_id, task)
+            except Exception as error:
+                self._defer_failure(owner, research_id, key, error)
+                raise
             self.active[key] = future
 
-            def finished(_):
+            def finished(done):
                 with self.lock:
                     self.active.pop(key, None)
+                    if not done.cancelled() and (error := done.exception()) is not None:
+                        self._defer_failure(owner, research_id, key, error)
 
             future.add_done_callback(finished)
+
+    def _defer_failure(self, owner, research_id, key, error):
+        logging.getLogger(__name__).error(
+            "Assistant worker failed for task %s generation %s (%s)", *key, diagnostic(error)
+        )
+        if retry := getattr(self.store.service, "completion_retry", None):
+            # Keep only the attempt identity. A duplicate submission must not
+            # replay work while the database still says queued or running.
+            with self.lock:
+                self.pending_failures.add(key)
+            retry.defer(("assistant_failure", *key), self._record_failure, owner, research_id, key)
+
+    def _record_failure(self, owner, research_id, key):
+        from grammosaic.assistant.tasks.code_continuation import after_turn
+
+        # A deleted task is no longer live. write rechecks generation and
+        # status under the writer lock, including a success committed meanwhile.
+        if self.store.live(*key) and self.store.write(
+            *key, "error", {"message": "任务中断，未自动重复执行。请核对已有记录后继续。"},
+            status="failed",
+        ):
+            after_turn(self, owner, research_id, *key)
+        with self.lock:
+            self.pending_failures.discard(key)
 
     def cancel(self, task_id, *, generation=None):
         with self.lock:
@@ -154,37 +188,58 @@ class AssistantRuntime:
     def _execute(self, owner, research_id, row, *, owns_slot=False):
         if self.closing:
             return
+        key = row["id"], row["generation"]
+        with self.lock:
+            if key in self.pending_failures:
+                if owns_slot:
+                    raise RuntimeError("Earlier attempt awaits failure registration")
+                return
         try:
             if row.get("worker") or owns_slot:
                 if self.store.live(row["id"], row["generation"]):
-                    self._work(owner, research_id, row)
+                    with observe_journal(*key):
+                        self._work(owner, research_id, row)
                 return
             if link := row.get("interrupted_work"):
                 parent = self.store.get(owner, research_id, link["task_id"])
                 if parent["generation"] == link["generation"] and parent["status"] == "queued":
                     self._execute(owner, research_id, parent, owns_slot=True)
-                while not self.closing and (question := self._next_question(owner, research_id, link)):
+                while not self.closing and (
+                    question := self._next_question(owner, research_id, link)
+                ):
                     self._execute(owner, research_id, question, owns_slot=True)
             elif self.store.live(row["id"], row["generation"]):
-                self._work(owner, research_id, row)
+                with observe_journal(*key):
+                    self._work(owner, research_id, row)
         except Exception as exc:
-            self.store.write(
-                row["id"],
-                row["generation"],
-                "error",
-                {"message": "准备未完成；可检查记录后继续。", "detail": str(exc)},
-                status="failed",
-            )
+            try:
+                self.store.write(
+                    *key, "error",
+                    {"message": "准备未完成；可检查记录后继续。", "detail": str(exc)},
+                    status="failed",
+                )
+            except Exception as error:
+                # A foreground question may be running inside another turn's
+                # Future. Record its own failure before unwinding that turn.
+                if owns_slot:
+                    self._defer_failure(owner, research_id, key, error)
+                raise
         finally:
-            if assistant.MULTI_AGENT_ENABLED and row.get("worker"):
-                from grammosaic.assistant.tasks.worker_continuation import after_turn
+            # Even a failure preparing tools can unblock an earlier delivery.
+            from grammosaic.assistant.tasks.code_continuation import after_turn
 
-                after_turn(self, owner, research_id, row["id"], row["generation"])
+            after_turn(self, owner, research_id, *key)
+            if policy.MULTI_AGENT_ENABLED:
+                from grammosaic.assistant.tasks.worker_continuation import (
+                    after_turn as worker_after_turn,
+                )
+
+                worker_after_turn(self, owner, research_id, *key)
 
     def _next_question(self, owner, research_id, link):
         from grammosaic.app.storage import TaskRow
-        from grammosaic.assistant.tasks.interjections import queued_question
         from grammosaic.assistant.tasks.store import task_output
+        from grammosaic.research.task_admission import queued_question
 
         with self.store.database.session() as session:
             stmt = queued_question(research_id, link["task_id"], link["generation"])
@@ -233,11 +288,14 @@ class AssistantRuntime:
 
         tools = None
 
-        def emit(kind, data):
-            boundary = kind in {"tool_started", "evidence_reused", "native_feedback"}
+        def emit(kind, data, *, thread_checkpoint=None):
+            boundary = kind in {
+                "model_started", "tool_started", "evidence_reused", "native_feedback",
+            }
             accepted = self.store.write(
                 row["id"], generation, kind, data,
                 yield_to_question=bool(boundary and getattr(tools, "yield_to_question", False)),
+                **({"thread_checkpoint": thread_checkpoint} if thread_checkpoint else {}),
             )
             if not accepted:
                 self.store.late_audit(row["id"], generation, kind, data)
@@ -249,11 +307,12 @@ class AssistantRuntime:
         ):
             return
         try:
-            # Retry and recovery can reuse an old scientific input. The permission
-            # for a new execution always comes from the current research instead.
             current = self.store.service.get(owner, research_id)
             tools = DurableTools(
-                self, row, generation, emit, allow_web=current.get("web_search_enabled") is True
+                self, row, generation, emit,
+                allow_web=self.config.web_available and web_allowed(
+                    self.store.database, owner, research_id, row
+                ),
             )
         except Exception as exc:
             self.store.write(
@@ -270,16 +329,16 @@ class AssistantRuntime:
             backend_research(row["input"]),
             task_id=row["id"],
             task_generation=generation,
-            references=row.get("references", []),
+            references=evidence_references(row.get("references", [])),
         )
         ctx.worker_scope = row.get("worker")
         # Version-compatible read artifacts are reusable, but writes are reconciled through
         # receipts.
-        prior_tasks = (
-            [self.store.get(owner, research_id, row["parent_id"])] if row.get("parent_id") else []
-        )
-        if row.get("worker"):
-            prior_tasks = [prior for prior in prior_tasks if prior.get("worker") == row["worker"]]
+        prior_tasks = [row]
+        if row.get("parent_id") and row["parent_id"] != row["id"]:
+            parent = self.store.inheritable_parent(owner, research_id, row)
+            if parent and (not row.get("worker") or parent["worker"] == row["worker"]):
+                prior_tasks.append(parent)
         excluded = ACTION_TOOLS | {
             "research.context",
             "research.memory",
@@ -292,7 +351,6 @@ class AssistantRuntime:
         possible = (set(tools.tools) | {"literature.web"}) - excluded
         # The resource snapshots belong to this invocation and stay pinned.
         versions_now = tools.resource_versions()
-        prior_tasks = [row] + [task for task in prior_tasks if task["id"] != row["id"]]
         for prior in prior_tasks:
             identity = prior["id"]
             artifacts = self.store.artifacts(owner, research_id, identity, reusable_tools=possible)
@@ -400,6 +458,7 @@ class AssistantRuntime:
                 payload = task.payload
                 row = {**row, "session_context": payload["session_context"],
                        "user_message_event_id": payload.get("user_message_event_id"),
+                       "reading_cleared": (payload.get("request") or {}).get("reading_cleared"),
                        "screen_focus_at_send": (payload.get("request") or {}).get("viewing")}
                 if link := row.get("interrupted_work"):
                     from grammosaic.assistant.tasks.interjections import remaining_work
@@ -503,15 +562,6 @@ class AssistantRuntime:
             tools.close()
             with self.lock:
                 self.contexts.pop(key, None)
-            from grammosaic.assistant.tasks.code_continuation import after_turn
-
-            after_turn(self, owner, research_id, row["id"], generation)
-            if assistant.MULTI_AGENT_ENABLED and not row.get("worker"):
-                from grammosaic.assistant.tasks.worker_continuation import (
-                    after_turn as worker_after_turn,
-                )
-
-                worker_after_turn(self, owner, research_id, row["id"], generation)
 
     async def _assist(self, tools, ctx, row, emit):
         from grammosaic.research.private_files import cli_home, writing
@@ -525,6 +575,9 @@ class AssistantRuntime:
             ):
                 client.codex_home = cli_home(self.config, ctx.research_id)
                 client.native_web = tools.web_provider == "codex"
+                client.web_allowed = lambda: web_allowed(
+                    self.store.database, ctx.owner, ctx.research_id, row
+                )
                 if type(client) is ContinuousCodexClient:
                     client.session = self.cli_connections.transport(ctx.owner, ctx.research_id)
                 return await self._assist_with_client(client, tools, ctx, row, emit)
@@ -546,24 +599,19 @@ class AssistantRuntime:
         try:
             bind_research_thread = getattr(client, "bind_research_thread", None)
             if callable(bind_research_thread):
-                bind_research_thread(
-                    ResearchThreadBinding(
-                        self.store.database,
-                        ctx.owner,
-                        ctx.research_id,
-                        row["id"],
-                        row["generation"],
-                        cwd=private_directory(
-                            self.config.runtime_root, "codex-surrogate", ctx.research_id
-                        ),
-                    )
+                logged.thread = ResearchThreadBinding(
+                    self.store.database, ctx.owner, ctx.research_id, row["id"], row["generation"],
+                    cwd=private_directory(
+                        self.config.runtime_root, "codex-surrogate", ctx.research_id,
+                    ),
                 )
+                bind_research_thread(logged.thread)
             if row.get("worker"):
                 return await self._assist_worker(tools, ctx, row, emit, logged)
             from grammosaic.assistant.tasks import reviewers
 
             saved_draft = reviewers.recover_report(self, ctx)
-            report_resume = saved_draft if assistant.MULTI_AGENT_ENABLED else None
+            report_resume = saved_draft if policy.MULTI_AGENT_ENABLED else None
             draft_delivery = saved_draft["report_id"] if saved_draft else None
             if report_resume:
                 report_id = report_resume["report_id"]
@@ -574,7 +622,7 @@ class AssistantRuntime:
                     self.store.get(ctx.owner, ctx.research_id, identity)
                     for identity in worker_ids
                 ]
-                if any(worker["status"] in ACTIVE for worker in review_statuses):
+                if any(worker["status"] in ACTIVE_TASK_STATES for worker in review_statuses):
                     return reviewers.wait_for_report(report_id, worker_ids)
                 report_resume = {
                     "report": {
@@ -614,7 +662,7 @@ class AssistantRuntime:
                     review_delivery = session.get(TaskRow, row["id"]).payload.get(
                         "interpretation_review_id"
                     )
-                if review_delivery and not assistant.MULTI_AGENT_ENABLED:
+                if review_delivery and not policy.MULTI_AGENT_ENABLED:
                     return {
                         "text": "独立审阅已停用。",
                         "status": "answered",
@@ -643,7 +691,8 @@ class AssistantRuntime:
 
             history = [] if report_resume or continuing_thread else read_history()
             focused_request = local_request and bool(
-                continuing_thread or history or ctx.references or row.get("screen_focus_at_send")
+                continuing_thread or history or row.get("references")
+                or row.get("screen_focus_at_send")
                 or row.get("inquiry_id") or row["session_context"].get("previous_subject")
             )
             if not focused_request:
@@ -748,6 +797,11 @@ class AssistantRuntime:
             screen_focus = row.get("screen_focus_at_send") if focused_request else None
             references = ctx.references or ([screen_focus] if screen_focus else [])
             initial = set(opening_tools(allowed, references))
+            if (
+                len(ctx.references) < len(row.get("references", []))
+                or row["session_context"].get("parent_turn")
+            ):
+                initial.add("workspace.activity.source")
             if history or continuing_thread:
                 initial.add("research.history")
             if saved_draft:
@@ -780,7 +834,13 @@ class AssistantRuntime:
             if (
                 requirements.requested_output == "report" or saved_draft or report_resume
             ) and "workspace.report.generate" in allowed:
-                driver.open_tools(["workspace.report.generate"])
+                from grammosaic.assistant.tools.capability_routes import (
+                    REPORT_DRAFT,
+                    REPORT_EDITION,
+                )
+
+                report_group = REPORT_EDITION if saved_draft or report_resume else REPORT_DRAFT
+                driver.open_tools(["workspace.report.generate"], groups=[report_group])
             driver.review_delivery_id = review_delivery
             driver.emit = emit
             driver.on_skill_load = lambda value: emit(
@@ -1038,6 +1098,7 @@ class AssistantRuntime:
     async def _assist_worker(self, tools, ctx, row, emit, logged):
         """Use the native domain loop with a fresh, explicitly bounded context."""
         from grammosaic.assistant.tasks.context import bounded_worker_context
+        from grammosaic.assistant.tasks.reviewers import compact_evidence
         from grammosaic.assistant.tools.worker_scope import allowed_worker_tools, stage_tools
 
         scope = row["worker"]
@@ -1069,9 +1130,13 @@ class AssistantRuntime:
         frame = bounded_worker_context(ctx, row, reads)
         if row.get("completed_code_runs"):
             frame["completed_code_runs"] = row["completed_code_runs"]
+        if scope.get("review"):
+            # Resolve the stage's actual source readers, never tools mentioned in
+            # a scientific observation, a previous request or an author's text.
+            frame = compact_evidence(frame)
         driver.open_tools(direct_readers(
             allowed, frame.get("requested_reads"), frame.get("completed_code_runs"),
-            frame.get("scientific_facts"),
+            frame.get("scientific_facts"), frame.get("evidence_directory"),
         ))
         result = await driver.run(
             logged,
@@ -1132,8 +1197,10 @@ class AssistantRuntime:
                 "basis, possible_answer_change and minimal_remedy. No issue is a valid "
                 "outcome. Do not require additional fits or unanimous agreement.",
             }
+            frame = compact_evidence(frame)
             driver.open_tools(direct_readers(
                 allowed, frame.get("scientific_facts"), frame.get("current_author_basis"),
+                frame["evidence_directory"],
             ))
             result = await driver.run(
                 logged,

@@ -46,6 +46,14 @@
   gap: 8px;
   margin: 12px 0;
 }
+.code-artifact-list > div {
+  display: flex;
+  align-items: center;
+  max-inline-size: 100%;
+}
+.code-artifact-list .icon-button {
+  flex: none;
+}
 .code-artifact-image {
   max-width: 100%;
   height: auto;
@@ -183,11 +191,6 @@
   outline: 2px solid var(--color-focus);
   outline-offset: 1px;
 }
-.figure-return {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 8px;
-}
 .native-code-view {
   display: flex;
   flex-direction: column;
@@ -260,6 +263,15 @@
 .figure-comparison {
   margin-block: 0 8px;
 }
+.figure-selected-label {
+  margin-inline-end: var(--space-inline);
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 6px;
+  font-size: var(--text-control);
+  font-weight: 600;
+  color: var(--color-primary);
+  white-space: nowrap;
+}
 .figure-contrast {
   color: var(--color-text);
   font-size: var(--text-section);
@@ -271,6 +283,17 @@
   font-weight: 600;
   color: var(--color-primary);
   line-height: 1;
+}
+.figure-reading-part {
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+button.figure-operand {
+  max-inline-size: 100%;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .figure-count {
   white-space: nowrap;
@@ -320,9 +343,12 @@ button.figure-calculation {
   margin: -3px -8px;
   min-width: 32px;
 }
-.comparison-operand-link:is(:hover, [aria-expanded="true"]),
-.figure-operand:is(:hover, :focus-visible) strong {
+.comparison-operand-link:is(:hover, [aria-expanded="true"]) {
   background: var(--color-surface-soft);
+  text-decoration-style: solid;
+}
+button.figure-operand:hover { background: transparent; }
+.figure-operand:is(:hover, :focus-visible) strong {
   text-decoration-style: solid;
 }
 .comparison-members { margin-block: 14px; }
@@ -787,6 +813,10 @@ button.figure-calculation {
   padding: 0;
   gap: 4px var(--space-inline);
 }
+.native-source-actions > .chart-object-tools:has(> .cite-selection) {
+  /* Keep the selected value legible when a proportion also has three scopes. */
+  flex-basis: min(100%, 22em);
+}
 .native-source-actions .chart-object-tools > .cite-selection {
   flex: 1 1 9em;
 }
@@ -805,12 +835,50 @@ button.figure-calculation {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.native-source-actions .chart-object-tools > .native-member-choice { font-size: var(--text-control); }
+.native-source-actions .chart-object-tools:has(> .native-member-choice) { flex-basis: min(100%, 35em); }
+.native-source-actions:has(.native-member-choice) > .member-subsets button {
+  gap: 5px;
+  padding-inline: 6px;
+}
+.native-code-source .native-source-actions:has(.native-member-choice) > .research-element {
+  min-inline-size: min(100%, 7em);
+}
+.native-source-actions .chart-object-tools > .native-member-choice {
+  font-size: var(--text-control);
+  flex: 1 1 17em;
+  flex-wrap: nowrap;
+  min-width: 0;
+  white-space: nowrap;
+}
 .native-source-actions .native-member-choice select {
   font-size: var(--text-control);
   padding: 3px 7px;
+  min-width: 0;
   max-width: min(29ch,100%);
   text-overflow: ellipsis;
+}
+.native-source-actions .native-member-counts {
+  order: 1;
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-inline);
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.native-group-weights {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 1em;
+}
+.native-group-weights b {
+  display: inline-block;
+  color: var(--color-text);
+  font-weight: 500;
+  white-space: nowrap;
 }
 .native-source-actions .native-code-hint { margin: 0 auto 0 0; padding: 0; font-size: inherit; background: transparent; }
 .native-source-actions .icon-button { border: 0; background: transparent; }
@@ -859,6 +927,7 @@ button.figure-calculation {
   padding-block: 4px;
 }
 .member-subsets {
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   max-width: 100%;
@@ -1043,6 +1112,10 @@ button.figure-calculation {
   max-width: none;
   line-height: 1.52;
 }
+.source-table-region .code-artifact-table[data-reading] thead .code-table-cell-value {
+  /* Let hanging punctuation use the header padding instead of eliding the unit. */
+  overflow: visible;
+}
 .source-table-region .code-artifact-table .record-more { width: 32px; padding: 0 2px; }
 .record-inspect {
   display: grid;
@@ -1105,4 +1178,38 @@ dialog.record-original { max-inline-size: min(680px, 90vw); }
   gap: 8px 16px;
 }
 .artifact-picker select { max-inline-size: min(100%, 26em); }
-.artifact-picker .figure-return { margin: 0 0 0 auto; min-width: 0; }
+
+.native-source-actions .chart-overlap {
+  order: 2;
+  flex: 1 0 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  background: var(--color-selected-surface);
+  border-radius: var(--radius-control);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.chart-overlap > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--space-inline);
+}
+.chart-overlap > div > span:first-of-type {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chart-overlap > div + div { margin-top: 4px; }
+.chart-overlap-basis {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 1.5em;
+  line-height: 1.5;
+}
+.chart-overlap-basis strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+.chart-overlap-basis > span { color: var(--color-text-secondary); }

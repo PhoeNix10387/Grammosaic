@@ -1,8 +1,8 @@
 """Assistant aliases for located saved facts, preserving the shared resolver contract."""
 
-from grammosaic.app.evidence.references import EvidenceHandles as SharedHandles
-from grammosaic.app.evidence.references import resolve
+from copy import deepcopy
 
+from grammosaic.research.evidence_readings import reading_target, resolve
 
 # These argument roles carry evidence locators. A chart's comparison
 # "reference" is a label, whereas input_refs[].reference mounts an original.
@@ -13,10 +13,238 @@ _LOCATION_FIELDS = frozenset({
 })
 
 
-class EvidenceHandles(SharedHandles):
+_OBJECT_REFS = {
+    "sample_ref": ("sample:", "sample"),
+    "scenario_ref": ("pairing-scenario:", "pairing"),
+    "design_ref": ("design:", "design"),
+    "preview_id": ("sample-preview:", "preview"),
+}
+
+
+def _object_ref_field(key, value):
+    if key == "id" and (
+        value.get("kind") == "common_sample"
+        or value.get("kind") == "observation" and value.get("source_record")
+    ):
+        return "sample_ref"
+    return key
+
+
+# The values at these host-owned positions are literal research data. The same
+# subtree policy follows a pointer into an original, including a selected scalar.
+_PREVIEW_ROWS = object()  # Literal CSV cells plus host links in place of long arrays.
+_TABLE_CONTENT = {"columns": True, "rows": True}
+_ADJUSTMENTS = {"key": True, "values": True}
+_CODING_TABLE = {
+    "fields": True, "unknown": True, "key": True, "adjustments": _ADJUSTMENTS,
+    "origin": {"records": True, "adjustments": _ADJUSTMENTS},
+}
+_EDITION = {"table": _CODING_TABLE, "sources": {"excerpt": True, "quote": True}}
+_INPUT_CONTENT = {
+    "match": True, "entries": _EDITION, "json_fields": True,
+    "left": {"where": True}, "right": {"where": True},
+}
+_ORIGINAL_CONTENT = {
+    "value": True, "table": _TABLE_CONTENT,
+    "reading": _EDITION,
+}
+_EVIDENCE_CONTENT = {"original": _ORIGINAL_CONTENT}
+_VALUE_CONTENT = {
+    **_EDITION, "part": True, "fields": True,
+    "records": {
+        "values": True, "left": {"values": True}, "right": {"values": True},
+    },
+    "selection": _TABLE_CONTENT, "saved_tables": {"columns": True, "rows": _PREVIEW_ROWS},
+    "visual_selection": {"items": {"sources": {"selection": _TABLE_CONTENT}}},
+    "evidence": _EVIDENCE_CONTENT,
+}
+
+
+def _literal_content(receipt):
+    reread = receipt["tool"] == "evidence.result"
+    issuer = receipt.get("reading_tool") if reread else receipt["tool"]
+    # An upload carries the original rows. Several other tools use "rows" for
+    # a host-generated directory containing links to the original observations.
+    value = _VALUE_CONTENT
+    if issuer in (None, "research.files"):
+        value = {**value, **_TABLE_CONTENT}
+    elif issuer == "knowledge.rows":
+        value = {**value, "columns": True}
+    content = {
+        "input": _INPUT_CONTENT, "data": {"evidence": _EVIDENCE_CONTENT, "value": value},
+    }
+    if not reread:
+        return content
+    pointer = reading_target(receipt).partition("#")[2]
+    if not pointer:
+        return {}  # A complete observation has its own envelope.
+    selected = content
+    for token in pointer.split("/")[1:]:
+        if selected is True or selected is _PREVIEW_ROWS:
+            break
+        if not token.isdecimal():
+            selected = selected.get(token, {})
+    return {"data": {"value": selected}}
+
+
+class EvidenceHandles:
+    def __init__(self):
+        self.references = {}
+        self.locations = {}
+        self.object_handles = {key: {} for key in _OBJECT_REFS}
+        self.object_addresses = {key: {} for key in _OBJECT_REFS}
+
+    def _register_children(self, result, ref, handle):
+        if result.get("tool") == "evidence.result":
+            # A fragment cannot issue new society, candidate or group aliases.
+            return
+        value = (result.get("data") or {}).get("value", {})
+        if isinstance(value, dict):
+            for index, _ in enumerate(
+                value["review_groups"] if isinstance(value.get("review_groups"), list) else ()
+            ):
+                ref_field = ref + f"#/data/value/review_groups/{index}"
+                self.locations[f"{handle}.group{index + 1}"] = ref_field
+            if result.get("tool") == "data.context":
+                for index, _ in enumerate(value.get("objects", [])):
+                    for field in ("record", "periods", "states", "candidates", "facts"):
+                        self.locations[f"{handle}.object{index + 1}.{field}"] = (
+                            ref + f"#/data/value/objects/{index}/{field}"
+                        )
+                self.locations[f"{handle}.observations"] = ref + "#/data/value/observations"
+            elif result.get("tool") in {"data.page", "data.lookup"}:
+                for index, _ in enumerate(value.get("rows", [])):
+                    self.locations[f"{handle}.row{index + 1}"] = ref + f"#/data/value/rows/{index}"
+            elif result.get("tool") == "code.artifact":
+                for index, _ in enumerate((value.get("comparison") or {}).get("shared") or []):
+                    self.locations[f"{handle}.change{index + 1}"] = (
+                        ref + f"#/data/value/comparison/shared/{index}"
+                    )
+                for index, item in enumerate((value.get("results") or {}).get("items") or []):
+                    if item.get("record_target") and "values" in item:
+                        self.locations[f"{handle}.item{index + 1}"] = (
+                            ref + f"#/data/value/results/items/{index}"
+                        )
+        if not isinstance(value, dict):
+            return
+        direct = isinstance(value.get("society"), dict)
+        items = [value] if direct else value.get("items")
+        if not isinstance(items, list):
+            return
+        for index, item in enumerate(items):
+            if not isinstance(item, dict) or not isinstance(item.get("society"), dict):
+                continue
+            base = "/data/value" if direct else f"/data/value/items/{index}"
+            for suffix, path, present in (
+                ("source", "/society", True),
+                (
+                    "observations",
+                    "/member/values",
+                    isinstance(item.get("member"), dict) and "values" in item["member"],
+                ),
+                ("languages", "/languages", "languages" in item),
+            ):
+                if present:
+                    self.locations[f"{handle}.m{index + 1}.{suffix}"] = ref + "#" + base + path
+
+    def encode(self, value):
+        # One snapshot per payload preserves alias precedence even when a new
+        # source alias was issued since the previous model request.
+        reverse = {ref: alias for alias, ref in self.locations.items()}
+
+        def visit(item, literal=None):
+            if literal is True:
+                return deepcopy(item)
+            if literal is _PREVIEW_ROWS and not isinstance(item, list):
+                if not isinstance(item, dict):
+                    return item
+                literal = None
+            if isinstance(item, str):
+                alias = reverse.get(item) or self.references.get(item)
+                if alias is not None:
+                    return alias
+                # The same root handle can address every JSON pointer, including
+                # a selected source fragment lacking a dedicated named alias.
+                if "#/" in item:
+                    root, _, fragment = item.partition("#")
+                    if root in self.references and fragment.startswith("/"):
+                        return self.references[root] + "#" + fragment
+                return item
+            if isinstance(item, list):
+                return [visit(entry, literal) for entry in item]
+            if isinstance(item, dict):
+                output = {}
+                if (isinstance(item.get("tool"), str) and isinstance(item.get("result_ref"), str)
+                        and isinstance(item.get("data"), dict)):
+                    literal = _literal_content(item)
+                for key, entry in item.items():
+                    field = _object_ref_field(key, item)
+                    if key == "source_record" and item.get("kind") == "observation":
+                        output[key] = deepcopy(entry)
+                    elif (
+                        field in _OBJECT_REFS
+                        and isinstance(entry, str)
+                        and entry.startswith(_OBJECT_REFS[field][0])
+                    ):
+                        handle = self.object_handles[field].get(entry)
+                        if handle is None:
+                            handle = (
+                                f"{_OBJECT_REFS[field][1]}."
+                                f"{len(self.object_handles[field]) + 1}"
+                            )
+                            self.object_handles[field][entry] = handle
+                            self.object_addresses[field][handle] = entry
+                        output[key] = handle
+                    else:
+                        output[key] = visit(entry, literal.get(key) if literal else None)
+                return output
+            return item
+
+        return visit(value)
+
+    def decode_object(self, parent, key, value):
+        field = _object_ref_field(key, parent)
+        if field in self.object_addresses and isinstance(value, str):
+            return self.object_addresses[field].get(value, value)
+        return value
+
+    def decode(self, value):
+        if isinstance(value, str):
+            if value in self.locations:
+                return self.locations[value]
+            handle, marker, pointer = value.partition("#")
+            reference = self.locations.get(handle)
+            if marker and reference is not None and "#" not in reference:
+                return reference + marker + pointer
+            return value
+        if isinstance(value, list):
+            return [self.decode(v) for v in value]
+        if isinstance(value, dict):
+            output = {}
+            for key, item in value.items():
+                if key == "source_record" and value.get("kind") == "observation":
+                    output[key] = deepcopy(item)
+                elif (
+                    _object_ref_field(key, value) in self.object_addresses and isinstance(item, str)
+                ):
+                    output[key] = self.decode_object(value, key, item)
+                else:
+                    output[key] = self.decode(item)
+            return output
+        return value
+
+    def catalogue(self, result):
+        self.register(result)
+        handle = self.references[result["result_ref"]]
+        return {
+            h: {"pointer": r.partition("#")[2], "result": handle}
+            for h, r in self.locations.items()
+            if h.startswith(handle + ".")
+        }
+
     def encode_receipt(self, receipt):
         """Provide ready-to-use links for the actual rows in a short reading."""
-        from .tabular_feedback import COMPLETE_TABLE_ROWS
+        from .tabular_feedback import COMPLETE_TABLE_ROWS, warn_table_links
 
         view = self.encode(receipt)
         ref = receipt.get("result_ref")
@@ -50,12 +278,14 @@ class EvidenceHandles(SharedHandles):
         tool = view["tool"]
         if tool == "workspace.read" and (trace := data.get("evidence")):
             target = trace.get("target") or {}
-            if target.get("kind") in {"upload", "code"}:
+            if target.get("kind") in {"upload", "code", "knowledge"}:
                 link_rows(
                     (trace.get("original") or {}).get("table"), "/data/evidence/original/table",
                     upload=target["kind"] == "upload",
                 )
         elif isinstance(value := data.get("value"), dict):
+            if tool in {"code.execute", "code.read", "code.artifact"}:
+                warn_table_links(tool, value, self.locations)
             if tool == "research.files" and value.get("format") in {"csv", "tsv"}:
                 if (value.get("file") or {}).get("sha256"):
                     link_rows(value, "/data/value", upload=True)
@@ -81,6 +311,7 @@ class EvidenceHandles(SharedHandles):
                 # strings can name languages, codes, examples or literal table cells.
                 if (
                     field in {"target", "basis", "source", "replacement"}
+                    and isinstance(result.get("kind"), str)
                     and result.get("kind") in {"passage", "observation", "measurement"}
                     and not result.get("version")
                     and isinstance(result.get("id"), str)
@@ -131,27 +362,27 @@ class EvidenceHandles(SharedHandles):
                 self.register_history(item)
 
     def register(self, result):
-        # A saved receipt is immutable. Its child locations share that identity.
-        if result["result_ref"] in self.references:
+        ref = result["result_ref"]
+        if ref in self.references:
             return
-        super().register(result)
+        handle = f"E{len(self.references) + 1}"
+        self.references[ref] = handle
+        self.locations[handle] = ref
+        self._register_children(result, ref, handle)
         if result.get("status") != "ok":
             return
         if result.get("tool") in {"research.history", "evidence.sources"}:
             self.register_history(result["data"])
         if result.get("tool") in {"variables.keyword", "variables.semantic"}:
-            ref = result["result_ref"]
             for index, _ in enumerate(result["data"]["items"]):
                 location = ref + f"#/data/items/{index}/card"
                 resolve({ref: result}, location)
-                self.locations[self.references[ref] + f".card{index + 1}"] = location
+                self.locations[f"{handle}.card{index + 1}"] = location
             return
         value = (result.get("data") or {}).get("value", {})
         if result.get("tool") in {"code.execute", "code.read", "research.files"} and isinstance(
             value, dict
         ):
-            ref = result["result_ref"]
-            handle = self.references[ref]
             sections = (
                 (("files", "file"),) if result["tool"] == "research.files"
                 else (("artifacts", "file"), ("saved_tables", "table"))
@@ -162,7 +393,6 @@ class EvidenceHandles(SharedHandles):
                         f"{ref}#/data/value/{field}/{index}"
                     )
         if result.get("tool") in {"research.memory", "variables.read"}:
-            ref, handle = result["result_ref"], self.references[result["result_ref"]]
             if result["tool"] == "research.memory":
                 paths = {
                     suffix: f"/data/value/entries/{index}" + ending
@@ -181,6 +411,7 @@ class EvidenceHandles(SharedHandles):
                 location = ref + "#" + path
                 resolve({ref: result}, location)
                 self.locations[handle + "." + alias] = location
-            return
+
+
 def evidence_read(reference):
     return {"tool": "evidence.result", "arguments": {"result_ref": reference}}

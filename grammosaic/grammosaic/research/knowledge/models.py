@@ -204,7 +204,9 @@ class CodingTable(Model):
     labels: list[CodeMeaning] = Field(
         default_factory=list,
         description=(
-            "Short meanings of raw codes for charts and reports. Preserve the original codes."
+            "Short meanings of raw codes for charts and reports. An explicit label for the "
+            "empty string makes it an observed category in that column. Otherwise blank "
+            "cells are undetermined. Use a distinct code for unknowns in the same column."
         ),
     )
     links: list[OriginLink] = Field(default_factory=list)
@@ -359,6 +361,7 @@ class SearchReadings(Model):
 
 
 class FindReadings(SearchReadings):
+    tables_only: bool = Field(default=False, description="Only editions with an actual row table.")
     source: RecordTarget | None = None
 
 

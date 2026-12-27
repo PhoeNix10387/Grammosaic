@@ -19,8 +19,8 @@ import { ReplyReading } from "./ReplyReading";
 import type { InquiryOverview } from "../../shared/api/workspace";
 import { useAssistant } from "./useAssistant";
 import { type Task } from "./taskState";
-import { ApiError, request } from "../../shared/api/client";
-import type { Study } from "../../shared/study";
+import { ApiError, request, type Research } from "../../shared/api/client";
+import { useStudy, type Study } from "../../shared/study";
 import { useState } from "react";
 import { Modal } from "../../shared/Modal";
 import { SessionPaused } from "../../shared/session";
@@ -244,6 +244,46 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it.each([
+  { status: "running", conflict: false },
+  { status: "queued", conflict: false },
+  { status: "running", conflict: true },
+])("waits for web search revocation during a $status task (conflict=$conflict)", async ({ status, conflict }) => {
+  const initial = { ...study.server, title: "研究", question: "", notes: "", view: {}, web_search_enabled: true } as Research;
+  const task = { id: "turn", generation: 1, status, origin: "user", question: "查阅资料", references: [] } as unknown as Task;
+  let confirm!: (value: Research) => void;
+  let reject!: (reason: Error) => void;
+  const receipt = new Promise<Research>((resolve, fail) => { confirm = resolve; reject = fail; });
+  mock.mockImplementation(async (_, options) => options?.method === "PATCH" ? receipt : []);
+  function View({ active = true }) {
+    const current = useStudy(initial);
+    return <Assistant study={current} prompt="" setPrompt={vi.fn()} openCard={vi.fn()}
+      assistance={{ tasks: active ? [task] : [], busy: false } as ReturnType<typeof useAssistant>} />;
+  }
+  const view = render(<View />);
+  const toggle = within(view.container).getByRole("switch", { name: "允许本研究搜索公开网页" }) as HTMLButtonElement;
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.title).toContain("已发出的请求无法撤回");
+  fireEvent.click(toggle);
+  const edits = mock.mock.calls.filter(([, options]) => options?.method === "PATCH");
+  expect(edits).toHaveLength(1);
+  expect(JSON.parse(edits[0][1]!.body as string)).toMatchObject({ expected_version: 1, web_search_enabled: false });
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(toggle.textContent).toContain("正在保存");
+  await act(async () => {
+    if (conflict) reject(new ApiError(409, "保存冲突"));
+    else confirm({ ...initial, version: 2, web_search_enabled: false });
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe(conflict ? "true" : "false");
+  expect(toggle.title).toContain(conflict ? "保存错误" : "已发出的请求无法撤回");
+  expect(toggle.textContent).not.toContain("正在保存");
+  expect(toggle.disabled).toBe(true);
+  view.rerender(<View active={false} />);
+  expect(toggle.disabled).toBe(conflict);
+  view.unmount();
 });
 
 it("retains an ordinary follow-up draft after submission to a waiting discussion fails", async () => {

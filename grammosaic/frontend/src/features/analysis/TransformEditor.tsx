@@ -265,7 +265,6 @@ export function TransformEditor({
   const [method, setMethod] = useState<TransformRequest["method"] | undefined>(
     restored ? restored.method : initialDraft?.method,
   );
-  const operation = method?.kind ?? "";
   const initialGroups =
     initialDraft?.method.kind === "category_merge"
       ? Object.entries(
@@ -365,12 +364,22 @@ export function TransformEditor({
               : "category"
         : ""),
   );
+  const lastLayout = useRef({ groups, selected, nextGroup });
   useEffect(() => {
-    onLayoutChange?.({ groups, selected, nextGroup });
+    const last = lastLayout.current;
+    // Selecting original categories is a preview until a group is changed.
+    if (last.groups === groups && last.nextGroup === nextGroup) return;
+    lastLayout.current = { groups, selected, nextGroup };
+    onLayoutChange?.(lastLayout.current);
   }, [groups, selected, nextGroup, onLayoutChange]);
-  const activeFamily =
+  // Browsing other tools must not replace the current rule. A specific tool
+  // selection, unlike opening its family, starts a new edit.
+  const [browsing, setBrowsing] = useState<Exclude<TransformFamily, "">>();
+  const ruleFamily =
     (reductionOnly ? "reduction" : family) ||
     (inputs.length > 1 ? "combine" : numeric ? "numeric" : "category");
+  const activeFamily = browsing ?? ruleFamily;
+  const operation = browsing ? "" : method?.kind ?? "";
   const operations = {
     category: ["category_merge", "binary", "category_order", "category_score"],
     numeric: ["affine", "numeric", "bin"],
@@ -383,7 +392,7 @@ export function TransformEditor({
       ? "mca"
       : "famd";
   const actualMethod =
-    operation === "category_merge"
+    method?.kind === "category_merge"
       ? {
           kind: "category_merge" as const,
           mapping: groups.flatMap((group) =>
@@ -436,7 +445,13 @@ export function TransformEditor({
       },
       composite: { kind: "composite", mode: "mean", unit: unit ?? "" },
     };
-    setMethod(defaults[kind]);
+    if (kind) {
+      setFamily(activeFamily);
+      setBrowsing(undefined);
+      setMethod(defaults[kind]);
+    } else {
+      setBrowsing(activeFamily);
+    }
     if (inputs.length && (!operation || !kind)) {
       // The list and the compact picker replace each other.
       requestAnimationFrame(() =>
@@ -515,11 +530,19 @@ export function TransformEditor({
   useEffect(() => {
     if (semanticDraft && methodValid) onDraftChange?.(semanticDraft);
   }, [serialized, methodValid, onDraftChange]);
+  // Loading a saved rule or regenerating its preview is not a new edit.
+  const lastEdit = useRef({ method, name, family, basis, groups });
   useEffect(() => {
-    if (!onEditorState || (!restored && !method && !name && !family)) return;
+    const prior = lastEdit.current;
+    if (
+      !onEditorState ||
+      (method === prior.method && name === prior.name &&
+        family === prior.family && basis === prior.basis && groups === prior.groups)
+    ) return;
+    lastEdit.current = { method, name, family, basis, groups };
     const state = JSON.stringify(
       {
-        method,
+        method: actualMethod,
         name,
         family,
         basis,
@@ -535,6 +558,7 @@ export function TransformEditor({
     name,
     family,
     basis,
+    groups,
     serialized,
     methodValid,
     onEditorState,
@@ -616,12 +640,9 @@ export function TransformEditor({
                     type="button"
                     key={id}
                     aria-pressed={activeFamily === id}
-                    onClick={() => {
-                      if (activeFamily !== id) {
-                        setFamily(id as TransformFamily);
-                        setMethod(undefined);
-                      }
-                    }}
+                    onClick={() =>
+                      setBrowsing(id === ruleFamily ? undefined : id as typeof browsing)
+                    }
                   >
                     {label}
                   </button>
@@ -673,7 +694,7 @@ export function TransformEditor({
             <small>
               {inputs.length > 1 && inputs.some(item => !item.numeric) &&
                 "类别编号不表示数量。要用类别计算数值指标，请先明确各类别的赋分。"}
-              新变量将单独存入材料架，原始输入保持不变。
+              新变量将单独保存，原始输入保持不变。
             </small>
           </section>
         )}
@@ -1028,13 +1049,13 @@ export function TransformEditor({
                     : "计算降维"
                 : generating
                   ? "正在生成…"
-                  : "生成并存入材料架"}
+                  : "生成并保存到研究"}
             </button>
             <small className="transform-draft-status" aria-live="polite">
               {issue ||
                 (!generating &&
                   (operation === "reduction"
-                    ? "计算后可选择要存入材料架的成分。"
+                    ? "计算后可选择要保存到研究的成分。"
                     : "另存为新材料，原材料和已有分析不变。"))}
             </small>
           </div>

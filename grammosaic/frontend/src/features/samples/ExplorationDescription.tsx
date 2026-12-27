@@ -1,3 +1,5 @@
+import { explorationSiteKey, selectedExplorationSites } from "./explorationMap";
+import type { ColumnMembers } from "./explorationMembers";
 import { explorationColumnId } from "./explorationColumns";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
 import { categoryColor, plotColors, sequentialColor } from "../../shared/scientificVisuals";
@@ -62,6 +64,27 @@ function DetailWindow({
 }
 
 type Summary = NonNullable<ExplorationResult["descriptive"]>;
+type MatrixBase = "joint" | "row" | "column";
+
+// Apply the same swap when restoring a saved denominator and when citing a
+// displayed one. Both sides of a comparison take their axes from the full pair.
+export function matrixOrientation(pair: Summary["pair"]) {
+  const rows = new Set<string>(), columns = new Set<string>();
+  for (const cell of pair?.cells ?? []) {
+    rows.add(cell.row);
+    columns.add(cell.column);
+  }
+  const transpose = columns.size > rows.size && columns.size > 4;
+  return {
+    transpose,
+    convert(base: string): MatrixBase {
+      if (base === "row") return transpose ? "column" : "row";
+      if (base === "column") return transpose ? "row" : "column";
+      return "joint";
+    },
+  };
+}
+type Lookup = (request: {column: string; code?: string; bin?: number}) => void;
 type Distribution = Summary["variables"][number];
 const number = (value: number | null | undefined) =>
   value == null ? "不可计算" : formatNumber(value);
@@ -126,6 +149,8 @@ function Bars({
     detail?: string;
     color?: string;
     unit?: string;
+    highlight?: number;
+    choose?: () => void;
   }[];
   percent?: boolean;
   label: string;
@@ -158,9 +183,10 @@ function Bars({
       )}
       <ul className="description-bars-scroll" aria-label={label}>
         {visible.map(row => (
-          <li className="description-bar-row" key={row.id ?? row.code ?? row.label}>
+          <li className="description-bar-row" data-linked={!!row.highlight || undefined} key={row.id ?? row.code ?? row.label}>
             <span className="distribution-category" title={row.code ? `${row.code} · ${row.label}` : row.label}>
-              {row.label}{row.code && row.code !== row.label && <small>{row.code}</small>}
+              {row.choose ? <button className="distribution-pick" onClick={row.choose}
+                aria-label={`选择 ${row.label} 的原记录`}>{row.label}</button> : row.label}{row.code && row.code !== row.label && <small>{row.code}</small>}
             </span>
             <div className="description-bar-track" aria-hidden="true">
               <span style={{ width: `${100 * (row.value ?? 0) / maximum}%`, backgroundColor: row.color }} />
@@ -169,7 +195,9 @@ function Bars({
               {percent ? proportion(row.value) : number(row.value)}
               {row.unit && ` ${row.unit}`}
             </strong>
-            {row.detail && <small>{quantity && <span className="sr-only">{quantity} </span>}{row.detail}</small>}
+            {row.detail && <small>{quantity && <span className="sr-only">{quantity} </span>}{row.detail}
+              {!!row.highlight && <span className="distribution-highlight">高亮 {row.highlight}</span>}
+            </small>}
           </li>
         ))}
       </ul>
@@ -219,12 +247,29 @@ function DistributionView({
   paired,
   unit,
   categoryLabel,
+  categoryFrame,
+  members,
+  selected,
+  choose,
+  lookup,
 }: {
+  lookup?: Lookup;
+  members?: ColumnMembers;
+  selected?: Set<string>;
+  choose?: (keys: string[]) => void;
+  categoryFrame?: Distribution["categories"];
   categoryLabel?: (id: string, code: string) => string;
   value: Distribution;
   paired: boolean;
   unit?: string;
 }) {
+  // Align both sides on the original domain. An absent category can
+  // contribute zero records, but a side without a denominator has no rate.
+  const actual = new Map((value.categories ?? []).map(category => [category.code, category]));
+  const categories = categoryFrame?.length ? categoryFrame.map(category =>
+    actual.get(category.code) ?? {...category, weight: 0,
+      proportion: value.valid_units ? 0 : null, cumulative_proportion: null})
+    : value.categories;
   const cumulative = value.categories?.some(category => category.cumulative_proportion != null);
   const bins = value.histogram ?? [];
   const low = bins.length ? Math.min(...bins.map((bin) => bin.lower)) : 0;
@@ -233,17 +278,21 @@ function DistributionView({
   const quantity = paired ? "贡献量" : "原记录数";
   return (
     <div className="description-distribution">
-      {!!value.categories?.length && (
+      {!!categories?.length && (
         <Bars
           label="类别有效值比例"
           percent
-          quantity={quantity}
-          rows={value.categories.map((category) => ({
+          quantity={paired ? quantity : "原记录数 / 有效"}
+          rows={categories.map((category) => ({
             label: categoryLabel?.(explorationColumnId(value), category.code) ?? category.label,
             code: category.code,
+            highlight: members?.categories.get(category.code)?.filter(key => selected?.has(key)).length,
+            choose: choose && members?.categories.has(category.code)
+              ? () => choose(members.categories.get(category.code)!)
+              : lookup ? () => lookup({column: explorationColumnId(value), code: category.code}) : undefined,
             value: category.proportion,
             color: categoryColor(category.code, explorationColumnId(value)),
-            detail: `${number(category.weight)}${category.cumulative_proportion != null ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
+            detail: `${number(category.weight)}${paired ? "" : " / " + number(value.valid_units)}${category.cumulative_proportion != null ? ` · 累计 ${proportion(category.cumulative_proportion)}` : ""}`,
           }))}
         />
       )}
@@ -275,6 +324,18 @@ function DistributionView({
             {bins.map((bin, index) => (
               <rect
                 className="description-fill"
+                role={lookup || choose && members?.bins[index]?.length ? "button" : undefined}
+                tabIndex={lookup || choose && members?.bins[index]?.length ? 0 : undefined}
+                onClick={() => lookup ? lookup({column: explorationColumnId(value), bin: index})
+                  : members?.bins[index]?.length && choose?.(members.bins[index])}
+                onKeyDown={event => {
+                  if ((lookup || members?.bins[index]?.length) && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    if (lookup) lookup({column: explorationColumnId(value), bin: index});
+                    else if (members) choose?.(members.bins[index]);
+                  }
+                }}
+                data-linked={members?.bins[index]?.some(key => selected?.has(key)) || undefined}
                 key={index}
                 x={90 + (460 * (bin.lower - low)) / (high - low || 1)}
                 y={220 - (180 * bin.weight) / maximum}
@@ -488,7 +549,19 @@ export function ExplorationDescription({
   variableId,
   onVariableChange,
   onObjectSelection,
+  members,
+  scoped,
+  frame,
+  siteIndices,
+  lookup,
+  onPairSelection = onObjectSelection ? (keys: string[]) => onObjectSelection(keys) : undefined,
 }: {
+  onPairSelection?: (keys: string[], siteIndices?: number[]) => void;
+  lookup?: Lookup;
+  members?: Map<string, ColumnMembers>;
+  scoped?: boolean;
+  frame?: Summary;
+  siteIndices?: number[] | null;
   value: Summary;
   matrixBase?: { value: string; onChange: (value: string) => void };
   name: (id: string) => string;
@@ -513,6 +586,15 @@ export function ExplorationDescription({
     selection: GroupCoverageSelection,
   ) => void;
 }) {
+  const selected = new Set(selectedObjects);
+  const sites = value.sample_sites ?? [];
+  const linkedSites = siteIndices?.length ? siteIndices.flatMap(index => sites[index] ?? [])
+    : selectedExplorationSites(sites, selectedObjects ?? []);
+  const linkedKeys = new Set(linkedSites.map(explorationSiteKey));
+  const pointSelected = (point: NonNullable<Summary["pair"]>["points"][number]) =>
+    sites.length && (point.language_key || point.society_key)
+      ? linkedKeys.has(JSON.stringify([point.language_key, point.society_key]))
+      : Object.values(point.object_keys).some(key => selected.has(key));
   const [localBase, setLocalBase] = useState("joint");
   const denominator = matrixBase?.value ?? localBase;
   const setDenominator = matrixBase?.onChange ?? setLocalBase;
@@ -539,6 +621,21 @@ export function ExplorationDescription({
   const sampleColumnCount = (value.sample_column_ids ?? value.sample_variables).length;
   const hasGroupSample = sampleColumnCount > 1;
   const pair = value.pair;
+  // Joint points follow the jointly usable sites in order. Keep these
+  // positions when a cell contains several links with shared endpoints.
+  const usable = sites.flatMap((site, index) => site.common_usable ? [index] : []);
+  type Point = NonNullable<Summary["pair"]>["points"][number];
+  const originalSite = new Map<Point, number>();
+  if (pair?.points && usable.length === pair.points.length) {
+    pair.points.forEach((point, index) => originalSite.set(point, usable[index]));
+  }
+  const selectPoints = (points: Point[], keys: string[]) => {
+    if (points.length && points.every(p => originalSite.has(p))) {
+      onPairSelection?.(keys, points.map(p => originalSite.get(p)!));
+    } else {
+      onPairSelection?.(keys);
+    }
+  };
   const pairColumns = pair?.column_ids ?? pair?.variables ?? [];
   // Use all cells, including categories on other pages, for both the matrix and the bars.
   const rowTotals = new Map<string, number>();
@@ -549,8 +646,7 @@ export function ExplorationDescription({
       columnTotals.set(cell.column, (columnTotals.get(cell.column) ?? 0) + cell.weight);
     }
   }
-  const transpose =
-    columnTotals.size > rowTotals.size && columnTotals.size > 4;
+  const {transpose} = matrixOrientation(frame?.pair ?? pair);
   const displayedRows = transpose ? columnTotals : rowTotals;
   const displayedColumns = transpose ? rowTotals : columnTotals;
   const allMatrixRows = [...displayedRows.keys()];
@@ -645,6 +741,9 @@ export function ExplorationDescription({
           ? `${unitLabel(value.candidate_unit)}${value.candidate_unit === "original_language" ? "记录" : ""}`
           : "原记录";
   };
+  const singleMembers = singleReading && members?.get(explorationColumnId(singleReading));
+  const allAbsent = singleReading && singleReading.excluded_units > 0 &&
+    singleReading.exclusion_reasons?.no_observation === singleReading.excluded_units;
   const jointPairing = paired && !singleReading;
   const valid = singleReading?.valid_units ?? value.common_units;
   const total = singleReading
@@ -665,7 +764,11 @@ export function ExplorationDescription({
           <span className="description-relevant-summary">
             {singleReading ? (
               <>
-                有效 <strong>{singleReading.valid_units}</strong> /{" "}
+                {singleMembers && onObjectSelection && singleMembers.valid.size
+                  ? <button className="text-button" title="选择完整有效分母" onClick={() => onObjectSelection([...singleMembers.valid])}>有效 <strong>{singleReading.valid_units}</strong></button>
+                  : lookup && singleReading.valid_units
+                    ? <button className="text-button" title="选择完整有效分母" onClick={() => lookup({column: explorationColumnId(singleReading)})}>有效 <strong>{singleReading.valid_units}</strong></button>
+                    : <>有效 <strong>{singleReading.valid_units}</strong></>} /{" "}
                 {singleReading.valid_units + singleReading.excluded_units}{" "}
                 {recordUnit(explorationColumnId(singleReading))}
                 {sampleColumnCount === 1 && value.sample_ref && onOpenSample && (
@@ -695,7 +798,9 @@ export function ExplorationDescription({
               <span style={{ width: `${(100 * valid) / total}%` }} />
             </div>
             <small title="含缺失、排除与未确定，可在缺失页查看">
-              未可用 {number(unavailable)}
+              {singleMembers && onObjectSelection && singleMembers.excluded.size
+                ? <button className="text-button" onClick={() => onObjectSelection([...singleMembers.excluded])}>{allAbsent ? "无原观察" : "未可用"} {number(unavailable)}</button>
+                : <>{allAbsent ? "无原观察" : "未可用"} {number(unavailable)}</>}
             </small>
           </div>
         )}
@@ -741,6 +846,7 @@ export function ExplorationDescription({
           <span className="description-counting-basis">
             {singleReading
               ? "原记录等权"
+              : scoped && paired ? "保留原配对权重"
               : paired || value.basis === "language_equal"
                 ? "语言等权"
                 : "社会等权"}
@@ -771,6 +877,10 @@ export function ExplorationDescription({
           patternContext={patternContext}
           selectedPattern={selectedPattern}
           selectedObjects={selectedObjects}
+          members={members}
+          scoped={scoped}
+          linkedSites={linkedSites}
+          onObjectSelection={onObjectSelection}
           selectedCoverage={selectedCoverage}
           onCoverageSelection={onCoverageSelection}
         />
@@ -802,9 +912,10 @@ export function ExplorationDescription({
                   </label>
                   <p className="description-basis">
                     {paired
-                      ? "比例下方显示权重之比。每种语言共计 1，均分给它纳入比较的社会。"
+                      ? scoped ? "比例下方显示权重之比。每对保留它在完整样本中的权重。"
+                        : "比例下方显示权重之比。每种语言共计 1，均分给它纳入比较的社会。"
                       : "比例下方显示该格记录数 / " + (denominator === "joint" ? "共同样本总数" : denominator === "row" ? "该行总数" : "该列总数") + "。"}
-                    {(selectedPattern || selectedCoverage || !!selectedObjects?.length) && "当前选区不改变本表的统计范围。"}
+                    {!scoped && (selectedPattern || selectedCoverage || !!selectedObjects?.length) && "当前选区不改变本表的统计范围。"}
                   </p>
                   <PageControls
                     page={effectiveMatrixPage}
@@ -844,15 +955,20 @@ export function ExplorationDescription({
                                 : (denominator === "row") !== transpose ? cell?.row_proportion : cell?.column_proportion;
                               const base = denominator === "joint" ? value.total_weight
                                 : denominator === "row" ? displayedRows.get(row) : displayedColumns.get(column);
+                              const contributors = cell && pair.points?.filter(point =>
+                                String(point.values[rowVariable]) === row && String(point.values[columnVariable]) === column);
+                              const keys = [...new Set(contributors?.flatMap(p => Object.values(p.object_keys)))];
+                              const linked = contributors?.filter(pointSelected).length;
                               return (
                                 <td
                                   key={column}
+                                  data-linked={linked ? (linked === contributors?.length ? "all" : "part") : undefined}
                                   style={{
                                     background:
                                       fraction != null
                                         ? sequentialColor(fraction, 0, 1)
                                         : undefined,
-                                    color: fraction != null && fraction > 0.65 ? "white" : "var(--color-plot-ink)",
+                                    color: fraction != null && fraction > 0.91 ? "white" : "#000",
                                   }}
                                   title={
                                     cell
@@ -860,7 +976,12 @@ export function ExplorationDescription({
                                       : "未返回该组合"
                                   }
                                 >
-                                  {cell ? proportion(fraction) : "—"}
+                                  {cell && keys.length && onPairSelection ?
+                                    <button className="distribution-cell-pick" onClick={() => selectPoints(contributors ?? [], keys)}
+                                      aria-pressed={linked ? (linked === contributors?.length ? true : "mixed") : false}
+                                      aria-label={`选择 ${label(rowVariable, row)} × ${label(columnVariable, column)}`}>{proportion(fraction)}</button>
+                                    : cell ? proportion(fraction) : "—"}
+                                  {!!linked && linked !== contributors?.length && <small>其中高亮 {linked}</small>}
                                   {cell && fraction != null && base != null && base > 0 && (
                                     <small>{number(cell.weight)} / {number(base)}</small>
                                   )}
@@ -875,14 +996,15 @@ export function ExplorationDescription({
                   <DetailWindow>
                     <summary>联合与条件比例数值</summary>
                     <table>
+                      {transpose && <caption>下表按原变量顺序列出。图中的行对应表中的列，图中的列对应表中的行。</caption>}
                       <thead>
                         <tr>
-                          <th>行类别</th>
-                          <th>列类别</th>
+                          <th>行类别 · {name(pairColumns[0])}</th>
+                          <th>列类别 · {name(pairColumns[1])}</th>
                           <th>权重</th>
                           <th>联合比例</th>
-                          <th>行条件比例</th>
-                          <th>列条件比例</th>
+                          <th>行条件比例 · {name(pairColumns[0])}</th>
+                          <th>列条件比例 · {name(pairColumns[1])}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -998,7 +1120,7 @@ export function ExplorationDescription({
                   </div>
                   <p className="description-basis">
                     线：最小值—最大值 · 箱：Q25—Q75 · 竖线：中位数 ·{" "}
-                    {paired ? "语言等权贡献" : "原记录等权"}
+                    {paired ? scoped ? "按原配对权重" : "语言等权贡献" : "原记录等权"}
                   </p>
                   <PageControls
                     page={effectiveGroupPage}
@@ -1109,10 +1231,10 @@ export function ExplorationDescription({
                           ];
                           const selected =
                             keys.length > 0 &&
-                            keys.every((key) => selectedObjects?.includes(key));
+                            pointSelected(point);
                           const choose =
-                            onObjectSelection && keys.length
-                              ? () => onObjectSelection(keys)
+                            onPairSelection && keys.length
+                              ? () => selectPoints([point], keys)
                               : undefined;
                           return (
                             <circle
@@ -1298,6 +1420,11 @@ export function ExplorationDescription({
                   )}
                   <DistributionView
                     value={item}
+                    categoryFrame={frame?.variables.find(v => explorationColumnId(v) === explorationColumnId(item))?.categories}
+                    members={members?.get(explorationColumnId(item))}
+                    selected={selected}
+                    choose={onObjectSelection}
+                    lookup={lookup}
                     categoryLabel={label}
                     paired={false}
                     unit={unit?.(explorationColumnId(item))}
@@ -1337,7 +1464,7 @@ export function ExplorationDescription({
                 <p className="description-basis">
                   {!hasGroupSample ? "有效样本" : "整组共同样本"} ·{" "}
                   {paired
-                    ? "语言等权贡献量"
+                    ? scoped ? "按原配对权重" : "语言等权贡献量"
                     : value.basis === "language_equal"
                       ? "语言等权"
                       : "社会等权"}

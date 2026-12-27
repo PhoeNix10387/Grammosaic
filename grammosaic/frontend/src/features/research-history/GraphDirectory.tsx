@@ -5,6 +5,7 @@ import type { PathNode, PathTarget, ReportDelivery, ResearchAnalysis } from "../
 import { ResearchDelivery } from "../report/ResearchDelivery";
 import { activityWork, savedWork, type Catalog } from "./activityWork";
 import { analysisName, analysisQuestions, branchesOf } from "./inquiryLayout";
+import { readingsByPurpose } from "./inquiryReadings";
 import { InquiryActivities } from "./InquiryActivities";
 import type { HistorySelection } from "./researchHistoryProjection";
 import { ResearchQuestionPath } from "./ResearchQuestionPath";
@@ -12,9 +13,11 @@ import type { ReadingPosition } from "./readingPosition";
 
 const sections = {
   analysis: ["分析", "chart"],
+  purposes: ["按问题查阅", "link"],
   unassigned: ["未关联问题的分析", "chart"],
   figures: ["图表", "chart"],
   tables: ["原表", "table"],
+  originals: ["答复引用的原件", "book"],
   results: ["方法与计算", "flask"],
   drafts: ["加工草稿", "flask"],
   reports: ["报告", "book"],
@@ -29,7 +32,7 @@ export type DirectoryPlace = {
   position?: ReadingPosition;
 };
 
-type Entry = { node: PathNode; caption?: string };
+type Entry = { node: PathNode; caption?: string; key?: string; question?: {id: string; content: {text: string}} };
 
 // A table belongs to its producing run. A repeated filename, a matching title
 // or an activity assignment alone cannot identify either the table or its use.
@@ -50,6 +53,11 @@ export function graphDirectory(
   const groups: Partial<Record<Section, Entry[]>> = {};
   const add = (section: Section, node: PathNode, caption?: string) =>
     (groups[section] ??= []).push({ node, caption });
+
+  if (inquiry) {
+    const readings = [...questions, undefined].flatMap(q => readingsByPurpose(inquiry, q));
+    if (readings.length) groups.purposes = readings;
+  }
 
   for (const analysis of inquiry?.analyses ?? []) {
     const name = analysisName(analysis, inquiry!);
@@ -90,6 +98,7 @@ export function graphDirectory(
       else if (node.category === "figure" || figures.has(node.id)) figures.set(node.id, node);
       else add("results", node);
     } else if (t?.kind === "visualization") add("figures", node);
+    else if (t?.kind === "evidence" && t.location) add("originals", node);
     else add("results", node, node.status === "saved" ? undefined : node.status);
   }
   for (const report of inquiry?.reports ?? []) {
@@ -109,7 +118,7 @@ export function graphDirectory(
     add("tables", { ...node, title: file || node.title }, [...(origins.get(id) ?? [])].join("　"));
   }
   // Two different runs may attach the same saved filename under the same analysis.
-  for (const section of ["tables", "figures", "analysis", "unassigned", "results"] as const) {
+  for (const section of ["tables", "figures", "originals", "analysis", "unassigned", "results"] as const) {
     const duplicates = new Map<string, Entry[]>();
     for (const entry of groups[section] ?? []) {
       const label = JSON.stringify([entry.node.title, entry.caption]);
@@ -187,7 +196,7 @@ export function GraphDirectory({
   back?: () => void;
   navigate: (next: DirectoryPlace) => void;
   onOpen: (target: PathTarget) => void;
-  onEvidence: (node: PathNode) => void;
+  onEvidence: (node: PathNode, questionId?: string) => void;
   onHistory: (place: HistorySelection) => void;
   onResume?: () => void;
   onDiscussion?: () => void;
@@ -206,8 +215,8 @@ export function GraphDirectory({
       ...group,
       entries: !term
         ? group.entries
-        : group.entries.filter(({ node, caption }) =>
-            [node.title, group.run?.title, caption, node.target?.artifact_name].some((text) =>
+        : group.entries.filter(({ node, caption, question }) =>
+            [node.title, question?.content.text, group.run?.title, caption, node.target?.artifact_name].some((text) =>
               text?.toLocaleLowerCase().includes(term),
             ),
           ),
@@ -315,7 +324,7 @@ export function GraphDirectory({
         )}
         {section === "reports" && delivery && <ResearchDelivery value={delivery} onOpen={onOpen} />}
         {shown.map(({ id, run, entries }) => (
-          <div key={id} className={run ? "directory-files" : "directory-list"}>
+          <div key={id} className={run || section === "purposes" ? "directory-files" : "directory-list"}>
             {run && (
               <div className="directory-source">
                 <h3>{run.title}</h3>
@@ -330,7 +339,7 @@ export function GraphDirectory({
                 </time>
               </div>
             )}
-            {entries.map(({ node, caption }) => {
+            {entries.map(({ node, caption, key, question }, index) => {
               const title = (
                 <>
                   {run && <Icon name="table" size={16} />}
@@ -340,6 +349,17 @@ export function GraphDirectory({
                   </span>
                 </>
               );
+              if (section === "purposes") {
+                const start = !index || question?.id !== entries[index - 1].question?.id;
+                return <div className="directory-purpose" key={key}>
+                  {start && <div className="directory-source"><h3>{question?.content.text || "尚未归题的资料"}</h3></div>}
+                  <button className="directory-row" type="button" data-evidence={key}
+                    onClick={() => onEvidence(node, question?.id)}>
+                    {title}
+                    <Icon name="arrow-right" size={17} />
+                  </button>
+                </div>;
+              }
               return node.target ? (
                 <button
                   className="directory-row"

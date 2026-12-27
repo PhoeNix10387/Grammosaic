@@ -1,12 +1,12 @@
 """Application installation validates public resources without rebuilding them."""
 
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.assistant.variables.search import foundation_lexical_path
+from grammosaic.assistant.variables.search import build_foundation_lexical, foundation_lexical_path
 from scripts.ops import install_data_assets
+from tests.fixtures.assistant.discovery import Catalog
 
 
 def config(tmp_path):
@@ -40,10 +40,9 @@ def test_install_preserves_existing_keyword_index_and_checks_identity(tmp_path, 
     target = foundation_lexical_path(
         settings.runtime_root / "data/foundation-search", SimpleNamespace(fingerprint="definitions")
     )
-    target.parent.mkdir(parents=True)
-    with sqlite3.connect(target) as db:
-        db.execute("CREATE TABLE metadata(key TEXT, value TEXT)")
-        db.execute("INSERT INTO metadata VALUES ('catalog_fingerprint', 'definitions')")
+    original = Catalog()
+    original.fingerprint = "definitions"
+    build_foundation_lexical(original, target)
     before = target.read_bytes()
     checks = []
     monkeypatch.setattr(

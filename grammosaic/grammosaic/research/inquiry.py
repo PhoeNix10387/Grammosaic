@@ -18,8 +18,11 @@ from grammosaic.research.comparison_links import (
     comparison_runs,
 )
 from grammosaic.research.inquiry_graph import GraphFinding, graph_findings
-from grammosaic.research.objects import ChoiceOrigin, Operation
+from grammosaic.research.objects import ChoiceOrigin, CodeSelection, MarkIds, Operation, RowIndices
 from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
+from grammosaic.research.question_evidence import QuestionEvidence, validate_evidence_uses
+from grammosaic.research.question_materials import QuestionMaterial, check_links
+from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
 
 Statement = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -27,6 +30,24 @@ Statement = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 class AnalysisFile(Model):
     run_id: str
     artifact_name: str
+
+
+class AnalysisReading(CodeSelection):
+    """A particular table, chart, or selection within the analysis."""
+
+    artifact_name: str = Field(min_length=1)
+    row_indices: RowIndices | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None
+    )
+    selection_ids: MarkIds | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def original_rows(self):
+        if self.row_indices and not self.artifact_name.lower().endswith(".csv"):
+            raise ValueError("Table indices address original CSV records.")
+        return self
 
 
 class AnalysisUse(Model):
@@ -40,7 +61,44 @@ class AnalysisUse(Model):
             "reference for a comparison starting point. Omit if undetermined."
         ),
     )
-    table: AnalysisFile | None = None
+    table: AnalysisReading | None = Field(
+        default=None,
+        description=(
+            "Original table or chart for this purpose. Preserve the original zero-based CSV "
+            "record indices or mark IDs and member reference set, if applicable."
+        ),
+    )
+
+    def anchor(self):
+        return self.analysis_id, self.table.key() if self.table else None
+
+    def key(self):
+        return *self.anchor(), self.role
+
+
+class QuestionReading(Model):
+    """An assistant can reopen an issued use without transcribing its entire population."""
+
+    kind: Literal["question_use"]
+    question_id: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    use_index: int = Field(ge=0)
+
+    def target(self, service, owner, research_id):
+        row = s.InquiryRevisionRow
+        with service.database.session() as session:
+            service.require_owner(session, owner, research_id)
+            reading = session.scalar(
+                select(row.payload["content"]["uses"][self.use_index]["table"]).where(
+                    row.research_id == research_id,
+                    row.subject_id == self.question_id,
+                    row.version == self.version,
+                    row.payload["content"]["kind"].as_string() == "question",
+                )
+            )
+        if not reading:
+            raise NotFoundError("这个问题版本没有指定的图表用途。请回到问题核对所引证据。")
+        return AnalysisReading.model_validate(reading).target()
 
 
 class ResearchQuestion(Model):
@@ -49,12 +107,25 @@ class ResearchQuestion(Model):
     related_ids: list[str] = Field(default_factory=list)
     concept_ids: list[str] = Field(default_factory=list)
     uses: list[AnalysisUse] = Field(default_factory=list)
+    evidence_uses: list[QuestionEvidence] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Direct evidence outside an analysis. Omit to retain; [] to unlink all.",
+    )
+    material_uses: list[QuestionMaterial] | None = Field(
+        default=None, exclude_if=lambda uses: uses is None,
+        description="One adopted version per material in this question. Pass [] to unlink all.",
+    )
 
     @model_validator(mode="after")
     def distinct_links(self):
-        for ids in (self.related_ids, self.concept_ids, [use.analysis_id for use in self.uses]):
+        for ids in (self.related_ids, self.concept_ids, [use.key() for use in self.uses]):
             if len(set(ids)) != len(ids):
                 raise ValueError("Duplicate link in question")
+        links = self.material_uses or []
+        versions = {(use.adoption.id, use.adoption.digest) for use in links}
+        adopted = [use.adoption.id for use in links if use.role == "adopted"]
+        if len(versions) != len(links) or len(set(adopted)) != len(adopted):
+            raise ValueError("同一个问题中，每份材料只能采用一个版本。其他版本可列为备选。")
         return self
 
 
@@ -143,8 +214,6 @@ class InquiryReport(Model):
 def delivered_links(session, research_id):
     """Each edition has one address. Only sealed links establish a use of a finding."""
     from grammosaic.app.report_judgments import DeliveredCitations
-    from grammosaic.app.reports import report_origin, visible_report
-
     row, task = s.ReportRow, s.TaskRow
     query = (
         select(
@@ -163,8 +232,6 @@ def delivered_links(session, research_id):
 
 def published_reports(session, research_id, entries):
     from grammosaic.app.report_judgments import affected_passages, judgment_updates
-    from grammosaic.research.report_evidence import evidence_updates
-
     direct = evidence_updates(session, research_id)
     for identity, title, task_id, citations in delivered_links(session, research_id):
         uses = dict.fromkeys((c.record_id, c.question_id, c.use) for c in citations)
@@ -410,7 +477,7 @@ def overview(session, record, files=None, *, entries=None):
     )
 
 
-def _check_links(session, record, subject_id, content, prior):
+def _check_links(session, record, subject_id, content, prior, *, service):
     if isinstance(content, ResearchConcept):
         previous = (
             {(r.measurement.id, r.measurement.digest) for r in prior.readings} if prior else set()
@@ -422,6 +489,12 @@ def _check_links(session, record, subject_id, content, prior):
             raise InvalidInputError("请使用这项研究中已保存的测量版本。")
         return
 
+    check_links(
+        session, record, content.material_uses or [], prior.material_uses or [] if prior else []
+    )
+    validate_evidence_uses(
+        service, record, content.evidence_uses, prior.evidence_uses if prior else None
+    )
     links = {
         key: "question"
         for key in set(content.related_ids) - set(prior.related_ids if prior else [])
@@ -448,19 +521,30 @@ def _check_links(session, record, subject_id, content, prior):
         if found != links:
             raise InvalidInputError("问题或概念不属于当前研究，或关联的类型不符。")
 
+    check_analysis_links(session, record, content.uses, prior.uses if prior else (), service)
+
+
+def check_analysis_links(session, record, uses, prior, service):
     from grammosaic.research import analyses
+    from grammosaic.research.code_views import verify_selections
     from grammosaic.research.delivery import _code_directory, _code_product_label
 
-    previous = {use.analysis_id: use.table for use in prior.uses} if prior else {}
+    # A label or a change of purpose doesn't change the location. Never check one
+    # of several uses by means of another reference to the same analysis.
+    previous = {use.anchor() for use in prior}
     needed = set()
-    for use in content.uses:
-        if use.analysis_id in previous and previous[use.analysis_id] == use.table:
+    targets = []
+    for use in uses:
+        anchor = use.anchor()
+        if anchor in previous:
             continue
+        previous.add(anchor)
         analysis = analyses.get(record, use.analysis_id)
         if use.table:
             if use.table.run_id not in analysis["code_run_ids"]:
-                raise InvalidInputError("所选表格不属于这项分析。")
+                raise InvalidInputError("所选图表不属于这项分析。")
             needed.add((use.table.run_id, use.table.artifact_name))
+            targets.append(use.table.target())
     if needed:
         for run_id, _, _, views, _, _ in _code_directory(
             session,
@@ -470,13 +554,18 @@ def _check_links(session, record, subject_id, content, prior):
             run_ids={run for run, _ in needed},
         ):
             for view in views or []:
-                if view["category"] == "table" and _code_product_label(view):
+                if view["category"] in {"table", "figure"} and _code_product_label(view):
                     needed.discard((run_id, view["name"]))
         if needed:
-            raise InvalidInputError("这次运行没有可查看的对应原表。")
+            raise InvalidInputError("这次运行没有可查看的对应图表。")
+        try:
+            verify_selections(service, record, targets)
+        except ConflictError as error:
+            # A rejected address must not discard a clarification in the same reply.
+            raise InvalidInputError(str(error)) from error
 
 
-def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin):
+def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin, *, service):
     """Append in the caller's owned write transaction, including a reply's atomic delivery."""
     from grammosaic.research.workspace import now
 
@@ -502,9 +591,17 @@ def append_revision(session, record, command: SaveInquiry, origin: ChoiceOrigin)
         raise ConflictError("这项内容已有新版本，请查看最新内容后再修改。")
     compared_version = None
     if isinstance(content, ResearchComparison):
-        compared_version = bind_comparison(session, record, content, prior)
+        compared_version = bind_comparison(session, record, content, prior, service=service)
     else:
-        _check_links(session, record, key, content, prior.content if prior else None)
+        if prior and isinstance(content, ResearchQuestion):
+            content = content.model_copy(update={
+                field: getattr(prior.content, field)
+                for field in ("material_uses", "evidence_uses")
+                if getattr(content, field) is None
+            })
+        _check_links(
+            session, record, key, content, prior.content if prior else None, service=service
+        )
     item = InquiryItem(
         compared_question_version=compared_version,
         id=key,
@@ -538,7 +635,9 @@ def save(service, owner, research_id, command, *, task_context=None):
         receipt = read_receipt(session, owner, command.operation_id, digest)
         if receipt is not None:
             return receipt
-        result = append_revision(session, record, command, service.choice_origin(session, task))
+        result = append_revision(
+            session, record, command, service.choice_origin(session, task), service=service
+        )
         session.add(
             s.ReceiptRecord(
                 owner_id=owner,

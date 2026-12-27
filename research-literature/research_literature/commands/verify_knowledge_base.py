@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from research_literature.search.index import _readonly, verify_release
 from research_literature.search.knowledge_base import selected_release
 
 
-def _verify_embedding(folder, item, rows, index_vectors):
+def _verify_embedding(folder, item, rows, index_vectors, digest=sha256):
     info = json.loads((folder / "manifest.json").read_bytes())
     if (
         info["document_id"] != item["document_id"]
@@ -29,28 +30,29 @@ def _verify_embedding(folder, item, rows, index_vectors):
         or info["rows"] != rows
     ):
         raise ValueError("Embedding row mapping differs from source chunks")
-    if sha256(folder / "vectors.npy") != info["vectors_sha256"]:
+    if digest(folder / "vectors.npy") != info["vectors_sha256"]:
         raise ValueError("Embedding shard checksum changed")
     vectors = np.load(folder / "vectors.npy", mmap_mode="r", allow_pickle=False)
     if vectors.dtype != np.float32 or not np.array_equal(vectors, index_vectors):
         raise ValueError("Embedding vectors differ from selected index")
 
 
-def verify(root: Path) -> dict:
+def verify(root: Path, *, digest=sha256) -> dict:
     root = Path(root).resolve()
     pointer = (root / "current.json").read_bytes()
-    release = selected_release(root)
+    release = selected_release(root, digest=digest)
     if release.get("empty"):
         return {"status": "passed", "documents": 0, "release": release["id"]}
-    catalog = audit_catalog(root)
+    # Only the selected release determines retrieval coverage for this audit.
+    catalog = audit_catalog(root, digest=digest, include_coverage=False)
     if not catalog["passed"]:
         raise ValueError("Catalogue/source audit failed: " + "; ".join(catalog["errors"][:5]))
     folder = inside(root, "releases/" + release["id"])
     items = release["readings"]
-    for version, digest in release.get("identical_readings", {}).items():
-        if not re.fullmatch("[a-f0-9]{64}", version) or digest != reading_set_digest(items):
+    for version, identity in release.get("identical_readings", {}).items():
+        if not re.fullmatch("[a-f0-9]{64}", version) or identity != reading_set_digest(items):
             raise ValueError("Unverified source edition identity")
-    index = verify_release(folder)
+    index = verify_release(folder, digest=digest)
     profile = release["search"]["profile"]
     vectors = np.load(folder / "vectors.npy", mmap_mode="r", allow_pickle=False)
     from research_literature.preparation.concordance import verify_bindings
@@ -76,8 +78,8 @@ def verify(root: Path) -> dict:
                 raise ValueError(f"Changed catalogue selection: {did}")
             directory = inside(root, reading_path(item))
             record = json.loads((directory / "manifest.json").read_bytes())
-            for relative, digest in record["files"].items():
-                if sha256(inside(directory, relative)) != digest:
+            for relative, expected in record["files"].items():
+                if digest(inside(directory, relative)) != expected:
                     raise ValueError(f"Reading asset changed: {did}/{relative}")
                 files_checked += 1
             shard = directory / "content.sqlite"
@@ -152,11 +154,12 @@ def verify(root: Path) -> dict:
                 item,
                 rows,
                 vectors[total : total + len(rows)],
+                digest,
             )
             total += len(rows)
             context += local_context
             if number % 100 == 0:
-                print(f"Verified {number}/{len(items)} source chains", flush=True)
+                print(f"Verified {number}/{len(items)} source chains", file=sys.stderr, flush=True)
     if fields != index["fields"] or located != index["chapter_rows"]:
         raise ValueError("Orphaned publication search records")
     if total != index["rows"]:

@@ -3,9 +3,12 @@
 from types import SimpleNamespace
 
 import pytest
+from bs4 import BeautifulSoup
 
 from grammosaic.app.report_narrative import (
+    ReportClaim,
     ReportDraft,
+    ReportEvidence,
     literature_sources,
     render_narrative,
     report_evidence,
@@ -108,6 +111,60 @@ def test_web_report_lists_only_cited_sources_with_native_return_links():
     assert "文献 1（检索所得）" in html
 
 
+def _web_report(*uses, pointer="/data/value"):
+    address = "https://example.org/article"
+    item = ReportEvidence(
+        reference=f"saved#{pointer}",
+        tool="web.fetch",
+        access="web",
+        reading_scope="page_read",
+        value={"source": {"kind": "web", "url": address, "title": "An article"}},
+        workbench_objects=[{"kind": "passage", "id": "saved", "pointer": pointer}],
+    )
+    claims = [
+        ReportClaim(
+            text=use, basis="inference", qualification="", source_use=use,
+            evidence_refs=[], source_refs=[item.reference],
+        )
+        for use in uses
+    ]
+    materials = SimpleNamespace(
+        narrative=ReportDraft(title="Study", answer=claims[-1], introduction=claims[:-1]),
+        evidence=[item], code_artifacts=[],
+    )
+    doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
+    assert len(doc.select(f'#research-sources a[href="{address}"]')) == 1
+    return doc
+
+
+@pytest.mark.parametrize("use", ["lead", "bibliography"])
+def test_identifying_a_work_does_not_claim_a_saved_quotation(use):
+    doc = _web_report(use)
+    assert doc.select_one(".report-claim a")["data-report-target"] == "report-source-1"
+    assert not doc.select(".source-position, [data-workbench-object]")
+    assert "引文" not in doc.get_text()
+
+
+def test_one_reference_can_locate_a_work_and_support_a_separate_passage():
+    doc = _web_report("bibliography", "passage", pointer="/data/value/passages/0")
+    links = doc.select(".report-claim a")
+    assert [link["data-report-target"] for link in links] == [
+        "report-source-1", "report-source-1-reading-1",
+    ]
+    for link in links:
+        target = doc.find(id=link["data-report-target"])
+        assert target.find("a", href="#" + link["id"])
+    assert len(doc.select(".source-position [data-workbench-object]")) == 1
+    assert "查看保存原文" in doc.get_text()
+
+
+def test_whole_web_reading_is_not_presented_as_a_located_quotation():
+    doc = _web_report("passage")
+    assert "引文" not in doc.get_text()
+    link = doc.select_one(".source-position [data-workbench-object]")
+    assert link.get_text() == "查看保存的网页内容"
+
+
 def test_page_range_keeps_its_meaning_in_report_bibliography():
     from types import SimpleNamespace
     evidence = SimpleNamespace(tool="literature.read", reference="source", value={
@@ -147,8 +204,8 @@ def test_search_service_wording_remains_attributed_after_freezing_and_rendering(
     ("/data/value/content/hit/id", "citation_only"), ("/data/value/source/title", "citation_only"),
 ])
 def test_cited_part_has_the_same_scope_in_memory_directory_and_report(pointer, expected):
-    from grammosaic.app.evidence.references import resolve, selected_source_observation
     from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+    from grammosaic.research.evidence_readings import resolve, selected_source_observation
 
     artifact = {"tool": "literature.read", "status": "ok", "result_ref": "source", "data": {
         "value": {"source": {"title": "Book", "work_id": "book"},
@@ -166,7 +223,10 @@ def test_cited_part_has_the_same_scope_in_memory_directory_and_report(pointer, e
 
 
 def test_unrecorded_web_acquisition_cannot_establish_a_page_read():
-    from grammosaic.app.evidence.references import selected_source_observation, web_reading_purpose
+    from grammosaic.research.evidence_readings import (
+        selected_source_observation,
+        web_reading_purpose,
+    )
     artifact = web_receipt("https://example.org/source")
     reading = artifact["data"]["value"]
     reading.pop("reading")
@@ -195,8 +255,8 @@ def test_adopted_web_lead_keeps_its_text_origin_when_used_for_writing(field, ori
 
 
 def test_reopening_a_page_does_not_promote_a_selected_heading_to_body_text():
-    from grammosaic.app.evidence.references import public_document_reading
     from grammosaic.assistant.tasks.writing_sources import located_writing_source
+    from grammosaic.research.evidence_readings import public_document_reading
 
     page = {"tool": "web.fetch", "status": "ok", "data": {"value": {
         "title": "Paper", "url": "https://example.org/work", "passages": ["# Paper", "Body text."],

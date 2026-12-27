@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { databaseName } from "../../shared/materials";
+import { databaseName, materialScopeText } from "../../shared/materials";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { httpAdapter } from "../../shared/data";
 import type { CardRef } from "../../shared/contracts";
@@ -48,6 +48,59 @@ const scaleNames: Record<string, string> = {
   continuous: "连续量", binary: "二分类", count: "计数",
 };
 type Reading = "definition" | "codes" | "sources" | "assessment" | "comparison";
+type CardReading = components["schemas"]["SourceMeasurementReading"] &
+  Pick<components["schemas"]["MeasurementReading"], "material" | "scope_labels">;
+
+const sourceBasis = new Map([
+  ["Meaning stated by source category", "依据原资料中的类别说明"],
+  ["Explicit source declaration", "原资料已明确说明"],
+  ["Source declarations disagree", "原资料中的说明不一致"],
+  ["Numeric category with explicit unit and measurement definition", "原资料给出了数值的单位和测量定义"],
+  ["Category meaning is not established by a bare code", "仅凭编号无法确定含义"],
+  ["Repeated source code has inconsistent category declarations", "同一编码在原资料中的说明不一致"],
+]);
+
+function SourceRules({ rules, codes }: {
+  rules: components["schemas"]["CategoryInterpretation-Output"][];
+  codes: { id: unknown }[];
+}) {
+  const first = rules[0];
+  const sameReading = rules.length > 1 && rules.length === codes.length &&
+    rules.every((rule, index) => JSON.stringify(rule.code) === JSON.stringify(codes[index].id)
+      && rule.semantic === first.semantic && rule.support === first.support
+      && rule.basis === first.basis
+      && !rule.known_information && !rule.unresolved_information);
+  if (sameReading) return (
+    <p>原表的 {rules.length} 个编码均归为“{interpretationMeaningLabels[first.semantic]}”
+      （{sourceBasis.get(first.basis) ?? first.basis}）。</p>
+  );
+  return rules.map((rule, index) => (
+    <p key={index}>
+      <code>{asText(rule.code)}</code>　{interpretationMeaningLabels[rule.semantic]}
+      （{sourceBasis.get(rule.basis) ?? rule.basis}）
+    </p>
+  ));
+}
+
+function SavedScope({ material, codes, title, scopeLabels }: {
+  material: components["schemas"]["Material"];
+  codes: { id: unknown; name?: string | null }[];
+  title: string;
+  scopeLabels?: CardReading["scope_labels"];
+}) {
+  const labels = new Map(codes.map(c => [JSON.stringify(c.id), c.name]));
+  const scope = materialScopeText(material, {
+    scope_labels: scopeLabels,
+    included_labels: (material.included_codes ?? []).map(code => labels.get(JSON.stringify(code)) ?? null),
+  }) + (codes.length && material.included_codes == null ? "，未限定类别" : "");
+  const label = material.name === title ? "当时的材料范围" : "当时的材料　" + material.name;
+  if (scope.length > 84) return (
+    <details className="saved-material-scope">
+      <summary>{label}　查看范围与类别</summary>{scope}
+    </details>
+  );
+  return <p className="saved-material-scope"><strong>{label}</strong>　{scope}</p>;
+}
 const sourceRoleLabels: Record<string, string> = {
   definition: "定义",
   coding: "编码判据",
@@ -215,6 +268,7 @@ export function Card({
   heading,
   assessmentAction,
   materialAction,
+  exploreSaved,
   assessmentContent,
   definitionOverview,
 }: {
@@ -222,7 +276,7 @@ export function Card({
   position: number;
   savePosition: (value: number) => void;
   initialValue?: Record<string, unknown>;
-  materialReading?: { research: string; id: string; revision?: string };
+  materialReading?: { research: string; id: string; revision?: string; digest?: string | null };
   openSource?: (source: DefinitionSource) => void;
   sourcePreview?: ReactNode;
   closeSource?: () => void;
@@ -232,6 +286,7 @@ export function Card({
   heading?: ReactNode;
   assessmentAction?: ReactNode;
   materialAction?: ReactNode;
+  exploreSaved?: (material: components["schemas"]["Material"]) => void;
   assessmentContent?: ReactNode;
   definitionOverview?: { recordUnit?: string };
 }) {
@@ -239,10 +294,10 @@ export function Card({
   const [chapterTarget, setChapterTarget] = useState<{ identity: string; section: string }>();
   const sourceTrigger = useRef<HTMLButtonElement>(null);
   const sourceBack = useRef<HTMLButtonElement>(null);
-  const identity = `${reference.id}:${reference.sha256}:${materialReading?.research ?? ""}:${materialReading?.id ?? ""}:${materialReading?.revision ?? ""}`;
+  const identity = `${reference.id}:${reference.sha256}:${materialReading?.research ?? ""}:${materialReading?.id ?? ""}:${materialReading?.digest ?? materialReading?.revision ?? ""}`;
   const [loaded, setLoaded] = useState<{
     identity: string;
-    value: components["schemas"]["SourceMeasurementReading"];
+    value: CardReading;
   }>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -267,9 +322,10 @@ export function Card({
       controller.signal,
       AbortSignal.timeout(30000),
     ]);
-    const reading = materialReading
+    const reading: Promise<CardReading> = materialReading
       ? request<components["schemas"]["MeasurementReading"]>(
-          `/researches/${encodeURIComponent(materialReading.research)}/materials/${encodeURIComponent(materialReading.id)}/interpretation`,
+          `/researches/${encodeURIComponent(materialReading.research)}/materials/${encodeURIComponent(materialReading.id)}/interpretation` +
+            (materialReading.digest ? "?adoption_digest=" + encodeURIComponent(materialReading.digest) : ""),
           { signal },
         )
       : httpAdapter.measurement(reference, signal);
@@ -277,6 +333,9 @@ export function Card({
       .then((value) => {
         if (value.measurement.id !== reference.id)
           throw new Error("材料定义与当前测量身份不一致。");
+        if (materialReading?.digest && (value.material?.id !== materialReading.id ||
+            value.material.adoption?.digest !== materialReading.digest))
+          throw new Error("无法确认当时保存的材料版本。");
         if (!controller.signal.aborted) {
           setError("");
           setLoaded({ identity, value });
@@ -467,6 +526,10 @@ export function Card({
             </button>
           )}
           {materialAction}
+          {materialReading?.digest && value.material && exploreSaved && (
+            <button type="button" className="publication-link"
+              onClick={() => exploreSaved(value.material!)}>探索这个版本</button>
+          )}
           {assessmentAction}
         </header>
         <div
@@ -526,6 +589,10 @@ export function Card({
               savePosition(event.currentTarget.scrollTop);
           }}
         >
+          {(tab === "definition" || tab === "codes") && materialReading?.digest && value.material && (
+              <SavedScope material={value.material} codes={codes} title={reference.name}
+                scopeLabels={value.scope_labels} />
+          )}
           {tab === "definition" && (
             <>
               <div
@@ -637,15 +704,9 @@ export function Card({
               ) && (
                 <section className="variable-source-interpretation">
                   <h3>来源编码解释</h3>
-                  {sourceInterpretations.flatMap((item) =>
-                    (item.category_rules ?? []).map((rule, index) => (
-                      <p key={`${item.id}:${index}`}>
-                        <code>{asText(rule.code)}</code> ·{" "}
-                        {interpretationMeaningLabels[rule.semantic]} ·{" "}
-                        {rule.basis}
-                      </p>
-                    )),
-                  )}
+                  {sourceInterpretations.map((item) => (
+                    <SourceRules key={item.id} rules={item.category_rules ?? []} codes={codes} />
+                  ))}
                 </section>
               )}
             </>

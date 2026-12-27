@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -8,24 +9,32 @@ import {
   type Ref,
 } from "react";
 import { FigureComparison } from "../features/code/figureComparison";
-import { NativeCodeView } from "../features/code/NativeCodeView";
+import { NativeCodeView } from "../features/code/LazyNativeCodeView";
 import { SavedCodeArtifact } from "../features/code/CodeRunsPanel";
-import { DomainVisualizationReading } from "../features/samples/DomainVisualization";
-import { SourceExploration } from "../features/samples/SourceExploration";
+import { DomainVisualizationReading } from "../features/samples/LazyDomainVisualization";
+import { SourceExploration } from "../features/samples/LazyExploration";
+import { CommonSampleDialog } from "../features/samples/CommonSampleDialog";
+import type { SampleDisplay, ParallelPosition } from "../features/evidence/ParallelWindow";
+import { OriginalSelection } from "../features/evidence/EvidenceReader";
 import { Icon } from "../shared/Icon";
 import type { Study } from "../shared/study";
 import type { CodeRunSummary } from "../shared/api/code";
 import type { ResearchObjectReference } from "../shared/api/workspace";
+import { researchReferenceKey } from "../shared/ResearchElement";
+import { ReaderPlaceProvider, type ReaderPlaces } from "../shared/readerPlace";
+import type { FigureReference } from "../features/code/chartMemberTables";
 import {
   explorationIdentity,
   type ExplorationReference,
 } from "./explorationPages";
 import "./parallel-reading.css";
 
+export { ParallelSampleContext } from "../features/evidence/ParallelWindow";
+
 type Target = Extract<
   ResearchObjectReference,
   {
-    kind: "code" | "visualization" | "exploration";
+    kind: "code" | "visualization" | "exploration" | "common_sample" | "upload";
   }
 >;
 export type ReadingPin = {
@@ -33,6 +42,12 @@ export type ReadingPin = {
   reference: Target;
   label: string;
   sha256?: string;
+  cursors?: ReaderPlaces & { view?: Extract<Target, {kind: "visualization" | "exploration"}> };
+  sample?: SampleDisplay;
+  column?: string;
+  // Native readers render their own title. Keep it for navigation only.
+  artifactTitle?: string;
+  title?: string;
 };
 
 // Keep a locator, never a copy of a result or a second active workspace context.
@@ -40,10 +55,20 @@ export function readingPin(
   research: string,
   reference: ResearchObjectReference | null,
   runs: CodeRunSummary[],
+  sample?: SampleDisplay,
 ): ReadingPin | undefined {
   if (!reference) return;
+  if (reference.kind === "upload") {
+    if (!reference.row_indices?.length || !reference.sha256 || reference.sheet) return;
+    return { research, reference, label: "原表选区", sha256: reference.sha256, cursors: {} };
+  }
+  if (reference.kind === "common_sample") {
+    const label = sample?.members === "denominator" ? "分母" :
+      reference.sample_reading?.estimate ? "样本比较" : "样本";
+    return { research, reference, sample, label, cursors: {} };
+  }
   if (reference.kind === "exploration" || reference.kind === "visualization")
-    return { research, reference, label: "视图" };
+    return { research, reference, label: "视图", cursors: {} };
   if (reference.kind !== "code") return;
   const run = runs.find(
     (r) => r.id === reference.run_id && r.research_id === research,
@@ -51,49 +76,75 @@ export function readingPin(
   const artifact = run?.artifacts?.find(
     (a) => a.name === reference.artifact_name,
   );
-  if (!artifact) return;
-  const pinned = { research, reference, sha256: artifact.sha256 };
+  if (!run || !artifact) return;
+  const pinned = { research, reference, sha256: artifact.sha256, cursors: {} };
   if (artifact.view || artifact.media_type.startsWith("image/"))
-    return { ...pinned, label: "图表" };
-  if (artifact.science) return { ...pinned, label: "计算结果" };
+    return { ...pinned, label: "图表", artifactTitle: artifact.view?.title };
+  if (artifact.science) return { ...pinned, label: "计算结果", artifactTitle: artifact.science.title };
   if (
     artifact.media_type === "text/csv" &&
     reference.row_indices?.length !== 0
   ) {
     const count = reference.row_indices?.length;
-    return { ...pinned, label: count ? `表中 ${count} 行` : "数表" };
+    return { ...pinned, title: run.title, label: count ? `表中 ${count} 行` : "数表" };
   }
 }
 
-// Selecting another mark does not move the plot under the pointer.
+function originalPin(research: string, position: ParallelPosition, runs: CodeRunSummary[]) {
+  if ("reference" in position) return readingPin(research, position.reference, runs, position.display);
+  const { table, title } = position;
+  if (!table.row_indices?.length) return;
+  if (table.kind === "upload" && table.version) {
+    const pin = readingPin(research, {
+      kind: "upload", file_id: table.id, sha256: table.version,
+      row_indices: table.row_indices, column: table.column,
+    }, runs);
+    return pin && { ...pin, title };
+  }
+  if (table.kind === "code" && table.artifact_name && !table.pointer && !table.version) {
+    const pin = readingPin(research, {
+      kind: "code", run_id: table.id, artifact_name: table.artifact_name, row_indices: table.row_indices,
+    }, runs);
+    return pin && { ...pin, column: table.column ?? undefined, title };
+  }
+}
+
+function viewAddress(reference: Extract<Target, {kind: "visualization" | "exploration"}>) {
+  const { selection_label, object_keys, ...view } = reference;
+  // Labels and pagination are presentation. The frozen input, selected objects,
+  // missingness frame and coverage group all contribute to the reading.
+  const keys = object_keys?.length ? [...new Set(object_keys)].sort() : undefined;
+  if (view.kind === "visualization") return researchReferenceKey({ ...view, object_keys: keys });
+  // The page identity already names the versions of the input materials.
+  // Ignore local names and compare the remaining choices at the same page.
+  const query = { ...view.query, input_materials: undefined, offset: 0, limit: 100 };
+  return JSON.stringify([explorationIdentity(view), researchReferenceKey({ ...view, query, object_keys: keys })]);
+}
+
+// Pinning compares the particular reading, including any selected marks and
+// their reference population. It does not change the work page's identity.
 export function sameReading(pin: ReadingPin, current: ReadingPin) {
   const a = pin.reference,
     b = current.reference;
   if (pin.research !== current.research) return false;
-  if (a.kind === "code" && b.kind === "code")
-    return (
-      a.run_id === b.run_id &&
-      a.artifact_name === b.artifact_name &&
-      pin.sha256 === current.sha256 &&
-      (a.row_indices ?? []).length === (b.row_indices ?? []).length &&
-      (!a.row_indices ||
-        a.row_indices.every((row, i) => row === b.row_indices?.[i]))
-    );
-  if (a.kind === "visualization" && b.kind === "visualization")
-    return (
-      a.visualization_id === b.visualization_id &&
-      a.reading === b.reading &&
-      a.observation_material_id === b.observation_material_id
-    );
-  return (
-    a.kind === "exploration" &&
-    b.kind === "exploration" &&
-    (a.common_sample_ref ?? null) === (b.common_sample_ref ?? null) &&
-    explorationIdentity(a) === explorationIdentity(b) &&
-    a.reading?.view === b.reading?.view &&
-    a.reading?.column_id === b.reading?.column_id &&
-    a.reading?.variable_id === b.reading?.variable_id
-  );
+  if (a.kind === "upload" || b.kind === "upload") {
+    const ordered = (target: Extract<Target, {kind: "upload"}>) =>
+      researchReferenceKey({...target, row_indices: target.row_indices?.slice().sort((x,y) => x-y)});
+    return a.kind === "upload" && b.kind === "upload" && ordered(a) === ordered(b);
+  }
+  if (a.kind === "code" || b.kind === "code")
+    return pin.sha256 === current.sha256 && pin.column === current.column &&
+      researchReferenceKey(a) === researchReferenceKey(b);
+  if (a.kind === "common_sample" || b.kind === "common_sample")
+    return pin.sample?.members === current.sample?.members && researchReferenceKey(a) === researchReferenceKey(b);
+  return viewAddress(a) === viewAddress(b);
+}
+
+// The fixed side belongs to this window. Back/forward may restore its
+// scroll position, but should never undo a more recent pin or dismissal.
+export function pinForVisit(current?: ReadingPin, saved?: ReadingPin, reopen = false) {
+  if (saved && current && sameReading(saved, current)) return saved;
+  return current ?? (reopen ? saved : undefined);
 }
 
 type Resources = {
@@ -126,13 +177,32 @@ function ReferenceObject({
   pin,
   toolbar,
   onReading,
+  close,
   ...resources
 }: Resources & {
   pin: ReadingPin;
   toolbar: HTMLElement | null;
+  close: () => void;
   onReading: (reference: ResearchObjectReference | null) => void;
 }) {
-  const target = pin.reference;
+  // Opening a recorded visit restores that visit's last view. Subsequent
+  // gestures belong to the mounted reader and must not reinitialize it.
+  const target = useMemo(() => pin.cursors?.view ?? pin.reference, [pin]);
+  if (target.kind === "upload")
+    return <OriginalSelection research={pin.research} target={{
+      kind: "upload", id: target.file_id, version: target.sha256, column: target.column,
+      row_indices: target.row_indices,
+    }} />;
+  if (target.kind === "common_sample")
+    return (
+      <CommonSampleDialog
+        research={pin.research}
+        sampleRef={target.sample_ref}
+        focus={target.sample_reading}
+        embedded={{ display: pin.sample, onReading }}
+        close={close}
+      />
+    );
   if (target.kind === "exploration")
     return <LocalExploration {...resources} initial={target} onReading={onReading} />;
   if (target.kind === "visualization")
@@ -159,12 +229,18 @@ function ReferenceObject({
         无法读取对应版本的原件。请返回原页面核对来源。
       </p>
     );
+  if (pin.column)
+    return <OriginalSelection research={pin.research} target={{
+      kind: "code", id: run.id, artifact_name: artifact.name, column: pin.column,
+      row_indices: target.row_indices,
+    }} />;
   return artifact.view ? (
     <NativeCodeView
       run={run}
       artifact={artifact}
       figureToolbar={toolbar}
       selectionIds={target.selection_ids}
+      memberFocus={target.member_focus}
       onReference={onReading}
     />
   ) : (
@@ -232,10 +308,11 @@ function ReferencePane({
   return (
     <aside className="pinned-pane" hidden={!visible} aria-label={name} data-citation={!!citation || undefined}
       onKeyDown={event => {
-        if (citation && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          citation.close();
-        }
+        if (!citation || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        // Leave Escape to the browser's cancel event on the open record dialog.
+        if (event.target instanceof Element && event.target.closest("dialog")) return;
+        event.preventDefault();
+        citation.close();
       }}>
       <header ref={heading} tabIndex={-1} aria-label={name} hidden={!!switchTools}>
         {citation ? <button className="text-button citation-back" onClick={citation.close}>
@@ -248,7 +325,10 @@ function ReferencePane({
         </button> : <Unpin close={close} />}
       </header>
       <div className="pinned-content" data-kind={pin.reference.kind}>
-        <ReferenceObject pin={pin} toolbar={switchTools ?? toolbar} onReading={onReading} {...resources} />
+        {pin.title && <h3>{pin.title}</h3>}
+        <ReaderPlaceProvider value={pin.cursors}>
+          <ReferenceObject pin={pin} toolbar={switchTools ?? toolbar} onReading={onReading} close={close} {...resources} />
+        </ReaderPlaceProvider>
       </div>
     </aside>
   );
@@ -257,9 +337,22 @@ function ReferencePane({
 function useReaderSelection(pin?: ReadingPin) {
   const [point, setPoint] = useState<{ owner: ReadingPin; reference: ResearchObjectReference | null }>();
   const track = useCallback((reference: ResearchObjectReference | null) => {
-    if (pin) setPoint({ owner: pin, reference });
+    if (!pin) return;
+    const original = pin.reference;
+    // Only view settings and object keys for this exact original travel
+    // with the pin. Do not rewrite the citation or a different sample.
+    if (pin.cursors && reference?.kind === "visualization" && original.kind === "visualization" &&
+      reference.visualization_id === original.visualization_id) {
+      pin.cursors.view = reference;
+    }
+    if (pin.cursors && reference?.kind === "exploration" && original.kind === "exploration" &&
+      explorationIdentity(reference) === explorationIdentity(original) &&
+      (reference.common_sample_ref ?? null) === (original.common_sample_ref ?? null)) {
+      pin.cursors.view = reference;
+    }
+    setPoint({ owner: pin, reference });
   }, [pin]);
-  return { track, reading: pin && point?.owner === pin ? point.reference : pin?.reference ?? null };
+  return { track, reading: pin && point?.owner === pin ? point.reference : pin?.cursors?.view ?? pin?.reference ?? null };
 }
 
 export function useParallelReading(
@@ -268,11 +361,19 @@ export function useParallelReading(
   sideBySide = true,
   citation?: Citation,
   page?: string,
+  initialPin?: ReadingPin,
 ) {
   const { study, runs } = resources;
   const research = study.server.id;
   const current = readingPin(research, reference, runs);
-  const [saved, setSaved] = useState<ReadingPin>();
+  const [saved, setSaved] = useState<ReadingPin | undefined>(initialPin);
+  // Two visits can pin the very same file at different scroll positions.
+  // Remount on an explicit history restore, not on ordinary re-renders.
+  const [restored, setRestored] = useState(0);
+  const restorePin = useCallback((target?: ReadingPin) => {
+    setSaved(target);
+    setRestored(value => value + 1);
+  }, []);
   const [showPin, setShowPin] = useState(false);
   const [switchTools, setSwitchTools] = useState<HTMLDivElement | null>(null);
   // Highlighting within a reader may change what gets opened or discussed.
@@ -281,14 +382,22 @@ export function useParallelReading(
   const pin = saved?.research === research ? saved : undefined;
   const fixed = useReaderSelection(pin);
   const original = useReaderSelection(citation?.pin);
+  // The visible original or sample dialog owns the comparison while the work page is
+  // behind it. Do not request another reader just because that page differs.
+  const [dialogs, setDialogs] = useState(0);
+  const enterDialog = useCallback(() => {
+    setDialogs(n => n + 1);
+    return () => setDialogs(n => n - 1);
+  }, []);
   useEffect(() => { setShowPin(false); }, [page]);
   useEffect(() => {
-    setSaved(undefined);
+    setSaved(previous => previous?.research === research ? previous : undefined);
   }, [research]);
   const comparing = !!(
     pin &&
     current &&
     !withTable &&
+    !dialogs &&
     !sameReading(pin, current)
   );
   // When the room for two readers disappears, keep both mounted and let
@@ -308,11 +417,31 @@ export function useParallelReading(
       )?.focus({ preventScroll: true }),
     );
   };
+  const release = () => setSaved(undefined);
   return {
+    pin,
+    restorePin,
     parallel,
     compact,
     primaryHidden,
-    visibleReference: citation ? original.reading : primaryHidden ? fixed.reading : undefined,
+    samples: {
+      research,
+      compact: !sideBySide,
+      enter: enterDialog,
+      fixed: pin && <ReferencePane key={"sample/" + restored} pin={pin} visible
+        onReading={fixed.track} selected={fixed.reading} close={release} {...resources} />,
+      prepare: (position: ParallelPosition) => {
+        const candidate = originalPin(research, position, runs);
+        return candidate && {
+          fix: () => setSaved(candidate),
+          same: !!pin && sameReading(pin, candidate),
+        };
+      },
+      release,
+    },
+    // A code column is a precise evidence location but not representable by a
+    // CodeReference. Never offer the full rows as the selected column.
+    visibleReference: citation ? original.reading : primaryHidden ? pin?.column ? null : fixed.reading : undefined,
     switcher: compact && !citation && pin && (
       <div className="reading-switch" role="group" aria-label="切换对照内容">
         <button type="button" aria-pressed={!showPin} onClick={() => setShowPin(false)}>当前页</button>
@@ -333,18 +462,20 @@ export function useParallelReading(
             artifact: pin.reference.artifact_name,
             sha256: pin.sha256,
             ids: pin.reference.selection_ids,
+            memberFocus: pin.reference.member_focus,
+            cursors: pin.cursors,
             showTable,
             sideBySide,
           }
         : !pin && !citation ? {
             automatic: true as const,
             sideBySide,
-            fix: (run_id: string, artifact_name: string, selection_ids: string[]) => {
-              setSaved(readingPin(research, { kind: "code", run_id, artifact_name, selection_ids }, runs));
+            fix: (selection: FigureReference) => {
+              setSaved(readingPin(research, selection, runs));
             },
           } : undefined,
     action: pin
-      ? { label: "取消固定", run: () => setSaved(undefined) }
+      ? { label: "取消固定", run: release }
       : current && {
           label: "固定" + current.label,
           run: () => setSaved(current),
@@ -362,11 +493,11 @@ export function useParallelReading(
       </div>
     ),
     pane: <>
-      {pin && <ReferencePane pin={pin} visible={comparing && !citation && (!compact || showPin)}
+      {pin && <ReferencePane key={"fixed/" + restored} pin={pin} visible={comparing && !citation && (!compact || showPin)}
         switchTools={compact && showPin && !citation ? switchTools : null}
         onReading={fixed.track} selected={fixed.reading}
         close={close} {...resources} />}
-      {citation && <ReferencePane key={JSON.stringify(citation.pin.reference)} pin={citation.pin}
+      {citation && <ReferencePane key={restored + "/" + JSON.stringify(citation.pin.reference)} pin={citation.pin}
         onReading={original.track} selected={original.reading}
         visible close={citation.close} citation={citation} {...resources} />}
     </>,

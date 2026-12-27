@@ -52,6 +52,22 @@ def test_match_tree_and_site_on_the_same_frozen_members(tools, tmp_path):
     assert s["languages"]["missing_coordinates"] == 0
     assert value["object"]["language_reference"]["reference_id"] == "edge:STATE_0:11251"
     inputs = _file(tools, ctx, tmp_path / "tree", value["mount"])
+    assert inputs["objects"]["wals:abk"] == value["object"]
+    facts = value["object"]["evidence"]
+    assert facts["edge_matches"][0]["node_id"] == facts["reference"]["node_id"]
+    assert facts["lineage"][-1]["glottocode"] == value["object"]["glottocode"]
+    for obj in inputs["objects"].values():
+        ref_info = obj["language_reference"]
+        evidence = obj["evidence"]
+        if ref_info["match_kind"] == "parent_language_reference":
+            assert not evidence["edge_matches"]
+            assert ref_info["inherited_from"] in {n["glottocode"] for n in evidence["lineage"]}
+            assert evidence["reference"]["reference_id"] == ref_info["reference_id"]
+        elif ref_info["match_kind"] == "grafted_leaf":
+            assert evidence["reference"]["kind"] == "grafted_leaf"
+            assert not evidence["edge_matches"]
+        elif not ref_info["eligible"]:
+            assert evidence["reference"] is None
     members = materialize(tools.service, ctx.owner, ctx.research_id, ref)["members"]
     assert inputs["summary"] == s
     rows = inputs["members"]

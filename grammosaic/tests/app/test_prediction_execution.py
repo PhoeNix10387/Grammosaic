@@ -10,7 +10,7 @@ from grammosaic.errors import InvalidInputError
 from grammosaic.research import code, code_environment, code_results
 from grammosaic.research.files import save_upload
 from tests.fixtures.workspace import clients as clients
-from tests.fixtures.workspace import create
+from tests.fixtures.workspace import create, edit_payload
 
 SCRIPT = r"""
 from pathlib import Path
@@ -97,7 +97,7 @@ def experiment(clients, tmp_path):
     return ctx, execute
 
 
-def test_worker_surfaces_and_exact_repeat(experiment):
+def test_worker_surfaces_and_exact_repeat(experiment, clients):
     ctx, execute = experiment
     run = execute()
     assert run.status == "succeeded", (run.error, run.stderr)
@@ -114,6 +114,11 @@ def test_worker_surfaces_and_exact_repeat(experiment):
         d["selected"] == ["x"] and d["decisions"]["training_rows"] == 4 for d in decisions["folds"]
     )
     assert all(d["train"] and d["state_sha256"] for d in decisions["folds"])
+    # A later revision must not change the host's phase-specific row mappings.
+    client = clients[0]
+    url = f"/api/researches/{ctx[2]}"
+    renamed = edit_payload(client.get(url).json(), title="Edited after evaluation")
+    assert client.patch(url, json=renamed).status_code == 200
     again = execute(code=None, assessment=None, files=[], repeat_run_id=run.id)
     assert again.status == "succeeded", (again.error, again.stderr)
     assert run.assessment == again.assessment

@@ -6,7 +6,7 @@ import pytest
 
 from grammosaic.assistant.tasks.retrieval import Retrieval
 from grammosaic.assistant.tasks.store import TaskStore
-from grammosaic.assistant.variables.search import foundation_lexical_path
+from grammosaic.assistant.variables.search import build_foundation_lexical, foundation_lexical_path
 from grammosaic.config import ResourceConfig
 
 
@@ -90,7 +90,8 @@ def test_keyword_builds_only_app_index_and_reuses_it(tmp_path, monkeypatch):
     source = tmp_path / "source"
     source.mkdir()
     config = ResourceConfig(
-        _env_file=None, research_data_root=source, runtime_root=tmp_path / "runtime"
+        _env_file=None, research_data_root=source, runtime_root=tmp_path / "runtime",
+        variable_search_root=None,
     )
     catalog = Catalog()
     service = Retrieval(config, catalog=catalog)
@@ -139,6 +140,8 @@ def test_foundation_warmup_keeps_keyword_ready_without_compatible_vectors(
     )
     service = Retrieval(config, catalog=Catalog())
     service.root.mkdir()
+    target = foundation_lexical_path(service.root, service.catalog)
+    build_foundation_lexical(service.catalog, target)
     # Existing deployed keyword indexes must never block the new catalog cache.
     old_keyword = service.root / "lexical.sqlite"
     old_keyword.write_text("old keyword cache")
@@ -175,7 +178,6 @@ def test_release_checks_selected_semantic_catalog_before_gpu_start(tmp_path, mon
 
     from grammosaic.assistant.variables.index import TEXT_POLICY, sha256
     from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE
-    from grammosaic.assistant.variables.search import build_foundation_lexical
     from scripts.ops.serve_workspace import check_retrieval_indexes
 
     config = ResourceConfig(
@@ -189,6 +191,10 @@ def test_release_checks_selected_semantic_catalog_before_gpu_start(tmp_path, mon
     # The text can stay identical while a passage is linked to different measurements.
     catalog = Catalog()
     monkeypatch.setattr("grammosaic.data.variables.catalog.FoundationCatalog", lambda root: catalog)
+    with pytest.raises(FileNotFoundError, match="install_data_assets"):
+        check_retrieval_indexes(config)
+    assert not config.variable_search_root.exists()
+    build_foundation_lexical(catalog, foundation_lexical_path(config.variable_search_root, catalog))
     assert check_retrieval_indexes(config) == {"library_index": None, "variable_index": None}
     release = config.variable_search_root / "deployed"
     build_foundation_lexical(catalog, release / "lexical.sqlite")
@@ -208,5 +214,7 @@ def test_release_checks_selected_semantic_catalog_before_gpu_start(tmp_path, mon
     with pytest.raises(ValueError, match="different source definitions"):
         check_retrieval_indexes(config)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    with pytest.raises(FileNotFoundError, match="install_data_assets"):
+        check_retrieval_indexes(config)
+    build_foundation_lexical(catalog, foundation_lexical_path(config.variable_search_root, catalog))
     assert check_retrieval_indexes(config)["variable_index"] == sha256(pointer)
-    assert not foundation_lexical_path(config.variable_search_root, catalog).exists()

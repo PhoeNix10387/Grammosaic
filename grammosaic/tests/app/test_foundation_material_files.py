@@ -405,10 +405,10 @@ def test_society_lookup_preserves_the_collection_of_each_iso_candidate(foundatio
 
 
 def test_lookup_collection_reference_mounts_original_rows_for_each_source(foundation_app):
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.tools.dispatcher import ResearchTools
     from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
     from grammosaic.assistant.workflows.tool_feedback import compact
+    from grammosaic.research.evidence_readings import resolve
 
     client, service = foundation_app
     rid = client.post("/api/researches", json={"operation_id": str(uuid4())}).json()["id"]

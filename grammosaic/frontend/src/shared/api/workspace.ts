@@ -48,6 +48,10 @@ const root = (research: string) =>
 const post = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "POST", body: JSON.stringify(body) });
 export const workspaceApi = {
+  materialReadings: (research: string, references: S["ContentReference"][], signal?: AbortSignal) =>
+    request<S["MaterialReadingSummary"][]>(`${root(research)}/materials/readings`, {
+      method: "POST", body: JSON.stringify(references), signal, readOnly:true,
+    }),
   activityWork: (research: string, signal?: AbortSignal) =>
     request<S["ActivityWorkCatalog"]>(`${root(research)}/history/work`, { signal }),
   saveInquiry: (research: string, body: S["SaveInquiry"]) =>
@@ -61,7 +65,7 @@ export const workspaceApi = {
     });
     return request<HistoryReading>(`${root(research)}/history?${params}`, { signal });
   },
-  historyTurns: (research: string, query: Omit<HistoryQuery, "activity_id"> = {}, signal?: AbortSignal) => {
+  historyTurns: (research: string, query: Omit<HistoryQuery, "activity_id"> & { question_id?: string } = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     Object.entries(query).forEach(([key, value]) => {
       if (value !== undefined && value !== "") params.set(key, String(value));

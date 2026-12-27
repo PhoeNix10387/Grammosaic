@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.app.report_narrative import report_evidence
 from grammosaic.app.reports import list_reports, read_report, read_report_preview
 from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.app.storage import ReportRow
+from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -414,9 +414,9 @@ def test_citing_a_matched_passage_retains_its_own_source_location(html):
 
 
 def test_exact_library_unit_retains_its_chapter_across_reopening_and_in_the_writing_index():
-    from grammosaic.app.evidence.references import saved_library_unit
     from grammosaic.app.report_narrative import literature_sources
     from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.research.evidence_readings import saved_library_unit
 
     def chapter(n):
         return {"id": str(n), "citation": f"Author {n}", "url": f"https://example.org/ch/{n}"}
@@ -475,9 +475,9 @@ def test_source_directory_can_credit_the_dataset_without_claiming_a_passage_was_
     ("index", "navigation", "block"),
 ])
 def test_library_navigation_does_not_become_source_prose_on_selection_or_quotation(kind, role, section):
-    from grammosaic.app.evidence.references import saved_library_unit
     from grammosaic.app.report_narrative import literature_sources, report_source_reading
     from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.research.evidence_readings import saved_library_unit
 
     source = {"work_id": "A", "title": "Title", "venue": "Venue"}
     label = {"kind": kind, "role": role, "anchor": "block", "section": section, "text": "Label"}

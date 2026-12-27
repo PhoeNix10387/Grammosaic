@@ -1,10 +1,7 @@
 """Compact association adapters for the existing three data tools."""
 
-from pathlib import Path
-
-from .access import association_root
 from .linking.language_references import open_language_references
-from .linking.selection import require_objects
+from .selection import column_names
 from .source_catalog import OBJECT_SOURCES
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
@@ -19,25 +16,25 @@ FORMS = (
 METHOD = {
     "method": "language_reference_association",
     "rules": [
-        "Source object IDs are namespaced; Glottocodes identify Glottolog languoids, "
-        "while EDGE node IDs identify tree nodes. Neither is an interchangeable identity.",
-        "D-PLACE uses each society's primary Glottocode. Its supplemental language-level "
+        ("Source object IDs are namespaced; Glottocodes identify Glottolog languoids, "
+        "while EDGE node IDs identify tree nodes. Neither is an interchangeable identity."),
+        ("D-PLACE uses each society's primary Glottocode. Its supplemental language-level "
         "list is preserved, never expanded into multiple society observations or used "
-        "to guess a missing primary code.",
-        "Glottolog dialects without their own EDGE leaf inherit their parent language "
+        "to guess a missing primary code."),
+        ("Glottolog dialects without their own EDGE leaf inherit their parent language "
         "reference and therefore have the same phylogenetic effect; this approximation "
-        "ignores unresolved within-language divergence.",
-        "For other missing leaves, candidates are original EDGE tips in the nearest "
+        "ignores unresolved within-language divergence."),
+        ("For other missing leaves, candidates are original EDGE tips in the nearest "
         "represented Glottolog ancestor scope. Graft at their EDGE MRCA with the mean "
         "full candidate path length from that attachment. For one candidate, attach at "
         "its parent and retain the same terminal length. Different missing codes have "
-        "separate terminal branches; identical codes share a reference.",
-        "Original EDGE root paths, labels and native branch lengths remain intact; "
-        "grafted nodes are explicit. No branch normalization or model fitting is performed.",
-        "Group and independent references have no phylogenetic branch. Default analytic "
+        "separate terminal branches; identical codes share a reference."),
+        ("Original EDGE root paths, labels and native branch lengths remain intact; "
+        "grafted nodes are explicit. No branch normalization or model fitting is performed."),
+        ("Group and independent references have no phylogenetic branch. Default analytic "
         "eligibility excludes missing/unresolved Glottocodes and Grambank cent2060, "
         "east2449, ocea1241, poly1242. This is separate from variable-specific "
-        "complete-case selection.",
+        "complete-case selection."),
     ],
 }
 
@@ -64,30 +61,6 @@ def source(data):
             for name, item in data.metadata["inputs"].items()
         },
     }
-
-
-def protected_paths(data):
-    # Metadata identifies the original build. Protect the current installation
-    # even when an external consumer supplies the association file directly.
-    root = association_root(data.path, data.database)
-    paths = [] if root is None else [root]
-    for name, item in data.metadata["inputs"].items():
-        locations = {Path(item["path"]).resolve().parent}
-        if root is not None:
-            locations.add((root / "databases" / name / "prepared" / "data.sqlite").resolve().parent)
-        for parent in locations:
-            paths.append(parent)
-            for key in ("metadata_path", "upstream", "upstream_path"):
-                value = item["source"].get(key)
-                if value:
-                    target = (parent / value).resolve()
-                    paths.append(target if target.is_dir() else target.parent)
-            for value in item["source"].get("attachments", {}).values():
-                target = (parent / value).resolve()
-                paths.append(target if target.is_dir() else target.parent)
-    if data.metadata.get("root"):
-        paths.append(Path(data.metadata["root"]))
-    return paths
 
 
 def catalog(
@@ -216,19 +189,11 @@ def describe(kind, identifier, excluded, **location):
                 raise ValueError(
                     "identifier is required (namespaced object ID or exact reference ID)"
                 )
-            value = (
-                next(
-                    data.objects(object_ids=[identifier], include_excluded=excluded),
-                    None,
-                )
-                if kind == "object"
-                else next(data.references([identifier]), None)
-            )
-            if value is None:
-                raise KeyError(
-                    f"Unknown or excluded object: {identifier}; "
-                    "use include_excluded=true to audit exclusions"
-                )
+            if kind == "object":
+                facts = data.evidence(identifier, include_excluded=excluded)
+                value = {**facts.pop("object"), **facts}
+            else:
+                value = next(data.references([identifier]))
         else:
             raise ValueError(
                 "language-references describe supports source, method, object or reference"
@@ -249,7 +214,6 @@ def rows(data, query):
         "table",
         "filters",
         "tree_id",
-        "columns",
     ):
         if query[field] is not None:
             raise ValueError(
@@ -266,7 +230,6 @@ def rows(data, query):
         )
     if query["source"] is not None and query["source"] not in OBJECT_SOURCES:
         raise ValueError("source must be one of " + ", ".join(OBJECT_SOURCES))
-    require_objects(data.connection, query["object_ids"])
     object_selection = (
         any(query[k] is not None for k in ("source", "object_ids", "collection_ids"))
         or query["include_excluded"]
@@ -288,7 +251,6 @@ def rows(data, query):
             raise ValueError(
                 f"{form} requires node_id=Glottocode and rejects object/reference selectors"
             )
-        data.lineage(query["node_id"])
         result = list(getattr(data, form)(query["node_id"]))
     else:
         if query["node_id"] is not None:
@@ -391,4 +353,10 @@ def rows(data, query):
             }
             for key in fields
         ]
-    return iter(result), columns, details
+    definitions = {column["field"]: column for column in columns}
+    fields = list(definitions)
+    if query["columns"] is not None:
+        fields = column_names(query["columns"], fields)
+        columns = [definitions[name] for name in fields]
+    # Graft diagnostics and distances are only present on applicable records.
+    return ({name: row.get(name) for name in fields} for row in result), columns, details

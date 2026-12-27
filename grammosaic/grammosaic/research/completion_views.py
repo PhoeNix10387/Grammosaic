@@ -1,19 +1,28 @@
 """Connect society-only missingness comparisons to original, contribution and draw tables."""
 
+import json
 from dataclasses import asdict
 from itertools import batched
 from statistics import mean
 
-from research_methods.completion import Population
-from research_methods.completion_analysis import Analysis
+from research_methods.completion import Population, typed_identity
+from research_methods.completion_analysis import Analysis, CompletionRange, bound_basis
+from research_methods.completion_groups import event_frontier, validation_frame
 from research_methods.results import save_results
 
 from grammosaic.data.observation_units import SOCIETY
 
 from .identification_views import range_items
+from .prediction_codes import check_level
 from .sample_views import _csv, _json, _out
 
+_GROUP_METHODS = {
+    "multilevel": "整组外推情景（多层二项模型）",
+    "multilevel_shift": "整组外推情景（改变缺失组的事件概率）",
+    "group_donor": "整组外推情景（同规模整组供体）",
+}
 _METHOD = {
+    **_GROUP_METHODS,
     "observed": "只用原记录",
     "weighted": "按被记录机会加权",
     "donor": "供体多重插补",
@@ -21,6 +30,25 @@ _METHOD = {
     "external": "另行生成的补值情景",
 }
 _LABELS = {
+    "observed_share": "实测比例",
+    "possible_min": "固定名单可能的最低比例",
+    "possible_max": "固定名单可能的最高比例",
+    "threshold": "待比较的比例",
+    "to_reach": "达到该比例至少还需的事件数",
+    "to_exceed": "超过该比例至少还需的事件数",
+    "assumed_correlation": "假定的组内相关",
+    "delta_log_odds": "缺失组事件对数优势的变化量",
+    "holdout_groups": "整组留出的组数",
+    "scored_groups": "得到预测的留出组数",
+    "group_mae": "留出组实测与预测比例的平均绝对差",
+    "simulation_attempts": "已知真值的模拟次数",
+    "without_estimate": "模拟中无法估计的次数",
+    "without_interval": "模拟中无区间的次数",
+    "simulation_bias": "模拟估计偏差",
+    "simulation_width": "模拟中可用区间的平均宽度",
+    "coverage": "模拟中可用区间覆盖真值的比例",
+    "delivered_coverage": "全部模拟中给出区间且覆盖真值的比例",
+    "coverage_mcse": "给出且覆盖比例的模拟标准误",
     "eligible": "进入原始范围的社会",
     "known_inapplicable": "原记录中明确不适用",
     "minimum_applicable": "一份估计中最少有多少个社会适用",
@@ -50,7 +78,14 @@ _LABELS = {
     "mcse_point": "重复补全的模拟标准误",
     "mass": "区间标称水平",
     "contrast_point": "合并前使用的尺度上的估计",
-    "extrapolated": "超出联合支持",
+    "extrapolated": "依赖外推补值的社会",
+    "predictor_gaps": "辅助条件缺少联合支持的社会",
+    "group_gaps": "组别或组内条件缺少支持的社会",
+    "outside_row_space": "预测中有模型项无法由训练资料识别的社会",
+    "prior_extrapolated": "依靠先验补足不可识别方向的社会",
+    "design_rank": "补全模型训练矩阵的秩",
+    "design_columns": "补全模型训练矩阵的列数",
+    "constant_columns": "训练与待预测记录共同恒定的居中列数",
     "failed": "失败次数",
     "numerator": "观察到的事件数",
     "denominator": "观察分母",
@@ -61,11 +96,17 @@ _LABELS = {
     "upper": "区间上端",
 }
 _REASON = {
+    "insufficient_observed_groups": "同层实测组不足两组",
+    "insufficient_same_size_groups": "同层同规模实测组不足两组",
+    "mixed_group_incompatible_with_perfect_dependence": "实测组内有不同结果，与完全相关假设冲突",
     "no_observed_group": "分组在训练资料中缺席或未知",
     "absent_auxiliary_pattern": "辅助资料缺失方式没有可比记录",
     "unseen_level": "辅助变量取值缺少参照",
     "unseen_combination": "没有同时满足这些条件的记录",
     "outside_joint_hull": "超出共同取值范围",
+    "unseen_group_combination": "没有同组且符合这些类别条件的记录",
+    "outside_group_hull": "超出同组同条件记录的联合取值范围",
+    "outside_training_row_space": "训练资料无法识别该预测所需的模型项",
     "missing_predictor": "辅助测量缺失",
     "missing_group": "缺少分组",
     "insufficient_cell_donors": "同组供体不足",
@@ -84,8 +125,9 @@ def society_frame(record, *, kind, levels=()):
     key, target = record["unit_key"], record["target_key"]
     levels = tuple(levels)
     markers = record["audit"].get("summary", {}).get("source_missing_markers", ())
-    if any(type(v) is type(marker) and marker == v for marker in markers for v in levels):
-        raise ValueError("Exclude source_missing_markers from the substantive outcome levels.")
+    column = record.get("measurements", {}).get(record.get("target_column"), {})
+    for level in levels:
+        check_level(level, column, markers)
     rows = []
     statuses = {r["unit_id"]: r for r in record["audit"]["statuses"]}
     for value in record["rows"]:
@@ -122,9 +164,36 @@ def _link(name, role, note, rows=None):
     return dict(role=role, note=note, source=dict(file=name, rows=rows))
 
 
+def _prediction_fields(scenario, key):
+    check = scenario.details.get("prediction_support", {}).get(key)
+    if not check:
+        return {}
+    return dict(
+        predictor_issue=_REASON.get(check["predictor_issue"]),
+        group_issue=_REASON.get(check["group_issue"]),
+        row_space_residual=check["row_space_residual"],
+        unidentified_terms="、".join(t["label"] for t in check["outside_terms"]),
+        extrapolated=key in scenario.details["extrapolation"] and key not in scenario.unsupported,
+    )
+
+
+def _typed_codes(frame):
+    """A blank CSV cell means missing. Keep distinct scalar categories distinct."""
+    return len({type(v) for v in frame.levels}) > 1 or any(
+        isinstance(v, str) and not v.strip() for v in frame.levels
+    )
+
+
+def _saved_code(value, typed):
+    if not typed or value is None:
+        return value
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
 def _contributions(analysis):
     scenario = analysis.scenario
     frame = scenario.population
+    typed = _typed_codes(frame)
     included = set(analysis.included) if analysis.sets else set()
     for i, row in enumerate(analysis.members):
         key = row["unit_id"]
@@ -136,7 +205,7 @@ def _contributions(analysis):
             unit_id=key,
             original_row=frame.positions[key],
             label=frame.row(key).get("label"),
-            observed=frame.values[key],
+            observed=_saved_code(frame.values[key], typed),
             included=i in included,
             observed_applicable=analysis.is_applicable(frame.values[key])
             if frame.values[key] is not None
@@ -145,6 +214,7 @@ def _contributions(analysis):
             observation_probability=p,
             weight=(weight / p if p else weight) if i in included else None,
             reason=_REASON.get(reason, reason),
+            **_prediction_fields(scenario, key),
             **{
                 "field." + col: v
                 for col, v in row.items()
@@ -156,6 +226,7 @@ def _contributions(analysis):
 
 def _repetitions(analysis):
     s = analysis.scenario
+    typed = _typed_codes(s.population)
     for i, rep in enumerate(s.repetitions):
         for k, value in rep.values.items():
             donor = rep.donors.get(k)
@@ -164,7 +235,7 @@ def _repetitions(analysis):
                 original_row=s.population.positions[k],
                 unit_id=k,
                 label=s.population.row(k).get("label"),
-                imputed_value=value,
+                imputed_value=_saved_code(value, typed),
                 applicable=analysis.is_applicable(value),
                 donor_unit=donor,
                 donor_original_row=s.population.positions.get(donor),
@@ -175,6 +246,18 @@ def _details(out, stem, analysis, originals):
     s = analysis.scenario
     frame = s.population
     yield _link(originals, "frame", "原始资料与适用范围")
+    if s.method in _GROUP_METHODS:
+        for role, note, keys in [
+            ("observations", "原来有实测值的社会", frame.observed),
+            ("recipients", "情景接收者的原始缺口", s.completed_keys),
+            (
+                "donors",
+                "实际提供补值的社会",
+                dict.fromkeys(k for d in s.repetitions for k in d.donors.values()),
+            ),
+        ]:
+            if keys:
+                yield _link(originals, role, note, [frame.positions[k] for k in keys])
     if analysis.included and analysis.sets:
         indices = [frame.positions[k] for k in analysis.included_keys]
         yield _link(originals, "members", "参与计算的原记录", indices)
@@ -208,6 +291,7 @@ def _details(out, stem, analysis, originals):
             kind=frame.kind,
             key=frame.key,
             target=frame.target,
+            csv_target_encoding="json_scalar" if _typed_codes(frame) else "plain",
             procedure=s.method,
             analysis=analysis.design,
             settings=s.details,
@@ -258,6 +342,12 @@ def _numbers(a):
         row["cluster_count"] = a.cluster_counts[0]
     elif len(a.cluster_counts) == 3:
         row["first_clusters"], row["second_clusters"], row["cluster_cells"] = a.cluster_counts
+    if s.method in _GROUP_METHODS:
+        row.update(
+            extrapolated=len(s.completed_keys),
+            assumed_correlation=s.details.get("correlation"),
+            delta_log_odds=s.details.get("log_odds"),
+        )
     if s.method == "weighted" and a.sets and not a.design["custom"] and not a.design["contrast"]:
         row["observed_weight_sum"] = (
             sum(cell["weighted_denominator"] for cell in a.sets[0].counts)
@@ -281,8 +371,19 @@ def _numbers(a):
     if delta := s.details.get("changed_draws"):
         row["changed_units"] = len(delta["by_unit"])
         row["changed_repetitions"] = delta["repetitions"]
-    if "extrapolation" in s.details:
-        row["extrapolated"] = len(s.details["extrapolation"])
+    if s.method == "conditional":
+        checks = s.details["prediction_support"]
+        outside = {k for k, v in checks.items() if v["outside_terms"]}
+        row.update(
+            extrapolated=len(s.details["extrapolation"].keys() - s.unsupported.keys()),
+            predictor_gaps=sum(bool(v["predictor_issue"]) for v in checks.values()),
+            group_gaps=sum(bool(v["group_issue"]) for v in checks.values()),
+            outside_row_space=len(outside),
+            prior_extrapolated=len(outside - s.unsupported.keys()),
+            design_rank=s.details.get("rank"),
+            design_columns=s.details.get("columns"),
+            constant_columns=len(s.details["omitted_columns"]),
+        )
     if "effective_proposals" in (info := s.details.get("numerics", {})):
         row.update(effective=info["effective_proposals"], distinct=info["distinct_parameters"])
     if (
@@ -317,8 +418,38 @@ def _warnings(a):
         )
     if s.details.get("omitted_support"):
         yield "membership", "筛选舍弃了对部分社会缺少支持的变量。请核对是否可以放宽这些比较条件。"
-    if s.details.get("extrapolation"):
-        yield "membership", "部分社会超出辅助变量的联合取值范围，估计依赖模型外推。"
+    if s.method in _GROUP_METHODS:
+        yield (
+            "prediction",
+            "整组外推依赖可比性假设，补值不能作为独立实测证据。" + s.details["rationale"],
+        )
+    if s.method == "conditional":
+        checks = s.details["prediction_support"]
+        if problem := s.details.get("problem"):
+            yield "calculation", _REASON.get(problem, problem)
+        if any(v["group_issue"] for v in checks.values()):
+            yield "membership", "部分社会缺少相同组别或组内条件的参照，详见贡献与权重表。"
+        if any(
+            (v["predictor_issue"] or v["group_issue"]) and k not in s.unsupported
+            for k, v in checks.items()
+        ):
+            yield "prediction", "部分补值超出辅助变量或组内条件的联合取值范围，依赖模型外推。"
+        for inferred in (False, True):
+            terms = list(
+                dict.fromkeys(
+                    term["label"]
+                    for k, v in checks.items()
+                    if (k not in s.unsupported) == inferred
+                    for term in v["outside_terms"]
+                )
+            )
+            if terms:
+                labels = "、".join(terms[:5]) + ("等" if len(terms) > 5 else "")
+                action = "已按指定先验外推。" if inferred else "相应社会没有补值。"
+                yield "prediction", f"训练资料无法识别涉及 {labels} 的部分预测方向。{action}"
+        if omitted := s.details["omitted_columns"]:
+            names = "、".join(term["label"] for term in omitted[:5])
+            yield "calculation", f"{names} 等列在训练与待预测记录上共同恒定，居中后为零。"
     if s.details.get("log_odds") and not s.details.get("adjustable"):
         yield "calculation", "没有社会能因这次调整而改变事件概率，结果相同不能说明估计稳健。"
     if s.details.get("numerics", {}).get("few_effective_proposals"):
@@ -329,6 +460,9 @@ def _warnings(a):
         issues = {r.problem for r in a.sets if not isinstance(r, str) and r.problem}
         reasons = {
             "insufficient_groups": "有一种分组只剩一组，无法用组间差异估计误差。",
+            "insufficient_cell_support": (
+                "至少一个参与比较的分组只有一个独立单位，无法估计这一组的抽样波动。"
+            ),
             "ambiguous_response_cluster": "同一原记录跨越多个组，无法把记录机会的校正分配到各组。",
             "unlinked_repeated_outcome": "同一观测被重复使用，两种分组都没有保留这种联系。",
             "missing_cluster": "部分记录缺少用于估计误差的组别。",
@@ -363,6 +497,70 @@ def _target_members(analysis):
     }
 
 
+def _frontier(a, threshold):
+    p = a.scenario.population
+    if len(a.members) != len(p.values) or any(
+        a.design[k]
+        for k in ("weight", "contrast", "difference", "custom", "strata", "inapplicable")
+    ):
+        raise ValueError("Tipping counts require an equal-society binary share")
+    values = event_frontier(p, event=a.design["event"], threshold=threshold)
+    return dict(
+        observed_share=values["observed_share"],
+        possible_min=values["lower"],
+        possible_max=values["upper"],
+        threshold=threshold,
+        to_reach=values["minimum_events_to_reach"],
+        to_exceed=values["minimum_events_to_exceed"],
+    )
+
+
+def _holdout(a, check):
+    s = a.scenario
+    p = s.population
+    settings = check["settings"]
+    expected = dict(
+        group=check["group"],
+        event=settings["event"],
+        strata=list(settings.get("strata", ())),
+        seed=settings["seed"],
+        imputations=settings.get("imputations", 30),
+    )
+    if s.method != "group_donor":
+        expected.update(
+            correlation=settings.get("correlation", 0.5),
+            log_odds=settings.get("sensitivity_log_odds", 0)
+            if s.method == "multilevel_shift"
+            else 0,
+        )
+    folds = check["folds"]
+    if (
+        check["key"] != p.key
+        or check["target"] != p.target
+        or set(check["unobserved"]) != set(p.missing)
+        or check["exclusions"] != p.exclusions
+        or check["levels"] != [(type(v).__name__, v) for v in p.levels]
+        or any(s.details[k] != v for k, v in expected.items())
+        or type(s.details["event"]) is not type(settings["event"])
+        or sorted(k for f in folds for k in f["test"]) != sorted(p.observed)
+        or check["frame"]
+        != validation_frame(
+            p, group=expected["group"], strata=expected["strata"], purge_links=check["purge_links"]
+        )
+    ):
+        raise ValueError("Use group holdouts for the same society frame and model")
+    errors = [
+        abs(f["methods"][s.method]["share_error"])
+        for f in folds
+        if "share_error" in f["methods"][s.method]
+    ]
+    return dict(
+        holdout_groups=len(folds),
+        scored_groups=len(errors),
+        group_mae=mean(errors) if errors else None,
+    )
+
+
 def write_completions(
     analyses: dict[str, Analysis],
     *,
@@ -370,6 +568,9 @@ def write_completions(
     unit,
     bounds=None,
     notes=None,
+    threshold=None,
+    group_validation=None,
+    calibration_by_method=None,
     directory="outputs",
     prefix="completion",
     references=(),
@@ -400,25 +601,84 @@ def write_completions(
     )
     target_members = _target_members(base)
     for a in analyses.values():
+        scenario = a.scenario
+        if scenario.method in _GROUP_METHODS and typed_identity(
+            scenario.details["event"]
+        ) != typed_identity(a.design["event"]):
+            raise ValueError("Use the modeled event when presenting group shifts and validation")
         if (
             a.estimand != base.estimand
-            or any(a.design[k] != base.design[k] for k in identity)
-            or _target_members(a) != target_members
+            or any(typed_identity(a.design[k]) != typed_identity(base.design[k]) for k in identity)
+            or typed_identity(_target_members(a)) != typed_identity(target_members)
         ):
             raise ValueError("Compare the same estimand, coding, scale and contributions")
     if any(b.target != base.estimand for b in (bounds or {}).values()):
         raise ValueError("Use a range for the same estimand")
+    for b in (bounds or {}).values():
+        if isinstance(b, CompletionRange) and (
+            b.population != frame or b.basis != bound_basis(base)
+        ):
+            raise ValueError("Use an attainable range from this population and contribution design")
     if notes and set(notes) - analyses.keys():
         raise ValueError("Attach notes to a named scenario")
+    frontier = _frontier(base, threshold) if threshold is not None else {}
+    if set(calibration_by_method or {}) - analyses.keys():
+        raise ValueError("Attach simulation checks to a named scenario")
     out = _out(directory, prefix)
+    if group_validation is not None:
+        if not any(a.scenario.method in _GROUP_METHODS for a in analyses.values()):
+            raise ValueError("Supply whole-group analyses for this check")
+        validation_file = prefix + ".holdouts.json"
+        _json(out / validation_file, group_validation)
     originals = prefix + ".originals.csv"
-    _csv(out / originals, frame.rows)
+    original_rows = frame.rows
+    if _typed_codes(frame):
+        original_rows = [
+            {
+                **row,
+                frame.target: _saved_code(
+                    frame.values.get(row[frame.key], row.get(frame.target)), True
+                ),
+            }
+            for row in frame.rows
+        ]
+    _csv(out / originals, original_rows)
     items = []
     rows = []
     table = prefix + ".summary.json"
     for i, (label, a) in enumerate(analyses.items()):
         s = a.scenario
         row = _numbers(a)
+        row.update(frontier)
+        extra = []
+        diagnostics = list(_warnings(a))
+        if frontier and frontier["to_exceed"] is None:
+            text = "达不到" if frontier["to_reach"] is None else "至多达到"
+            diagnostics.append(("membership", f"即使所有缺口都符合事件条件，也{text}指定比例。"))
+        if group_validation is not None and s.method in _GROUP_METHODS:
+            row.update(_holdout(a, group_validation))
+            extra.append(_link(validation_file, "holdouts", "逐组遮盖、训练、排除及真值评分"))
+        if (c := (calibration_by_method or {}).get(label)) is not None:
+            if not c.get("procedure") or typed_identity(c["procedure"]) != typed_identity(
+                a.summary["procedure"]
+            ):
+                raise ValueError("Use simulation checks from the same procedure and settings")
+            if c["estimand"] != a.estimand or c["nominal"] != a.summary["interval_mass"]:
+                raise ValueError("Use simulation checks for the same target and interval mass")
+            file = f"{prefix}-{i + 1}.calibration.json"
+            _json(out / file, c)
+            extra.append(_link(file, "calibration", "已知真值的模拟检验"))
+            row.update(
+                simulation_attempts=c["attempts"],
+                without_estimate=c["without_estimate"],
+                without_interval=c["without_interval"],
+                simulation_bias=c["bias"]["mean"],
+                simulation_width=c["width"]["mean"],
+                coverage=c["coverage"]["mean"],
+                delivered_coverage=c["delivered_and_covered"]["mean"],
+                coverage_mcse=c["delivered_and_covered"]["mcse"],
+            )
+        row = {k: v for k, v in row.items() if v is not None}
         rows.append({**row, "analysis_scale": a.summary, "scenario": s.method, "label": label})
         note = (notes or {}).get(label)
         interval = (
@@ -449,8 +709,8 @@ def write_completions(
                 interval_method=interval if "lower" in row else None,
                 method=_METHOD[s.method],
                 scope=_scope(a),
-                relations=list(_details(out, f"{prefix}-{i + 1}", a, originals)),
-                diagnostics=[dict(affects=k, message=msg) for k, msg in _warnings(a)],
+                relations=[*_details(out, f"{prefix}-{i + 1}", a, originals), *extra],
+                diagnostics=[dict(affects=k, message=msg) for k, msg in diagnostics],
                 references=[*a.references, *references],
             )
         )

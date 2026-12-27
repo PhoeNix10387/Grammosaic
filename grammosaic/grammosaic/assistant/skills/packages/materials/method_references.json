@@ -1,15 +1,21 @@
 {
   "sample-formation": [
+    "unit-weighting",
+    "within-group-weighting",
     "sampling-diversity",
     "feature-dependence"
   ],
   "sample-validation": [
+    "unit-weighting",
+    "within-group-weighting",
+    "direct-standardization",
     "sampling-diversity",
     "bootstrap",
     "blocked-validation",
     "mixed-distance",
     "probability-score",
-    "stratified-design"
+    "stratified-design",
+    "cluster-variance"
   ],
   "validation": [
     "blocked-validation",
@@ -43,7 +49,10 @@
     "probability-score",
     "feature-dependence",
     "cluster-variance",
-    "imputation-shift"
+    "imputation-shift",
+    "partial-identification",
+    "whole-group-donor",
+    "beta-binomial"
   ],
   "transforms": [
     "factor-methods",
@@ -54,5 +63,13 @@
     "multiple-membership",
     "linkage-uncertainty",
     "partial-identification"
+  ],
+  "auxiliary-prediction": [
+    "blocked-validation",
+    "prediction-leakage",
+    "nested-selection",
+    "hot-deck",
+    "mixed-distance",
+    "probability-score"
   ]
 }

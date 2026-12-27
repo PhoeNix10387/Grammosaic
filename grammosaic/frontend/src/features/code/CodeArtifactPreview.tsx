@@ -1,11 +1,13 @@
 import { ActionHint } from "../../shared/ActionHint";
 import type { ShowReference, ReadingCaption } from "../../shared/ResearchElement";
 import { TraceButton } from "../evidence/EvidenceReader";
+import { codeTarget } from "../evidence/codeLocator";
+import { useReaderPlace } from "../../shared/readerPlace";
 import { navigateRecordRows, rowNavigationHint } from "../../shared/ReadingTable";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumericText, formatPoints } from "../../shared/formatNumber";
 import { chartReading } from "./chartMeasure";
-import type { NativeView } from "../../shared/api/code";
+import type { CodeArtifact, NativeView } from "../../shared/api/code";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ResearchElement,
@@ -13,6 +15,8 @@ import {
   requestResearchAttachment,
 } from "../../shared/ResearchElement";
 import { csvRows } from "./csvRows";
+import { CsvSessionNotice } from "./CsvSessionNotice";
+import { CsvSourceDownload } from "./CsvSourceDownload";
 import { OriginalRow, readingColumns, summaryHeading } from "./RecordColumns";
 import { originalRowLabel, type SampleSource, type SampleTable } from "../samples/sampleRecords";
 import {focusRows, type BoundTable, type TableExploration, type FigureReference} from "./chartMemberTables";
@@ -21,7 +25,52 @@ export { csvRows } from "./csvRows";
 // Limit DOM work only. Evidence references, filters and downloads use the full source.
 const MAX_PAGE_ROWS = 250;
 
-export function CodeArtifactPreview({
+type Order = { column: number; direction: "ascending" | "descending" };
+type TablePlace = {
+  selection: string;
+  filter: string;
+  full: boolean;
+  order?: Order;
+  page: number;
+  top: number;
+  left: number;
+};
+
+type PreviewProps = {
+  review?: { artifact?: CodeArtifact; table: SampleTable; chart?: NativeView["chart"]; columnBasis?: number[] };
+  renderTableActions?: (columns: string[], rows: string[][]) => ReactNode;
+  pairingCounts?: Record<string, number> | null;
+  name: string;
+  mediaType: string;
+  text?: string;
+  url: string;
+  sha256?: string | null;
+  researchId?: string;
+  runId?: string;
+  rowCaption?: ReadingCaption;
+  rowIndices?: number[] | null;
+  locateSelection?: boolean;
+  visibleRowIndices?: number[];
+  companion?: BoundTable;
+  groups?: TableExploration["groups"];
+  glottocodeColumn?: string | null;
+  languageKeyColumn?: string;
+  chartReference?: FigureReference;
+  compare?: TableExploration["compare"];
+  memberUnit?: string;
+  onReference?: ShowReference;
+  onSelectReading?: (position: FigureReference) => void;
+  onExplore?: (sample: TableExploration, trigger: HTMLButtonElement) => void;
+};
+
+export function CodeArtifactPreview(props: PreviewProps) {
+  const { researchId, runId, name, sha256, review, url } = props;
+  const identity = JSON.stringify(["table", researchId, runId, name, sha256 ?? review?.artifact?.sha256 ?? url]);
+  return <ArtifactContent key={identity} placeKey={identity} {...props} />;
+}
+
+function ArtifactContent({
+  placeKey,
   name,
   mediaType,
   text,
@@ -45,31 +94,11 @@ export function CodeArtifactPreview({
   pairingCounts,
   renderTableActions,
   review,
-}: {
-  review?: { table: SampleTable; chart?: NativeView["chart"]; columnBasis?: number[] };
-  renderTableActions?: (columns: string[], rows: string[][]) => ReactNode;
-  pairingCounts?: Record<string, number> | null;
-  name: string;
-  mediaType: string;
-  text?: string;
-  url: string;
-  researchId?: string;
-  runId?: string;
-  rowCaption?: ReadingCaption;
-  rowIndices?: number[] | null;
-  locateSelection?: boolean;
-  visibleRowIndices?: number[];
-  companion?: BoundTable;
-  groups?: TableExploration["groups"];
-  glottocodeColumn?: string | null;
-  languageKeyColumn?: string;
-  chartReference?: FigureReference;
-  compare?: TableExploration["compare"];
-  memberUnit?: string;
-  onReference?: ShowReference;
-  onSelectReading?: (position: FigureReference) => void;
-  onExplore?: (sample: TableExploration, trigger: HTMLButtonElement) => void;
-}) {
+}: PreviewProps & { placeKey: string }) {
+  const selectionKey = JSON.stringify([rowIndices, visibleRowIndices, chartReference]);
+  const [stored, remember] = useReaderPlace<TablePlace>(placeKey);
+  const resume = useRef(stored?.selection === selectionKey ? stored : undefined);
+  const priorSelection = useRef(selectionKey);
   const [selected, setSelected] = useState<number[]>(rowIndices ?? []);
   const [distribution, setDistribution] = useState<{path: string; rows?: number[]; subset: boolean}>();
   const userSelected = useRef(false);
@@ -79,11 +108,10 @@ export function CodeArtifactPreview({
       ? [...current, index].sort((a, b) => a - b)
       : current.filter(value => value !== index));
   }, []);
-  const [filter, setFilter] = useState("");
-  const [full, setFull] = useState(false);
+  const [filter, setFilter] = useState(resume.current?.filter ?? "");
+  const [order, setOrder] = useState(resume.current?.order);
+  const [full, setFull] = useState(resume.current?.full ?? false);
   const table = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => setFilter(""), [researchId, runId, name, url]);
-  const selectionKey = JSON.stringify([rowIndices, visibleRowIndices]);
   useLayoutEffect(
     () => setSelected(rowIndices ?? []),
     [name, url, text, researchId, runId, selectionKey],
@@ -114,36 +142,60 @@ export function CodeArtifactPreview({
   }, [csv, filter, !!pairingCounts, selectionKey]);
   const total = csv && !(csv instanceof Error) ? csv.rows.length : 0;
   const visibleKey = JSON.stringify(visibleIndices);
-  const positions = useMemo(() => visibleIndices && [...new Set(visibleIndices)]
-    .filter(index => Number.isInteger(index) && index >= 0 && index < total)
-    .sort((a,b) => a - b), [total, visibleKey]);
+  const positions = useMemo(() => {
+    // Linked positions are already in the order supplied by the calculation.
+    // Only a deliberate column sort should change the reading order.
+    const indices = visibleIndices && [...new Set(visibleIndices)]
+      .filter(index => Number.isInteger(index) && index >= 0 && index < total);
+    if (!order || !csv || csv instanceof Error) return indices;
+    return sortPositions(indices ?? csv.rows.map((_, i) => i), csv.rows, order);
+  }, [csv, order, total, visibleKey]);
   const count = positions?.length ?? total;
   const pageSize = csv && !(csv instanceof Error) && csv.columns.length > 16 ? 50 : MAX_PAGE_ROWS;
   const pages = Math.ceil(count / pageSize);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(resume.current?.page ?? 0);
   const start = Math.max(0, Math.min(page, pages - 1)) * pageSize;
   const focusAt = useRef<number | null>(null);
   const outgoing = useRef<string | null>(null);
   useLayoutEffect(() => {
     const fromCheckbox = outgoing.current === selectionKey;
     outgoing.current = null;
-    if (fromCheckbox) return;
-    const first = rowIndices?.length ? rowIndices.reduce((a,b) => Math.min(a,b)) : 0;
-    const at = positions ? positions.indexOf(first) : first;
+    const changed = priorSelection.current !== selectionKey;
+    priorSelection.current = selectionKey;
+    if (fromCheckbox) {
+      resume.current = undefined;
+      return;
+    }
+    // An incoming citation has priority over a filter or order left on a
+    // different reading of the same document. A checkbox echo is local.
+    if (changed) {
+      resume.current = undefined;
+      setFilter("");
+      setOrder(undefined);
+    }
+    // Development StrictMode can repeat mount effects. Retire this cursor
+    // only when its reading changes, not when an effect happens to run.
+    if (resume.current?.filter === filter && resume.current.order === order) return;
+    resume.current = undefined;
+    const first = rowIndices?.length ? rowIndices.reduce((a,b) => Math.min(a,b)) : null;
+    const at = first === null ? 0 : positions ? positions.indexOf(first) : first;
     setPage(at > 0 && at < count ? Math.floor(at / pageSize) : 0);
-  }, [researchId, runId, name, url, total, selectionKey, visibleKey, pageSize]);
+  }, [total, selectionKey, visibleKey, pageSize, order, filter]);
   useLayoutEffect(() => {
     const frame = table.current;
     if (!frame) return;
-    frame.scrollTop = 0;
+    if (resume.current?.page !== page) resume.current = undefined;
+    frame.scrollTop = resume.current?.top ?? 0;
+    if (resume.current) frame.scrollLeft = resume.current.left;
     const at = focusAt.current;
     focusAt.current = null;
     if (at === null) return;
     const row = frame.querySelector<HTMLInputElement>(`[data-row-index="${at}"] input:enabled`);
     row?.focus({preventScroll: true});
     row?.scrollIntoView?.({block: "nearest", inline: "nearest"});
-  }, [start, visibleKey]);
+  }, [start, visibleKey, order, !!csv]);
   useEffect(() => {
+    if (resume.current) return;
     if (!locateSelection && !rowIndices?.length) return;
     const first = rowIndices?.length ? rowIndices.reduce((a,b) => Math.min(a,b)) : null;
     const at = first === null ? 0 : positions ? positions.indexOf(first) : first;
@@ -156,10 +208,16 @@ export function CodeArtifactPreview({
     if (!userSelected.current) return;
     userSelected.current = false;
     if (!runId || !researchId || invalidSelection) return;
-    if (onSelectReading) outgoing.current = JSON.stringify([selected.length ? selected : null, visibleRowIndices]);
+    if (onSelectReading) outgoing.current = JSON.stringify([selected.length ? selected : null, visibleRowIndices, chartReference]);
     onSelectReading?.({kind: "code", run_id: runId, artifact_name: name,
       row_indices: selected.length ? selected : null});
   });
+  function savePlace(frame: HTMLDivElement) {
+    remember({ selection: selectionKey, filter, full, order, page, top: frame.scrollTop, left: frame.scrollLeft });
+  }
+  useLayoutEffect(() => {
+    if (table.current) savePlace(table.current);
+  }, [remember, selectionKey, filter, full, order, page, !!csv]);
   // Publish the same selection the browser paints before the next input event.
   useLayoutEffect(() => {
     if (!researchId || !runId || !csv || distribution) return;
@@ -181,12 +239,16 @@ export function CodeArtifactPreview({
     const shown = full ? undefined : focusColumns;
     const chart = shown ? review?.chart : undefined;
     const unit = chart && chartReading(chart).percentage;
+    const denominators = chart?.denominator_columns ?? [];
+    const weighting = denominators.length ? chart?.measure?.weighting?.trim() : undefined;
     const heading = (cell: string) => {
       if (chart && cell === chart.y && unit) return unit === "%" ? "比例（%）" : "差值（百分点）";
       if (chart && cell === chart.x) return chart.x_label ?? cell;
       if (cell === chart?.group && cell === "group") return "图例分组";
-      if (chart?.denominator_columns?.includes(cell))
+      if (denominators.includes(cell)) {
+        if (weighting) return cell;
         return cell === "denominator" ? "分母" : "分母（" + cell + "）";
+      }
       return shown ? summaryHeading(cell, columns) : cell;
     };
     const selectable = !!researchId && !!runId;
@@ -218,6 +280,8 @@ export function CodeArtifactPreview({
         </div>}
         {selectable && (
           <div className="code-table-selection" aria-label="数表对象选择">
+            {review?.artifact && <CsvSessionNotice file={review.artifact} />}
+            {review && <CsvSourceDownload file={{name, url}} label="整表连同来源下载" />}
             {focusColumns && <button type="button" aria-pressed={full} onClick={() => setFull(!full)}>
               {full ? "重点列" : "全部列"}
             </button>}
@@ -241,10 +305,9 @@ export function CodeArtifactPreview({
                 {chosen.length || filter ? "探索所选分布" : visibleRows ? "探索成员分布" : "探索整表分布"}
               </button>
             )}
-            {!invalidSelection && (chosen.length > 0 || visibleIndices?.length !== 0) && <TraceButton research={researchId!} target={{
-              kind:"code", id:runId!, artifact_name:name, ...(chosen.length ? {row_indices:chosen}
-                : visibleIndices ? {row_indices:visibleIndices} : {}),
-            }} />}
+            {!invalidSelection && (chosen.length > 0 || visibleIndices?.length !== 0) && (
+              <TraceButton research={researchId!} target={codeTarget(chosen.length ? selectedRows : wholeTable)} />
+            )}
             {!locateSelection && (!visibleIndices || (!invalidSelection && visibleIndices.length > 0)) && (
               <ResearchElement
                 researchId={researchId!}
@@ -262,13 +325,15 @@ export function CodeArtifactPreview({
               {chosen.length ? <>
                 {!invalidSelection && hiddenCount > 0 && <span className="table-selection-warning">有 {hiddenCount} 条已勾选记录在筛选范围外</span>}
                 {!invalidSelection && (
-                  <CiteSelection researchId={researchId!} reference={selectedRows} selectionLabel={originalRowLabel(csv, chosen)}
+                  <CiteSelection researchId={researchId!} reference={selectedRows} selectionLabel={originalRowLabel(csv, chosen, name)}
                     summary={`已勾选 ${chosen.length} 条`} />
                 )}
                 <button type="button" onClick={() => {userSelected.current = true; setSelected([]);}}>
                   清除选择
                 </button>
-              </> : (
+              </> : !count && !invalidSelection ? (
+                <span>{total ? "当前范围内没有记录。" : "这张表没有数据行。"}</span>
+              ) : (
                 !review && <ActionHint name="数表">勾选原行后可引用所选记录</ActionHint>
               )}
             </div>
@@ -292,8 +357,12 @@ export function CodeArtifactPreview({
             }} /> / {pages} 页</label>
           <button type="button" className="text-button" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>下一页</button>
         </nav>}
-        <div className="code-artifact-table" ref={table} data-reading={shown ? "focus" : undefined}>
+        <div className="code-artifact-table" ref={table} data-reading={shown ? "focus" : undefined}
+          onScroll={e => savePlace(e.currentTarget)}>
           <table aria-label={`数表：${name}`}>
+            {weighting && <caption className="figure-weighting">
+              制图时将 {denominators.join("、")} 标为分母，实际分母需按计权规则核对。<span>{weighting}</span>
+            </caption>}
             <thead>
               <tr>
                 {selectable && (
@@ -301,13 +370,21 @@ export function CodeArtifactPreview({
                     原行
                   </th>
                 )}
-                {(shown?.map(i => columns[i]) ?? columns).map((cell, index) => (
-                  <th scope="col" key={index}>
-                    <span className="code-table-cell-value" title={cell}>
-                      {(pairingCounts && pairingLabels[cell]) || heading(cell)}
-                    </span>
-                  </th>
-                ))}
+                {(shown?.map(i => columns[i]) ?? columns).map((cell, index) => {
+                  const column = shown?.[index] ?? index;
+                  const label = (pairingCounts && pairingLabels[cell]) || heading(cell);
+                  const current = order?.column === column ? order.direction : undefined;
+                  const next = current === "descending" ? undefined : current ? "descending" : "ascending";
+                  return (
+                    <th scope="col" key={column} aria-sort={current}>
+                      {count > 1 ? <button type="button" className="text-button code-table-cell-value"
+                        title={cell + "，" + (next === "ascending" ? "升序排列" : next ? "降序排列" : "恢复原行顺序")}
+                        onClick={() => setOrder(next ? { column, direction: next } : undefined)}>
+                        {label}{current && <span aria-hidden="true">{current === "ascending" ? " ↑" : " ↓"}</span>}
+                      </button> : <span className="code-table-cell-value" title={cell}>{label}</span>}
+                    </th>
+                  );
+                })}
                 {original && <th className="record-more" scope="col" aria-label="查看原行" />}
               </tr>
             </thead>
@@ -330,6 +407,20 @@ export function CodeArtifactPreview({
   }
   if (text != null) return <pre className="code-artifact-text">{text}</pre>;
   return <p>此文件可下载后查看。</p>;
+}
+
+// Reorder only the displayed indices. Original row numbers, chart input and
+// evidence references remain in source coordinates. Empty fields sort last.
+function sortPositions(indices: number[], rows: string[][], { column, direction }: Order) {
+  const collator = new Intl.Collator("zh", { numeric: true });
+  const values = rows.map(row => row[column]?.trim() ?? "");
+  const numeric = indices.every(i => !values[i] || Number.isFinite(Number(values[i])));
+  const multiplier = direction === "ascending" ? 1 : -1;
+  return indices.sort((i, j) => {
+    const a = values[i], b = values[j];
+    if (!a || !b) return Number(!a) - Number(!b);
+    return multiplier * (numeric ? Number(a) - Number(b) : collator.compare(a, b));
+  });
 }
 
 // Stable parsed rows keep a checkbox change local even in a full source table.

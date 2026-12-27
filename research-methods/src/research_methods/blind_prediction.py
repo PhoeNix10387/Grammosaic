@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from hashlib import blake2b
 from math import isclose, isfinite
-from random import Random
+from secrets import token_bytes
 from statistics import fmean, median
 from typing import Literal, Self
 
@@ -20,6 +21,8 @@ from .holdouts import Holdout, Partition
 from .measurement_values import _identifier, _native, _present
 from .method_references import method_references
 from .recovery import RecoveryTarget
+
+_PROCESS_ORDER_KEY = token_bytes(32)
 
 
 class PredictionCandidate(Auxiliary):
@@ -105,6 +108,8 @@ class PredictionStudy(BaseModel):
 
     def value(self, v):
         v = _native(v)
+        if not _present(v):
+            raise ValueError("Use a known outcome.")
         if self.kind == "numeric":
             if isinstance(v, bool) or not isfinite(float(v)):
                 raise ValueError("Use finite numeric outcomes.")
@@ -146,11 +151,21 @@ def _selection(info, selected):
     return keys
 
 
-def release(study: PredictionStudy, records, partition: Partition, *, seed: int, selected=None):
+def release(
+    study: PredictionStudy,
+    records,
+    partition: Partition,
+    *,
+    seed: int,
+    selected=None,
+    order_key: bytes | None = None,
+):
     """A fit receives labelled training rows only. A forecast receives just chosen inputs.
 
-    Positions stay with the caller and must never be passed to the worker.
+    The public seed controls the model only. Keep the returned positions and
+    evaluator's order_key private. The default key lasts for this process.
     """
+    partition.check(records, unit=study.unit)
     eligible, _ = study.available
     groups = {c.name: c.group for c in study.auxiliaries}
     fitting = selected is None
@@ -159,15 +174,26 @@ def release(study: PredictionStudy, records, partition: Partition, *, seed: int,
         raise ValueError(
             "In fixed mode declare the full usable set. Select inside training_selection."
         )
-    indices = list(partition.train if fitting else partition.test)
-    Random(seed).shuffle(indices)
+    phase = "fit" if fitting else "predict"
+    if order_key is None:
+        order_key = _PROCESS_ORDER_KEY
+    if not isinstance(order_key, bytes) or not 1 <= len(order_key) <= 64:
+        raise ValueError("Use a private order_key of 1 to 64 bytes.")
+
+    def rank(i):
+        # Rank original units directly. Neither file order nor held-out outcomes
+        # may influence an anonymous id, even when the file is sorted by target.
+        identity = _identifier(records[i][study.unit])
+        return blake2b(repr(identity).encode(), key=order_key, person=phase.encode()).digest()
+
+    indices = sorted(partition.train if fitting else partition.test, key=rank)
     rows = []
     aliases = {k: {} for k in study.audit}
     for i in indices:
         original = records[i]
         row = {"x": {k: original[k] for k in x}, "id": str(len(rows))}
         if fitting:
-            row["y"] = original[study.target]
+            row["y"] = study.value(original[study.target])
             row["groups"] = {
                 k: table.setdefault(_identifier(original[k]), str(len(table)))
                 if original[k] is not None
@@ -176,7 +202,7 @@ def release(study: PredictionStudy, records, partition: Partition, *, seed: int,
             }
         rows.append(row)
     return tuple(indices), dict(
-        phase="fit" if fitting else "predict",
+        phase=phase,
         rows=rows,
         seed=seed,
         task=dict(
@@ -190,6 +216,7 @@ def release(study: PredictionStudy, records, partition: Partition, *, seed: int,
 
 def fold_audit(study, records, partition):
     """Outcome-based warnings are strictly training-only."""
+    partition.check(records, unit=study.unit)
     usable, _ = study.available
     return training_similarity(
         [records[i] for i in partition.train],
@@ -249,14 +276,19 @@ def score_cases(
     failure=None,
 ):
     """Resolve once against original positions, including abstentions and unsupported folds."""
-    if len(order) != len(partition.test) or set(order) != set(partition.test):
+    partition.check(records, unit=study.unit)
+    if (
+        len(order) != len(partition.test)
+        or any(type(_native(i)) is not int for i in order)
+        or set(order) != set(partition.test)
+    ):
         raise ValueError("Forecast order must match the full released test partition.")
     if not isinstance(responses, Mapping) or set(responses) - set(map(str, range(len(order)))):
         raise ValueError("Key predictions by the released local ids.")
-    baseline = naive(study, [records[i][study.target] for i in partition.train])
+    baseline = naive(study, [study.value(records[i][study.target]) for i in partition.train])
     scored = []
     for n, i in enumerate(order):
-        y = records[i][study.target]
+        y = study.value(records[i][study.target])
         supplied = responses.get(str(n))
         reason = failure
         if baseline is None:

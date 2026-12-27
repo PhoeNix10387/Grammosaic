@@ -68,7 +68,8 @@ def sample_relationships(
             )
         connections = foundation.connections
         wanted = sorted(languages | societies)
-        objects = {o["object_id"]: o for o in connections.objects(wanted)} if wanted else {}
+        read_objects = connections.attributes if mount else connections.objects
+        objects = {o["object_id"]: o for o in read_objects(wanted)} if wanted else {}
         references = {k: objects[k].get("language_reference") or {} for k in languages}
         ref_ids = Counter(r["reference_id"] for r in references.values() if r.get("reference_id"))
         summary = dict(
@@ -112,7 +113,7 @@ def sample_relationships(
                 request["column_id"] = column
             value = dict(summary=summary, mount=request)
             if inspect:
-                value["object"] = objects[inspect]
+                value["object"], = connections.with_evidence([objects[inspect]])
         foundation.check()
         return value
     except FrozenAssetChangedError as error:

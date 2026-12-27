@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   readResearchElementsDrop,
+  researchReferenceKey,
   RESEARCH_ELEMENT_MIME,
 } from "./ResearchElement";
 function drop(reference: object) {
@@ -68,6 +69,35 @@ it("retains the exact saved transform and selected original objects", () => {
   ).toBeNull();
   expect(drop({ ...ref, object_keys: [] })).toBeNull();
   expect(drop({ ...ref, variable_id: "" })).toBeNull();
+});
+
+it("uses set identity for code evidence but preserves order, population and role in the citation", () => {
+  const chart = { kind: "code" as const, run_id: "a", artifact_name: "x.view.json", selection_ids: ["B", "A"] };
+  const focus = { run_id: "b", artifact_name: "sample.csv", row_indices: [12, 3],
+    role: "numerator" as const, reference_rows: [30, 3, 12] };
+  const original = { ...chart, member_focus: focus };
+  const key = researchReferenceKey(original);
+  expect(researchReferenceKey({...chart, selection_ids:["A", "B"], member_focus: {
+    ...focus, row_indices: [3, 12], reference_rows: [3, 12, 30],
+  }})).toBe(key);
+  expect(researchReferenceKey({...chart, member_focus: {...focus, reference_rows:[3, 12, 29]}})).not.toBe(key);
+  expect(researchReferenceKey({...chart, member_focus: {...focus, role:"records"}})).not.toBe(key);
+  expect(original.selection_ids).toEqual(["B", "A"]);
+  expect(focus.row_indices).toEqual([12, 3]);
+  expect(focus.reference_rows).toEqual([30, 3, 12]);
+  const table = {kind:"code" as const,run_id:"b",artifact_name:"sample.csv"};
+  expect(researchReferenceKey({...table, row_indices: [3, 12]}))
+    .toBe(researchReferenceKey({...table, row_indices:[12, 3]}));
+});
+
+it("admits zero-count chart cells but rejects malformed member coordinates at drop time", () => {
+  const chart = {kind:"code", run_id:"a", artifact_name:"x.view.json", selection_ids:["A"]};
+  const focus = {run_id:"b", artifact_name:"sample.csv", role:"numerator", row_indices:[], reference_rows:[2,7]};
+  const ref = {...chart, member_focus:focus};
+  expect(drop(ref)?.references).toEqual([ref]);
+  expect(drop({...ref, selection_ids:null})).toBeNull();
+  for (const bad of [{row_indices:null}, {role:"invalid"}, {row_indices:[1,-1]}, {reference_rows:[7,7]}, {run_id:""}])
+    expect(drop({...chart, member_focus:{...focus,...bad}})).toBeNull();
 });
 
 it("retains an exact family comparison and refuses ambiguous result selections", () => {

@@ -9,9 +9,11 @@ import sqlite3
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
-from urllib.parse import urlsplit
+
+import httpx
 
 from grammosaic.app.http import create_app
+from grammosaic.assistant.tools.handlers.public_proxy import parse_project_proxy
 from grammosaic.config import PROJECT_ROOT, ResourceConfig
 from grammosaic.platform.codex_cli import CodexClient, ContinuousCodexClient
 from grammosaic.platform.database import sqlite_file
@@ -63,19 +65,20 @@ def check_proxy():
     if not value:
         return False
     try:
-        proxy = urlsplit(value)
-        port = proxy.port or {"http": 80, "https": 443}.get(proxy.scheme)
-        if not proxy.hostname or not port:
-            raise ValueError
-        with socket.create_connection((proxy.hostname, port), timeout=3):
+        proxy = parse_project_proxy(value).url
+        port = proxy.port or {"http": 80, "https": 443}[proxy.scheme]
+        with socket.create_connection((proxy.raw_host.decode("ascii"), port), timeout=3):
             return True
+    except httpx.ProxyError:
+        raise RuntimeError("Invalid project proxy configuration") from None
     except (OSError, ValueError, OverflowError):
-        raise RuntimeError("CLI proxy configuration or first hop is unavailable") from None
+        raise RuntimeError("CLI proxy first hop is unavailable") from None
 
 
 def check_retrieval_indexes(config):
     """Check the selected releases without loading weights or creating a keyword cache."""
     from research_literature.releases import selected
+    from research_literature.search.index import LiteratureSearchIndex
 
     from grammosaic.assistant.tasks.retrieval import Retrieval
     from grammosaic.assistant.variables.index import VariableIndex
@@ -94,8 +97,16 @@ def check_retrieval_indexes(config):
         indexes["variable_index"] = sha256(pointer).hexdigest()
     if library.is_file():
         pointer = library.read_bytes()
-        selected(config.literature_root, pointer)
+        folder, release = selected(config.literature_root, pointer)
+        if not release.get("empty"):
+            with LiteratureSearchIndex(folder, selected_search=release["search"]) as index:
+                index.probe()
+                if not retrieval.lexical_only and (folder / "vectors.npy").is_file():
+                    _ = index.vectors
+        if library.read_bytes() != pointer:
+            raise ValueError("Literature release changed during preflight")
         indexes["library_index"] = sha256(pointer).hexdigest()
+    retrieval.keyword_index()
     return indexes
 
 

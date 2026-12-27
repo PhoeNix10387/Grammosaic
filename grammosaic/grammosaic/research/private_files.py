@@ -52,6 +52,17 @@ def _hold(directory, lock):
         os.close(fd)
 
 
+def writer_active(directory):
+    """Probe the shared directory lock held through upload commit and PDF preparation."""
+    try:
+        with _hold(directory, fcntl.LOCK_EX):
+            return False
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        return False
+
+
 @contextmanager
 def writing(service, research_id, *areas, owner):
     """Pin only the study directories in use, including while a stopped job unwinds.

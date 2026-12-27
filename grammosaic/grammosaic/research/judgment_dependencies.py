@@ -15,6 +15,8 @@ from grammosaic.app.storage import (
 )
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.research import code_basis
+from grammosaic.research.code_record_links import RecordSelection, SelectionIndex
+from grammosaic.research.evidence_parts import ChartMemberFocus
 from grammosaic.research.measurement_interpretations import store_for
 from grammosaic.research.memory_contracts import MATERIAL_ASPECTS
 
@@ -51,6 +53,7 @@ class _FrozenReads:
         self.adoptions = set()
         self.code_files = {}
         self.samples = {}
+        self.editions = {}
 
     def columns(self, identity):
         """Read the saved column definitions once, without loading sample members."""
@@ -73,6 +76,10 @@ class _FrozenReads:
     @cached_property
     def store(self):
         return store_for(self.session)
+
+    @cached_property
+    def links(self):
+        return SelectionIndex(self.session)
 
     def adoption(self, reference):
         key = (reference.id, reference.digest)
@@ -129,7 +136,41 @@ class _FrozenReads:
                 self.code_files[identity] = row
         return row
 
-    def sources(self, entry):
+    def _table_sources(self, identity, column, focus):
+        """Follow a local coding table's verified projection, including crops and recodes."""
+        from grammosaic.research.knowledge.projections import projections
+
+        if identity not in self.editions:
+            self.editions[identity] = list(
+                projections(self.session, self.research_id, edition_id=identity)
+            )
+        for edge in self.editions[identity]:
+            if edge.source.kind not in {"knowledge", "code"}:
+                continue
+            # A whole revised table may omit rows present in its parent.
+            rows = list(focus.rows if focus.rows is not None else range(edge.rows))
+            if not rows:
+                # A verified projection still supplies the population for an
+                # empty group. Never turn [] into a reference to every record.
+                if (
+                    focus.aggregate
+                    and focus.rows is not None
+                    and (not column or column in edge.fields)
+                ):
+                    source = edge.source
+                    yield source.kind, source.id, source.artifact_name or column, focus
+                continue
+            target = edge.product.model_copy(update={"column": column, "row_indices": rows})
+            for original, copied in edge.locations(target, reverse=True):
+                selected = RecordSelection(
+                    frozenset(original.row_indices) if original.row_indices else None,
+                    uncertain=focus.uncertain or not copied,
+                    aggregate=focus.aggregate,
+                )
+                output = original.artifact_name or original.column
+                yield original.kind, original.id, output, selected
+
+    def sources(self, entry, *, positions=False):
         """Walk only cited output edges, retained input identities and source charts."""
         entry = _dict(entry)
         queue = []
@@ -142,36 +183,81 @@ class _FrozenReads:
                     sample_ref=ref["id"],
                     sample_reading=ref.get("sample_reading"),
                 )
-            elif ref["kind"] in ("code","input"):
+            elif positions and ref["kind"] == "knowledge":
+                focus = RecordSelection.cited(ref)
+                queue.append(("knowledge", ref["id"], ref.get("column"), focus))
+            elif ref["kind"] in ("code", "input"):
+                if ref.get("member_focus"):
+                    group = ChartMemberFocus.model_validate(ref["member_focus"])
+                    if rows := group.scope_rows():
+                        # A member citation names an explicit source, sometimes in
+                        # another run. Other groups plotted on the same mark do not
+                        # become contributors through the chart's summary row.
+                        selected = RecordSelection(frozenset(rows)) if positions else None
+                        queue.append(("code", group.run_id, group.artifact_name, selected))
+                        continue
                 output = ref.get("artifact_name") or (
                     "stdout" if ref.get("pointer") == "/stdout" else None
                 )
-                queue.append((ref["kind"],ref["id"],output))
-        for kind,identity,output in queue:
-            if not identity or (kind,identity,output) in visited:
+                focus = RecordSelection.cited(ref) if positions else None
+                queue.append((ref["kind"], ref["id"], output, focus))
+        for kind, identity, output, focus in queue:
+            if not identity or (kind, identity, output, focus) in visited:
                 continue
-            visited.add((kind,identity,output))
+            visited.add((kind, identity, output, focus))
+            if kind == "knowledge":
+                queue.extend(self._table_sources(identity, output, focus))
+                continue
             run = self.code(identity)
             if kind == "input":
-                files = (m for m in run.get("resolved_files",[]) if m["name"]==output)
+                files = (
+                    (m, {}) for m in run.get("resolved_files", []) if m["name"] == output
+                )
             else:
-                files = code_basis.inputs_for(run,output)
-                for artifact in run.get("artifacts",[]):
-                    if output and artifact["name"]!=output:
+                files = code_basis.bound_inputs(run, output)
+                for artifact in run.get("artifacts", []):
+                    if output and artifact["name"] != output:
                         continue
                     if source := artifact.get("origin"):
-                        queue.append(
-                            ("code", source.get("run_id") or identity, source["artifact_name"])
-                        )
-            for item in files:
-                if item["kind"] in ("artifact","chart_members"):
+                        if focus:
+                            queue.extend(
+                                ("code", *origin) for origin in focus.chart_sources(
+                                    self.links, identity, artifact["name"], source
+                                )
+                            )
+                        else:
+                            queue.append((
+                                "code", source.get("run_id") or identity,
+                                source["artifact_name"], None,
+                            ))
+            for item, use in files:
+                picked = None
+                if focus:
+                    picked = focus.on_input(self.links, identity, item, use)
+                    # A declared empty group has no old contributors, but a change
+                    # of pairing may put its first member into the population.
+                    if picked.rows == frozenset() and not picked.aggregate:
+                        continue
+                if item["kind"] in ("artifact", "chart_members"):
                     queue.append(
-                        ("code", item["run_id"], item.get("artifact_name") or item.get("view"))
+                        (
+                            "code", item["run_id"],
+                            item.get("artifact_name") or item.get("view"), picked,
+                        )
                     )
-                elif item["kind"] == "prediction_frame":
-                    yield {**item,"input_run":identity, "assessment": run.get("assessment")}
-                else:
-                    yield {**item,"input_run":identity}
+                    continue
+                if (
+                    picked and item["kind"] == "knowledge" and item.get("edition_id")
+                    and not item.get("borrowed") and not item.get("edition_input")
+                ):
+                    queue.append(("knowledge", item["edition_id"], None, picked))
+                    continue
+                binding = {**item, "input_run": identity, "pairing_side": use.get("pairing_side")}
+                if picked:
+                    binding["selection"] = picked
+                if item["kind"] == "prediction_frame":
+                    binding["assessment"] = run.get("assessment")
+                yield binding
 
 
 def resolve_material_dependencies(session, research, entry):

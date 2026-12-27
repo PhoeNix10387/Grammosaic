@@ -1,15 +1,19 @@
 import { createContext, useContext, useLayoutEffect } from "react";
+import type { ReaderPlaces } from "../../shared/readerPlace";
+import type { FigureReference } from "./chartMemberTables";
 
 // A plot and its own table already share the same selection. While both are
 // open, the plot itself supplies the comparison instead of a second reader.
 export const FigureComparison = createContext<
-  | { automatic: true; sideBySide: boolean; fix: (run: string, name: string, ids: string[]) => void }
+  | { automatic: true; sideBySide: boolean; fix: (selection: FigureReference) => void }
   | {
       research: string;
       run: string;
       artifact: string;
       sha256: string;
       ids?: string[] | null;
+      memberFocus?: FigureReference["member_focus"];
+      cursors?: ReaderPlaces;
       sideBySide?: boolean;
       showTable: (open: boolean) => void;
     }
@@ -39,6 +43,8 @@ export function useFigureTable(
   return {
     paired: paired ? pin.sideBySide !== false : !!automatic?.sideBySide,
     held: paired && pin.ids?.length ? pin.ids : undefined,
-    fix: automatic && ((ids: string[]) => automatic.fix(run.id, artifact.name, ids)),
+    heldFocus: paired ? pin.memberFocus : undefined,
+    heldPlaces: paired ? pin.cursors : undefined,
+    fix: automatic?.fix,
   };
 }

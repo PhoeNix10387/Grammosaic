@@ -11,6 +11,7 @@ from grammosaic.assistant.tasks.session import (
 )
 from grammosaic.assistant.workflows.code_feedback import selected_output, selection_bindings
 from grammosaic.assistant.workflows.conversation import ModelExchange
+from grammosaic.assistant.workflows.object_facts import large_code_position
 from grammosaic.platform.model_requests import ModelResponseError
 
 
@@ -53,11 +54,48 @@ def _changes(old, new, value, path, changes):
             patch["upsert"] = added
         if removed := [json.loads(key) for key in before if key not in after]:
             patch["remove_keys"] = removed
-        if [key for key in before if key in after] + [key for key in new[1] if key not in before] != new[1]:
+        if [key for key in before if key in after] + [
+            key for key in new[1] if key not in before
+        ] != new[1]:
             patch["order"] = [json.loads(key) for key in new[1]]
         changes.append(patch)
     else:
         changes.append({"path": path, "value": value})
+
+
+def _skill_digests(snapshot):
+    skills = snapshot.get("active_skills")
+    if isinstance(skills, list) and skills and skills[0] == ["id", "part"]:
+        return dict(zip(skills[1], skills[2], strict=True))
+    return {}
+
+
+def _reactivate_skills(state, snapshot, frame):
+    """Keep only the latest removed version of each guide on this CLI thread."""
+    previous = state.get("frame")
+    if state.get("compacted"):
+        return frame, {}
+    inactive = dict(state.get("inactive_skills", {}))
+    current = _skill_digests(snapshot)
+    for key, digest in _skill_digests(previous).items():
+        if key not in current:
+            inactive[key] = digest
+    if not inactive or not current:
+        return frame, inactive
+    # Only reactivation can use a pointer. Never substitute a changed guide,
+    # even if an older version of it appeared earlier in this conversation.
+    projected = list(frame["active_skills"])
+    for index, (key, digest) in enumerate(current.items()):
+        if inactive.pop(key, None) == digest:
+            skill = projected[index]
+            projected[index] = {
+                "id": skill["id"], "part": skill["part"],
+                "reactivate": (
+                    "Use the last full content and method references for this id and part "
+                    "in this thread."
+                ),
+            }
+    return {**frame, "active_skills": projected}, inactive
 
 
 def _selected_direction(frame, history):
@@ -169,6 +207,20 @@ def _distinct_readings(frame):
         ]
 
 
+def _record_position(target, record_id):
+    # Relevance matching uses the original evidence. Only the model projection
+    # substitutes a reader for a large selection, after the match is known.
+    if not (position := large_code_position(target)):
+        return target
+    return {
+        "position": position,
+        "record_read": {
+            "tool": "research.record.read",
+            "arguments": {"record_id": record_id},
+        },
+    }
+
+
 def _separate_reading_links(frame):
     """A new file in focus changes citation matches, not the underlying judgment."""
     memory = frame.get("research_memory") or {}
@@ -180,13 +232,20 @@ def _separate_reading_links(frame):
     contextual = ("focus_relation", "evidence_objects")
     entries, links = [], []
     for record in records:
+        for field in ("targets", "evidence_objects"):
+            if readings := record.get(field):
+                record = {
+                    **record,
+                    field: [_record_position(t, record["id"]) for t in readings],
+                }
         if any(key in record for key in contextual):
             link = {key: record[key] for key in contextual if key in record}
             links.append({"id": record["id"], **link})
             record = {key: v for key, v in record.items() if key not in contextual}
         entries.append(record)
+    frame["research_memory"] = {**memory, "entries": entries}
     if links:
-        frame["research_memory"] = {**memory, "entries": entries, "record_links_in_focus": links}
+        frame["research_memory"]["record_links_in_focus"] = links
 
 
 class HostedPrompt(ResearchPrompt):
@@ -239,6 +298,9 @@ class HostedPrompt(ResearchPrompt):
         return self.messages(*self.current_projection)
 
     def render(self, frame, guidance, text, continuation):
+        # Projection precedes admission to the model slot. Do not checkpoint
+        # this frame as delivered if a newly committed question wins admission.
+        self._before_send = self.state, self.question_sent
         # The CLI receives one JSON envelope. State and receipts are already
         # structured. Keep the user and document strings inside it verbatim.
         frame.pop("context_update_protocol", None)
@@ -269,6 +331,7 @@ class HostedPrompt(ResearchPrompt):
             messages.append({"role": "system", "content": guidance})
         snapshot = _signature(frame)
         previous = self.state.get("frame")
+        inactive = {}
         if previous is None:
             interest = (frame.get("inquiry") or {}).get("original_interest")
             if interest and (not continuation and interest == text or any(
@@ -284,6 +347,7 @@ class HostedPrompt(ResearchPrompt):
             }})
         else:
             changes = []
+            frame, inactive = _reactivate_skills(self.state, snapshot, frame)
             if self.state.get("compacted"):
                 previous = _after_compaction(previous, frame)
             _changes(previous, snapshot, frame, [], changes)
@@ -298,8 +362,25 @@ class HostedPrompt(ResearchPrompt):
                     {"source": "host_continuation", "feedback": text} if continuation else text
                 ),
             })
+        elif compacted and text is not None:
+            # A quoted event, never a new user turn or developer instruction.
+            request = frame.get("current_request") or {}
+            origin = request.get("original_message") or {}
+            if request.get("source") == "actual_user_message" and origin.get("event_id"):
+                messages.append({
+                    "type": "request_recovery",
+                    "source": "actual_user_message",
+                    "original_message": {
+                        key: origin[key] for key in ("event_id", "task_id", "generation")
+                        if key in origin
+                    },
+                    "text": text,
+                    "new_authorization": False,
+                })
         self.question_sent = True
         self.state = {"guidance": _digest(guidance), "frame": snapshot}
+        if inactive:
+            self.state["inactive_skills"] = inactive
         if self.seen_refs:
             self.state["seen_refs"] = sorted(self.seen_refs)
         if self.has_sources:
@@ -319,6 +400,9 @@ class HostedPrompt(ResearchPrompt):
             elif item.get("role") == "developer":
                 messages.append(item)
         return messages
+
+    def discard_unsent(self):
+        self.state, self.question_sent = self._before_send
 
     def resume_after_interjection(self):
         # Native positions refer to the most recent CLI reply, which now belongs
@@ -347,7 +431,9 @@ class HostedPrompt(ResearchPrompt):
         if result.get("result_ref"):
             self.seen_refs.add(result["result_ref"])
         calls = [item for item in self.exchanges if item.get("type") == "function_call"]
-        call_position, call = next((n, item) for n, item in enumerate(calls, 1) if item["call_id"] == call_id)
+        call_position, call = next(
+            (n, item) for n, item in enumerate(calls, 1) if item["call_id"] == call_id
+        )
         self.exchanges.append({"type": "function_call_output", "call_id": call_id,
                                "name": call["name"], "call_position": call_position,
                                "outcome": result, "submitted": submitted})
@@ -398,7 +484,11 @@ class HostedPrompt(ResearchPrompt):
         return
 
     def handoff(self, batch_start, saved_work, task_id, generation):
-        self.frame["completed_work"] = {"saved_work": saved_work, "task_id": task_id, "generation": generation}
+        self.frame["completed_work"] = {
+            "saved_work": saved_work,
+            "task_id": task_id,
+            "generation": generation,
+        }
 
 
 class HostedConversation(ModelExchange):
@@ -407,8 +497,13 @@ class HostedConversation(ModelExchange):
 
     async def _advance(self, messages, tools, schema):
         if self.native and schema is None:
-            return await self.native.advance(messages, tools)
-        return await super().respond(messages, tools, schema)
+            result = await self.native.advance(messages, tools)
+        elif not self.replaying and (record := getattr(self.client, "respond_with_state", None)):
+            return await record(self._remember, **self.request(messages, tools, schema))
+        else:
+            result = await super().respond(messages, tools, schema)
+        self._remember(*result)
+        return result
 
     async def respond(self, messages, tools, schema):
         try:
@@ -422,7 +517,14 @@ class HostedConversation(ModelExchange):
                 raise
             self.recovered_thread = True
             result = await self._advance(self.surface.recover(self.read_branch()), tools, schema)
-        response, metrics = result
+        return result
+
+    def _remember(self, response, metrics):
+        if metrics.get("codex_interrupted"):
+            # A native turn can end before the pending feedback reaches the CLI.
+            # Reissue the whole active set, including an explicit empty set.
+            self.surface.state.pop("inactive_skills", None)
+            self.surface.state["frame"].pop("active_skills", None)
         if response.get("web_calls"):
             # A terminal reply can be the first and last native search of a turn.
             self.surface.has_sources = True
@@ -435,14 +537,17 @@ class HostedConversation(ModelExchange):
             self.surface.state.pop("seen_refs", None)
             self.surface.seen_refs.clear()
         self.save_state({**self.surface.state, "addresses": self.handles.thread_addresses()})
-        return result
 
 
 def hosted_conversation(state, save_state, handles, *, restart_thread, read_branch, native=False):
     @asynccontextmanager
-    async def open_conversation(client, invocation, *, frame, history, skills, thinking, saved, check_active):
+    async def open_conversation(
+        client, invocation, *, frame, history, skills, thinking, saved, check_active
+    ):
         surface = HostedPrompt(frame, history, skills, state, handles)
-        conversation = HostedConversation(client, invocation.owner, surface, thinking, saved, check_active)
+        conversation = HostedConversation(
+            client, invocation.owner, surface, thinking, saved, check_active
+        )
         conversation.save_state = save_state
         conversation.handles = handles
         conversation.recovered_thread = False

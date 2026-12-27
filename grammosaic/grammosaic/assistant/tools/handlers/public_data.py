@@ -12,22 +12,12 @@ from pydantic import Field
 
 from grammosaic.assistant.retrieval_metrics import stage
 from grammosaic.assistant.tools.handlers import public_text
+from grammosaic.assistant.tools.handlers.public_links import DATA_FORMATS, DATA_SUFFIXES
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.data.sources.record_files import DELIMITED_FORMATS, delimited_start, text_encoding
 from grammosaic.platform.contracts import Model
 from grammosaic.research import files
 from grammosaic.research.code_inputs import upload_mount
-
-_FORMATS = {
-    "text/csv": ".csv",
-    "application/csv": ".csv",
-    "text/tab-separated-values": ".tsv",
-    "application/json": ".json",
-    "application/ld+json": ".json",
-    "application/zip": ".zip",
-    "application/x-zip-compressed": ".zip",
-}
-_SUFFIXES = {*_FORMATS.values(), *DELIMITED_FORMATS}
 
 
 class ImportData(Model):
@@ -56,8 +46,8 @@ def _filename(address, final, mime, data, requested):
     if not data:
         raise _unsupported("Empty response. No file saved.")
     names = [unquote(urlsplit(url).path.rsplit("/", 1)[-1]) for url in (address, final)]
-    inferred = next((n for n in names if PurePosixPath(n).suffix.lower() in _SUFFIXES), "")
-    ext = _FORMATS.get(kind)
+    inferred = next((n for n in names if PurePosixPath(n).suffix.lower() in DATA_SUFFIXES), "")
+    ext = DATA_FORMATS.get(kind)
     if kind.endswith("+json"):
         ext = ".json"
     if not ext and kind not in {
@@ -72,7 +62,7 @@ def _filename(address, final, mime, data, requested):
     name = requested or inferred or ("dataset" + ext if ext else "")
     suffix = PurePosixPath(name).suffix.lower()
     if (
-        suffix not in _SUFFIXES
+        suffix not in DATA_SUFFIXES
         or (ext and ext != suffix and not (ext == ".tsv" and suffix == ".tab"))
         or any(unicodedata.category(c) in {"Cc", "Cf"} for c in name)
     ):
@@ -152,7 +142,8 @@ def import_data(host, ctx, args):
     if ctx.task_id is None or ctx.task_generation is None:
         raise ToolFailure("invalid_input", "Import requires a durable task.")
     try:
-        address = urldefrag(args.url.strip()).url
+        original_url = args.url.strip()
+        address = urldefrag(original_url).url
     except ValueError:
         raise ToolFailure("invalid_input", "Use a valid public HTTPS dataset URL.") from None
     study = (host.service, ctx.owner, ctx.research_id)
@@ -160,7 +151,7 @@ def import_data(host, ctx, args):
         previous = [
             item
             for item in files.list_files(*study)
-            if (item.get("public_source") or {}).get("url") == address
+            if urldefrag((item.get("public_source") or {}).get("url", "")).url == address
         ]
         if previous:
             latest = previous[-1]
@@ -194,7 +185,7 @@ def import_data(host, ctx, args):
             "data",
             args.operation_id,
             archive=archive,
-            public_urls=(address, resolved),
+            public_urls=(original_url, resolved),
             task_context={"task_id": ctx.task_id, "generation": ctx.task_generation},
         )
     ctx.research = host.service.assistant_state(ctx.owner, ctx.research_id)

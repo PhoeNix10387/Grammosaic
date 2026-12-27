@@ -159,6 +159,7 @@ it("reads frozen details by stage and material, with original records and pagina
     />,
   );
   expect(await screen.findByText("英语")).toBeTruthy();
+  expect(vi.mocked(request).mock.calls[0][1]).toMatchObject({ readOnly: true });
   expect(JSON.parse(String(vi.mocked(request).mock.calls[0][1]?.body)).weighting).toBe("equal_language");
   fireEvent.change(screen.getByLabelText("配对范围"), {
     target: { value: "exact" },
@@ -181,6 +182,7 @@ it("reads frozen details by stage and material, with original records and pagina
 
   fireEvent.click(materialStage);
   expect(await screen.findByText("obs:37")).toBeTruthy();
+  expect(vi.mocked(request).mock.lastCall?.[1]).toMatchObject({ readOnly: true });
   fireEvent.click(screen.getByText("版本与定位"));
   expect(screen.getByText('["data",36]')).toBeTruthy();
   expect(
@@ -195,7 +197,9 @@ it("reads frozen details by stage and material, with original records and pagina
     limit: 20,
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "候选总体" }));
+  const candidates = screen.getByRole("button", { name: "候选总体" });
+  expect(candidates.textContent).toContain("21 条记录（配对与未配对对象）");
+  fireEvent.click(candidates);
   expect(await screen.findByText("材料乙：超出该材料选定的范围")).toBeTruthy();
   const candidate = screen.getByRole("table", { name: "候选总体的成员" });
   fireEvent.click(within(candidate).getByText("查看来源记录"));
@@ -396,6 +400,7 @@ it("switches the rate and pages its denominator without changing the original ro
   const receive = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, receive, { once: true });
   fireEvent.click(button(/用这个占比继续讨论/));
+  expect(receive.mock.calls[0][0].detail.selectionLabel).toBe("2 / 31　全表占比　X × Y");
   expect(receive.mock.calls[0][0].detail.references).toEqual([
     {
       kind: "common_sample",
@@ -547,4 +552,130 @@ it("keeps diagnostic identity when viewing a complement and asking about it", as
       audit: { base: "corresponding", site_indices: [2], complement: true },
     },
   });
+});
+
+it("loads only the requested member's geography and distinguishes inherited grafts from original leaves", async () => {
+  const sample = {
+    sample_ref: "sample:frozen/exact_glottocode",
+    columns: {
+      w: { unit: "original_language_record" },
+      g: { unit: "original_language_record" },
+    },
+    unit: "language_society_pair",
+    count: 1,
+    members: [
+      {
+        language_name: "语言甲",
+        society_name: "社会乙",
+        society_key: "dplace:ea:Ie26",
+        language_key: "wals:abc",
+        object_keys: { w: "wals:abc", g: "grambank:abcd1234" },
+      },
+    ],
+  };
+  const queries: unknown[] = [];
+  vi.mocked(request).mockImplementation(async (_path, options) => {
+    const query = JSON.parse(String(options?.body));
+    if (query.view === "members") return sample;
+    queries.push(query);
+    const direct = query.column_id === "g";
+    return {
+      relationships: {
+        object: {
+          object_id: query.object_key,
+          geography: {
+            latitude: "-6",
+            longitude: "146",
+            coordinate_status: "valid",
+            reference_id: "autotyp:848",
+            area: "Interior New Guinea",
+            assignment_method: "nearest_reference_point",
+          },
+          language_reference: { inherited_from: direct ? null : "pare0001" },
+          evidence: {
+            tied_reference_points: [
+              {
+                reference_id: "autotyp:2391",
+                name: "Rawa",
+                area: "N Coast New Guinea",
+                distance_km: 18.925058,
+              },
+              {
+                reference_id: "autotyp:848",
+                name: "Agarabi",
+                area: "Interior New Guinea",
+                distance_km: 18.925058,
+              },
+            ],
+            lineage: [
+              { glottocode: "pare0001", name: "父语言" },
+              { glottocode: "abcd1234", name: "方言" },
+            ],
+            edge_matches: direct ? [{ node_id: "STATE_0:9" }] : [],
+            reference: direct
+              ? { kind: "exact_leaf", reference_id: "edge:STATE_0:9" }
+              : { kind: "grafted_leaf", reference_id: "graft:pare0001" },
+          },
+        },
+      },
+    };
+  });
+  render(
+    <CommonSampleDialog
+      research="r"
+      sampleRef={sample.sample_ref}
+      close={() => {}}
+    />,
+  );
+  const society = await screen.findByRole("button", {
+    name: "社会乙，查看地区与谱系",
+  });
+  expect(queries).toEqual([]);
+  fireEvent.click(society);
+  expect(await screen.findByText("2 个等距参照点")).toBeTruthy();
+  expect(screen.getByText("社会原记录的位置")).toBeTruthy();
+  expect(screen.getByText("该社会所关联语言的 Glottolog 分类路径")).toBeTruthy();
+  expect(screen.getByText("已选").parentElement?.textContent).toContain(
+    "Agarabi（autotyp:848）",
+  );
+  expect(screen.getByText(/Rawa.*18.925 公里/)).toBeTruthy();
+  expect(queries).toEqual([
+    {
+      sample_ref: sample.sample_ref,
+      view: "relationships",
+      object_key: "dplace:ea:Ie26",
+    },
+  ]);
+  const dialog = screen.getByRole("dialog", { name: "地区与谱系" });
+  fireEvent.click(within(dialog).getByRole("button", { name: /关闭/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "语言甲，查看地区与谱系" }),
+  );
+  expect(await screen.findByText(/继承自 pare0001.*补枝树叶/)).toBeTruthy();
+  expect(screen.getByText("语言原记录的位置")).toBeTruthy();
+  expect(screen.queryByText("关联语言的谱系参照")).toBeNull();
+  expect(
+    screen.getByText(/父语言（pare0001） › 方言（abcd1234）/),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("语言来源记录"), {
+    target: { value: "1" },
+  });
+  expect(
+    await screen.findByText(/直接匹配 EDGE 原树叶 STATE_0:9/),
+  ).toBeTruthy();
+  expect(screen.queryByText(/继承自/)).toBeNull();
+  expect(queries.slice(1)).toEqual([
+    {
+      sample_ref: sample.sample_ref,
+      view: "relationships",
+      object_key: "wals:abc",
+      column_id: "w",
+    },
+    {
+      sample_ref: sample.sample_ref,
+      view: "relationships",
+      object_key: "grambank:abcd1234",
+      column_id: "g",
+    },
+  ]);
 });

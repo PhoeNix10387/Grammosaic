@@ -37,6 +37,7 @@ def conditional_draws(
     prior_sd=1.5,
     normal_prior=None,
     support="joint",
+    allow_prior_extrapolation=False,
     event=None,
     sensitivity_shift=0.0,
     sensitivity_log_odds=0.0,
@@ -68,6 +69,7 @@ def conditional_draws(
         interactions=interactions,
         prior_sd=float(prior_sd),
         support=support,
+        allow_prior_extrapolation=allow_prior_extrapolation,
     )
     refs = (
         "posterior-completion",
@@ -105,7 +107,7 @@ def conditional_draws(
     )
     if len(y) < 2 or (codes and len(set(y)) == 1):
         return unavailable("insufficient_target_variation")
-    if not codes and float(y.std()) == 0 and normal_prior is None:
+    if not codes and y.min() == y.max() and normal_prior is None:
         return unavailable("no_residual_scale")
     try:
         if not codes:

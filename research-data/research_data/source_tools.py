@@ -1,5 +1,8 @@
 """Source-specific catalog objects, descriptions and provenance."""
 
+import os
+from pathlib import Path
+
 from . import geographic_tools, pairing_tools, reference_tools
 from .source_catalog import PUBLIC_SOURCES
 from .source_rows import SUPPLEMENTAL, node_columns
@@ -197,6 +200,8 @@ def catalog_items(data, kind, query, dataset_id, society_collection_id):
         values = data.datasets()
         if dataset_id is not None:
             values = [r for r in values if r["contribution_id"] == dataset_id]
+            if not values:
+                raise KeyError(f"Unknown D-PLACE dataset: {dataset_id}")
         fields = ["contribution_id", "name", "society_count", "variable_count"]
         items = [{key: row[key] for key in fields} for row in values]
     elif kind == "societies":
@@ -348,30 +353,52 @@ def resource_source(data) -> dict:
     return source_metadata(data)
 
 
-def protected_source_paths(data):
-    if data.database in ASSOCIATIONS:
-        return ASSOCIATIONS[data.database].protected_paths(data)
-    source_path = (
-        data.path.parent / data.metadata["source"]["metadata_path"]
-    ).resolve()
-    source_root = next(
-        (
-            parent
-            for parent in source_path.parents
-            if (parent / "pyproject.toml").is_file()
-        ),
-        source_path.parent,
-    )
-    paths = [source_root]
+def _source_directories(prepared, source):
+    """Protect the locations declared at preparation, including mounted attachments."""
+    yield prepared
     for key in ("upstream_path", "upstream"):
-        relative = data.metadata["source"].get(key)
-        if relative:
-            paths.append((data.path.parent / relative).resolve())
-    if data.database in SUPPLEMENTAL:
-        for relative in data.metadata["source"].get("attachments", {}).values():
-            attachment = (data.path.parent / relative).resolve()
-            paths.append(attachment if attachment.is_dir() else attachment.parent)
-    return paths
+        if relative := source.get(key):
+            yield prepared / relative
+    if metadata := source.get("metadata_path"):
+        target = prepared / metadata
+        yield target.parent
+        yield target.resolve().parent
+    # A stand-alone CLDF source may share a README with its host project.
+    # A file protects itself, a directory protects its complete subtree.
+    for relative in source.get("attachments", {}).values():
+        yield prepared / relative
+
+
+def protected_source_paths(data, *, root, path):
+    """Use the actual installation and source manifests, never a host project marker."""
+    yield Path(__file__).resolve().parent.parent
+    stores = {data.path}
+    if path is not None:
+        stores.add(Path(path).expanduser().absolute())
+    elif configured := root or os.environ.get("RESEARCH_DATA_ROOT"):
+        yield Path(configured).expanduser()
+    association = data.database in ASSOCIATIONS
+    family = "associations" if association else "databases"
+    installations = set()
+    for store in stores:
+        yield store.parent
+        if store.parts[-4:] == (family, data.database, "prepared", "data.sqlite"):
+            installations.add(store.parents[3])
+    yield from installations
+    if not association:
+        yield from _source_directories(data.path.parent, data.metadata["source"])
+        return
+
+    # A copied association can point to another installation at build time.
+    if recorded := data.metadata.get("root"):
+        yield Path(recorded)
+    for name, item in data.metadata["inputs"].items():
+        copies = {Path(item["path"])}
+        for installation in installations:
+            copies.add(installation / "databases" / name / "prepared" / "data.sqlite")
+        for store in copies:
+            for parent in {store.parent, store.resolve().parent}:
+                yield from _source_directories(parent, item["source"])
 
 
 def row_summary(data, query):

@@ -23,6 +23,7 @@ from grammosaic.research.judgment_state import (
     QuestionUse,
     ReviewCause,
 )
+from grammosaic.research.knowledge.projections import Projection, projections
 from grammosaic.research.objects import RecordTarget
 
 Mode = Literal["current", "history", "changes"]
@@ -42,14 +43,21 @@ def _products(session, rid):
     from grammosaic.research.evidence_trace import declared_products
 
     products = defaultdict(list)
-    for product, source, key in declared_products(session, rid):
-        products[source.kind, source.id].append((product, source, key))
+    for product, source, key, rowwise in declared_products(session, rid):
+        products[source.kind, source.id].append((product, source, key, rowwise))
+    for link in projections(session, rid):
+        products[link.source.kind, link.source.id].append((link.product, link.source, link, None))
     return products
 
 
-def calculation_scope(session, rid, original, *, recorded=(), products=None, ctx=None):
-    """Walk actual calculation bindings. Only a new correction resolves the original cells."""
-    from grammosaic.research.code_record_links import at_selection, referencing_marks
+def _walk(session, rid, original, *, recorded=(), products=None, ctx=None, expansion=False):
+    """Walk materialized bindings. Keep uncertainty once any link loses row identity."""
+    from grammosaic.research.code_record_links import (
+        MountedMembers,
+        at_selection,
+        fixed_records,
+        referencing_marks,
+    )
     from grammosaic.research.evidence_trace import bound_results, replaced_entries
 
     if products is None:
@@ -68,21 +76,49 @@ def calculation_scope(session, rid, original, *, recorded=(), products=None, ctx
             seen.add(key)
             areas.append((location, certain))
 
+    members = MountedMembers(session, rid)
     for target, exact in areas:
-        for product, source, mapping in products.get((target.kind, target.id), ()):
-            if not source.overlaps(target):
+        for product, source, mapping, rowwise in products.get((target.kind, target.id), ()):
+            # A mounted comparison and one contributor have distinct reading addresses.
+            # Resolve explicit member positions before deciding whether they overlap.
+            if target.kind != "common_sample" and not source.overlaps(target):
                 continue
-            addressed = at_selection(session, product, source, mapping, target)
+            if expansion and exact and (source.row_indices or source.selection_ids):
+                # This calculation explicitly fixed its input records before aggregation.
+                continue
+            if isinstance(mapping, Projection):
+                for location, copied in mapping.locations(target):
+                    include(location, exact and (copied or expansion))
+                continue
+            addressed = at_selection(session, product, source, mapping, target, members)
             if addressed is None:
                 continue
             product, source = addressed
-            include(product, exact and source.evidence_for(target))
+            if target.kind == "common_sample" and not source.overlaps(target):
+                continue
+            if expansion and exact:
+                # The index locates contributors. Only the program's declaration
+                # can say that adding members would leave each cited row intact.
+                saved = session.get(db.CodeRecordLinks, mapping) if mapping else None
+                include(product, fixed_records(saved, rowwise))
+            else:
+                include(product, exact and source.evidence_for(target))
         for chart, bound in referencing_marks(session, rid, target):
             include(chart, exact and bound)
         if ctx:
             for link in bound_results(session, ctx, target, replaced):
                 include(link.target, exact)
     return areas
+
+
+def calculation_scope(session, rid, original, *, recorded=(), products=None, ctx=None):
+    """Pair each affected address with whether the selected source is known to contribute."""
+    return _walk(session, rid, original, recorded=recorded, products=products, ctx=ctx)
+
+
+def expansion_scope(session, rid, original, *, products):
+    """Pair each address with whether selecting its individual records fixes membership."""
+    return _walk(session, rid, original, products=products, expansion=True)
 
 
 def correction_scopes(session, rid, events=None):
@@ -112,11 +148,31 @@ def correction_scopes(session, rid, events=None):
 def correction_cause(change, areas, citations, *, record_id=None):
     """A cited aggregate alone cannot identify which of its parts were used."""
     matched = precise = False
+    replacement = change.decision.replacement
+    original = change.decision.source
     for target, exact in areas:
         if target.kind == "record" and target.id == record_id:
             matched, precise = True, precise or exact
         for cited in citations:
+            if (
+                not exact
+                and replacement == cited
+                and not cited.overlaps(change.decision.source)
+            ):
+                # An expressly substituted value has been adjudicated. The original,
+                # an exact copy, and any other citation still need independent checks.
+                continue
             if cited.overlaps(target):
+                group = cited.member_focus
+                if (
+                    group and target.selection_ids and original.kind == "code"
+                    and (original.id, original.artifact_name) == (group.run_id, group.artifact_name)
+                    and original.row_indices and (rows := group.scope_rows())
+                    and set(original.row_indices).isdisjoint(rows)
+                ):
+                    # The affected mark also depicts other records. Its presence
+                    # alone cannot widen an explicitly cited member population.
+                    continue
                 matched = True
                 precise = precise or (exact and cited.evidence_for(target))
     if not matched:
@@ -163,9 +219,8 @@ def _applications(events, records):
             record_id=identity,
             scope_basis=scope or records[identity].scope_basis,
             decision_id=event.id,
-            researcher_confirmed=(
-                event.origin.actor == "user" or records[identity].basis == "researcher_decision"
-            ),
+            # Who stated the finding cannot authorize its use in a different question.
+            researcher_confirmed=event.by_researcher,
             decision=event.decision.kind,
             origin=event.origin,
             reason=event.reason,
@@ -189,7 +244,7 @@ def _applications(events, records):
             pos.reason = event.reason
             pos.origin = event.origin
             # Dissent changes the latest event, not who can revise the original position.
-            if decision.kind not in {"challenge", "coexist"} and event.origin.actor == "user":
+            if decision.kind in {"retain", "narrow"} and event.by_researcher:
                 pos.researcher_confirmed = True
             use.addressed.update(decision.addressed)
             if decision.kind == "challenge":
@@ -211,6 +266,10 @@ def _applications(events, records):
                 not existing or existing.position.status == "history"
             ):
                 attach(event, decision.resulting_record_id, None, pos.record_id)
+            elif existing and decision.kind == "revise" and event.by_researcher:
+                # The researcher chose an already-linked alternative. Its own decision ID,
+                # scope and objections still anchor later reviews of that use.
+                existing.position.researcher_confirmed = True
     return uses, adoptions
 
 
@@ -305,16 +364,6 @@ def _local_checks(use, entry, adoption, versions, uses):
         if (pos.question_id, impact.dependency_record_id) in uses:
             # Re-evaluate the parent in this question, including local reviews.
             continue
-        if impact.kind == "material_adoption" and pos.scope_basis != "frozen":
-            use.require(
-                ReviewCause(
-                    id=impact.trigger_record_id,
-                    kind="material",
-                    reason="共同样本的取值范围已变，需确认这条判断是否仍适用。"
-                    if pos.scope_basis == "unspecified"
-                    else "原判断据以计算的材料范围与当前采用的范围不同。",
-                )
-            )
         if impact.kind == "supporting_record":
             use.require(
                 ReviewCause(
@@ -409,8 +458,10 @@ def project(session, research, entries, events, *, reads=None):
         _local_checks(use, records[identity], adoptions.get(qid), versions, uses)
         records[identity].question_uses.append(use.position)
     from grammosaic.research.pairing_dependencies import check_pairings
+    from grammosaic.research.question_materials import check_materials
 
     dependencies = {key: list(_support_chain(uses, records, *key)) for key in uses}
+    check_materials(session, research.id, versions, uses, records, dependencies)
     check_pairings(session, research.id, events, uses, records, dependencies, reads=reads)
     if any(isinstance(event.decision,KnowledgeChoice) for event in events):
         from grammosaic.research.knowledge.adoption import check_uses
@@ -473,6 +524,8 @@ def reading(session, research, question_id, mode: Mode = "current"):
                 QuestionAnswer(
                     **position.model_dump(),
                     title=entry.title or "研究判断",
+                    finding_origin=entry.origin,
+                    basis=entry.basis,
                     statement=entry.summary or entry.content or entry.text,
                     qualification=entry.qualification,
                     judgment_kind=entry.judgment_kind,

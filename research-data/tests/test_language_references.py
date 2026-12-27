@@ -50,9 +50,9 @@ def synthetic(tmp_path, monkeypatch):
     for path, level in paths.items():
         directory = upstream / "languoids/tree" / path
         directory.mkdir(parents=True)
-        (directory / "md.ini").write_text(
-            f"[core]\nname = {path.rsplit('/', 1)[-1]}\nlevel = {level}\n"
-        )
+        code = path.rsplit("/", 1)[-1]
+        name = "Shared" if code in {"miss0001", "miss0003"} else code
+        (directory / "md.ini").write_text(f"[core]\nname = {name}\nlevel = {level}\n")
     (upstream / "config").mkdir()
     (upstream / "config/language_types.ini").write_text(
         "[bookkeeping]\npseudo_family_id = book1242\n"
@@ -327,6 +327,14 @@ def test_identity_inheritance_and_unrepresented_scopes(synthetic, tmp_path):
             list(db.references(["unknown-reference"]))
         with pytest.raises(KeyError):
             db.lineage("unknown-code")
+        with pytest.raises(KeyError):
+            db.edge_matches("unknown-code")
+        with pytest.raises(KeyError, match="typo"):
+            next(db.objects(source="wals", object_ids=[wals["same-a"]["object_id"], "typo"]))
+        with pytest.raises(KeyError, match="typo"):
+            list(db.objects(collection_ids=["collection-a", "typo"]))
+        assert list(db.objects(source="wals", collection_ids=["collection-a"])) == []
+        assert list(db.objects(object_ids=[raw["missing"]["object_id"]])) == []
 
 
 def test_prepare_refuses_ambiguous_leaf_codes_and_unknown_tree(synthetic, tmp_path):
@@ -340,3 +348,25 @@ def test_prepare_refuses_ambiguous_leaf_codes_and_unknown_tree(synthetic, tmp_pa
     with pytest.raises(ValueError, match="Duplicate EDGE leaves"):
         references.prepare(synthetic, tmp_path / "ambiguous")
     assert not (tmp_path / "ambiguous/data.sqlite").exists()
+
+
+def test_evidence_separates_direct_inherited_and_grafted_leaves(synthetic, tmp_path):
+    path = references.prepare(synthetic, tmp_path / "refs")
+    with references.open_language_references(path=path) as reader:
+        direct = reader.evidence("grambank:aaaa0001")
+        dialect = reader.evidence("grambank:dial0001")
+        graft = reader.evidence("grambank:miss0001")
+        assert [n["glottocode"] for n in dialect["lineage"]] == [
+            "fami0001", "aaaa0001", "dial0001"
+        ]
+        assert direct["edge_matches"][0]["glottocode"] == "aaaa0001"
+        assert dialect["edge_matches"] == graft["edge_matches"] == []
+        assert dialect["object"]["inherited_from"] == "aaaa0001"
+        assert dialect["reference"] == direct["reference"]
+        assert graft["reference"]["kind"] == "grafted_leaf"
+        other = reader.evidence("grambank:miss0003")
+        assert graft["lineage"][-1]["name"] == other["lineage"][-1]["name"] == "Shared"
+        assert graft["lineage"][-1]["parent_id"] != other["lineage"][-1]["parent_id"]
+        assert graft["reference"]["reference_id"] != other["reference"]["reference_id"]
+        assert reader.evidence("autotyp:unknown")["lineage"] == []
+        assert reader.evidence("autotyp:missing")["reference"] is None

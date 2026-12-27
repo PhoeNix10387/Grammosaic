@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { request, operationId, ApiError } from "./api/client";
 import type { Research, ViewState } from "./api/client";
+import { useProcessingEdits } from "./processingEdits";
 import {
   continuityApi,
   type ContinuityOut,
@@ -15,7 +16,14 @@ export const content = (r: Research): Draft => ({
   web_search_enabled: r.web_search_enabled,
 });
 const equal = (a: unknown, b: unknown) =>
-  JSON.stringify(a) === JSON.stringify(b);
+  a === b || JSON.stringify(a) === JSON.stringify(b);
+const position = (view: ViewState) => ({...view, continuity: undefined});
+const samePosition = (a: ViewState, b: ViewState) =>
+  a === b || equal(position(a), position(b));
+// A refresh may advance a bookmark but cannot move the current reader.
+const withBookmark = (local: ViewState, shared: ViewState) =>
+  equal(local.continuity, shared.continuity)
+    ? local : {...local, continuity: shared.continuity};
 const latestContent = (incoming: Research, acknowledged: Research) =>
   incoming.version > acknowledged.version ||
   (incoming.version === acknowledged.version &&
@@ -41,6 +49,9 @@ export function useStudy(initial: Research) {
   const desired = useRef(draft);
   const [context, setContext] = useState<ViewState>(initial.view);
   const desiredView = useRef(initial.view);
+  // A newer shared /view can belong to a different window. Only compare
+  // gestures to a position acknowledged for this window.
+  const acknowledgedPosition = useRef(initial.view);
   const [status, setStatus] = useState("已保存");
   const [error, setError] = useState<ApiError>();
   const [commandBusy, setCommandBusy] = useState(false);
@@ -67,8 +78,9 @@ export function useStudy(initial: Research) {
     // Retry uncertain network receipts with the original operation ID.
     if (pending.current?.conflict) throw pending.current.conflict;
     if (continuityPending.current)
-      throw new ApiError(0, "上次草稿或阅读位置保存结果未知，请先重试原内容。");
+      throw new ApiError(0, "上次阅读位置是否保存成功还不确定，请先重试保存。");
     const run = async () => {
+      let retriedPosition = false;
       try {
         setStatus(
           !equal(desired.current, content(base.current))
@@ -79,7 +91,7 @@ export function useStudy(initial: Research) {
         while (
           pending.current ||
           !equal(desired.current, content(base.current)) ||
-          !equal(desiredView.current, base.current.view)
+          !samePosition(desiredView.current, acknowledgedPosition.current)
         ) {
           if (!pending.current) {
             const r = base.current;
@@ -106,20 +118,42 @@ export function useStudy(initial: Research) {
                 };
           }
           const item = pending.current;
-          const result = await request<Research>(item.path, {
-            method: item.method,
-            body: JSON.stringify(item.body),
-          });
+          let result: Research;
+          try {
+            result = await request<Research>(item.path, {
+              method: item.method,
+              body: JSON.stringify(item.kind === "view"
+                ? {...item.body, view: position(item.body.view)}
+                : item.body),
+            });
+          } catch (cause) {
+            // A different reader moved. Only rebase the passive position. An
+            // explicit bookmark, study edit or uncertain operation is never replayed here.
+            if (retriedPosition || item.kind !== "view" || !(cause instanceof ApiError) ||
+                cause.status !== 409 || cause.code !== "view_position_changed") throw cause;
+            retriedPosition = true;
+            const latest = await request<Research>("/researches/" + base.current.id);
+            if (latest.id !== base.current.id || latest.view_version <= item.body.expected_version) throw cause;
+            if (latest.view_version >= base.current.view_version)
+              publish({...base.current, view_version: latest.view_version, view: latest.view});
+            acknowledgedPosition.current = base.current.view;
+            const local = withBookmark(desiredView.current, base.current.view);
+            desiredView.current = local;
+            if (alive.current) setContext(local);
+            pending.current = null;
+            continue;
+          }
           const acknowledged = base.current;
           if (item.kind === "view") {
             const current =
               result.view_version >= acknowledged.view_version
                 ? result
                 : acknowledged;
-            if (equal(desiredView.current, item.body.view)) {
-              desiredView.current = current.view;
-              if (alive.current) setContext(current.view);
-            }
+            acknowledgedPosition.current = result.view;
+            const local = samePosition(desiredView.current, item.body.view)
+              ? result.view : desiredView.current;
+            desiredView.current = withBookmark(local, current.view);
+            if (alive.current) setContext(desiredView.current);
             publish({
               ...acknowledged,
               view: current.view,
@@ -184,13 +218,14 @@ export function useStudy(initial: Research) {
   const edit = useCallback((patch: Partial<Draft>) => {
     desired.current = { ...desired.current, ...patch };
     setDraft(desired.current);
+    if (continuityPending.current) return;
     setStatus(pending.current?.conflict ? "保存失败" : "待保存");
   }, []);
   const saveContext = useCallback((value: ViewState) => {
     if (!equal(desiredView.current, value)) {
       desiredView.current = value;
       setContext(value);
-      if (pending.current?.conflict) return;
+      if (pending.current?.conflict || continuityPending.current) return;
       setStatus(
         !equal(desired.current, content(base.current))
           ? "待保存"
@@ -198,8 +233,17 @@ export function useStudy(initial: Research) {
       );
     }
   }, []);
+  const processing = useProcessingEdits(initial, (id, copy) => {
+    const view = desiredView.current;
+    if (!view.open_processing_ids?.includes(id)) return;
+    saveContext({
+      ...view,
+      open_processing_ids: view.open_processing_ids.map(item => item === id ? copy : item),
+      active_processing_id: view.active_processing_id === id ? copy : view.active_processing_id,
+    });
+  });
   useEffect(() => {
-    if (status !== "待保存" && status !== "浏览状态待保存") return;
+    if (continuityPending.current || (status !== "待保存" && status !== "浏览状态待保存")) return;
     const timer = setTimeout(() => void flush().catch(() => {}), 800);
     return () => clearTimeout(timer);
   }, [draft, context, status, flush]);
@@ -207,10 +251,11 @@ export function useStudy(initial: Research) {
     const warn = (e: BeforeUnloadEvent) => {
       if (
         busy.current ||
+        processing.pending ||
         continuityPending.current ||
         pending.current ||
         !equal(desired.current, content(base.current)) ||
-        !equal(desiredView.current, base.current.view)
+        !samePosition(desiredView.current, acknowledgedPosition.current)
       ) {
         e.preventDefault();
         e.returnValue = "";
@@ -221,28 +266,41 @@ export function useStudy(initial: Research) {
   }, []);
   const resolve = async (keepLocal: boolean) => {
     if (continuityPending.current)
-      throw new ApiError(0, "上次草稿或阅读位置保存结果未知，请先重试原内容。");
+      throw new ApiError(0, "上次阅读位置是否保存成功还不确定，请先重试保存。");
     const current = await request<Research>(`/researches/${base.current.id}`);
+    const before = content(base.current);
     pending.current = null;
     publish(current);
-    desiredView.current = current.view;
-    setContext(current.view);
+    desiredView.current = withBookmark(desiredView.current, current.view);
+    setContext(desiredView.current);
     if (!keepLocal) {
       desired.current = content(current);
       setDraft(desired.current);
       setStatus("已保存");
       setError(undefined);
-    } else await flush();
+    } else {
+      const next = content(current);
+      for (const key of Object.keys(next) as (keyof Draft)[]) {
+        if (!equal(desired.current[key], before[key]))
+          Object.assign(next, { [key]: desired.current[key] });
+      }
+      desired.current = next;
+      setDraft(next);
+      await flush();
+    }
   };
   const refresh = async () => {
     const id = base.current.id;
+    const draftsBeforeRead = processing.beforeRead();
     const incoming = await request<Research>(`/researches/${id}`);
     if (incoming.id !== id)
       throw new ApiError(409, "研究更新回执不属于此研究。");
+    processing.sync(incoming.processing_drafts, desiredView.current.open_processing_ids ?? [], draftsBeforeRead);
     const acknowledged = base.current;
     const data = latestContent(incoming, acknowledged);
+    // Track the server version separately from the local reading position.
     const viewing =
-      incoming.view_version >= acknowledged.view_version
+      incoming.view_version > acknowledged.view_version
         ? incoming
         : acknowledged;
     const current = {
@@ -255,9 +313,9 @@ export function useStudy(initial: Research) {
       if (equal(desired.current[key], acknowledged[key]))
         Object.assign(next, { [key]: current[key] });
     }
-    const view = equal(desiredView.current, acknowledged.view)
-      ? current.view
-      : desiredView.current;
+    // A view retry must preserve the latest local gesture, even a return to
+    // the original rows. Only the dedicated continuity command owns this field.
+    const view = withBookmark(desiredView.current, current.view);
     publish(current);
     desired.current = next;
     desiredView.current = view;
@@ -269,7 +327,7 @@ export function useStudy(initial: Research) {
           ? previous
           : !equal(next, content(current))
             ? "待保存"
-            : !equal(view, current.view)
+            : !samePosition(view, acknowledgedPosition.current)
               ? "浏览状态待保存"
               : "已保存",
       );
@@ -282,14 +340,15 @@ export function useStudy(initial: Research) {
     await refresh();
     // The rejected view operation has no write; retry the latest local position
     // against the refreshed view version, without resolving any content edits.
+    acknowledgedPosition.current = base.current.view;
     pending.current = null;
     await flush();
   };
-  const saveContinuity = async (continuity: ResearchContinuity) => {
+  const saveContinuity = useCallback(async (continuity: ResearchContinuity) => {
     if (busy.current) throw new Error("另一项保存尚未完成，请稍后重试。");
     const key = JSON.stringify(continuity);
     if (continuityPending.current && continuityPending.current.key !== key)
-      throw new Error("上次草稿或阅读位置保存结果未知，请先重试原内容。");
+      throw new Error("上次阅读位置是否保存成功还不确定，请先重试保存。");
     busy.current = true;
     setCommandBusy(true);
     let result: ContinuityOut | undefined;
@@ -344,8 +403,8 @@ export function useStudy(initial: Research) {
         error.status < 500
       )
         continuityPending.current = null;
-      if (alive.current) {
-        setStatus("草稿或阅读位置保存失败");
+      if (submitted && alive.current) {
+        setStatus("阅读位置保存失败");
         setError(
           error instanceof ApiError
             ? error
@@ -357,7 +416,14 @@ export function useStudy(initial: Research) {
       busy.current = false;
       if (alive.current) setCommandBusy(false);
     }
-  };
+  }, [flush]);
+  // A component can go away while its receipt is missing. Explicit retry and
+  // leave-study commands must be able to reclaim the original operation here.
+  const flushAll = useCallback(async () => {
+    const receipt=continuityPending.current;
+    if(receipt && !busy.current) await saveContinuity(receipt.command.continuity);
+    await flush();
+  },[saveContinuity,flush]);
   const updateContext = useCallback(
     (patch: Partial<ViewState>) => {
       const current = desiredView.current;
@@ -372,12 +438,13 @@ export function useStudy(initial: Research) {
     [saveContext],
   );
   return {
+    processing,
     server,
     snapshot: () => base.current,
     commandBusy,
     viewPending:
       pending.current?.kind === "view" ||
-      !equal(desiredView.current, base.current.view),
+      !samePosition(desiredView.current, acknowledgedPosition.current),
     draft,
     context,
     status: ["浏览状态待保存", "保存浏览状态"].includes(status)
@@ -388,13 +455,13 @@ export function useStudy(initial: Research) {
       ? undefined
       : status === "浏览状态保存失败"
         ? ("view" as const)
-        : status === "草稿或阅读位置保存失败"
+        : status === "阅读位置保存失败"
           ? ("continuity" as const)
           : ("edit" as const),
     edit,
     saveContext,
     updateContext,
-    flush,
+    flush:flushAll,
     saveContinuity,
     resolve,
     resolveView,

@@ -1,7 +1,7 @@
 """Real files, fixed local interpretations, independent scopes and exact return paths."""
 
 from grammosaic.research.files import read_content
-from tests.fixtures.knowledge import entry, ok, receipt, save, study, upload  # noqa: F401
+from tests.fixtures.knowledge import baseline, entry, ok, read, receipt, save, study, upload  # noqa: F401
 from tests.fixtures.workspace import create, op
 
 
@@ -79,6 +79,39 @@ def test_quote_must_be_the_actual_selected_text_and_batch_is_atomic(study):  # n
     assert (
         f.a.post(f.base, json=op(entries=[entry({**t, "version": "invalid"})])).status_code == 409
     )
+
+
+def test_quoted_table_text_belongs_to_the_address_retained_in_a_personal_note(study):  # noqa: F811
+    f = study
+    edition = baseline(f)["target"]
+    cell = dict(edition, row_indices=[0], column="category")
+    row = dict(edition, row_indices=[0])
+    description = "无依据记为 ?"
+
+    def excerpt(target, quote):
+        return entry(target, sources=[dict(target=target, quote=quote)])
+
+    for target, quote in (
+        (cell, description),  # edition statement
+        (cell, "A"),  # adjacent field
+        (row, "1"),  # next row
+        (row, "language"),  # header
+        (row, description),
+        (dict(edition, column="category"), description),
+    ):
+        response = f.a.post(f.base, json=op(entries=[excerpt(target, quote)]))
+        assert response.status_code == 400, (target, quote, response.text)
+
+    notes = save(f, excerpt(cell, "Y"), excerpt(row, "A"), excerpt(edition, description))
+    retained = ok(f.a.post(
+        f.base + "/retain",
+        json=op(entries=[dict(id=item["id"], include="excerpts") for item in notes]),
+    ))
+    sources = [read(f, note)["sources"][0] for note in retained]
+    assert [
+        (s["excerpt"], s["address"].get("rows"), s["address"].get("field")) for s in sources
+    ] == [("Y", [0], "category"), ("A", [0], None), (description, None, None)]
+    assert len({s["key"] for s in sources}) == 3
 
 
 def test_installed_definition_has_its_own_version_and_is_not_a_passage(study):  # noqa: F811

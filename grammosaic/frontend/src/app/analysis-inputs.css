@@ -1,0 +1,58 @@
+.analysis-inputs {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px var(--workbench-panel-padding) 12px;
+  font-size: var(--text-control);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.analysis-inputs button {
+  background: transparent;
+  color: var(--color-primary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  border: none;
+  text-align: start;
+  padding: 3px 6px;
+  min-height: 26px;
+}
+.analysis-inputs p,
+.analysis-input-attached,
+.analysis-input-run summary span {
+  color: var(--color-text-secondary);
+  margin: 4px 0;
+}
+.analysis-inputs summary {
+  padding: 5px;
+  cursor: pointer;
+}
+.analysis-inputs summary:hover {
+  color: var(--color-primary);
+}
+.analysis-inputs summary span,
+.analysis-inputs summary strong {
+  margin-inline-start: 12px;
+}
+.analysis-input-run + .analysis-input-run,
+.analysis-input-attached {
+  border-top: 1px solid var(--color-border);
+  padding-top: 4px;
+}
+.analysis-input-table {
+  margin-inline-start: 5px;
+  border-inline-start: 2px solid var(--color-primary);
+  padding: 3px 8px;
+  background: var(--color-surface-soft);
+}
+.analysis-input-table + .analysis-input-table {
+  margin-top: 4px;
+}
+.analysis-inputs .analysis-input-title {
+  font-weight: 600;
+  color: var(--color-text);
+}
+.analysis-input-run > .table-use-line {
+  margin-inline-start: 15px;
+}

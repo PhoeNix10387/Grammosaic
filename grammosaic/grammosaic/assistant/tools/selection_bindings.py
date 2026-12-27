@@ -28,8 +28,7 @@ def resolve_selection(tools, ctx, file, filename):
     except ToolFailure as error:
         raise ValueError(error.message) from error
     original = ctx.results[root]
-    value = (original.get("data") or {}).get("value")
-    source, key = _source(original["tool"], value, path)
+    source, key = _source(original["tool"], original.get("data") or {}, path)
     if (
         not source.get(key)
         or file.get("run_id") != source.get("run_id")
@@ -41,15 +40,49 @@ def resolve_selection(tools, ctx, file, filename):
     return {**file, "row_indices": source[key]}
 
 
-def _source(tool, value, path):
-    if isinstance(value, dict) and tool == "workspace.reference":
-        request = value.get("request") or {}
+def _source(tool, data, path):
+    value = data.get("value")
+    if tool == "code.artifact" and path == "/data/value/selection/row_indices":
+        return {
+            "run_id": value["run_id"], "artifact_name": value["name"],
+            "row_indices": value["selection"]["row_indices"],
+        }, "row_indices"
+    if isinstance(value, dict) and (
+        tool == "code.artifact"
+        or tool == "workspace.reference" and value.get("kind") in {"code", "screen"}
+    ):
+        match path.split("/"):
+            case ["", "data", "value", "visual_selection", "items", mark,
+                  "linked_rows", link, "row_indices"] if mark.isdecimal() and link.isdecimal():
+                items = (value.get("visual_selection") or {}).get("items") or []
+                if int(mark) < len(items):
+                    links = items[int(mark)].get("linked_rows") or []
+                    if int(link) < len(links):
+                        return links[int(link)], "row_indices"
+    if tool in {"workspace.reference", "workspace.read"}:
+        if tool == "workspace.reference":
+            request = (value or {}).get("request") or {}
+            base = "/data/value/request"
+        else:
+            trace = data.get("evidence") or {}
+            request = trace.get("target") or {}
+            base = "/data/evidence/target"
+            match path.split("/"):
+                case ["", "data", "evidence", "inputs", index, "target", "row_indices"] if (
+                    index.isdecimal()
+                ):
+                    sources = trace.get("inputs") or []
+                    if int(index) < len(sources):
+                        request = sources[int(index)].get("target") or {}
+                        base = f"/data/evidence/inputs/{index}/target"
         if request.get("kind") == "code":
-            if path == "/data/value/request/row_indices":
+            if path == base + "/row_indices":
+                if tool == "workspace.read":
+                    request = {**request, "run_id": request["id"]}
                 return request, "row_indices"
             if path in {
-                "/data/value/request/member_focus/row_indices",
-                "/data/value/request/member_focus/reference_rows",
+                base + "/member_focus/row_indices",
+                base + "/member_focus/reference_rows",
             }:
                 return request.get("member_focus") or {}, path.rsplit("/", 1)[1]
     if isinstance(value, dict) and tool in {"code.read", "code.execute"}:

@@ -1,110 +1,99 @@
 // @vitest-environment jsdom
+import { useRef } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
+import { WorkPageTabs, useWorkPageClose, type WorkPage } from "./WorkPageTabs";
+
 afterEach(cleanup);
 const pages: WorkPage[] = [
   { id: "first", title: "变量探索 1", group: "materials" },
   { id: "second", title: "变量探索 2", group: "materials" },
   { id: "analysis", title: "分析甲", group: "analyses" },
+  { id: "edit", title: "加工 · Order of Subject, Object and Verb", tooltip: "WALS 81A", group: "processing" },
 ];
-it("shows the current work title and keeps background titles available when only the group is printed", () => {
-  const work: WorkPage[] = [
-    ...pages,
-    { id: "edit", title: "加工 · Order of Subject, Object and Verb", group: "processing" },
-  ];
-  const tabs = (active: string) =>
-    <WorkPageTabs pages={work} active={active} onSelect={vi.fn()} onClose={vi.fn()} />;
-  const view = render(tabs("overview"));
-  const labels = () => screen.getAllByRole("tab").map(tab => tab.textContent);
-  expect(labels()).toEqual(["变量", "加工", "分析"]);
-  const edit = screen.getByRole("tab", { name: work[3].title });
-  expect(edit.title).toBe(work[3].title);
-  view.rerender(tabs("edit"));
-  expect(labels()).toEqual(["变量", "Order of Subject, Object and Verb", "分析"]);
-  expect(edit.tabIndex).toBe(0);
-  fireEvent.click(screen.getByRole("button", { name: "切换变量页面" }));
-  expect(screen.getByRole("menuitem", { name: "变量探索 2" })).toBeTruthy();
+function Directory({ active, open = pages, select = vi.fn(), close = vi.fn() }: {
+  active: string;
+  open?: WorkPage[];
+  select?: (id: string) => void;
+  close?: (id: string, fallback: string) => void;
+}) {
+  const closePage = useWorkPageClose(open, active, useRef<string[]>([]), close);
+  return <>
+    <button id="workspace-overview">研究图</button>
+    <WorkPageTabs pages={open} active={active} onSelect={select} onClose={closePage} />
+    {open.map(page => <div key={page.id} role="tabpanel" hidden={page.id !== active}
+      id={`workspace-panel-${page.id}`} aria-labelledby={`workspace-tab-${page.id}`}/>)}
+  </>;
+}
+
+it("lists every reader exactly once with its complete title and panel identity", () => {
+  render(<Directory active="edit"/>);
+  const tabs = screen.getAllByRole("tab");
+  expect(screen.getByRole("tablist").getAttribute("aria-orientation")).toBe("vertical");
+  expect(tabs.map(tab => tab.getAttribute("aria-label"))).toEqual(pages.map(page => page.title));
+  for (const [index, page] of pages.entries()) {
+    expect(tabs[index].id).toBe(`workspace-tab-${page.id}`);
+    expect(tabs[index].getAttribute("aria-controls")).toBe(`workspace-panel-${page.id}`);
+    expect(tabs[index].tabIndex).toBe(page.id === "edit" ? 0 : -1);
+  }
+  expect(tabs[3].title).toBe(pages[3].title + "\nWALS 81A");
+  expect(tabs[3].getAttribute("aria-description")).toBe("WALS 81A");
+  expect(screen.getByRole("tabpanel", { name: pages[3].title })).toBeTruthy();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
-it("groups open pages, opens menus without navigation, and restores menu focus", async () => {
+it("reaches all pages from the graph by arrow keys, including siblings and long names", () => {
   const select = vi.fn();
-  render(
-    <WorkPageTabs
-      pages={pages}
-      active="second"
-      onSelect={select}
-      onClose={vi.fn()}
-    />,
-  );
-  expect(screen.getAllByRole("tab")).toHaveLength(2);
-  const trigger = screen.getByRole("button", { name: "切换变量页面" });
-  expect(trigger.textContent).toBe("2 页");
-  expect(screen.getByRole("tab", { selected: true }).textContent).toBe("变量探索 2");
-  fireEvent.click(trigger);
-  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "变量探索 2" }));
+  render(<Directory active="overview" select={select}/>);
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1, -1]);
+  tabs[0].focus();
+  fireEvent.keyDown(tabs[0], { key: "ArrowLeft", altKey: true });
   expect(select).not.toHaveBeenCalled();
-  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  expect(document.activeElement).toBe(trigger);
-  expect(screen.queryByRole("menu")).toBeNull();
-  fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("menuitem", { name: "变量探索 1" }));
-  expect(select).toHaveBeenCalledWith("first");
+  const move = (key: string, index: number) => {
+    fireEvent.keyDown(document.activeElement!, { key });
+    expect(document.activeElement).toBe(tabs[index]);
+    expect(select).toHaveBeenLastCalledWith(pages[index].id);
+  };
+  move("ArrowDown", 1);
+  move("ArrowRight", 2);
+  move("Home", 0);
+  move("ArrowUp", 3);
+  move("ArrowLeft", 2);
+  move("End", 3);
+  move("ArrowDown", 0);
 });
-it("closes the current page to the most recently visited page in its group", () => {
+
+it("returns to the last open reader across groups and restores focus after Delete", () => {
   const close = vi.fn();
-  const view = render(
-    <WorkPageTabs
-      pages={pages}
-      active="first"
-      onSelect={vi.fn()}
-      onClose={close}
-    />,
-  );
-  view.rerender(
-    <WorkPageTabs
-      pages={pages}
-      active="second"
-      onSelect={vi.fn()}
-      onClose={close}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "收起变量探索 2" }));
+  const view = render(<Directory active="analysis" close={close}/>);
+  view.rerender(<Directory active="first" close={close}/>);
+  view.rerender(<Directory active="second" open={pages.slice(1)} close={close}/>);
+  fireEvent.keyDown(screen.getByRole("tab", { selected: true }), { key: "Delete" });
+  expect(close).toHaveBeenCalledWith("second", "analysis");
+  view.rerender(<Directory active="analysis" open={pages.slice(2)} close={close}/>);
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "分析甲" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Delete", repeat: true });
+  expect(close).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "关闭工作页 分析甲" }));
+  expect(close).toHaveBeenCalledWith("analysis", "overview");
+  view.rerender(<Directory active="overview" open={pages.slice(3)} close={close}/>);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "研究图" }));
+});
+
+it("uses an open sibling when the first reader was restored without visit history", () => {
+  const close = vi.fn();
+  render(<Directory active="second" close={close}/>);
+  fireEvent.click(screen.getByRole("button", { name: "关闭工作页 变量探索 2" }));
   expect(close).toHaveBeenCalledWith("second", "first");
 });
-it("switches groups with arrow keys and labels all mounted readers", () => {
-  const select = vi.fn();
-  render(
-    <WorkPageTabs
-      pages={pages}
-      active="overview"
-      onSelect={select}
-      onClose={vi.fn()}
-    />,
-  );
-  const first = screen.getByRole("tab", {name: "变量探索 1"});
-  expect(first.tabIndex).toBe(0);
-  fireEvent.keyDown(first, {
-    key: "ArrowRight",
-  });
-  expect(select).toHaveBeenCalledWith("analysis");
-  for (const page of pages)
-    expect(
-      document.getElementById(`workspace-tab-${page.id}`)?.textContent,
-    ).toContain(page.title);
-});
-it("returns across groups and skips pages that were closed in the meantime", () => {
-  const close = vi.fn();
-  const page = (active: string, open = pages) => (
-    <WorkPageTabs pages={open} active={active} onSelect={vi.fn()} onClose={close} />
-  );
-  const view = render(page("analysis"));
-  view.rerender(page("first"));
-  view.rerender(page("second", pages.slice(1)));
-  fireEvent.click(screen.getByRole("button", {name:"收起变量探索 2"}));
-  expect(close).toHaveBeenCalledWith("second", "analysis");
-  view.rerender(page("analysis", pages.slice(2)));
-  fireEvent.click(screen.getByRole("button", {name:"收起分析甲"}));
-  expect(close).toHaveBeenCalledWith("analysis", "overview");
+
+it("closes a background page without navigating away from the reader", () => {
+  const close = vi.fn(), select = vi.fn();
+  const view = render(<Directory active="second" close={close} select={select}/>);
+  fireEvent.click(screen.getByRole("button", { name: "关闭工作页 变量探索 1" }));
+  expect(close).toHaveBeenCalledWith("first", "second");
+  view.rerender(<Directory active="second" open={pages.slice(1)} close={close} select={select}/>);
+  expect(document.activeElement).toBe(screen.getByRole("tab", { selected: true }));
+  expect(select).not.toHaveBeenCalled();
 });

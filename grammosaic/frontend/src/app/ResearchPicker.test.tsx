@@ -106,9 +106,7 @@ it("starts from one question, focuses it after native dialog opening and submits
   fireEvent.change(input, { target: { value: "  " } });
   fireEvent.submit(input.closest("form")!);
   expect(props.create).not.toHaveBeenCalled();
-  expect(
-    screen.getByRole("button", { name: "开始研究" }).hasAttribute("disabled"),
-  ).toBe(true);
+  expect(screen.queryByRole("button", { name: "开始研究" })).toBeNull();
   fireEvent.change(input, {
     target: { value: "  How does possession relate to hierarchy?  " },
   });
@@ -210,6 +208,13 @@ it("locks creation, mode and dismissal, rejects duplicate submits and focuses fa
   fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
   await waitFor(() => expect(props.create).toHaveBeenCalledTimes(2));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("allows an explicit empty start without sending a question", async () => {
+  const props = {...defaults(), items:[]};
+  render(<ResearchPicker {...props} />);
+  fireEvent.click(screen.getByRole("button", {name:"先进入工作台"}));
+  await waitFor(() => expect(props.create).toHaveBeenCalledWith("",expect.any(Boolean)));
 });
 
 it("waits for research selection, protects against competing selection and preserves search after failure", async () => {
@@ -614,4 +619,36 @@ it("skips an unreadable first row and keeps a pending check selectable", async (
   expect(screen.getByText("点击研究重试")).toBeTruthy();
   fireEvent.click(retry);
   await waitFor(() => expect(props.select).toHaveBeenCalledWith(pending));
+});
+
+it("locks an uncertain first question and allows editing or opening the study once rejected", async () => {
+  const props = defaults();
+  const create = {
+    operation_id: "create", question: "问题", start_discussion: false, web_search_enabled: true,
+  };
+  const plan = {
+    id: "study", create, files: [{
+      name: "kin.csv", size: 24, operation: "upload", purpose: "data" as const,
+      saved: [{ kind: "upload" as const, file_id: "original", sha256: "a".repeat(64) }],
+    }],
+  };
+  const submission = {
+    kind: "assistant" as const, origin: "initial_question" as const,
+    operation_id: "first", question: create.question, expected_version: 2, reading_cleared: false,
+  };
+  const update = vi.fn(), open = vi.fn();
+  const shared = { ...props, pendingQuestion: create.question, onUpdatePlan: update, openStarted: open };
+  const view = render(<ResearchPicker {...shared} plan={{ ...plan, submission }} />);
+  const input = screen.getByLabelText("你想研究什么问题？") as HTMLTextAreaElement;
+  expect(input.readOnly).toBe(true);
+  expect(screen.queryByText("只打开研究")).toBeNull();
+  const retry = { question: create.question, web: false, version: 3 };
+  view.rerender(<ResearchPicker {...shared} plan={{ ...plan, retry }} />);
+  expect(input.readOnly).toBe(false);
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  fireEvent.change(input, { target: { value: "修改后的提问" } });
+  expect(update).toHaveBeenCalledWith({ ...plan, retry: { ...retry, question: "修改后的提问" } });
+  fireEvent.click(screen.getByText("只打开研究"));
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+  expect(props.create).not.toHaveBeenCalled();
 });

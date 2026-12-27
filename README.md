@@ -9,6 +9,7 @@ Grammosaic 是语言类型学专家与研究助手共用的研究工作台。一
 | 你要做什么 | 入口 |
 |---|---|
 | 了解专家与助手如何在同一个工作台推进研究 | [系统设计说明（五章）](grammosaic/docs/system-design/README.md) |
+| 追溯科学选择、论文依据和实际验证范围 | [设计与验证索引](grammosaic/docs/plans/README.md) |
 | 定位一个行为由哪部分代码实现 | [代码地图与维护入口](grammosaic/docs/implementation/architecture.md) |
 | 在自己的机器上启动工作台 | [从干净副本部署](grammosaic/docs/operations/install.md) |
 | 维护已有服务或恢复数据库 | [运行与恢复](grammosaic/docs/operations/operations.md) |
@@ -27,5 +28,7 @@ Grammosaic 是语言类型学专家与研究助手共用的研究工作台。一
 模型权重、公开数据原件和生成库、共享文献资源、账户和研究运行记录保存在本地。Git 管理程序、依赖锁、可重建资源的来源清单、测试和通用文档。各模块的设计、实现与开发说明见[文档导航](grammosaic/docs/README.md)。
 
 ## 开发与版本控制
+
+四个项目共用仓库根目录的[开发协作指令](AGENTS.md)。环境配置、隔离测试和检查命令见[常用命令](grammosaic/docs/operations/commands.md)。
 
 从包含四个项目的本目录运行 Git。进入任一子项目后，`git rev-parse --show-toplevel` 仍应返回本目录；`git status --short` 可查看四个项目的未提交改动，`git diff -- research-methods/` 等路径限定用于核对单项修改。发布目录与实验工作区保存的是运行或验收材料，日常编辑、提交与推送均从开发工作树进行。

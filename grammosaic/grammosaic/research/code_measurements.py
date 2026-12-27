@@ -26,12 +26,8 @@ from grammosaic.data.sources.record_files import record_table
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research import code
-from grammosaic.research.materials import material_for, publish_materials
-from grammosaic.research.measurement_interpretations import (
-    product_reading,
-    saved_reading,
-    store_for,
-)
+from grammosaic.research.materials import matching_material, material_for, publish_materials
+from grammosaic.research.measurement_interpretations import product_reading, store_for
 from grammosaic.research.operation_basis import record_operation
 from grammosaic.research.transforms import output_scope, product_storage, saved_products
 from grammosaic.research.workspace import now, output
@@ -342,24 +338,12 @@ def list_measurements(service, owner, research_id, run_id):
         except (ValidationError, InvalidInputError, ConflictError) as error:
             item.error = str(error)
         else:
-            # This card describes the original code output, not an arbitrary
-            # research interpretation or a differently scoped use of it.
             with service.database.session() as session:
                 record = service.owned(session, owner, research_id)
-                store = store_for(session)
-                original = product_reading(product)
-                saved = None
-                for candidate in sorted(record.payload["materials"], key=lambda m: m["id"]):
-                    if (
-                        candidate["measurement"] != material["measurement"]
-                        or candidate["scope"] != material["scope"]
-                    ):
-                        continue
-                    reading = saved_reading(store, research_id, candidate)
-                    if reading and reading.interpretation_refs == original.interpretation_refs:
-                        saved = candidate
-                        break
-                bag = set(record.payload["bag"])
+                saved = matching_material(
+                    store_for(session), record, material, product_reading(product)
+                )
+                item.in_bag = bool(saved and saved["id"] in record.payload["bag"])
             item.name = (saved or material)["name"]
             item.description = declaration.description
             item.declared_type = declaration.declared_type
@@ -378,12 +362,21 @@ def list_measurements(service, owner, research_id, run_id):
             item.usable_count = sum(v.value is not None for v in declaration.values)
             item.missing_count = item.object_count - item.usable_count
             item.material_id = saved["id"] if saved else None
-            item.in_bag = bool(saved and saved["id"] in bag)
         items.append(item)
     return items
 
 
 def save(service, owner, research_id, run_id, name, *, task_context=None, shelf_item=None):
+    result, _ = save_with_material(
+        service, owner, research_id, run_id, name, task_context=task_context, shelf_item=shelf_item
+    )
+    return result
+
+
+def save_with_material(
+    service, owner, research_id, run_id, name, *, task_context=None, shelf_item=None
+):
+    """Return both the updated study and the exact material selected in this transaction."""
     run = code.read_run(service, owner, research_id, run_id)
     if task_context is not None:
         with service.database.session() as session:
@@ -447,4 +440,4 @@ def save(service, owner, research_id, run_id, name, *, task_context=None, shelf_
         if selection is not None:
             result["shelf_delivery_selection"] = selection
         session.commit()
-        return result
+        return result, material

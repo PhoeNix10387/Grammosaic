@@ -159,10 +159,8 @@ export function AssistantPageLinks({
   const openCandidates =
     candidateGroupsForTask(task).length > 0 && onOpenCandidates;
   const openCoverage = task.result?.sample_coverage && onOpenCoverage;
-  const linked = [
-    ...Object.values(task.reply_links ?? {}),
-    ...Object.values(stageLinks ?? {}),
-  ].map(replyDestination);
+  const reply = Object.values(task.reply_links ?? {}).map(replyDestination);
+  const linked = [...reply, ...Object.values(stageLinks ?? {}).map(replyDestination)];
   const products = onOpenDelivery
     ? (task.products ?? []).filter(
         ({ target }) => target.kind === "report"
@@ -177,21 +175,25 @@ export function AssistantPageLinks({
   );
   const tableSet = new Set(tables);
   const otherProducts = products.filter((product) => !tableSet.has(product));
-  // A linked table remains in the inventory, even if its inline citation
-  // is in an unrendered part of a message. Other runs can reuse its name.
-  const hasTableLink = tables.some(
-    ({ target }) =>
-      target.kind === "code" &&
-      target.artifact_name &&
-      linked.some(
-        (link) =>
-          link.kind === target.kind &&
-          link.id === target.id &&
-          link.artifact_name === target.artifact_name,
-      ),
-  );
+  // Keep every table. Only a whole-file link identifies the corresponding
+  // entry, since a citation may point at a single cell or a different run.
+  const tableOrder = new Map<(typeof tables)[number], number>();
+  for (const table of tables) {
+    const { target } = table;
+    if (target.kind !== "code" || !target.artifact_name) continue;
+    const index = linked.findIndex(link =>
+      link.kind === "code" && link.id === target.id && link.artifact_name === target.artifact_name &&
+      !link.column && !link.pointer && !link.version && !link.sample_reading &&
+      !link.row_indices?.length && !link.selection_ids?.length,
+    );
+    if (index >= 0) tableOrder.set(table, index);
+  }
+  tables.sort((a, b) => (tableOrder.get(a) ?? linked.length) - (tableOrder.get(b) ?? linked.length));
+  const citedInReply = (table: (typeof tables)[number]) =>
+    (tableOrder.get(table) ?? linked.length) < reply.length;
+  const mixedCitations = tables.some(citedInReply) && tables.some(table => !citedInReply(table));
   const direct =
-    hasTableLink
+    tableOrder.size
       ? 0
       : tables.length <= 1
         ? tables.length
@@ -228,24 +230,24 @@ export function AssistantPageLinks({
     }
   }
   const runLabel = historical ? "查看本轮计算结果" : "查看最近一次计算结果";
-  const productLink = ({
-    target,
-    label,
-    artifact_category,
-  }: (typeof products)[number]) => (
-    <PageLink
-      key={JSON.stringify(target)}
-      icon={
-        target.kind === "report"
-          ? "book"
-          : artifact_category === "table"
-            ? "table"
-            : "chart"
-      }
-      label={target.kind === "code" && !target.artifact_name ? runLabel : label}
-      open={() => onOpenDelivery?.(target)}
-    />
-  );
+  const productLink = (product: (typeof products)[number]) => {
+    const { target, label, artifact_category } = product;
+    let title = target.kind === "code" && !target.artifact_name ? runLabel : label;
+    if (artifact_category === "table" && target.artifact_name) {
+      const format = target.artifact_name.match(/\.([a-z0-9]+)$/i)?.[1].toUpperCase();
+      if (format && tables.some(other => other !== product && other.label === label))
+        title += ` ${format}`;
+      if (mixedCitations && citedInReply(product)) title += "（答复引用）";
+    }
+    return (
+      <PageLink
+        key={JSON.stringify(target)}
+        icon={target.kind === "report" ? "book" : artifact_category === "table" ? "table" : "chart"}
+        label={title}
+        open={() => onOpenDelivery?.(target)}
+      />
+    );
+  };
   if (!openCandidates && !openCoverage && !products.length) return null;
   return (
     <nav

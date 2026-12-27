@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
 import { beginResearch, stageFile, startRequest, type ResearchStart } from "./researchStart";
-import { request } from "../shared/api/client";
+import { ApiError, request } from "../shared/api/client";
 import { filesApi, type ResearchFile } from "../shared/api/files";
 
 vi.mock("../shared/api/client", async (orig) => ({
@@ -12,7 +12,7 @@ vi.mock("../shared/api/files", () => ({ filesApi: { upload: vi.fn(), uploadArchi
 const a = { id: "a", filename: "词表.csv", sha256: "a".repeat(64) } as ResearchFile;
 const b = { ...a, id: "b", sha256: "b".repeat(64) };
 const one = () => stageFile(new File(["data"], a.filename));
-const research = { id: "study", version: 4, files: [a, b] };
+const research = { id: "study", version: 4, web_search_enabled: false, files: [a, b] };
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(request).mockResolvedValue(research);
@@ -31,6 +31,19 @@ it("previews files without starting an assistant and uses the chosen web setting
     "/researches",
     "/researches/study",
   ]);
+});
+it("does not carry the next file or the first question through a change of account", async () => {
+  const exit = new AbortController();
+  const pending = startRequest("请检查分组", false, [one(),one()]);
+  vi.mocked(filesApi.upload).mockImplementationOnce(async () => {
+    exit.abort();
+    return a;
+  });
+  const saved = vi.fn();
+  await expect(beginResearch(pending, saved, vi.fn(), exit.signal)).rejects.toMatchObject({name:"AbortError"});
+  expect(filesApi.upload).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce();
+  expect(saved.mock.calls.at(-1)?.[0].files[0].saved).toBeUndefined();
 });
 it("confirms individual uploads, then replays only a lost initial message receipt", async () => {
   const files = [one(), one()];
@@ -96,6 +109,41 @@ it("does not substitute another file with the same name", async () => {
   vi.mocked(request).mockResolvedValue({ ...research, files: [b] });
   await expect(
     beginResearch(startRequest("这两项呢", false, [one()]), vi.fn(), vi.fn()),
-  ).rejects.toThrow("材料架核对原件");
+  ).rejects.toThrow("“全部材料”的“文件”中核对原件");
   expect(vi.mocked(request).mock.calls.some((c) => c[0].endsWith("/tasks"))).toBe(false);
+});
+
+it("unlocks only a confirmed version rejection and uses fresh settings and a new operation", async () => {
+  let step = startRequest("原问题", false, [one()]);
+  const send = () => beginResearch(step, (saved) => { step = saved; }, vi.fn());
+  const next = { ...research, version: 5, web_search_enabled: true };
+  const changed = new ApiError(409, "different version", "research_version_changed");
+  vi.mocked(request).mockResolvedValueOnce(research).mockResolvedValueOnce(research)
+    .mockRejectedValueOnce(new ApiError(0, "offline"))
+    .mockRejectedValueOnce(new ApiError(409, "other conflict", "conflict"))
+    .mockRejectedValueOnce(changed).mockRejectedValueOnce(new ApiError(0, "read failed"))
+    .mockResolvedValue(next);
+  await expect(send()).rejects.toThrow("offline");
+  const prior = step.submission!;
+  await expect(send()).rejects.toThrow("other conflict");
+  expect(step.submission).toBe(prior);
+  await expect(send()).rejects.toThrow("read failed");
+  expect(step.submission).toBeUndefined();
+  expect(step.id).toBe(research.id);
+  await expect(send()).rejects.toThrow("请核对当前设置");
+  expect(step.retry).toMatchObject({ web: true, version: 5 });
+  step.retry!.question = "仅核对这批记录";
+  const latest = { ...next, version: 6, web_search_enabled: false };
+  vi.mocked(request).mockResolvedValue(latest);
+  await expect(send()).rejects.toThrow("请核对当前设置");
+  expect(step.retry).toMatchObject({ web: false, version: 6 });
+  expect(step.submission).toBeUndefined();
+  await send();
+  expect(step.submission).toMatchObject({
+    expected_version: 6, question: "仅核对这批记录", references: prior.references,
+  });
+  expect(step.submission?.operation_id).not.toBe(prior.operation_id);
+  expect(step.create.question).toBe("原问题");
+  expect(filesApi.upload).toHaveBeenCalledOnce();
+  expect(vi.mocked(request).mock.calls.filter(([path]) => path.endsWith("/tasks"))).toHaveLength(4);
 });

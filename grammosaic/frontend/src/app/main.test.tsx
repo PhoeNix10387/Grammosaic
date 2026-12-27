@@ -25,6 +25,7 @@ vi.mock("../shared/data", () => ({ httpAdapter: { load: mocks.load } }));
 vi.mock("../shared/study", () => ({
   useStudy: (research: { id: string }) => ({
     ...research,
+    processing: {flush:async()=>{}, failures: []},
     flush: async () => {},
   }),
 }));
@@ -54,16 +55,22 @@ vi.mock("./ResearchPicker", () => ({
   ResearchPicker: ({
     items,
     select,
+    create,
+    openStarted,
     remove,
     error,
   }: {
     items: { id: string; available: boolean | null }[];
     select: (item: { id: string; available: boolean | null }) => void;
+    create: (question: string, allowWeb: boolean) => Promise<void>;
+    openStarted: () => Promise<void>;
     remove: (item: { id: string; available: boolean | null }) => Promise<void>;
     error?: string;
   }) => (
     <div>
       Research list
+      <button onClick={() => void create("名词与量词的顺序", false)}>Create study</button>
+      <button onClick={() => void openStarted()}>Open pending study</button>
       {error && <p role="alert">{error}</p>}
       {items.map((item) => (
         <div key={item.id}>
@@ -106,7 +113,7 @@ function setup(available: boolean | null) {
     if (path === "/auth/me") return { id: "user", username: "User" };
     if (path === "/researches") return [summary];
     if (path === "/researches/saved")
-      return { ...summary, question: "Full research", view_version: 0 };
+      return { ...summary, question: "Full research", view_version: 0, view: {center:"overview",inspector:"assistant"} };
     throw new Error(`Unexpected request: ${path}`);
   });
 }
@@ -153,6 +160,39 @@ function removalEvent(id: string, owner = "user") {
   }));
 }
 
+it.each(["Create study", "Open pending study"])("ignores a prior login's late receipt for %s", async (action) => {
+  const owner = "first";
+  if (action === "Open pending study") {
+    new BrowserDrafts(owner).write("creating", "", {
+      id: "from-first-account", create: {question:"名词与量词的顺序"}, files: [],
+    });
+  }
+  let release!: (value: object) => void;
+  const pending = new Promise(resolve => { release = resolve; });
+  let exited = false;
+  mocks.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === "/auth/me") return {id:owner, username:"First"};
+    if ((path === "/researches" && init?.method==="POST") || path === "/researches/from-first-account")
+      return pending;
+    if (path === "/researches") return [{id:exited?"independent":"from-first-account", available:true}];
+    throw new Error(path);
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByText(action));
+  await waitFor(() => expect(mocks.request.mock.calls.some(([path, config]) =>
+    path==="/researches/from-first-account" || config?.method==="POST")).toBe(true));
+  exited = true;
+  act(() => window.dispatchEvent(new StorageEvent("storage", {
+    key:"grammosaic.drafts.first:logout", newValue:"exit",
+  })));
+  fireEvent.click(await screen.findByText("Auth"));
+  await screen.findByText("Open independent");
+  await act(async () => release({id:"from-first-account", view:{center:"overview",inspector:"assistant"}}));
+  expect(screen.queryByText("Opened from-first-account")).toBeNull();
+  expect(screen.getByText("Open independent")).toBeTruthy();
+  expect(sessionStorage.getItem("research:user")).toBeNull();
+});
+
 it("closes a deleted study only for the correct owner and clears its report address", async () => {
   setup(true);
   sessionStorage.setItem("research:user", "saved");
@@ -181,7 +221,7 @@ it("never reopens a removed research from a late successful read", async () => {
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Open saved" }));
   act(() => removalEvent("saved"));
-  await act(async () => finish({ id: "saved", version: 1, view_version: 1 }));
+  await act(async () => finish({ id: "saved", version: 1, view_version: 1, view: {center:"overview",inspector:"assistant"} }));
   expect(screen.queryByText("Opened saved")).toBeNull();
   expect(screen.queryByText("Open saved")).toBeNull();
   expect(sessionStorage.getItem("research:user")).toBeNull();
@@ -465,4 +505,74 @@ it("retries the essential workbench data after the first load was interrupted", 
   fireEvent.click(screen.getByRole("button", { name: "打开或新建研究" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open saved" }));
   await screen.findByText("Opened saved");
+});
+
+it("keeps a report address on failed opening and clears it after a successful switch and reload", async () => {
+  let reject = true;
+  const other = { id: "other", available: true };
+  const linked = { id: "linked", available: true };
+  const link = "#study=linked&report=r1&basis=0";
+  window.history.replaceState(null, "", "/work?check=1" + link);
+  mocks.request.mockImplementation(async (path: string) => {
+    if (path === "/auth/me") return { id: "user", username: "User" };
+    if (path === "/researches") return [linked, other];
+    if (path === "/researches/linked") return {...linked,view:{center:"overview",inspector:"assistant"}};
+    if (path === "/researches/linked/reports/r1")
+      return { html: '<span data-workbench-object=\'{"kind":"record","id":"example"}\'></span>' };
+    if (reject) throw new ApiError(0, "offline");
+    return {...other,view:{center:"overview",inspector:"assistant"}};
+  });
+  try {
+    const app = render(<App />);
+    await screen.findByText("Opened linked");
+    fireEvent.click(screen.getByText("Choose research"));
+    fireEvent.click(await screen.findByText("Open other"));
+    await screen.findByText("offline");
+    expect(location.hash).toBe(link);
+    reject = false;
+    fireEvent.click(screen.getByText("Open other"));
+    await screen.findByText("Opened other");
+    expect(location.hash).toBe("");
+    expect(location.pathname + location.search).toBe("/work?check=1");
+    app.unmount();
+    render(<App />);
+    await screen.findByText("Opened other");
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+it("drops this window's study address when another window signs out", async () => {
+  setup(true);
+  sessionStorage.setItem("research:user", "saved");
+  render(<App />);
+  await screen.findByText("Opened saved");
+  window.history.replaceState(null, "", "#study=saved&report=r1&basis=0");
+  try {
+    act(() => window.dispatchEvent(new StorageEvent("storage", {
+      key: "grammosaic.drafts.user:logout", newValue: "exit",
+    })));
+    await screen.findByText("Auth");
+    expect(sessionStorage.getItem("research:user")).toBeNull();
+    expect(window.location.hash).toBe("");
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+it("returns to the picker when deletion overtakes startup restoration", async () => {
+  setup(true);
+  sessionStorage.setItem("research:user", "saved");
+  const read = mocks.request.getMockImplementation()!;
+  let finish!: (value: object) => void;
+  mocks.request.mockImplementation((path: string, init?: RequestInit) =>
+    path === "/researches/saved" ? new Promise(resolve => { finish = resolve; }) : read(path, init));
+  render(<App />);
+  await waitFor(() => expect(finish).toBeDefined());
+  act(() => removalEvent("saved"));
+  expect(screen.getByText("Research list")).toBeTruthy();
+  await act(async () => finish({ id: "saved" }));
+  expect(screen.queryByText("Opened saved")).toBeNull();
+  expect(screen.getByText("Research list")).toBeTruthy();
+  expect(screen.queryByText("Open saved")).toBeNull();
 });

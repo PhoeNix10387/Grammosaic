@@ -2,12 +2,74 @@
 
 # ruff: noqa: F401,F811
 import json
+from contextlib import asynccontextmanager
 
 import pytest
 
 from grammosaic.platform.codex_cli import ContinuousCodexClient
 from tests.fixtures.assistant.actions import action_lab, clients, start, task
 from tests.fixtures.assistant.native import response
+
+
+@pytest.mark.parametrize("arrival", ["queued", "slot"])
+@pytest.mark.parametrize("disposition", ["superseded", "continue"])
+def test_before_first_dispatch_serves_the_latest_question_first(action_lab, arrival, disposition):
+    lab = action_lab
+    original = start(lab, "Count all observations in the table.")
+    rid = lab.research["id"]
+    new_text = "Only explain the categories." if disposition == "superseded" else "What is a group?"
+    followups = []
+    sent = []
+
+    if arrival == "queued":
+        followups.append(start(lab, new_text))
+    else:
+        slot = lab.runtime.model_slots.slot
+
+        @asynccontextmanager
+        async def delayed_slot(*args, **kwargs):
+            async with slot(*args, **kwargs):
+                if not followups:
+                    followups.append(start(lab, new_text))
+                yield
+
+        lab.runtime.model_slots.slot = delayed_slot
+
+    class Recorder(ContinuousCodexClient):
+        metered = True
+
+        async def respond(self, **kwargs):
+            identity = self.binding.task_id
+            sent.append((identity, kwargs["input"]))
+            if not self.thread_id:
+                self.thread_id = "isolated-" + identity
+                self.binding.save(self.thread_id)
+            step = {"kind": "finish", "disposition": "answer", "text": "The count is 11."}
+            if identity != original["id"]:
+                step.update(
+                    text="Groups are language families.", interrupted_work_disposition=disposition,
+                )
+            return response({"step": step}), {}
+
+        async def close(self):
+            pass
+
+    lab.runtime.client_factory = Recorder
+    lab.runtime._execute(lab.owner, rid, original)
+    question, = followups
+    assert task(lab, question["id"])["status"] == "succeeded"
+    resumed = disposition == "continue"
+    assert [key for key, _ in sent] == [question["id"]] + ([original["id"]] if resumed else [])
+    assert new_text in json.dumps(sent[0][1])
+    assert original["question"] in json.dumps(sent[0][1])
+    saved = task(lab, original["id"])
+    assert saved["status"] == ("succeeded" if resumed else "stopped")
+    events = lab.runtime.store.events(lab.owner, rid, original["id"])
+    assert sum(e["kind"] == "model_started" for e in events) == int(resumed)
+    if resumed:
+        messages = sent[1][1]
+        assert "resume_original_work" in json.dumps(messages)
+        assert [m["content"] for m in messages if m.get("role") == "user"] == [original["question"]]
 
 
 @pytest.mark.parametrize(

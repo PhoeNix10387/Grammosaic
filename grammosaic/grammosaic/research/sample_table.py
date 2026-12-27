@@ -5,11 +5,28 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.exploration.types import DescriptiveCell
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.comparison_target import DesignUse, Weighting
+from grammosaic.research.comparison_target import DesignUse
+from grammosaic.research.estimate_contract import Allocation, EstimatePosition
 from grammosaic.research.evidence_parts import SampleCoordinates, SampleReading
+
+
+def descriptive_table(sample):
+    """A request preserves display axes. A sample reference alone does not."""
+    pair = sample.get("pair") or {}
+    axes = pair.get("column_ids")
+    if (
+        not sample.get("sample_ref") or pair.get("kind") != "category_category"
+        or not axes or len(axes) != 2 or not set(axes) <= set(sample.get("sample_column_ids", ()))
+    ):
+        return None
+    return {
+        "sample_ref":sample["sample_ref"],"view":"table","column_ids":axes,
+        "weighting":"equal_language" if sample.get("basis")=="language_equal_paired" else "members",
+    }
 
 
 class SampleSelection(Model):
@@ -22,14 +39,21 @@ class SampleSelection(Model):
         exclude_if=lambda v: v is None,
         description="Pass the design from the returned selection to retain its comparison.",
     )
-    weighting: Weighting | None = Field(
+    estimate: EstimatePosition | None = Field(
+        default=None, exclude_if=lambda v:v is None,
+        description="Compare two groups on frozen members. View contributions without rounding.",
+    )
+    weighting: Allocation | None = Field(
         default=None, description="Defaults to the selected design's rule, otherwise row counts."
     )
     column_ids: list[str] | None = Field(
         default=None,
         min_length=2,
         max_length=2,
-        description="Row then column IDs of the categorical table. Optional for two columns.",
+        description=(
+            "Row then column IDs. Pass the ordered IDs of the source view to reproduce it. "
+            "For two columns, omission uses canonical order."
+        ),
     )
     cell: SampleCoordinates | None = Field(
         default=None,
@@ -42,6 +66,10 @@ class SampleSelection(Model):
 
     @model_validator(mode="after")
     def metric_has_cell(self):
+        if self.weighting == "equal_language_within_group" and not self.estimate:
+            raise ValueError("Use estimate to name the grouping for within-group weights.")
+        if self.estimate and (self.cell or self.column_ids or self.metric):
+            raise ValueError("Request either a comparison or a table position.")
         if self.metric and not self.cell:
             raise ValueError("Choose a cell for this proportion.")
         return self
@@ -84,14 +112,22 @@ def tabulate(columns, members, query: SampleSelection, *, expand):
             "Cross-tabulations require categorical columns. Read members for continuous values."
         )
     row, column = axes
+    for axis in axes:
+        display_codes((member["values"][axis] for member in members), axis)
     grid = WeightedContingency(
-        (m["values"][row], m["values"][column], m["weight"]) for m in members
+        (str(m["values"][row]), str(m["values"][column]), m["weight"]) for m in members
     )
 
     def label(axis, key):
         return columns[axis]["categories"].get(key, key)
 
-    value = {}
+    value = {"sample_reading": SampleReading(
+        weighting=query.weighting,
+        design=query.design,
+        axes=axes,
+        cell=query.cell,
+        metric=query.metric,
+    ).model_dump(mode="json", exclude_none=True)}
     if expand:
         rows = {key: label(row, key) for key in sorted(grid.row_totals)}
         cols = {key: label(column, key) for key in sorted(grid.column_totals)}
@@ -121,13 +157,6 @@ def tabulate(columns, members, query: SampleSelection, *, expand):
         "column_proportion": column_indices,
         "joint_proportion": grid.indices(),
     }.get(query.metric, ())
-    value["sample_reading"] = SampleReading(
-        weighting=query.weighting,
-        design=query.design,
-        axes=axes,
-        cell=query.cell,
-        metric=query.metric,
-    ).model_dump(mode="json", exclude_none=True)
     value["selected_cell"] = {
         **grid.cell(x, y),
         "row_label": label(row, x),

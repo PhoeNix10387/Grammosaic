@@ -30,6 +30,43 @@ const view: NativeView = {
   resolved_key_comparisons: [comparison],
 };
 
+it("marks the weighted comparison only when the selected rows and its exact calculation agree", () => {
+  const weight = (row: number, label: string, n: number, d: number, column="cases") => ({
+    label, numerator:[{...cell(row,column),value:String(n)}],
+    denominator:[{...cell(row,"eligible"),value:String(d)}],
+    numerator_weight:String(n),denominator_weight:String(d),rate:n/d,
+  });
+  const matching = {...comparison, outcome:"加权结果", weighting:"按语言平分",
+    focal:weight(17,"甲",1.5,4.5), reference:weight(20,"乙",1,3.5)};
+  const chart: NativeView = {
+    ...view,
+    row_indices: [...view.row_indices,17,20], columns:[...view.columns,"alternative"],
+    rows:[...view.rows.map(row => [...row,"0"]),
+      ["4.5",String(100/3),"甲","1.5","1.5"], ["3.5",String(2/7*100),"乙","1","1"]],
+    resolved_key_comparisons:[comparison,matching],
+  };
+  const show = (data: NativeView, rows=[20,17]) => <FigureCaption view={data} annotated={false} draft={false}
+    selection={{runId:"local",rows}} research="r"/>;
+  const {container,rerender} = render(show(chart));
+  const current = () => container.querySelector('.figure-comparison[aria-current="true"]');
+  expect(current()?.textContent).toContain("加权结果");
+  rerender(show(chart,[11,7]));
+  expect(current()?.textContent).toContain(comparison.outcome);
+  rerender(show(chart,[17]));
+  expect(current()).toBeNull();
+  rerender(show({...chart,chart:{...chart.chart,source:{...chart.chart.source,run_id:"different"}}}));
+  expect(current()).toBeNull();
+  rerender(show({...chart,chart:{...chart.chart,denominator_columns:["alternative"]}}));
+  expect(current()).toBeNull();
+  rerender(show({...chart,rows:chart.rows.map((row,i)=>i===2 ? ["4.5","33.33","甲","1.5","1.5"] : row)}));
+  expect(current()).toBeNull();
+  // Matching row indices and even identical numbers do not distinguish two different outcomes.
+  const other = {...matching,outcome:"另一项统计",
+    focal:weight(17,"甲",1.5,4.5,"alternative"),reference:weight(20,"乙",1,3.5,"alternative")};
+  rerender(show({...chart,resolved_key_comparisons:[matching,other]}));
+  expect(current()).toBeNull();
+});
+
 it("only identifies an empty numerator when the recorded unweighted comparison agrees with the cells", () => {
   const zero = {...view, rows: [view.rows[0], ["3", "0", "甲", "0"]],
     resolved_key_comparisons: [{...comparison, focal: group("甲", 11, 0, 3), difference: -2 / 7}]};

@@ -690,6 +690,130 @@ def test_code_product_uuid_material_reopens_and_repeated_save_reuses_identity(
     assert repeated["bag"] == saved_original["bag"]
 
 
+@pytest.mark.parametrize("codes", [["low"], [], None], ids=["subset", "empty", "discussion"])
+def test_code_output_does_not_reuse_a_category_selection_or_a_discussion_copy(journey, codes):
+    from grammosaic.app.research.discussion_contracts import TrialReference
+    from grammosaic.app.research.discussions import freeze_reference, register_discussion_references
+
+    f = journey
+    run, _ = emit(
+        f,
+        """
+declaration.update(declared_type='nominal', unit=None,
+                   categories=[dict(code='low',label='Low'),dict(code='high',label='High')])
+for row in values:
+    if row['value'] is not None:
+        row['value']='low' if row['value'] < 11 else 'high'
+""",
+    )
+    endpoint = f.root + "/code-runs/" + run["id"] + "/measurements"
+    body = {"name": "twice.measurement.json"}
+    saved = ok(f.a.post(endpoint, json=body))
+    original = saved["materials"][-1]
+    mid = original["id"]
+    if codes is None:
+        # Retain the original reading in a discussion, then revise the registered material.
+        snapshot = freeze_reference(
+            f.service,
+            f.owner,
+            f.research["id"],
+            TrialReference(draft={"variables": [original], "focus": {"variable_ids": [mid]}}),
+        )
+        with f.service.database.session() as session:
+            record = f.service.owned(session, f.owner, f.research["id"])
+            register_discussion_references(record, [snapshot])
+            session.commit()
+        url = f.root + "/materials/" + mid + "/interpretation"
+        reading = ok(f.a.get(url))
+        ok(
+            f.a.put(
+                url,
+                json={
+                    "measurement": reading["measurement_ref"],
+                    "expected_interpretations": reading["interpretation_refs"],
+                    "statement": "Use this as a restricted proxy",
+                    "basis": "Synthetic revision after a discussion",
+                },
+            )
+        )
+    else:
+        ok(
+            f.a.post(
+                f.root + "/materials/categories", json=op(material_id=mid, included_codes=codes)
+            )
+        )
+    before = ok(f.a.get(f.root))["materials"]
+    if codes is None:
+        assert before[-1]["reference_only"] and before[-1]["included_codes"] is None
+    preview = ok(f.a.get(endpoint))[0]
+    assert preview["material_id"] is None and not preview["in_bag"], preview
+    after = ok(f.a.post(endpoint, json=body))
+    assert after["materials"][:-1] == before
+    full = after["materials"][-1]
+    assert full["included_codes"] is None and full["measurement"] == original["measurement"]
+    assert full["id"] in after["bag"] and full["id"] != mid
+    assert ok(f.a.get(endpoint))[0]["material_id"] == full["id"]
+    prior = ok(
+        f.a.get(
+            f.root + "/materials/" + mid + "/interpretation",
+            params={"adoption_digest": original["adoption"]["digest"]},
+        )
+    )
+    assert prior["material"] == original
+    tools = ResearchTools(f.service, f.config)
+    ctx = tools.begin(f.owner, f.research["id"])
+    receipt = tools.call(
+        ctx, "code.save_measurement", {"run_id": run["id"], "artifact_name": body["name"]}
+    )
+    assert receipt.status == "ok", receipt
+    assert receipt.data["value"]["material"] == full
+    assert receipt.data["value"]["in_bag"]
+
+
+@pytest.mark.parametrize("kind", ["material", "measurement"])
+def test_code_output_exclusion_is_distinct_from_unpinning(journey, kind):
+    f = journey
+    run, _ = emit(f)
+    endpoint = f.root + "/code-runs/" + run["id"] + "/measurements"
+    body = {"name": "twice.measurement.json"}
+    saved = ok(f.a.post(endpoint, json=body))
+    material = saved["materials"][-1]
+    identity = material["id"] if kind == "material" else material["measurement"]["id"]
+    ok(f.a.post(f.root + "/exclusions", json=op(kind=kind, id=identity)))
+    preview = ok(f.a.get(endpoint))[0]
+    assert preview["material_id"] is None and not preview["in_bag"], preview
+    assert f.a.post(endpoint, json=body).status_code == 409
+    assert ok(f.a.get(f.root))["materials"] == saved["materials"]
+    ok(f.a.request("DELETE", f.root + f"/exclusions/{kind}/{identity}", json=op()))
+    preview = ok(f.a.get(endpoint))[0]
+    assert preview["material_id"] == material["id"] and not preview["in_bag"]
+
+
+def test_code_preview_and_publish_choose_the_same_available_copy(journey):
+    f = journey
+    run, _ = emit(f)
+    endpoint = f.root + "/code-runs/" + run["id"] + "/measurements"
+    body = {"name": "twice.measurement.json"}
+    first = ok(f.a.post(endpoint, json=body))["materials"][-1]
+    second = ok(
+        f.a.post(
+            f.root + "/materials/scope",
+            json=op(material_ids=[first["id"]], scope=first["scope"], save_as_new=True),
+        )
+    )["materials"][0]
+    ok(f.a.delete(f.root + "/bag/" + first["id"]))
+    for exclude in (False, True):
+        if exclude:
+            ok(f.a.post(f.root + "/exclusions", json=op(kind="material", id=first["id"])))
+        before = ok(f.a.get(f.root))
+        preview = ok(f.a.get(endpoint))[0]
+        assert preview["material_id"] == second["id"] and preview["in_bag"], preview
+        after = ok(f.a.post(endpoint, json=body))
+        assert after["materials"] == before["materials"]
+        assert after["bag"] == before["bag"]
+        assert after["exclusions"] == before["exclusions"]
+
+
 def test_delegation_shelf_uses_exact_derivation_and_expert_revision(journey):
     from grammosaic.app.research.user_messages import record_user_message
     from grammosaic.app.storage import ResearchRecord, TaskRow
@@ -766,11 +890,35 @@ def test_delegation_shelf_uses_exact_derivation_and_expert_revision(journey):
         session.rollback()
 
     service.remove_variable(f.owner, research_id, output["material"]["id"])
-    with (
-        service.database.session() as session,
-        pytest.raises(InvalidInputError, match="Twice X1"),
-    ):
-        finalize(session.get(ResearchRecord, research_id), session.get(TaskRow, task_id))
+    assert not service.get(f.owner, research_id)["pending_shelf_item_ids"]
+    with service.database.session() as session:
+        record = session.get(ResearchRecord, research_id)
+        task = session.get(TaskRow, task_id)
+        finalize(record, task)
+        assert find(record, delegation["id"])["status"] == "completed"
+        session.rollback()
+
+    # A missing original, a changed version or an explicit exclusion is substantive.
+    for change in ("removed", "changed", "excluded", "reference_only"):
+        with (
+            service.database.session() as session,
+            pytest.raises(InvalidInputError, match="Twice X1"),
+        ):
+            record = session.get(ResearchRecord, research_id)
+            identity = output["material"]["id"]
+            if change == "removed":
+                record.payload["materials"] = [
+                    m for m in record.payload["materials"] if m["id"] != identity
+                ]
+            elif change == "reference_only":
+                selected = next(m for m in record.payload["materials"] if m["id"] == identity)
+                selected["reference_only"] = True
+            elif change == "changed":
+                selected = next(m for m in record.payload["materials"] if m["id"] == identity)
+                selected["adoption"] = source["adoption"]
+            else:
+                record.payload["exclusions"] = [{"kind": "material", "id": identity}]
+            finalize(record, session.get(TaskRow, task_id))
 
     update = "Use the corrected range for Twice X1."
     with service.database.session() as session:

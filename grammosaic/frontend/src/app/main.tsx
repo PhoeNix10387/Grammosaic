@@ -10,7 +10,7 @@ import { ApiError, request, operationId } from "../shared/api/client";
 import type { Research, ResearchSummary, User } from "../shared/api/client";
 import { httpAdapter } from "../shared/data";
 import type { WorkspaceData } from "../shared/data";
-import { Workspace } from "./Workspace";
+import { startReading } from "./readingTrail";
 import { reportApi } from "../shared/api/report";
 import { reportAddress, reportOriginal } from "../features/report/reportOriginals";
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
@@ -18,6 +18,17 @@ import { Auth, AuthLoading } from "./Auth";
 import { useStudy } from "../shared/study";
 import { ResearchPicker as Picker } from "./ResearchPicker";
 import "../style.css";
+
+// A failed static dependency of Workspace can remain cached for this document.
+// Use the root boundary's reload action before any workspace editor has mounted.
+const Workspace = React.lazy(async () => {
+  try {
+    return { default: (await import("./Workspace")).Workspace };
+  } catch {
+    throw new Error("工作台暂时无法打开，请检查连接后重新载入。");
+  }
+});
+
 function Active({
   research,
   data,
@@ -32,17 +43,25 @@ function Active({
   original?: FindingOriginal;
   preview?: string;
   user: User;
-  choose: (unsentMessage: boolean) => void;
+  choose: (unsentMessage: boolean) => Promise<void>;
   logout: () => Promise<void>;
 }) {
-  const study = useStudy(research);
+  const book = React.useContext(DraftContext);
+  const [start] = useState(() => startReading(research,book,!!original||!!preview));
+  const study = useStudy({...research, view:start.view, processing_drafts:start.editors});
   const [error, setError] = useState("");
-  const guard = (fn: () => unknown) => {
+  const [switching, setSwitching] = useState(false);
+  const guard = (fn: () => Promise<void>) => {
+    if (switching) return;
+    setSwitching(true);
     setError("");
-    void study
-      .flush()
-      .then(fn)
-      .catch((e) => setError(e.message));
+    void study.processing.flush()
+      .then(() => study.flush())
+      .then(() => { if (!book?.signedOut) return fn(); })
+      .catch((e) => {
+        if (!study.processing.failures.some(({error}) => error === e)) setError(e.message);
+      })
+      .finally(() => setSwitching(false));
   };
   return (
     <>
@@ -52,16 +71,20 @@ function Active({
           <button onClick={() => setError("")}>关闭</button>
         </div>
       )}
-      <Workspace
-        study={study}
-        data={data}
-        username={user.username}
-        webSearchAvailable={user.web_search_available}
-        initialOriginal={original}
-        initialUpload={preview}
-        choose={(unsentMessage) => guard(() => choose(unsentMessage))}
-        logout={() => guard(logout)}
-      />
+      <React.Suspense fallback={<div className="loading" role="status">正在打开工作台…</div>}>
+        <Workspace
+          switching={switching}
+          start={start}
+          study={study}
+          data={data}
+          username={user.username}
+          webSearchAvailable={user.web_search_available}
+          initialOriginal={original}
+          initialUpload={preview}
+          choose={(unsentMessage) => guard(() => choose(unsentMessage))}
+          logout={() => guard(logout)}
+        />
+      </React.Suspense>
     </>
   );
 }
@@ -102,18 +125,30 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const deletePending = React.useRef(new Map<string, string>());
   const pendingRead = React.useRef<AbortController | undefined>(undefined);
+  const restoring = React.useRef<string | undefined>(undefined);
   const [createPending, setCreatePending] = useState<ResearchStart>();
   const [startStatus, setStartStatus] = useState("");
   const [preview, setPreview] = useState<{research: string; file:string}>();
-  useEffect(() => drafts?.connect(() => {
+  const leaveAccount = () => {
+    if (reportAddress())
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    pendingRead.current?.abort();
+    deletePending.current.clear();
     setUser(undefined);
     setResearch(undefined);
+    setItems([]);
+    setBusy(false);
+    setStartStatus("");
+    setError("");
+    setPreview(undefined);
+    setOriginal(undefined);
     setData(undefined);
     setCreatePending(undefined);
     setPicker(null);
     setConfirmExit(false);
     setAuth(true);
-  }, (id) => {
+  };
+  useEffect(() => drafts?.connect(leaveAccount, (id) => {
     const local = deletePending.current.delete(id);
     setCreatePending((plan) => plan?.id === id ? undefined : plan);
     setPreview((file) => file?.research === id ? undefined : file);
@@ -121,7 +156,8 @@ export function App() {
     setItems((list) => list.filter((row) => row.id !== id));
     if (reportAddress()?.study === id)
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    if (research?.id === id) {
+    if (restoring.current === id) pendingRead.current?.abort();
+    if (research?.id === id || restoring.current === id) {
       setResearch(undefined);
       setPicker({ removed: !local });
       setError("");
@@ -140,6 +176,7 @@ export function App() {
     return rows.filter(({ id }) => !drafts?.wasDeleted(id));
   };
   const beginRead = () => {
+    restoring.current = undefined;
     pendingRead.current?.abort();
     pendingRead.current = new AbortController();
     return pendingRead.current.signal;
@@ -199,17 +236,23 @@ export function App() {
     }
     if (!signal.aborted) showReadError(cause);
   };
+  const enterResearch = (current: Research, showFile?: string) => {
+    // An explicit choice supersedes the report link only once opening succeeds.
+    if (reportAddress())
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    setResearch(current);
+    setOriginal(undefined);
+    setPreview(showFile ? { research: current.id, file: showFile } : undefined);
+    sessionValue("research:" + user!.id, current.id);
+    setPicker(null);
+  };
   const select = async (r: ResearchSummary) => {
     const signal = beginRead();
     setError("");
     try {
       const current = await request<Research>("/researches/" + r.id, { signal });
       if (signal.aborted || drafts?.wasDeleted(r.id)) return;
-      setResearch(current);
-      setOriginal(undefined);
-      setPreview(undefined);
-      sessionValue("research:" + user!.id, current.id);
-      setPicker(null);
+      enterResearch(current);
     } catch (e) {
       await failedOpen(r.id, e, signal);
     }
@@ -235,19 +278,21 @@ export function App() {
         }
         const found = list.find((r) => r.id === previous && !drafts?.wasDeleted(r.id));
         if (found?.available === true) {
+          restoring.current = found.id;
           let current: Research;
           try {
             current = await request<Research>("/researches/" + found.id, { signal });
           } catch (e) {
-            if (!signal.aborted) setPicker({});
+            if (signal.aborted) return;
+            setPicker({});
             await failedOpen(found.id, e, signal);
             return;
           }
-          if (signal.aborted || drafts?.wasDeleted(found.id)) return;
+          if (signal.aborted) return;
           if (address) {
             try {
               const report = await reportApi.read(found.id, address.report, signal);
-              if (signal.aborted || drafts?.wasDeleted(found.id)) return;
+              if (signal.aborted) return;
               setOriginal({study: found.id, target: reportOriginal(report, address.index)});
             } catch (e) {
               if (signal.aborted) return;
@@ -266,43 +311,47 @@ export function App() {
       .catch((e) => {
         if (signal.aborted) return;
         showReadError(e);
+      })
+      .finally(() => {
+        if (pendingRead.current?.signal === signal) restoring.current = undefined;
       });
   }, [user]);
   const enterCreated = (r: Research, showFile?: string) => {
+    if (drafts?.signedOut) return;
     setCreatePending(undefined);
     drafts?.write("creating","",undefined);
     if (drafts?.wasDeleted(r.id)) return;
     drafts?.write("interest","",undefined);
-    setResearch(r);
-    setPreview(showFile ? {research:r.id,file:showFile} : undefined);
-    setPicker(null);
-    sessionValue("research:" + user!.id, r.id);
+    enterResearch(r, showFile);
   };
   const rememberStart = (plan: ResearchStart) => {
-    if (plan.id && drafts?.wasDeleted(plan.id)) return;
+    if (drafts?.signedOut || (plan.id && drafts?.wasDeleted(plan.id))) return;
     drafts?.write("creating","",plan);
     drafts?.write("interest","",undefined);
     setCreatePending(plan);
   };
   const create = async (question: string, allowWeb: boolean, files: StagedFile[] = []) => {
-    if (busy) return;
+    if (busy || drafts?.signedOut) return;
     setBusy(true);
     setError("");
     try {
-      if (createPending && createPending.create.question !== question.trim())
+      if (createPending && (createPending.retry?.question.trim() ?? createPending.create.question) !== question.trim())
         throw new Error("前一次创建结果尚未确认，请用原问题重试后再编辑。");
       const plan = createPending ?? startRequest(question, allowWeb, files);
-      const r = await beginResearch(plan, rememberStart, setStartStatus);
+      const r = await beginResearch(plan, rememberStart, setStartStatus, drafts?.untilLogout);
       enterCreated(r, !question.trim() ? r.files?.[0]?.id : undefined);
     } catch (e) {
+      if (drafts?.signedOut) return;
       if (e instanceof ApiError && e.code === "research_deleted") {
         setCreatePending(undefined);
         drafts?.write("creating", "", undefined);
       }
       setError((e as Error).message);
     } finally {
-      setStartStatus("");
-      setBusy(false);
+      if (!drafts?.signedOut) {
+        setStartStatus("");
+        setBusy(false);
+      }
     }
   };
   const remove = async (r: ResearchSummary) => {
@@ -319,6 +368,7 @@ export function App() {
       });
       finishRemoval();
     } catch (e) {
+      if (drafts?.signedOut) return;
       if (drafts?.wasDeleted(r.id) || (e instanceof ApiError && e.status === 404 && e.code === "not_found")) {
         finishRemoval();
         return;
@@ -329,10 +379,12 @@ export function App() {
         for (let attempt = 0; attempt < 4; attempt++) {
           if (attempt > 0)
             await new Promise((resolve) => window.setTimeout(resolve, 2000));
+          if (drafts?.signedOut) return;
           try {
             const current = await request<ResearchSummary[]>("/researches", {
               signal: AbortSignal.timeout(3000),
             });
+            if (drafts?.signedOut) return;
             if (!current.some((item) => item.id === r.id)) {
               finishRemoval();
               return;
@@ -340,6 +392,7 @@ export function App() {
             message =
               "删除结果仍待确认，研究暂时保留在列表中。请稍后重试确认。";
           } catch (readError) {
+            if (drafts?.signedOut) return;
             if (readError instanceof ApiError && readError.status !== 0) {
               setError(readError.message);
               throw readError;
@@ -357,10 +410,12 @@ export function App() {
           throw e;
         }
         try {
-          setItems(await readDirectory());
+          const latest = await readDirectory();
+          if (!drafts?.signedOut) setItems(latest);
         } catch {
           /* Keep the current list. */
         }
+        if (drafts?.signedOut) return;
         setError("研究已被修改。请取消删除、检查刷新后的研究，再重新确认。");
       } else {
         setError((e as Error).message);
@@ -370,15 +425,9 @@ export function App() {
   };
   const logout = async () => {
     await request("/auth/logout", { method: "POST" });
+    if (drafts?.signedOut) return;
     drafts?.logout();
-    setConfirmExit(false);
-    setUser(undefined);
-    setCreatePending(undefined);
-    setPreview(undefined);
-    setResearch(undefined);
-    setData(undefined);
-    setPicker(null);
-    setAuth(true);
+    leaveAccount();
   };
   const completeAuth = (signedIn: User) => {
     setUser(signedIn);
@@ -396,7 +445,7 @@ export function App() {
               preview={preview?.research === research.id ? preview.file : undefined}
               data={data}
               user={user}
-              choose={(unsentMessage) => void choose(unsentMessage)}
+              choose={choose}
               logout={async () => {
                 if (drafts?.hasDrafts()) setConfirmExit(true);
                 else await logout();
@@ -432,14 +481,16 @@ export function App() {
           error={error}
           clearError={() => setError("")}
           busy={busy}
-          pendingQuestion={createPending?.create.question}
+          pendingQuestion={createPending?.retry?.question ?? createPending?.create.question}
           pendingWebSearch={createPending?.create.web_search_enabled}
           plan={createPending}
           status={startStatus}
           onUpdatePlan={rememberStart}
           openStarted={async () => {
             if (!createPending?.id) return;
-            const study = await request<Research>("/researches/" + createPending.id);
+            const signal = beginRead();
+            const study = await request<Research>("/researches/" + createPending.id, { signal });
+            if (signal.aborted || drafts?.signedOut) return;
             setError("");
             enterCreated(study, study.files?.[0]?.id);
           }}

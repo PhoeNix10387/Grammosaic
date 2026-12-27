@@ -11,16 +11,16 @@ import sqlite3
 import tempfile
 from collections import Counter
 from contextlib import suppress
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 from ..access import open_database
 from ..source_catalog import OBJECT_SOURCES as SOURCES
-from .selection import reference_records
+from .selection import object_records, reference_records
 
-FORMAT = "geographic-areas-v1"
+FORMAT = "geographic-areas-v2"
 EARTH_RADIUS_KM = 6378.388
-RULE = "nearest-original-reference-point-exact-ties-stable-coordinate-v1"
+RULE = "nearest-original-reference-point-exact-ties-stable-coordinate-v2"
 
 
 def _root(root=None):
@@ -60,6 +60,12 @@ def _point(latitude, longitude):
             or not -180 <= lon <= 180
         ):
             return None, "invalid"
+        # Use one physical point for distance, caching and seeded tie selection.
+        # The source records retain their original longitude.
+        if lat in (-90, 90):
+            lon = Decimal(0)
+        elif lon == 180:
+            lon = Decimal(-180)
         return (lat, lon), "valid"
     except (InvalidOperation, ValueError, TypeError):
         return None, "invalid"
@@ -76,6 +82,49 @@ def _distance(first, second):
         ),
     )
     return EARTH_RADIUS_KM * 2 * math.atan2(math.sqrt(h), math.sqrt(1 - h))
+
+
+def _sin_degrees(angle):
+    """Decimal sine for 0..90 degrees, used only to resolve close neighbours."""
+    if angle == 90:
+        return Decimal(1)
+    pi = Decimal("3.141592653589793238462643383279502884197169399375105820974944592")
+    term = total = angle * pi / 180
+    square = term * term
+    n = 2
+    while term:
+        term *= -square / (n * (n + 1))
+        if total + term == total:
+            break
+        total += term
+        n += 2
+    return total
+
+
+def _haversine(first, second):
+    lat, lon = first
+    other_lat, other_lon = second
+    delta = abs(lon - other_lon)
+    return (
+        _sin_degrees(abs(lat - other_lat) / 2) ** 2
+        + _sin_degrees(90 - abs(lat)) * _sin_degrees(90 - abs(other_lat))
+        * _sin_degrees(min(delta, 360 - delta) / 2) ** 2
+    )
+
+
+def _nearest(point, locations):
+    distances = [_distance(point, location) for location in locations]
+    minimum = min(distances)
+    # Screen generously even near antipodes, where inversion is ill-conditioned.
+    # This margin is never a tie criterion. Rank by monotone haversine before
+    # conversion to km, preserving the source decimals through subtraction.
+    nearby = [i for i, value in enumerate(distances) if value <= minimum + 0.001]
+    if len(nearby) > 1:
+        with localcontext(Context(prec=60)):
+            scores = {i: _haversine(point, locations[i]) for i in nearby}
+            best = min(scores.values())
+            nearby = [i for i, value in scores.items() if value == best]
+    return distances[nearby[0]], nearby
 
 
 def _canonical(value):
@@ -171,9 +220,7 @@ def prepare(root, output=None, *, seed) -> Path:
             obj["assignment_method"] = "no_reference_points"
             continue
         if point not in cache:
-            distances = [_distance(point, location) for location in locations]
-            distance = min(distances)
-            candidates = [i for i, value in enumerate(distances) if value == distance]
+            distance, candidates = _nearest(point, locations)
             chosen = _choice(seed, point, candidates)
             cache[point] = distance, candidates, chosen
         distance, candidates, chosen = cache[point]
@@ -186,23 +233,23 @@ def prepare(root, output=None, *, seed) -> Path:
             tie_count=len(candidates),
         )
         ties.extend((obj["object_id"], refs[i]["reference_id"]) for i in candidates)
-    metadata = dict(
-        format=FORMAT,
-        root=str(root),
-        seed=seed,
-        rule=RULE,
-        inputs=inputs,
-        distance_unit="km",
-        coordinate_unit="degree",
-        earth_radius_km=EARTH_RADIUS_KM,
-        method_description=(
+    metadata = {
+        "format": FORMAT,
+        "root": str(root),
+        "seed": seed,
+        "rule": RULE,
+        "inputs": inputs,
+        "distance_unit": "km",
+        "coordinate_unit": "degree",
+        "earth_radius_km": EARTH_RADIUS_KM,
+        "method_description": (
             "Published AUTOTYP Area has priority. All valid original AUTOTYP "
             "points with published Area are donors; nearest spherical distance uses the original "
-            "point's own Area. Exact ties use LID order and SHA256(seed, canonical coordinates) "
+            "point's own Area. Equal 60-digit decimal haversines use LID order and SHA256(seed, canonical coordinates) "
             "seeded random choice. No Glottocode merging, coordinate imputation "
             "or eligibility filter."
         ),
-    )
+    }
     output.parent.mkdir(parents=True, exist_ok=True)
     fd, staging = tempfile.mkstemp(prefix=".geographic-areas-", suffix=".sqlite", dir=output.parent)
     os.close(fd)
@@ -259,8 +306,10 @@ class GeographicAreasReader:
                 k: json.loads(v)
                 for k, v in self.connection.execute("SELECT key,value FROM metadata")
             }
-            if self.metadata.get("format") != FORMAT:
-                raise ValueError("Unsupported geographic Area format")
+            if self.metadata.get("format") != FORMAT or self.metadata.get("rule") != RULE:
+                raise ValueError(
+                    "Unsupported geographic Area format or rule. Rebuild geographic-areas v2."
+                )
         except Exception:
             self.close()
             raise
@@ -275,20 +324,7 @@ class GeographicAreasReader:
         self.close()
 
     def objects(self, source=None, object_ids=None, collection_ids=None):
-        conditions, params = [], []
-        for field, values in (
-            ("source", source),
-            ("object_id", object_ids),
-            ("collection_id", collection_ids),
-        ):
-            if values is not None:
-                values = [values] if isinstance(values, str) else list(values)
-                conditions.append(field + " IN (" + ",".join("?" for _ in values) + ")")
-                params.extend(values)
-        sql = "SELECT data FROM objects" + (
-            " WHERE " + " AND ".join(conditions) if conditions else ""
-        )
-        for (data,) in self.connection.execute(sql + " ORDER BY rowid", params):
+        for data in object_records(self.connection, source, object_ids, collection_ids):
             yield _decode(data)
 
     def reference_points(self, reference_ids=None):
@@ -333,15 +369,15 @@ class GeographicAreasReader:
         if not rows:
             raise KeyError(f"Unknown source object: {object_id}")
         obj = rows[0]
-        chosen = next(self.reference_points([obj["reference_id"]])) if obj["reference_id"] else None
         tied = [
-            _decode(data)
+            dict(_decode(data), distance_km=obj["distance_km"])
             for (data,) in self.connection.execute(
                 "SELECT r.data FROM ties t JOIN refs r USING(reference_id) "
                 "WHERE t.object_id=? ORDER BY r.reference_id",
                 (object_id,),
             )
         ]
+        chosen = next((r for r in tied if r["reference_id"] == obj["reference_id"]), None)
         return dict(object=obj, reference_point=chosen, tied_reference_points=tied)
 
 

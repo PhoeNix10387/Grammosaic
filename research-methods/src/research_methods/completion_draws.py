@@ -7,6 +7,8 @@ from scipy.linalg import helmert, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import expit, log_expit, logsumexp, softmax
 
+from .centering import Center, fit_center
+
 
 class Normal:
     """Normal coefficients conditional on residual SD and an inverse gamma variance."""
@@ -14,14 +16,20 @@ class Normal:
     def __init__(self, x, y, scales, prior):
         self.x = x
         if prior is None:
-            self.location, self.scale = float(y.mean()), float(y.std())
+            self.center = fit_center(y)
         else:
-            self.location, self.scale = map(float, prior)
+            location, scale = map(float, prior)
+            self.center = Center(location, 0.0, scale)
+        self.location, self.scale = self.center.mean, self.center.sd
         if not np.isfinite([self.location, self.scale]).all() or self.scale <= 0:
             raise ValueError("Set a finite Gaussian prior center and positive residual scale")
-        scaled = (y - self.location) / self.scale
-        self.precision = x.T @ x + np.diag(scales**-2)
-        self.mean = np.linalg.solve(self.precision, x.T @ scaled)
+        scaled = self.center.center(y) / self.scale
+        # Keep prior-only directions even when the likelihood is rank deficient.
+        # QR avoids squaring the condition number in the normal equations.
+        augmented = np.vstack([x, np.diag(1 / scales)])
+        q, root = np.linalg.qr(augmented, mode="reduced")
+        self.root = root * np.sign(np.diag(root))[:, None]
+        self.mean = solve_triangular(root, q[: len(y)].T @ scaled)
         self.shape = 2.0 + len(y) / 2
         # Use sums of squares to avoid cancellation in near-exact regressions.
         self.rate = 1.0 + 0.5 * (
@@ -31,7 +39,7 @@ class Normal:
     def simulate(self, count, rng):
         residual = 1 / np.sqrt(rng.gamma(self.shape, 1 / self.rate, size=(count, 1)))
         noise = solve_triangular(
-            np.linalg.cholesky(self.precision).T,
+            self.root,
             rng.normal(size=(len(self.mean), count)),
             lower=False,
         ).T
@@ -39,6 +47,8 @@ class Normal:
         info = dict(
             algorithm="conjugate_gaussian",
             location=self.location,
+            origin=self.center.origin,
+            offset=self.center.offset,
             scale=self.scale,
             variance_shape=self.shape,
             variance_rate=float(self.rate),
@@ -47,7 +57,8 @@ class Normal:
 
     def forecast(self, x, params, rng):
         noise = rng.normal(size=(len(params), len(x)))
-        return self.location + self.scale * (params[:, :-1] @ x.T + params[:, [-1]] * noise)
+        value = self.scale * (params[:, :-1] @ x.T + params[:, [-1]] * noise)
+        return self.center.origin + (self.center.offset + value)
 
 
 class Nominal:

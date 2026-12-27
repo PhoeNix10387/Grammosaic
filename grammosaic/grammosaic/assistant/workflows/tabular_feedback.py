@@ -5,9 +5,48 @@ import io
 import json
 from decimal import Decimal, InvalidOperation
 
+from grammosaic.research.table_links import table_session_links
+
 # One display policy for complete small tables in the model-facing readings.
 COMPLETE_TABLE_ROWS = 30
 COMPLETE_TABLE_CHARACTERS = 16_384
+
+def _displayed_tables(tool, value):
+    if tool in {"code.execute", "code.read"}:
+        for table in value.get("saved_tables") or ():
+            yield table["name"], table.get("rows") or ()
+    elif tool == "code.artifact":
+        name = value.get("name") or ""
+        if rows := (value.get("selection") or {}).get("rows"):
+            yield name, rows
+        elif name.lower().endswith(".csv"):
+            content = value.get("content")
+            if isinstance(content, str) and len(content) <= COMPLETE_TABLE_CHARACTERS:
+                records = csv.reader(io.StringIO(content, newline=""))
+                try:
+                    next(records, None)
+                    yield name, list(records)
+                except csv.Error:
+                    return
+
+
+def warn_table_links(tool, value, locations):
+    """Flag visible session references. Never bind a cell to the current thread's target."""
+    affected = []
+    for name, rows in _displayed_tables(tool, value):
+        columns, count = table_session_links(rows, locations)
+        if count:
+            affected.append({"name": name, "columns_1based": sorted(columns), "links": count})
+    if affected:
+        value["table_link_warning"] = {
+            "tables": affected,
+            "message": (
+                "These cells contain session aliases. They are plain text in a CSV and can refer "
+                "to different evidence in another turn. For portable files use source names with "
+                "record IDs, original row numbers or publication sections. For clickable links, "
+                "use a self-contained workbook with internal links to a source sheet."
+            ),
+        }
 
 
 def embedded_arrays(rows):

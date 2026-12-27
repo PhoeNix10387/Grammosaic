@@ -6,12 +6,35 @@ from pathlib import Path
 
 import pytest
 from research_data.cli import main
-from research_data.tools import TOOL_DEFINITIONS, call_tool
+from research_data.tools import TOOL_DEFINITIONS, call_tool, data_read
 from test_language_society import prepared as prepared
 from test_language_society import synthetic as synthetic
 
 DATABASE = "language-society"
 PROFILE = "grambank:c"
+
+
+@pytest.mark.parametrize("output_format", ["csv", "jsonl"])
+def test_match_export_rejects_empty_and_duplicate_columns(prepared, tmp_path, output_format):
+    path, _ = prepared
+    target = tmp_path / f"matches.{output_format}"
+    args = {
+        "database": DATABASE, "form": "matches", "profile_id": PROFILE,
+        "mode": "export", "output_path": str(target), "output_format": output_format,
+    }
+    for columns in ([], ["state", "state"]):
+        result = call_tool("data_read", {**args, "columns": columns}, path=path)
+        assert result["error"]["code"] == "invalid_request"
+        with pytest.raises(ValueError, match="column|Column"):
+            data_read(**args, columns=columns, path=path)
+        assert not target.exists() and not Path(str(target) + ".metadata.json").exists()
+    fields = ["state", "society_object_id"]
+    exported = data_read(**args, columns=fields, path=path)
+    with target.open(newline="", encoding="utf8") as stream:
+        rows = list(csv.DictReader(stream)) if output_format == "csv" else list(map(json.loads, stream))
+    assert len(rows) == exported["row_count"] > 0
+    assert [c["field"] for c in exported["columns"]] == fields
+    assert all(list(row) == fields for row in rows)
 
 
 def invoke(path, name="data_read", **arguments):

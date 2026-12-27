@@ -125,6 +125,7 @@ def example(f):
         dict(
             question="所选两组的差别",
             event="1",
+            key_alignment={"basis": "两次判读按同一份社会名录的编号登记。"},
             left=spec(a, "初读"),
             right=spec(b, "复读"),
             changed_conditions=["判据", "资料"],
@@ -248,7 +249,7 @@ def test_study_contrast_to_report_even_on_reread(study):
         return result
 
     item = call("knowledge.contrast", **params)
-    from grammosaic.app.evidence.references import storable_selection
+    from grammosaic.research.evidence_readings import storable_selection
 
     assert events.write(
         ctx.task_id,

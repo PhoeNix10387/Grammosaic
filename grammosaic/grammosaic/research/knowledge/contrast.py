@@ -15,6 +15,7 @@ from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.comparison_target import GroupContrast
 from grammosaic.research.knowledge import tables
+from grammosaic.research.knowledge.identity import KeyAlignment, read_pair
 from grammosaic.research.knowledge.models import Index, Text
 from grammosaic.research.sample_comparison import keyed_support
 
@@ -56,11 +57,19 @@ class Contrast(Model):
         description="What proportion or difference uses the same unit and event?"
     )
     event: str = Field(
-        min_length=1,
-        description="Shared event code. Keep other observed outcomes in the denominator.",
+        description=(
+            "Shared event code. An empty string requires an explicit outcome label in both "
+            "editions. Keep other observed outcomes in the denominator."
+        ),
     )
     left: Frame
     right: Frame
+    key_alignment: KeyAlignment | None = Field(
+        default=None,
+        description=(
+            "Without a shared key space or a justified alignment, read each side separately."
+        ),
+    )
     changed_conditions: list[Text] = Field(
         default_factory=list,
         description="List joint changes such as source and criterion. Do not infer a cause.",
@@ -96,8 +105,8 @@ class Contrast(Model):
         return self
 
 
-def _frame(session, row, frame, event):
-    info, records = tables.table_data(session, row)
+def _frame(side, row, frame, event):
+    info, records, index = side
     required = set(frame.where) | {
         v
         for v in (
@@ -112,10 +121,10 @@ def _frame(session, row, frame, event):
     if missing := required - set(info["fields"]):
         raise InvalidInputError("编码表未包含指定的字段 " + ", ".join(sorted(missing)))
 
-    def unavailable(field, value):
-        return not value.strip() or value in info["unknown"].get(field, ())
-
+    unavailable = tables.undetermined_codes(info)
     if unavailable(frame.outcome, event):
+        if event == "":
+            raise InvalidInputError("选择空串事件时，两版结果列都须为空串命名，不可列为未定。")
         raise InvalidInputError("所选事件列为未定值。请核对编码说明。")
     if frame.group and any(
         unavailable(frame.group.column, k) for k in (frame.group.comparison, frame.group.reference)
@@ -126,8 +135,8 @@ def _frame(session, row, frame, event):
     reasons = Counter()
     present = set()
     languages_before = set()
-    for i, r in enumerate(records):
-        key = tuple(r[k] for k in info["key"])
+    for key, i in index.items():
+        r = records[i]
         labels = []
         if any(r[k] != v for k, v in frame.where.items()):
             labels.append("outside_selection")
@@ -146,14 +155,17 @@ def _frame(session, row, frame, event):
                 )
 
         def optional(name, record=r):
-            return record[name] if name and not unavailable(name, record[name]) else None
+            if name and record[name].strip() and not unavailable(name, record[name]):
+                return record[name]
+            return None
 
         language = optional(frame.language)
         if not labels and language:
             languages_before.add(language)
-        value = optional(frame.outcome)
-        if value is None:
+        value = r[frame.outcome]
+        if unavailable(frame.outcome, value):
             labels.append("undetermined_outcome")
+            value = None
         weight = 1.0
         if frame.weight:
             raw = optional(frame.weight)
@@ -175,7 +187,12 @@ def _frame(session, row, frame, event):
             value=value,
             weight=weight,
         )
-        candidates[key] = {**unit, "index": i, "excluded_by": labels}
+        candidates[key] = {
+            **unit,
+            "index": i,
+            "excluded_by": labels,
+            "key": [r[k] for k in info["key"]],
+        }
         reasons.update(labels)
         if labels:
             continue
@@ -188,9 +205,13 @@ def _frame(session, row, frame, event):
         revision=row.revision,
         unit=info["unit"],
         key=info["key"],
+        key_meanings=info["key_meanings"],
+        key_namespace=info["key_namespace"],
+        scope=row.payload.get("scope"),
         rows=len(records),
         criteria=frame.model_dump(mode="json", exclude_none=True),
         outcome_meaning=info["fields"][frame.outcome],
+        empty_string_is_category=not unavailable(frame.outcome, ""),
         group_meaning=info["fields"][frame.group.column] if frame.group else None,
         considered=sum(
             not set(c["excluded_by"]).intersection(
@@ -242,8 +263,14 @@ def _estimate(result, label, units, *, stage, origin, weight_origin):
 def _pages(query, frames, support, rows):
     if query.view == "summary" and not query.contribution:
         return {}
+    if support is None and (
+        query.view not in {"summary", "members", "excluded"}
+        or (query.contribution and query.contribution.stage not in {"left", "right"})
+    ):
+        # No answer to an overlap query is different from a known empty set.
+        return {"records": [], "matched": None, "next_offset": None}
     by_key = {}
-    for status, keys in support.items():
+    for status, keys in (support or {}).items():
         if status == "shared":
             continue
         for identity in keys:
@@ -278,7 +305,7 @@ def _pages(query, frames, support, rows):
         total += 1
         if not query.offset < total <= query.offset + query.limit:
             continue
-        item = {"key": list(key), "changes": flags}
+        item = {"key": list(key[1:]), "changes": flags}
         for side, frame, row in zip(("left", "right"), frames, rows, strict=True):
             if candidate := frame[1].get(key):
                 info = {k: v for k, v in candidate.items() if k != "unit_key"}
@@ -299,34 +326,82 @@ def calculate(service, owner, study, query, *, assistant=False):
         service.require_owner(session, owner, study)
         rows = [tables.accessible(session, owner, study, f.id) for f in (query.left, query.right)]
         private = [row.id for row in rows if not isinstance(row, StudyKnowledgeRow)]
+        sides, identity = read_pair(session, rows, query.key_alignment)
         frames = [
-            _frame(session, row, f, query.event)
-            for row, f in zip(rows, (query.left, query.right), strict=True)
+            _frame(side, row, f, query.event)
+            for side, row, f in zip(sides, rows, (query.left, query.right), strict=True)
         ]
         if assistant:
             from grammosaic.research.knowledge.access import track
 
             track(session, study, private, assistant)
     (left, _, a), (right, _, b) = frames
-    if left["unit"] != right["unit"] or len(left["key"]) != len(right["key"]):
-        raise InvalidInputError("比较单位或记录键的结构不同，请先说明对应关系并整理到同一单位。")
-    shared = a.keys() & b.keys()
-    first = {k: a[k] for k in shared}
-    last = {k: b[k] for k in shared}
+    result = dict(
+        kind="coding_contrast",
+        collection="personal" if private else "study",
+        question=query.question,
+        event=query.event,
+        unit=left["unit"] if left["unit"] == right["unit"] else None,
+        contrast="focal_minus_reference" if query.left.group else "proportion",
+        left=left,
+        right=right,
+        changed_conditions=query.changed_conditions,
+        **identity,
+    )
+    target = dict(
+        target_key=query.question,
+        statistic="proportion",
+        category=query.event,
+        contrast=("reference", "focal") if query.left.group else None,
+    )
     try:
+        if result["identity"]["status"] == "unresolved":
+            stages = []
+            for name, (frame, _, members) in zip(("left", "right"), frames, strict=True):
+                endpoint = compare_sensitivity(
+                    list(members.values()),
+                    {},
+                    empty_string_is_category=frame["empty_string_is_category"],
+                    **target,
+                )["baseline"]
+                step = _estimate(
+                    endpoint,
+                    frame["criteria"]["label"],
+                    members,
+                    stage=name,
+                    origin=name,
+                    weight_origin=name,
+                )
+                stages.append(dict(step, scope="本表样本", show=True))
+            return dict(
+                result,
+                stages=stages,
+                membership=None,
+                changes={},
+                directions=[],
+                joint_changes=[],
+                fixed_outcome=None,
+                status="unresolved_identity",
+                delta_right_minus_left=None,
+                ordered_changes=None,
+                **_pages(query, frames, None, rows),
+            )
         computed = compare_sensitivity(
             list(a.values()),
             {"second": list(b.values())},
-            target_key=query.question,
-            statistic="proportion",
-            category=query.event,
-            contrast=("reference", "focal") if query.left.group else None,
+            empty_string_is_category=(
+                left["empty_string_is_category"] or right["empty_string_is_category"]
+            ),
+            **target,
         )
     except (ValueError, OverflowError) as error:
         raise InvalidInputError("不能按当前样本计算比例，请核对分组、成员与权重。") from error
     after = computed["alternatives"]["second"]
     parts = after["decomposition"]
     support = after["support"]
+    shared = a.keys() & b.keys()
+    first = {k: a[k] for k in shared}
+    last = {k: b[k] for k in shared}
     stages = [
         _estimate(
             computed["baseline"],
@@ -371,11 +446,11 @@ def calculate(service, owner, study, query, *, assistant=False):
     # A shared stage can coincide with an endpoint by design. Never decide
     # which stages to show by comparing rounded estimates.
     labels = [
-        ("起始样本" if len(a) != len(shared) else "共同样本", True),
+        ("起始样本" if not shared or len(a) != len(shared) else "共同样本", True),
         ("共同样本", bool(shared) and len(a) != len(shared)),
         ("共同样本，沿用起始权重", bool(counts.get("weight_changed"))),
         ("共同样本", bool(shared) and len(b) != len(shared)),
-        ("新样本" if len(b) != len(shared) else "共同样本", True),
+        ("新样本" if not shared or len(b) != len(shared) else "共同样本", True),
     ]
     for step, (scope, show) in zip(stages, labels, strict=True):
         step.update(scope=scope, show=show)
@@ -390,19 +465,11 @@ def calculate(service, owner, study, query, *, assistant=False):
         if counts.get(k)
     ]
     return dict(
-        kind="coding_contrast",
-        collection="personal" if private else "study",
-        question=query.question,
-        event=query.event,
-        unit=left["unit"],
-        contrast="focal_minus_reference" if query.left.group else "proportion",
-        left=left,
-        right=right,
+        result,
         stages=stages,
         membership=keyed_support(a, b).model_dump(),
         changes=counts,
         directions=[{"from": x, "to": y, "count": n} for (x, y), n in sorted(direction.items())],
-        changed_conditions=query.changed_conditions,
         joint_changes=joint,
         fixed_outcome=counts["value_changed"] == 0 if shared else None,
         status=parts["status"],

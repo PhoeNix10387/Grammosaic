@@ -394,6 +394,7 @@ def test_code_inventory_omits_execution_payload_and_keeps_original_detail(coding
     assert response.status_code == 200
     summary = response.json()[0]
     assert summary["id"] == run.id
+    assert "output_links" not in summary
     assert summary["artifacts"] == [run.artifacts[0].model_dump(mode="json")]
     assert (
         not {
@@ -415,3 +416,57 @@ def test_code_inventory_omits_execution_payload_and_keeps_original_detail(coding
     assert detail.json()["code"] == run.code
     assert detail.json()["stdout"] == run.stdout
     assert other.get(f"/api/researches/{research_id}/code-runs").status_code == 404
+
+
+def test_code_inventory_projects_only_declared_published_file_links(coding):
+    from grammosaic.app.storage import CodeRunRow
+
+    service, _, research_id, client, *_ = coding
+    raw = {"name": "survey", "output": "members.csv", "row_indices": list(range(10_000))}
+    summary = {
+        "name": "outputs/members.csv", "output": "comparison.csv",
+        "source_rows_column": "member_rows", "rowwise": False,
+    }
+    choices = {
+        "estimand": "Mean per language.",
+        "sample_selection": "All observations.",
+        "weighting": "Equal.",
+        "method": "Arithmetic mean.",
+        "calculation_inputs": [
+            raw, summary,
+            {"name": "survey", "output": "stdout"},
+            {"name": "survey", "output": "not-published.csv"},
+            {"name": "not-mounted", "output": "comparison.csv"},
+            {**summary, "name": "outputs/not-published.csv"},
+        ],
+    }
+    with service.database.session() as session:
+        for status in ("succeeded", "failed"):
+            run = code.CodeRun(
+                id=uuid4().hex, research_id=research_id, operation_id=uuid4().hex,
+                title="Inventory", language="python", code="pass", status=status,
+                created_at="2026-10-23T00:00:00Z", science_choices=choices,
+                artifacts=[
+                    code.CodeArtifact(
+                        name=name, media_type="text/csv", size=12, sha256=name, url="/" + name,
+                    )
+                    for name in ("comparison.csv", "members.csv", "other.csv")
+                ],
+            )
+            payload = run.model_dump(mode="json")
+            payload["resolved_files"] = [{"name": "survey", "preview": {"huge": True}}]
+            session.add(CodeRunRow(
+                id=run.id, research_id=research_id, operation_id=run.operation_id, payload=payload,
+            ))
+        session.commit()
+
+    response = client.get(f"/api/researches/{research_id}/code-runs")
+    assert response.status_code == 200
+    rows = {row["status"]: row for row in response.json()}
+    assert rows["succeeded"]["output_links"] == [
+        {"name": "survey", "output": "members.csv"}, summary,
+    ]
+    assert "output_links" not in rows["failed"]
+    assert "row_indices" not in response.text
+    assert "science_choices" not in response.text
+    assert "preview" not in response.text

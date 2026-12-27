@@ -42,7 +42,7 @@ def case(clients, monkeypatch):
         },
     }
     monkeypatch.setattr(
-        "grammosaic.assistant.tasks.session.saved_evidence",
+        "grammosaic.research.evidence_readings.read_saved_evidence",
         lambda service, owner, research_id, ref: receipts[ref],
     )
     return runtime, ctx, receipts

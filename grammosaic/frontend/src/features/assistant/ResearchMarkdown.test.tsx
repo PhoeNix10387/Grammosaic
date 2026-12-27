@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ResearchMarkdown } from "./ResearchMarkdown";
+import type { CodeRunSummary } from "../../shared/api/code";
+import { ArtifactRuns } from "../code/CsvSessionNotice";
 import { ReplyReading } from "./ReplyReading";
 import { pathDestination } from "../../app/workspaceNavigation";
 import type { ResearchFile } from "../../shared/api/files";
@@ -186,6 +188,29 @@ it("downloads only an explicitly bound whole table and still opens ordinary cita
   expect(open.mock.calls).toEqual([[target]]);
   view.rerender(entry(true));
   expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("warns only at a whole-file download matching the saved study, run and full path", () => {
+  const name = "data/table.csv";
+  const target = { kind: "code" as const, id: "original", artifact_name: name };
+  const raw = "/api/researches/study/code-runs/original/files/" + name + "#download";
+  const task = { research_id: "study", reply_links: { [raw]: target, "E3.file1": target } };
+  const entry = (research_id: string, id: string, path: string) => (
+    <ArtifactRuns.Provider value={[{
+      research_id, id, artifacts: [{ name: path, session_link_count: 16 }],
+    } as CodeRunSummary]}>
+      <ResearchMarkdown task={task} text={`[表格](E3.file1) [下载](${raw})`} onOpenDelivery={vi.fn()} />
+    </ArtifactRuns.Provider>
+  );
+  const view = render(entry("study", "original", name));
+  expect(screen.getByRole("note").textContent).toContain("短引用仅在原对话中有效");
+  expect(screen.getByRole("link", { name: "下载" }).getAttribute("download")).toBe("table.csv");
+  for (const [research, run, path] of [
+    ["other", "original", name], ["study", "new", name], ["study", "original", "other/table.csv"],
+  ]) {
+    view.rerender(entry(research, run, path));
+    expect(screen.queryByRole("note")).toBeNull();
+  }
 });
 
 it("opens a bound passage in the evidence reader and leaves unbound handles inert", () => {

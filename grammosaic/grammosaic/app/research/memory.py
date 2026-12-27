@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.app.research.memory_contracts import MemoryCorrection, MemorySnapshot
 from grammosaic.app.storage import (
     ArtifactRow,
@@ -19,9 +18,10 @@ from grammosaic.app.storage import (
     TaskRow,
 )
 from grammosaic.assistant.tasks.memory import snapshot
-from grammosaic.research.source_locations import located_source
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.evidence_readings import resolve
 from grammosaic.research.memory_contracts import MemoryEntry
+from grammosaic.research.source_locations import located_source
 
 
 def _digest(value):

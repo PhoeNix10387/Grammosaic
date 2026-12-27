@@ -11,6 +11,52 @@ from research_methods.evaluation import PredictionTask, Scores
 TASK = PredictionTask("event", "coded", "language", "leave_one_out", "frame")
 
 
+def test_loo_never_relabels_named_likelihoods_or_relative_efficiencies():
+    script = r"""
+source("validation.R")
+set.seed(77)
+ll <- cbind(a=rnorm(500,-.1,.05), b=rnorm(500,-5,.2), c=rnorm(500,-.7,.02))
+keys <- colnames(ll)
+eff <- c(a=.4,b=.8,c=1)
+swapped <- c("b","a","c")
+bad <- function(x) inherits(try(x,silent=TRUE),"try-error")
+stopifnot(bad(psis_loo(ll,swapped,r_eff=1)),
+          bad(psis_loo(ll,keys,r_eff=eff[swapped])),
+          bad(psis_loo(ll,keys,r_eff=c(a=.8))),
+          bad(psis_loo(ll,keys,r_eff=unname(eff[-1]))),
+          bad(psis_loo(ll,keys,r_eff=matrix(eff))),
+          bad(psis_loo(ll,keys,r_eff=c(1,0,1))),
+          bad(psis_loo(ll,keys,r_eff=c(1,Inf,1))))
+for (invalid in list(c("a","a","c"), c("a"," ","c"), c("a",NA,"c"),
+                     c(1,1+1e-15,2), c(1,Inf,2))) {
+  stopifnot(bad(psis_loo(unname(ll),invalid,r_eff=1)))
+}
+obs <- c(c=3,b=2,a=1)
+stopifnot(bad(loo_scores(ll,c(a=1,b=2,c=Inf),"unit",r_eff=1)),
+          bad(loo_scores(ll,c(a="1",b="2",c=" "),"unit",r_eff=1)),
+          bad(loo_scores(ll,obs,"unit",r_eff=eff[swapped])))
+ref <- loo::loo(ll,r_eff=unname(eff),cores=1)
+direct <- psis_loo(unname(ll),keys,r_eff=eff)
+stopifnot(isTRUE(all.equal(ref$pointwise,direct$pointwise)))
+saved <- loo_scores(ll[,swapped],obs,"unit",r_eff=eff[swapped])
+for (i in seq_along(swapped)) {
+  key <- swapped[i]
+  point <- saved$pointwise[[i]]
+  stopifnot(identical(point$observation_key,key), identical(point$y,obs[[key]]),
+            identical(point$r_eff,eff[[key]]),
+            isTRUE(all.equal(point$elpd_loo,unname(ref$pointwise[key,"elpd_loo"]))),
+            isTRUE(all.equal(point$psis_ess,unname(loo::psis_n_eff_values(ref)[match(key,keys)]))))
+}
+"""
+    subprocess.run(
+        ["Rscript", "--vanilla", "-"],
+        input=script,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1] / "src/research_methods",
+        check=True,
+    )
+
+
 def test_real_loo_saved_axes_and_distributions_without_refit(tmp_path):
     prompt = r"""
 source("validation.R")

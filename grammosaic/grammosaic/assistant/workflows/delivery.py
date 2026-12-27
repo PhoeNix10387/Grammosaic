@@ -4,7 +4,6 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
-from grammosaic.app.evidence.references import original_evidence_location
 from grammosaic.app.research.contracts import Model
 from grammosaic.app.research.discussion_contracts import ResearchObjectReference
 from grammosaic.assistant.tools import contracts as c
@@ -13,6 +12,7 @@ from grammosaic.assistant.workflows.contracts import NextStepRecommendation, Nex
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.claims import ReplyClaim
+from grammosaic.research.evidence_readings import original_evidence_location
 
 
 class ReviewConcern(Model):
@@ -341,18 +341,23 @@ class ResearchDelivery:
             )
         return {**report.model_dump(), "delivery": self.delivery.model_dump()}
 
-    def pending_background(self):
+    def pending_background(self, *, waiting_for_answer=False):
         from grammosaic.research.background_work import pending_for_task
 
         if self.ctx.task_id is None or self.ctx.task_generation is None:
             return []
+        unseen = self.pending_code_at_decision
+        if waiting_for_answer:
+            # A run may have finished before the assistant even asked its
+            # question. Knowing its status does not deliver its result.
+            unseen = unseen | (self.started_code - self.read_code)
         return pending_for_task(
             self.tools.service,
             self.ctx.owner,
             self.ctx.research_id,
             self.ctx.task_id,
             self.ctx.task_generation,
-            unseen_code_ids=self.pending_code_at_decision,
+            unseen_code_ids=unseen,
         )
 
     def next_step_recommendation(self, draft):
@@ -406,6 +411,7 @@ class ResearchDelivery:
         pointer = address.partition("#")[2]
         if observed.get("tool") in {
             "code.artifact", "code.execute", "code.read", "research.files", "workspace.read",
+            "workspace.reference",
         }:
             targets = cited_objects(observed, pointer)
             if len(targets) == 1:
@@ -416,6 +422,10 @@ class ResearchDelivery:
                     return {
                         "kind": "code", "run_id": target.id, "artifact_name": target.artifact_name,
                         "row_indices": target.row_indices, "selection_ids": target.selection_ids,
+                        **(
+                            {"member_focus": target.member_focus.model_dump()}
+                            if target.member_focus else {}
+                        ),
                     }
                 if target.kind == "upload":
                     return {
@@ -510,7 +520,16 @@ class ResearchDelivery:
                 "A blocking expert question remains pending; choose the actual local answer, "
                 "waiting or blocked disposition"
             )
-        pending = self.pending_background() if disposition in {"wait_background", "deliver"} else []
+        pending = []
+        if disposition == "wait_researcher":
+            pending = self.pending_background(waiting_for_answer=True)
+        elif disposition in {"wait_background", "deliver"}:
+            pending = self.pending_background()
+        elif disposition == "answer" and self.inherited_code:
+            # Answering the supplementary question does not settle independent work.
+            pending = [
+                item for item in self.pending_background() if item["id"] in self.inherited_code
+            ]
         if disposition == "wait_background" and not pending:
             raise ValueError(
                 "No background work is currently pending. Recheck current work, "

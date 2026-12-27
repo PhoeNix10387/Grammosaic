@@ -310,6 +310,10 @@ def test_weighted_finding_preserves_csv_cells_in_chart_and_report(saved_csv, com
     assert q.context["original"]["row_indices"] == [0]
     assert "7.0/45.25" in quantity_text(q)
     assert "23.0" not in quantity_text(q)
+    long_total = "21.999999999999999900"
+    reading = q.model_copy(update={"values": {**q.values, "denominator_weight": long_total}})
+    assert "7.0/≈22" in quantity_text(reading)
+    assert reading.values["denominator_weight"] == long_total
     claim = dict(
         text="The rates vary across groups.", basis="inference", qualification="", evidence_refs=[]
     )
@@ -550,6 +554,52 @@ def test_chart_cannot_attach_to_queued_execution(saved_csv):
     with pytest.raises(ConflictError):
         save_chart(service, owner, research, run.id, command())
     assert not (code_root := _root(service, run.research_id, run.id) / "views").exists(), code_root
+
+
+def test_shared_plot_data_keeps_each_charts_declared_weighting_and_column_roles():
+    from grammosaic.app.code_reports import render_saved_artifact
+
+    item = {
+        "name": "comparison.png", "media_type": "image/png", "content_base64": "",
+        "chart_data_key": "shared",
+        "chart_data": {
+            "name": "groups.csv", "run_id": "source", "columns": ["group", "n", "difference"],
+            "row_indices": [0], "rows": [["G", "37", "20.1"]],
+        },
+    }
+    rendered = set()
+
+    def plot(rule):
+        chart = {"denominator_columns": ["n"], "measure": {"weighting": rule}}
+        return render_saved_artifact(
+            {**item, "view_manifest": {"chart": chart}}, rendered_chart_tables=rendered
+        )
+
+    first, second = plot("按语言等权"), plot("组内按语言，组间按语系 <4> 等权")
+    assert "按语言等权" in first and "语系" not in first
+    assert "组间按语系 &lt;4&gt; 等权" in second and "按语言等权" not in second
+    assert all("制图时标为分母的列　n" in html for html in (first, second))
+    assert 'download="plotted-groups.csv"' in first and 'href="#report-chart-data-shared"' in second
+    assert '<td>37</td>' in first and '<td>37</td>' not in second
+
+
+def test_chart_note_distinguishes_declared_counts_from_verified_ratio():
+    from grammosaic.research.quantity_readings import CitedQuantity, quantity_text
+
+    reading = CitedQuantity(
+        reference="figure", kind="plotted_value", context={}, values={"point": 20.1},
+        semantics={
+            "label": "比例差", "unit": "percentage_points", "weighting": "组间等权",
+            "denominator_columns": {"covered": 37},
+        },
+    )
+    note = quantity_text(reading)
+    assert "组间等权" in note and "制图时标为分母的列 covered 为 37" in note
+    rate = reading.model_copy(update={
+        "values": {"point": 0.5, "numerator": 2, "denominator": 4},
+        "semantics": {"label": "比例", "unit": "fraction", "denominator_columns": {"n": 4}},
+    })
+    assert "分子与分母为 2/4" in quantity_text(rate) and "制图时" not in quantity_text(rate)
 
 
 def test_report_embeds_original_plotted_data_and_units_once_for_shared_csv(saved_csv, monkeypatch):
@@ -971,7 +1021,7 @@ def test_member_table_keeps_plot_and_exact_subgroup_evidence(saved_csv, column, 
     plotted, members = compact(receipt)["data"]["value"]["visual_selection"]["items"][0]["sources"]
     assert plotted["plotted_values"] == [["B", "2", "g1"]]
     assert "selection" not in plotted
-    assert (members["member_group"], members["records"], members["distinct_identified_languages"]) == ("trait x", 2, 1)
+    assert (members["member_group"], members["records"], members["distinct_glottocodes"]) == ("trait x", 2, 1)
     assert "rows" not in members
     assert members["records_read"]["arguments"]["result_ref"].endswith("/visual_selection/items/0/sources/1/selection")
     assert raw["items"][0]["sources"][1]["selection"]["row_indices"] == [0, 2]
@@ -1044,7 +1094,7 @@ def test_marks_keep_separate_member_tables_and_overlapping_provenance(saved_csv,
             for s in frozen.sources if s.sample_members
         ]
     brief = chart_selection_reading(selected.model_dump(), run_id=run.id, artifact_name=chart.name)
-    assert [(t["artifact_name"], t["member_unit"], t["records"], t["distinct_identified_languages"])
+    assert [(t["artifact_name"], t["member_unit"], t["records"], t["distinct_glottocodes"])
             for item in brief["items"] for t in item["member_tables"]] == [
         ("pairs.csv", "语言—社会配对记录", 2, 1), ("languages.csv", "语言", 1, 1)
     ]

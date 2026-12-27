@@ -1,6 +1,9 @@
+import { KeepMembers } from "../../shared/MemberLists";
+import { compareCharts, useChartOverlap } from "./ChartOverlap";
 import { labelWidth, labelLines, headingWidth } from "./chartLabels";
 import type { ShowReference } from "../../shared/ResearchElement";
 import { TraceButton } from "../evidence/EvidenceReader";
+import { codeTarget } from "../evidence/codeLocator";
 import { useFigureTable } from "./figureComparison";
 import { SavedSampleDistribution, tableDistributionPath } from "../samples/SavedSampleDistribution";
 import { formatNumber, formatNumericText } from "../../shared/formatNumber";
@@ -21,8 +24,9 @@ import { CiteSelection, dragSelectedMark } from "../../shared/ResearchElement";
 import { MarkChooser, type MarkChoice } from "./MarkChooser";
 import { NativeChartEditor, type ChartSaved } from "./NativeChartEditor";
 import { PosteriorDraws } from "./PosteriorDraws";
-import { chartMemberTables, jointMemberTable, memberReference, distributionGroups, memberScopes, relatedTables, type TableExploration, type FigureReference } from "./chartMemberTables";
+import { calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, memberFocusLabel, memberReference, distributionGroups, memberScopes, relatedTables, scopeNames, type TableExploration, type FigureReference } from "./chartMemberTables";
 import { NativeSourceTable } from "./NativeSourceTable";
+import { ReaderPlaceProvider, useReaderPlaces } from "../../shared/readerPlace";
 import { LanguageContributions } from "./LanguageContributions";
 import { FigureTitle, FigureTools } from "./FigureTools";
 import { ActionHint } from "../../shared/ActionHint";
@@ -185,8 +189,10 @@ export function NativeCodeView({
   const [distribution, setDistribution] = useState<TableExploration & { key: string; initialGroup?: string }>();
   const distributionTrigger = useRef<HTMLButtonElement | SVGGElement>(null);
   const chartExploreButton = useRef<HTMLButtonElement>(null);
-  const [memberKey, setMemberKey] = useState<string>();
-  const [scopeChoice, setScopeChoice] = useState<{table: string; scope: string}>();
+  type ScopeChoice = { table: string; scope: string };
+  const [localMember, setMemberKey] = useState<string>();
+  const [localScope, setScopeChoice] = useState<ScopeChoice>();
+  const [pinChoice, setPinChoice] = useState<{ ids: string[]; member?: string; scope?: ScopeChoice }>();
   const [editing, setEditing] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
   const [showWeights,setShowWeights] = useState(false);
@@ -195,6 +201,7 @@ export function NativeCodeView({
   const restoreEditFocus = useRef(false);
   const [storedValue, setValue] = useState<NativeView>();
   const value = draft ?? storedValue;
+  const overlap = useChartOverlap(run.research_id, run.id, draft ? undefined : value);
   // Use the same row bindings for the interaction hint, keyboard affordances
   // and hit testing. A citation to a different table cannot select a bar.
   const selectionByRow = useMemo(() => {
@@ -220,11 +227,17 @@ export function NativeCodeView({
   const loadedArtifact = useRef<string | null>(null);
   const emphasis = new Set(emphasizedIds);
   const artifactKey = JSON.stringify([run.id, artifact.name, artifact.sha256]);
-  const { paired: pairedTable, held, fix } = useFigureTable(!!activeReader && tableOpen, run, artifact);
+  const { paired: pairedTable, held, heldFocus, heldPlaces, fix } = useFigureTable(!!activeReader && tableOpen, run, artifact);
+  const localPlaces = useReaderPlaces();
+  // The pinned table and the live figure can refer to different subsets of
+  // the same mark. Neither side's choices should silently replace the other.
+  const heldChoice = pinChoice?.ids === held ? pinChoice : undefined;
+  const memberKey = held ? heldChoice?.member : localMember;
+  const scopeChoice = held ? heldChoice?.scope : localScope;
   const [error, setError] = useState("");
   const [selection, setSelection] = useState<{
     ids: string[];
-    origin: "original" | "linked" | "local";
+    origin: "original" | "local";
   }>({ ids: selectionIds ?? [], origin: "original" });
   const selected = selection.ids;
   const basis = held ?? selected;
@@ -291,7 +304,16 @@ export function NativeCodeView({
   const ignoreClick = useRef(false);
   const [markChoice, setMarkChoice] = useState<MarkChoice>();
   const [brush, setBrush] = useState<(PlotBox & { extend: boolean }) | null>(null);
-  const appliedObjects = useRef<ObjectSelection>(undefined);
+  const linkedMarks = useMemo(() => {
+    const ids = new Set<string>();
+    if (!linkedSelection) return ids;
+    const keys = new Set(linkedSelection.keys);
+    for (const mark of value?.selections ?? []) {
+      if (mark.members?.some(m => m.visualization_id === linkedSelection.visualization_id &&
+        m.keys.some(key => keys.has(key)))) ids.add(mark.id);
+    }
+    return ids;
+  }, [linkedSelection, value]);
   useEffect(() => {
     if (draft) return;
     const controller = new AbortController();
@@ -303,6 +325,7 @@ export function NativeCodeView({
     setShowWeights(false);
     setMarkChoice(undefined);
     setBarChoice({});
+    setPinChoice(undefined);
     setScopeChoice(undefined);
     setMemberKey(undefined);
     setValue(undefined);
@@ -340,30 +363,7 @@ export function NativeCodeView({
     setMemberKey(undefined);
     lastOriginal.current = originalIds;
     setSelection({ ids: selectionIds ?? [], origin: "original" });
-    appliedObjects.current =
-      selectionIds != null || selectionRequest ? linkedSelection : undefined;
   }, [originalIds, selectionRequest]);
-  useEffect(() => {
-    if (
-      !linkedSelection ||
-      !value ||
-      appliedObjects.current === linkedSelection
-    )
-      return;
-    appliedObjects.current = linkedSelection;
-    setSelection({
-      origin: "linked",
-      ids: (value.selections ?? [])
-        .filter((s) =>
-          s.members?.some(
-            (m) =>
-              m.visualization_id === linkedSelection.visualization_id &&
-              m.keys.some((k) => linkedSelection.keys.includes(k)),
-          ),
-        )
-        .map((s) => s.id),
-    });
-  }, [linkedSelection, value]);
   const membersFor = (ids: string[]) => {
     const members = value?.selections?.flatMap((s) => s.members ?? []) ?? [];
     return [...new Set(members.map((m) => m.visualization_id))].map(
@@ -392,36 +392,64 @@ export function NativeCodeView({
     )
       onObjects?.(membersFor(selected));
   }, [value, selection.origin, JSON.stringify(selected)]);
-  const invalid = selected.some(id => !(value?.selections ?? []).some(s => s.id === id));
-  const canExploreSelection = held ? held.length === basisItems.length
-    : !invalid && (!selected.length || selection.origin !== "linked");
-  const members = canExploreSelection ? selectedMemberTables : [];
+  const missingMark = basis.length !== basisItems.length;
+  const marksAvailable = !missingMark;
+  const members = marksAvailable ? selectedMemberTables : [];
   const joint = jointMemberTable(members, basis.length);
   const memberTables = joint ? [joint, ...members] : members;
-  const previous = selection.origin === "original" && !held ? memberFocus : null;
-  const originalTable = previous && memberTables.find(table => table.runId === previous.run_id
-    && table.name === previous.artifact_name && previous.row_indices.every(i => table.rows.includes(i)));
-  const member = memberTables.find(table => table.key === memberKey) ?? originalTable ?? memberTables[0];
+  const previous = memberKey ? null : held ? heldFocus : selection.origin === "original" ? memberFocus : null;
+  // A combined rate citation must be supported by every operand, even when
+  // one bar happens to have exactly the rows named by the citation.
+  const restoreTables = basis.length > 1 && previous && ["numerator", "denominator", "remainder"].includes(previous.role)
+    ? (joint ? [joint] : []) : memberTables;
+  const originalTable = previous ? restoreTables.find(table => matchesMemberFocus(table, previous)) : undefined;
+  const missingMembers = !!previous && !originalTable;
+  const invalid = missingMark || missingMembers;
+  const canExploreSelection = marksAvailable && !missingMembers;
+  const member = previous ? originalTable : memberTables.find(table => table.key === memberKey) ?? memberTables[0];
+  // Keep the other marks highlighted so one can switch back to the union. A
+  // single operand's reference, including a zero cell, belongs only to its mark.
+  const operand = joint && member?.markId ? basisItems.find(mark => mark.id === member.markId) : undefined;
+  const readingItems = operand ? [operand] : basisItems;
+  const readingIds = operand ? [operand.id] : basis;
   const scopes = member ? memberScopes(member) : [];
   // Before the figure loads both tables are undefined. Only a matched table can restore a cited subset.
   const restored = originalTable && originalTable === member ? previous : null;
-  if (restored?.role === "records") scopes.unshift({
+  // Navigation can carry the ordinary member list. Reuse its scope without
+  // turning a cited intersection (with its own denominator) into a plain list.
+  const restoredList = restored?.role === "records" && !restored.reference_rows
+    ? scopes.find(s => (s.key === "all" || s.key.startsWith("group:")) &&
+        s.rows.length === restored.row_indices.length && s.rows.every((row, i) => row === restored.row_indices[i]))
+    : undefined;
+  if (restored?.role === "excluded" && restored.row_indices.length !== member?.proportion?.excluded?.length) {
+    scopes.unshift({key: "excluded:original", label: "所选记录（未纳入）", rows: restored.row_indices});
+  } else if (restored?.role === "records" && !restoredList) scopes.unshift({
     key: "records", label: restored.reference_rows
-      ? "提问所选（参照 " + restored.reference_rows.length + " 条）" : "提问所选",
+      ? "所选记录（参照 " + restored.reference_rows.length + " 条）" : "所选记录",
     rows: restored.row_indices,
   });
+  // A 100% cell has one row set but two possible roles. Keep an explicit
+  // numerator citation even if the default view only offers the whole group.
+  else if (restored && !restoredList && !scopes.some(s => s.key === restored.role))
+    scopes.unshift({ key: restored.role, label: scopeNames[restored.role], rows: restored.row_indices });
   const scope = scopes.find(s => scopeChoice?.table === member?.key && s.key === scopeChoice?.scope)
-    ?? scopes.find(s => s.key === restored?.role) ?? scopes[0];
-  const focusRole = scope?.key === "numerator" || scope?.key === "remainder" || scope?.key === "denominator"
-    ? scope.key : "records";
+    ?? restoredList ?? scopes.find(s => s.key === "excluded:original" || s.key === restored?.role) ?? scopes[0];
+  const focusRole = scope?.key.startsWith("excluded") ? "excluded"
+    : scope?.key === "numerator" || scope?.key === "remainder" || scope?.key === "denominator"
+      ? scope.key : "records";
   const referenceFor = (ids: string[]): FigureReference => ({
     kind: "code", run_id: run.id, artifact_name: artifact.name, selection_ids: ids,
   });
-  const focused = restored && scope.key === restored.role
-    ? {...referenceFor(basis),member_focus:restored}
-    : member && !member.derived && (focusRole !== "records" || scope.rows.length)
-    ? memberReference(referenceFor(basis), member, scope.rows,
-        (basis.length > 1 && joint !== member) || !member.proportion?.denominator ? "records" : focusRole)
+  // A member focus names a file and row numbers. It cannot disambiguate two
+  // different units or record-key columns in that same file on the same mark.
+  const ambiguous = member && members.some(t => t.runId === member.runId && t.name === member.name &&
+    t.identity !== member.identity && t.markId && readingIds.includes(t.markId));
+  const role = ((readingIds.length > 1 && joint !== member) || !member?.proportion?.denominator?.length) &&
+    focusRole !== "excluded" ? "records" : focusRole;
+  const focused = ambiguous ? undefined : restored && scope.key === restored.role && restored.row_indices.length === scope.rows.length
+    ? {...referenceFor(readingIds),member_focus:restored}
+    : member && (scope.rows.length || role === "numerator")
+    ? memberReference(referenceFor(readingIds), member, scope.rows, role)
     : undefined;
   const selectedReference = selected.length && !invalid
     ? (!held && focused) || referenceFor(selected) : null;
@@ -430,8 +458,9 @@ export function NativeCodeView({
     const { role, row_indices: rows, reference_rows: base } = selectedReference.member_focus;
     if (base && (role === "numerator" || role === "remainder")) {
       const fraction = `${role === "numerator" ? rows.length : base.length - rows.length}/${base.length}`;
-      if (!caption.includes(`（${fraction}）`) && !caption.includes(`(${fraction})`))
-        return `${caption}，${scope.label} ${rows.length}/${base.length} 条记录`;
+      if (member.weights || readingIds.length > 1 ||
+          (!caption.includes(`（${fraction}）`) && !caption.includes(`(${fraction})`)))
+        return `${caption}，${memberFocusLabel(selectedReference.member_focus, readingIds.length > 1)}`;
       if (role === "numerator") return `${caption}，已选分子`;
     }
     return `${caption}，${scope.label} ${rows.length} 条记录`;
@@ -442,7 +471,7 @@ export function NativeCodeView({
   useLayoutEffect(() => {
     if (!userSelected.current) return;
     userSelected.current = false;
-    if (!onSelectReading || invalid || !value || (held && selected.length)) return;
+    if (!onSelectReading || invalid || !value || held) return;
     const position = selectedReference ?? {
       kind: "code" as const, run_id: run.id, artifact_name: artifact.name, selection_ids: null,
     };
@@ -456,19 +485,20 @@ export function NativeCodeView({
     const valid =
       loadedArtifact.current === artifactKey &&
       value &&
-      selected.every((id) => value.selections?.some((item) => item.id === id));
-    if (distribution?.key === artifactKey || tableOpen) return;
+      !invalid;
+    if (distribution?.key === artifactKey || (tableOpen && !invalid)) return;
     const ref = valid ? selectedReference ?? {
       kind: "code" as const, run_id: run.id, artifact_name: artifact.name,
       selection_ids: selected.length ? selected : null,
     } : null;
-    const caption = activeReader && selected.length === 1 && plottedCaption;
+    const caption = activeReader && ref?.selection_ids?.length === 1 && plottedCaption;
     if (ref && caption) onReference?.(ref, { label: describeSelection(caption) });
     else onReference?.(ref);
-  }, [referenceKey, value, distribution, tableOpen, activeReader]);
+  }, [referenceKey, value, distribution, tableOpen, activeReader, invalid]);
   const choose = (ids: string[]) => {
     userSelected.current = true;
-    if (!held) { setScopeChoice(undefined); setMemberKey(undefined); }
+    setScopeChoice(undefined);
+    setMemberKey(undefined);
     setSelection({ ids, origin: "local" });
   };
   if (error) return <p role="alert">图形读取失败：{error}</p>;
@@ -767,18 +797,19 @@ export function NativeCodeView({
   const sourceRunId = chart.source.run_id ?? run.id;
   const contrast = barContrast(pairedReading, marks);
   const selectionLabels = new Map((value.selections ?? []).map(s => [s.id, s.label]));
-  const pairComparison = composition && selection.origin !== "linked"
+  const pairComparison = composition
     ? compositionComparison(value, selectionByRow, selected) : undefined;
   const hiddenSelection = composition?.group && selected.some(id =>
     !composition.bands.some(band => selectionByRow.get(band.index)?.has(id)));
-  const selectedSourceRowIndices = [...new Set(basisItems.flatMap((item) =>
+  const calculations = canExploreSelection ? calculationTables(readingItems, value.linked_rows) : [];
+  const selectedSourceRowIndices = [...new Set(readingItems.flatMap((item) =>
     item.sources
       .filter((source) =>
         (source.run_id ?? run.id) === sourceRunId && source.artifact_name === chart.source.artifact_name)
       .flatMap((source) => source.row_indices),
   ))].sort((a, b) => a - b);
-  const compare = focusRole === "numerator" && member?.proportion?.denominator && !member.derived &&
-    member.proportion.numerator?.length && basis.length === 1
+  const compare = focusRole === "numerator" && member?.proportion?.denominator &&
+    member.proportion.numerator?.length && readingIds.length === 1
     ? {numerator: member.proportion.numerator, denominator:member.proportion.denominator} : undefined;
   const groupsForScope = member && distributionGroups(member, scope.key);
   const canExplorePlot = canExploreSelection && !member && columns.includes("glottocode")
@@ -809,31 +840,50 @@ export function NativeCodeView({
     .filter(id => !generatedSelectionIds.has(id))
     .map(id => selectionLabels.get(id))
     .filter((label): label is string => !!label))];
-  const markDescription = (p: typeof points[number]) => {
+  const markReading = (p: typeof points[number]) => {
     const category = categorical || categoryScatter ? categoryLabel(p.row[xi]) : formatNumericText(p.row[xi]);
     const group = gi < 0 ? "" : chart.group_labels?.[p.group] ?? p.group;
     const fraction = fractions?.[p.index];
     const names = categorical ? [] : namesFor(markIds(p));
     // The author may have named this point and described the observation.
     // The stable key remains on the mark and in its source record.
-    if (categoryScatter && names.length) return [...names, category, group].filter(Boolean).join("，");
+    if (categoryScatter && names.length) return {name: [...names, category, group].filter(Boolean).join("，")};
     const subject = pointKey >= 0 ? p.row[pointKey] : names.join("、");
     const measure = (guide?.rows[p.index]?.estimate ?? markValue(p.y)) +
       (percentUnit === "百分点" ? " 个百分点" : "") + countSuffix(fraction, category, group);
-    return [subject, category, group].filter(Boolean).join("，") + "　" + measure;
+    return {name: [subject, category, group].filter(Boolean).join("，"), measure};
+  };
+  const markDescription = (p: typeof points[number]) => {
+    const {name, measure} = markReading(p);
+    return measure ? name + "　" + measure : name;
   };
   const selectFrom = (anchor: Element, title: string, candidates: typeof points, extend: boolean) => {
     setMarkChoice({anchor, title, extend, rows: candidates.map(p => ({
       ids: markIds(p), row: value.row_indices[p.index], text: markDescription(p),
     })).filter(item => item.ids.length)});
   };
-  const selectedPoints = selectedItems.length === 1 && !composition
-    ? points.filter(p => markIds(p).includes(selectedItems[0].id)) : [];
-  const selectedName = selectedItems.length === 1
+  const cited = !held && operand ? operand : selectedItems.length === 1 ? selectedItems[0] : undefined;
+  const selectedPoints = cited && !composition
+    ? points.filter(p => markIds(p).includes(cited.id)) : [];
+  const selectedName = cited
     ? selectedPoints.length === 1 ? markDescription(selectedPoints[0])
-      : selectedItems[0].label + "（" + selectedItems[0].unit + "）"
+      : cited.label + "（" + cited.unit + "）"
     : `已选 ${selectedItems.length} 个对象`;
   const selectedCaption = describeSelection(selectedName);
+  const count = member?.proportion?.numerator && member.proportion.denominator?.length
+    ? member.proportion.numerator.length + "/" + member.proportion.denominator.length : undefined;
+  const reading = selectedPoints.length === 1 ? markReading(selectedPoints[0]) : undefined;
+  const comparisonName = held ? member?.label : reading?.name || selectedName;
+  const hasRecordKeys = !!(member?.languageKeyColumn || member?.societyKeyColumn);
+  const cross = !draft && !editing ? compareCharts(overlap,
+    focused && member && scope.rows.length && focusRole !== "excluded" ? {
+      research: run.research_id, identity: member.identity, reference: focused, rows: scope.rows, hasRecordKeys,
+      caption: "「" + (comparisonName || selectedName) + "」" +
+        (scope.key === "records" && focused.member_focus?.reference_rows ? "原参照组" :
+          scopes.length > 1 ? scope.label : ""),
+      original: [reading?.name && reading.measure && "原图 " + reading.measure,
+        count && !selectedName.includes(count) && "原行 " + count].filter(Boolean).join("，"),
+    } : undefined) : undefined;
   if (!draft) plottedCaption = selectedName;
   const locate = (event: PointerEvent<SVGSVGElement>) => {
     const matrix = event.currentTarget.getScreenCTM?.();
@@ -1040,9 +1090,9 @@ export function NativeCodeView({
             </button>
           )}
           {!editing && !tableOpen && relatedResults}
-          {!editing && !tableOpen && !invalid && <TraceButton research={run.research_id} target={{
-            kind:"code", id:run.id, artifact_name:artifact.name, ...(selected.length ? { selection_ids:selected } : {}),
-          }} />}
+          {!editing && !tableOpen && !invalid && <TraceButton research={run.research_id} target={selectedReference
+            ? codeTarget(selectedReference)
+            : { kind:"code", id:run.id, artifact_name:artifact.name }} />}
           {value.group_rates?.partition && !editing && !tableOpen &&
             <button className="native-bar-mode" type="button" onClick={() => setBarChoice({raw: !barChoice.raw})}>
               {barChoice.raw ? "看组内构成" : "查看原图"}
@@ -1082,7 +1132,11 @@ export function NativeCodeView({
             key_comparisons: value.key_comparisons,
             comparison_refs: value.comparison_refs,
             selections: value.derived_selections ? [] :
-              value.selections?.filter((item) => !generatedSelectionIds.has(item.id)),
+              value.selections?.filter((item) => !generatedSelectionIds.has(item.id)).map(item => ({
+                ...item,
+                // member_links is the durable declaration. Resolve it again on the new chart.
+                sources: item.sources.flatMap(({derived_from, ...source}) => derived_from == null ? [source] : []),
+              })),
             primary: value.primary,
             replaces: { run_id: run.id, artifact_name: artifact.name },
           }}
@@ -1092,18 +1146,23 @@ export function NativeCodeView({
         />
       )}
       {!draft && !editing && <div className="native-code-source">
+        <ReaderPlaceProvider value={heldPlaces ?? localPlaces}>
         <NativeSourceTable
           researchId={run.research_id}
           runId={sourceRunId}
           name={chart.source.artifact_name}
           rowIndices={selectedSourceRowIndices}
           plot={chart}
-          related={canExploreSelection ? relatedTables(basisItems, run.id, chart.source) : []}
-          plotLabel={canExploreSelection && basisItems.length === 1 ? basisItems[0].label : undefined}
-          fixedLabel={held && (basisItems.length === 1 ? basisItems[0].label : `${held.length} 个对象`)}
-          onFix={fix && selectedReference && canExploreSelection ? () => fix(selected) : undefined}
-          unavailable={!canExploreSelection && selected.length ? "图上仅标示关联位置，无法从中确定所选成员。" :
-            basis.length && !member && !canExplorePlot ? "可核对绘图原行，图中未记录逐项成员。" : undefined}
+          overlap={cross?.reference}
+          related={canExploreSelection ? [...relatedTables(readingItems, run.id, chart.source), ...calculations] : []}
+          plotLabel={canExploreSelection && readingItems.length === 1 ? readingItems[0].label : undefined}
+          fixedLabel={held && (readingItems.length === 1 ? readingItems[0].label : `${held.length} 个对象`)}
+          onFix={fix && selectedReference && canExploreSelection ? () => fix(selectedReference) : undefined}
+          unavailable={canExploreSelection && basis.length && !member
+            ? calculations.length
+              ? `数表可核对计算原行${calculations.length === 1 ? `（${calculations[0].rows.length} 条）` : ""}，图中未记录逐项成员。`
+              : "可核对绘图原行，图中未记录逐项成员。"
+            : undefined}
           plotGroups={spatialGroups}
           expanded={tableOpen}
           paired={pairedTable}
@@ -1112,25 +1171,35 @@ export function NativeCodeView({
             distributionTrigger.current = trigger;
             setDistribution({ ...sample, key: artifactKey });
           }}
-          onReference={spatial ? undefined : onReference}
+          onReference={spatial || invalid ? undefined : onReference}
           member={member && {...member, chartReference: focused, compare, groups: groupsForScope, key: JSON.stringify([member.key, scope.key]),
             rows: scope.rows, scopeLabel: scope.key === "all" ? undefined : scope.label,
             scopes, activeScope: scope.key, chooseScope: (next) => {
-              userSelected.current = true;
-              setScopeChoice({table: member.key, scope: next});
+              const choice = {table: member.key, scope: next};
+              if (held) setPinChoice({ids: held, member: memberKey, scope: choice});
+              else {
+                userSelected.current = true;
+                setScopeChoice(choice);
+              }
             }}}
         >
           {(invalid || selected.length > 0 || held) && (
             <div className="code-table-selection chart-object-tools">
               {invalid ? (
-                <p role="alert">原选择包含未知对象，请清除后重新选择。</p>
+                <p role="alert">{missingMark ? "原选择包含未知对象，请清除后重新选择。"
+                  : "无法核对这处引用的原始名单或参照范围。请清除选择后重新选取。"}</p>
               ) : selectedReference && !tableOpen ? (
                 <CiteSelection researchId={run.research_id} reference={selectedReference}
                   summary={selectedName} selectionLabel={selectedCaption} />
               ) : null}
               {member && (memberTables.length > 1 ? (
                 <label className="native-member-choice">查看成员
-                  <select value={member.key} onChange={event => {userSelected.current = true; setMemberKey(event.target.value);}}>
+                  <select value={member.key} onChange={event => {
+                    if (held) return setPinChoice({ids: held, member: event.target.value});
+                    userSelected.current = true;
+                    setScopeChoice(undefined);
+                    setMemberKey(event.target.value);
+                  }}>
                     {memberTables.map(table => (
                       <option key={table.key} value={table.key}>
                         {table.label}（{table.name}{table.glottocodeColumn && table.glottocodeColumn !== "glottocode" ? "，语言列：" + table.glottocodeColumn : ""}，{table.rows.length} 条记录{table.memberUnit ? "，单位：" + table.memberUnit : ""}）
@@ -1152,6 +1221,30 @@ export function NativeCodeView({
               )}
             </div>
           )}
+          {!tableOpen && !selected.length && linkedMarks.size > 0 && <span className="native-code-hint">
+            图中标出关联位置，点选后可核对原行。
+          </span>}
+          {!tableOpen && count && !selectedName.includes(count) && !member?.multipleBases && (
+            <span className="native-code-hint">分子 / 完整分母　{count} 行</span>
+          )}
+          {!tableOpen && ambiguous && <span className="native-code-hint">
+            这份表有多种成员定义。请打开名单，按原行引用。
+          </span>}
+          {!tableOpen && focused && scope.rows.length > 0 && hasRecordKeys && !cross?.reference && (
+            <KeepMembers source={focused} count={scope.rows.length}/>
+          )}
+          {!tableOpen && cross?.tools}
+          {!tableOpen && (member?.weights || member?.multipleBases) && (
+            <div className="native-member-counts">
+              <span>{member.multipleBases
+                ? member.weights ? "名单按原表行计，同一种语言可能重复出现。" : "名单合并原表行，各组比例分别计算。"
+                : "名单按原表行计。"}</span>
+              {member.weights && (member.weights.length <= 2 && new Set(member.weights.map(w => w.label)).size === member.weights.length
+                ? <div className="native-group-weights"><span>目标档权重 / 全组权重</span>{member.weights.map(w =>
+                  <span key={w.label}>{w.label} <b>{formatNumber(w.positive)} / {formatNumber(w.total)}</b></span>)}</div>
+                : <span>各组单独加权，切换到单组可查权重。</span>)}
+            </div>
+          )}
           {selectionLimit && !tableOpen && !selected.length && (
             <div className="native-code-hint"><p>{selectionLimit}</p></div>
           )}
@@ -1161,9 +1254,11 @@ export function NativeCodeView({
             </div>
           )}
         </NativeSourceTable>
+        </ReaderPlaceProvider>
       </div>}
       <figure className="native-code-figure" hidden={editing || (tableOpen && !pairedTable)}>
       <FigureCaption research={run.research_id} view={value} annotated={!!contrast} draft={!!draft} besideTable={pairedTable && !!pairedReading}
+        selection={!held && canExploreSelection && selected.length ? {runId:run.id, rows:selectedSourceRowIndices} : undefined}
         showCalculation={pairedTable} composition={composition ? (composition.group ? "aligned" : "full") : undefined} />
       <div className="native-code-chart" onMouseDownCapture={(event) => {
         // Keep pointer focus on the mark without letting the browser reveal
@@ -1218,7 +1313,7 @@ export function NativeCodeView({
                 if(entire) setScopeChoice({table:entire.key,scope:"denominator"});
               }
             }}
-            selections={selectionByRow} selected={visibleSelection} emphasis={emphasis} toggle={toggleMarks}/> :
+            selections={selectionByRow} selected={visibleSelection} emphasis={new Set([...emphasis, ...overlap.highlights, ...linkedMarks])} toggle={toggleMarks}/> :
           <g data-chart-plot="">
             {categoryBlocks.map(
               ({ category, lines, start, height, center, members }) => (
@@ -1350,6 +1445,7 @@ export function NativeCodeView({
             {marks.map(({ point: p, cx, cy, band, hitStart }) => {
               const ids = markIds(p);
               const active = ids.some((id) => visibleSelection.has(id));
+              const linked = ids.some(id => overlap.highlights.has(id) || linkedMarks.has(id));
               const emphasized = ids.some(id => emphasis.has(id));
               const fill = color(p.group);
               const category = categorical || categoryScatter ? categoryLabel(p.row[xi]) : p.row[xi];
@@ -1373,6 +1469,7 @@ export function NativeCodeView({
                 <g
                   key={p.index}
                   data-finding-emphasis={emphasized || undefined}
+                  data-overlap={linked || undefined}
                   data-legend-muted={!active && !emphasized ? dimGroup(p.group) : undefined}
                   data-source-row={value.row_indices[p.index]}
                   data-object-key={pointKey < 0 ? undefined : p.row[pointKey]}
@@ -1417,7 +1514,7 @@ export function NativeCodeView({
                     <path data-row-wash="" pointerEvents="all" aria-hidden="true"
                       d={`M${hitStart} ${cy + (guide ? 9 : 0) - band / 2}H${plotSize.width}v${band}H${hitStart}Z`} />
                   )}
-                  {emphasized && (bar ? (
+                  {(emphasized || linked) && (bar ? (
                     <rect x={Math.min(x(0), cx) - 3} y={cy - 9}
                       width={Math.abs(x(0) - cx) + 6} height="18"
                       fill="none" stroke={plotColors.selection} strokeWidth="2"

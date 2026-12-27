@@ -26,7 +26,7 @@ const bound = (n: number, min: number, max: number) => Math.max(min, Math.min(n,
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const sizeKey = (id: string) => `grammosaic.panel-layout.${id}`;
 
-export function readLayout(id: string, width: number): Layout {
+function readLayout(id: string, width: number): Layout {
   try {
     const value = JSON.parse(localStorage.getItem(sizeKey(id)) || "null");
     if (value && ["floating", "left", "right", "bottom"].includes(value.placement)
@@ -44,7 +44,7 @@ export function readLayout(id: string, width: number): Layout {
     // The panel remains usable without browser storage.
   }
   return {
-    placement: id === "workspace-assistant" ? "right" : id === "workspace-materials" ? "left" : "floating",
+    placement: id === "workspace-assistant" ? "right" : "floating",
     width,
   };
 }

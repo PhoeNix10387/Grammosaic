@@ -38,6 +38,20 @@ class PublicSiteTLSFailure(httpx.ConnectError):
         return handshake_failure(self.__cause__) == "interrupted"
 
 
+def parse_project_proxy(address):
+    """Use the same HTTP(S) endpoint for the TCP probe and CONNECT."""
+    try:
+        proxy = httpx.Proxy(address)
+        url = proxy.url
+        if url.scheme not in {"http", "https"} or not url.host:
+            raise ValueError
+        if url.port is not None and not 1 <= url.port <= 65535:
+            raise ValueError
+        return proxy
+    except (ValueError, httpx.InvalidURL):
+        raise httpx.ProxyError("Invalid project proxy configuration") from None
+
+
 class PublicProxyTransport(httpx.AsyncBaseTransport):
     """Keep the pinned network address separate from the site's TLS identity.
 
@@ -47,13 +61,7 @@ class PublicProxyTransport(httpx.AsyncBaseTransport):
     """
 
     def __init__(self, address):
-        try:
-            self.proxy = httpx.Proxy(address)
-            url = self.proxy.url
-            if url.scheme not in {"http", "https"} or not url.host or url.port == 0:
-                raise ValueError
-        except (ValueError, httpx.InvalidURL):
-            raise httpx.ProxyError("Invalid project proxy configuration") from None
+        self.proxy = parse_project_proxy(address)
         self.stack = AsyncExitStack()
 
     async def aclose(self):

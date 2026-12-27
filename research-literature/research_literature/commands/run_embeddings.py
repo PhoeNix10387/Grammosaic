@@ -9,7 +9,15 @@ from pathlib import Path
 
 import numpy as np
 
-from research_literature.reading.identity import check_block, sha256, text_hash
+from research_literature.preparation.embedding_shards import (
+    completed_manifest,
+    output_paths,
+    read_shard,
+    source_chunks,
+    write_shard,
+)
+from research_literature.preparation.files import write_json
+from research_literature.reading.identity import sha256, text_hash
 from research_literature.search.profile import PROFILE
 
 
@@ -51,56 +59,17 @@ def expected_rows(plan_dir, rec):
         )
 
 
-def output_paths(out, rec):
-    folder = out / "documents" / rec["file_sha256"]
-    return folder, folder / "vectors.npy", folder / "rows.jsonl", folder / "record.json"
-
-
 def verify_shard(out, rec, rows, plan_hash):
-    folder, vectors_path, rows_path, record_path = output_paths(out, rec)
+    """Return a verified manifest entry, or None for a worker that has not committed."""
+    record_path = output_paths(out, rec)[3]
     if not record_path.is_file():
-        return False
-    record = json.loads(record_path.read_text())
-    if (
-        record.get("plan_sha256") != plan_hash
-        or record.get("document_id") != rec["document_id"]
-        or record.get("source_sha256") != rec["sqlite_sha256"]
-        or record.get("rows") != len(rows)
-    ):
-        raise ValueError(f"Completed shard identity differs: {folder}")
-    if (
-        sha256(vectors_path) != record["vectors_sha256"]
-        or sha256(rows_path) != record["rows_sha256"]
-    ):
-        raise ValueError(f"Completed shard checksum differs: {folder}")
-    saved = [json.loads(line) for line in rows_path.read_text().splitlines()]
-    if saved != [{"ordinal": a, "chunk_id": b, "text_sha256": c} for a, b, c, _ in rows]:
-        raise ValueError(f"Completed shard row mapping differs: {folder}")
-    vectors = np.load(vectors_path, mmap_mode="r", allow_pickle=False)
-    if (
-        vectors.shape != (len(rows), PROFILE["embedding"]["dimension"])
-        or vectors.dtype != np.float32
-    ):
-        raise ValueError(f"Completed shard vector shape/dtype differs: {folder}")
-    if not np.isfinite(vectors).all() or (
-        len(rows) and not np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=2e-4)
-    ):
-        raise ValueError(f"Completed shard has non-finite or non-unit vectors: {folder}")
-    return True
+        return None
+    item, _, _ = read_shard(out, rec, plan_hash, expected_rows=rows)
+    return item
 
 
 def source_texts(plan, rec, rows):
-    chunks = Path(plan["chunk_root"])
-    path = chunks / rec["relative_path"]
-    if sha256(path) != rec["sqlite_sha256"]:
-        raise ValueError(f"Source shard changed: {rec['document_id']}")
-    texts = []
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
-        for (payload,) in db.execute("SELECT payload FROM chunks ORDER BY id"):
-            block = json.loads(payload)
-            value = check_block(block, rec["document_id"])
-            if value is not None:
-                texts.append((block["id"], value))
+    texts = source_chunks(Path(plan["chunk_root"]), rec)
     if len(texts) != len(rows) or any(
         ident != row[1] or text_hash(value) != row[2]
         for (ident, value), row in zip(texts, rows, strict=True)
@@ -186,33 +155,7 @@ def worker(plan_dir, out, lane):
         ):
             raise ValueError(f"Tokenizer count changed: {identity}")
         vectors = encode_document(model, tokenizer, texts, rows)
-        folder, vectors_path, rows_path, record_path = output_paths(out, rec)
-        folder.mkdir(parents=True, exist_ok=True)
-        temp_vectors = folder / "vectors.npy.tmp"
-        with temp_vectors.open("wb") as stream:
-            np.save(stream, vectors)
-        temp_rows = folder / "rows.jsonl.tmp"
-        temp_rows.write_text(
-            "".join(
-                json.dumps({"ordinal": a, "chunk_id": b, "text_sha256": c}) + "\n"
-                for a, b, c, _ in rows
-            )
-        )
-        temp_vectors.replace(vectors_path)
-        temp_rows.replace(rows_path)
-        record = {
-            "document_id": identity,
-            "file_sha256": rec["file_sha256"],
-            "source_sha256": rec["sqlite_sha256"],
-            "plan_sha256": plan_hash,
-            "model": PROFILE["embedding"],
-            "rows": len(rows),
-            "vectors_sha256": sha256(vectors_path),
-            "rows_sha256": sha256(rows_path),
-        }
-        temp_record = folder / "record.json.tmp"
-        temp_record.write_text(json.dumps(record, indent=2) + "\n")
-        temp_record.replace(record_path)
+        write_shard(out, rec, rows, plan_hash, vectors)
         completed += 1
         print(
             json.dumps(
@@ -275,28 +218,14 @@ def verify_all(plan_dir, out):
         if sha256(Path(plan["chunk_root"]) / rec["relative_path"]) != rec["sqlite_sha256"]:
             raise ValueError(f"Frozen source shard changed: {rec['document_id']}")
         rows = expected_rows(plan_dir, rec)
-        if not verify_shard(out, rec, rows, plan_hash):
+        item = verify_shard(out, rec, rows, plan_hash)
+        if not item:
             raise ValueError(f"Incomplete document: {rec['document_id']}")
-        verified.append(
-            {
-                "document_id": rec["document_id"],
-                "file_sha256": rec["file_sha256"],
-                "row_start": rec["row_start"],
-                "row_count": rec["row_count"],
-                "record_sha256": sha256(output_paths(out, rec)[3]),
-            }
-        )
+        verified.append(item)
     if sum(r["row_count"] for r in verified) != plan["statistics"]["prose_blocks"]:
         raise ValueError("Incomplete corpus coverage")
-    manifest = {
-        "status": "complete_not_selected",
-        "profile": PROFILE["id"],
-        "plan_sha256": plan_hash,
-        "documents": verified,
-    }
-    temp = out / "manifest.json.tmp"
-    temp.write_text(json.dumps(manifest, indent=2) + "\n")
-    temp.replace(out / "manifest.json")
+    manifest = completed_manifest(plan_hash, verified)
+    write_json(out / "manifest.json", manifest)
     print(
         json.dumps(
             {

@@ -14,13 +14,14 @@ from pydantic import (
 from grammosaic.data.exploration.types import (
     CoverageSelection,
     ExplorationQuery,
+    PairingReference,
     ProductMethod,
     ReductionMethod,
     TransformDraft,
 )
 from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
-from grammosaic.research.evidence_parts import EvidencePart
+from grammosaic.research.evidence_parts import ChartMemberFocus, EvidencePart
 from grammosaic.research.operation_basis import OperationBasis
 
 VisualizationView = Literal["linked", "map", "phylogeny", "missing", "sample"]
@@ -60,6 +61,11 @@ class MaterialContent(Model):
 
 class Material(MaterialContent):
     id: str = Field(min_length=1)
+    reference_only: bool = Field(
+        default_factory=bool,
+        exclude_if=lambda value: not value,
+        description="Retained with a discussion. Explicitly save it before using it for delivery.",
+    )
 
 
 class ChoiceOrigin(Model):
@@ -88,6 +94,10 @@ RecordKind = Literal[
     ]
 
 
+RowIndices = list[Annotated[StrictInt, Field(ge=0)]]
+MarkIds = list[Annotated[str, Field(min_length=1)]]
+
+
 class RecordTarget(EvidencePart):
     """Actual saved work or material discussed by a research record."""
 
@@ -97,18 +107,20 @@ class RecordTarget(EvidencePart):
     ]
     id: str = Field(min_length=1)
     artifact_name: str | None = None
-    selection_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(
+    selection_ids: MarkIds | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None,
         description="Optional exact mark IDs in this original native chart, from code.artifact(mark_query).",
     )
 
-    row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+    row_indices: RowIndices | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None,
     )
 
     def overlaps(self, other: "RecordTarget") -> bool:
         """Whether two references share an addressed research object or part of it."""
         if (self.kind, self.id) != (other.kind, other.id):
+            return False
+        if self.source_record != other.source_record:
             return False
         if self.kind == "code" and (
             self.pointer
@@ -121,13 +133,23 @@ class RecordTarget(EvidencePart):
             return False
         if self.artifact_name and other.artifact_name and self.artifact_name != other.artifact_name:
             return False
+        if (
+            self.member_focus
+            and other.member_focus
+            and self.member_focus.key() != other.member_focus.key()
+        ):
+            return False
         if self.version and other.version and self.version != other.version:
             return False
         if self.column and other.column and self.column != other.column:
             return False
-        if self.pointer and other.pointer and not (
-            (self.pointer + "/").startswith(other.pointer + "/")
-            or (other.pointer + "/").startswith(self.pointer + "/")
+        if (
+            self.pointer
+            and other.pointer
+            and not (
+                (self.pointer + "/").startswith(other.pointer + "/")
+                or (other.pointer + "/").startswith(self.pointer + "/")
+            )
         ):
             return False
         if self.sample_reading and other.sample_reading and not (
@@ -158,6 +180,8 @@ class RecordTarget(EvidencePart):
             return False
         if requested.selection_ids and not self.selection_ids:
             return False
+        if requested.member_focus and not self.member_focus:
+            return False
         return self.overlaps(requested)
 
     def covers(self, target: "RecordTarget") -> bool:
@@ -167,6 +191,13 @@ class RecordTarget(EvidencePart):
 
     @model_validator(mode="after")
     def selected_marks(self):
+        if self.source_record and (self.kind != "observation" or any(
+            (self.pointer, self.artifact_name, self.version, self.row_indices,
+             self.column, self.sample_reading, self.member_focus, self.selection_ids)
+        )):
+            raise ValueError("A source record names one observation within the frozen sample.")
+        if self.member_focus is not None and not self.selection_ids:
+            raise ValueError("Member records need the original chart and selected marks.")
         if self.kind == "knowledge" and any((
             self.pointer, self.artifact_name, self.selection_ids, self.version, self.sample_reading,
         )):
@@ -202,10 +233,8 @@ class CodeLocation(Model):
 
     run_id: str = Field(min_length=1)
     artifact_name: str | None = None
-    row_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(default=None, min_length=1)
-    selection_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(
-        default=None, min_length=1
-    )
+    row_indices: RowIndices | None = Field(default=None, min_length=1)
+    selection_ids: MarkIds | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def table_selection(self):
@@ -224,19 +253,6 @@ class CodeLocation(Model):
         return self
 
 
-class ChartMemberFocus(Model):
-    """One specific subset of the saved members of the selected marks."""
-
-    run_id: str = Field(min_length=1)
-    artifact_name: str = Field(min_length=1)
-    row_indices: list[Annotated[StrictInt, Field(ge=0)]]
-    role: Literal["numerator", "remainder", "denominator", "records"]
-    reference_rows: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
-        default=None, min_length=1, exclude_if=lambda value: value is None,
-        description="Original records used as the denominator of a selected subgroup."
-    )
-
-
 class CodeSelection(CodeLocation):
     member_focus: ChartMemberFocus | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -247,6 +263,20 @@ class CodeSelection(CodeLocation):
         if self.member_focus is not None and not self.selection_ids:
             raise ValueError("Member records need the original chart and selected marks.")
         return self
+
+    def target(self) -> RecordTarget:
+        return RecordTarget(
+            kind="code", id=self.run_id, artifact_name=self.artifact_name,
+            row_indices=self.row_indices, selection_ids=self.selection_ids,
+            member_focus=self.member_focus,
+        )
+
+    def key(self):
+        return (
+            self.run_id, self.artifact_name,
+            frozenset(self.row_indices or ()), frozenset(self.selection_ids or ()),
+            self.member_focus.key() if self.member_focus else None,
+        )
 
 
 class CodeReference(CodeSelection):
@@ -306,7 +336,19 @@ class ResearchExplorationQuery(Model):
     """Select research materials; their saved scope determines the domain query."""
 
     variables: list[str] = Field(min_length=1, description="Selected saved material IDs (material.id).")
-    input_materials: list[Material] | None = Field(default=None, description="Only supply exact working copies to preview changed adoptions; omit for shelf materials.")
+    input_materials: list[Material] | None = Field(
+        default=None,
+        description=(
+            "Omit to read saved materials. To preview a different scope or selection, "
+            "retain each saved material's id, measurement and adoption in its working copy. "
+            "This field cannot register new materials."
+        ),
+    )
+    pairing_from: PairingReference | None = Field(default=None, exclude_if=lambda v: v is None)
+    member_list_ref: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="Pinned list of original records or pairs. Never copy candidate indices to a new frame.",
+    )
     society_collection_id: str | None = Field(default=None, min_length=1)
     matching_language_source: Literal["grambank", "wals"] | None = None
     sample_variables: list[str] | None = Field(default=None, min_length=1)
@@ -317,9 +359,13 @@ class ResearchExplorationQuery(Model):
     def bind_supplied_copies(self):
         if not self.input_materials:
             return self
+        material_ids = {m.id for m in self.input_materials}
+        if len(material_ids) != len(self.input_materials):
+            raise ValueError(
+                "同一材料 ID 只能提供一个工作副本。请选定一版，或另存为不同的材料 ID 后并列比较。"
+            )
         # The caller explicitly supplied these readings. A source ID can identify
         # one of those copies only when exactly one reading of that source exists.
-        material_ids = {m.id for m in self.input_materials}
         by_measurement = {}
         for material in self.input_materials:
             by_measurement.setdefault(material.measurement.id, set()).add(material.id)
@@ -371,7 +417,29 @@ class MissingScope(Model):
     group: MissingGroup | None = None
 
 
-class ExplorationReference(Model):
+class SelectionReading(Model):
+    matrix_base: Literal["joint", "row", "column"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Denominator in original pair order, before display transposition.",
+    )
+    selection_mode: Literal["selected", "compare"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Omit to highlight members without changing the statistical population.",
+    )
+    site_indices: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="Positions in this exact frozen list of sample sites. Never a page or a source ID.",
+    )
+
+    @field_validator("site_indices")
+    @classmethod
+    def distinct_sites(cls, value):
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("Each selected candidate must be listed only once.")
+        return value
+
+
+class ExplorationReference(SelectionReading):
     missing_scope: MissingScope | None = Field(default=None, exclude_if=lambda v: v is None)
     common_sample_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     kind: Literal["exploration"] = "exploration"
@@ -395,7 +463,7 @@ class ExplorationReference(Model):
         return value
 
 
-class VisualizationReference(Model):
+class VisualizationReference(SelectionReading):
     missing_scope: MissingScope | None = Field(default=None, exclude_if=lambda v: v is None)
     kind: Literal["visualization"] = "visualization"
     visualization_id: str = Field(min_length=1)

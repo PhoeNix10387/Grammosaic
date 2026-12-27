@@ -128,9 +128,11 @@ def test_invalid_preview_selectors(values):
 
 
 def test_private_pdf_search_passage_and_inline_original_share_scope(clients):
+    from contextlib import chdir
+
     import pymupdf
 
-    from grammosaic.research import upload_jobs, upload_text
+    from grammosaic.research import upload_jobs
 
     client, other_client, config = clients
     research_id = create(client)["id"]
@@ -156,8 +158,8 @@ def test_private_pdf_search_passage_and_inline_original_share_scope(clients):
     assert client.get(path + "/prepared").json()["status"] == "queued"
 
     directory = config.runtime_root / "uploads" / research_id / file_id
-    summary = upload_text.build_index(directory / "original", directory / "passages.sqlite3")
-    upload_jobs.save(directory, "text", {"status": "ready", **summary})
+    with chdir(directory):
+        upload_jobs.prepare("text")
     upload_jobs.save(directory, "metadata", {"status": "local", "fields": {"title": "Paper"}})
     contents = client.get(path + "/prepared", params={"view": "contents"}).json()
     assert contents["bookmarks"] == [{"level": 1, "title": "Evidence", "page": 2}]
@@ -245,7 +247,8 @@ def test_reader_discovery_and_worker_review_boundaries():
     # arbitrary uploads across their independently bounded evidence selection.
     assert "research.files" not in stage_tools({"review": {"facts": {"nodes": {}}}}, allowed)
     assert review_saved_source_allowed({}, "research.files")
-    assert "complete_file" in tool.description and "code.execute" in tool.description
+    assert "complete_file" in tool.description and "code.execute" in tool.instructions()
+    assert "code.execute" not in tool.instructions({"research.files"})
 
 
 def test_saved_upload_passage_preserves_original_file_and_page_identity():
@@ -319,7 +322,9 @@ def test_reviewer_reads_exact_saved_upload_passage_with_provenance(monkeypatch):
             }
         },
     }
-    monkeypatch.setattr("grammosaic.assistant.tasks.session.saved_evidence", lambda *args: original)
+    monkeypatch.setattr(
+        "grammosaic.research.evidence_readings.read_saved_evidence", lambda *args: original
+    )
     selected = "upload-read#/data/value/text"
     directory = source_evidence_directory(
         None, SimpleNamespace(owner="alice", research_id="study-a"), [selected]

@@ -1128,6 +1128,7 @@ name = "research-data"
 version = "0.2.0"
 source = { editable = "../research-data" }
 dependencies = [
+    { name = "beautifulsoup4" },
     { name = "commonnexus" },
     { name = "jsonschema" },
     { name = "markdownify" },
@@ -1136,6 +1137,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "beautifulsoup4", specifier = ">=4.12,<5" },
     { name = "commonnexus", specifier = ">=2,<3" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "markdownify", specifier = ">=1.2,<2" },

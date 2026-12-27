@@ -34,6 +34,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("keeps raw sampling downloads together and exposes a single source menu for both CSVs", async () => {
+  vi.spyOn(codeApi, "text").mockImplementation(async (url) => url.includes(".draws.") ? rows : frame);
+  const saved = (name:string) => ({...artifact(name),url:codeApi.fileUrl("s","r",name)});
+  const draws = saved("x.draws.csv"), members = saved("x.members.csv");
+  const table = (count?: number) => <SamplingResultView researchId="s" runId="r"
+    artifact={{ ...draws, session_link_count: count }} members={{ ...members, session_link_count: 1 }} />;
+  const view = render(table());
+  const menu = await screen.findByText("连同来源下载");
+  expect(screen.getByRole("note").textContent).toMatch(/^成员表中的短引用/);
+  view.rerender(table(2));
+  expect(screen.getByRole("note").textContent).toMatch(/^各轮结果和成员表中的短引用/);
+  expect(screen.getByRole("link", {name:"下载各轮结果"}).getAttribute("href")).toBe(draws.url);
+  expect(screen.getByRole("link", {name:"下载成员表"}).getAttribute("href")).toBe(members.url);
+  fireEvent.click(menu);
+  expect(screen.getByRole("button", {name:"各轮结果和来源"})).toBeTruthy();
+  const source=screen.getByRole("button", {name:"成员表和来源"});
+  fireEvent.keyDown(source,{key:"Escape"});
+  expect(menu.closest("details")?.open).toBe(false);
+  expect(document.activeElement).toBe(menu);
+});
+
 it("keeps source row identity, multiplicity and missed quotas on a shared scale", () => {
   const result = readResampling(rows, frame);
   expect(result.draws[0].members).toEqual([2, 0, 2]);
@@ -86,9 +107,17 @@ it("selects a bin, inspects its actual members and reports inclusion against jus
   fireEvent.click(low);
   fireEvent.click(screen.getByText("本轮成员名单"));
   const table = screen.getByRole("table", { name: "本轮成员名单" });
-  expect(within(table).getAllByText("C")).toHaveLength(2);
+  expect(within(table).getAllByText("C")).toHaveLength(1);
+  const repeated = within(table).getByLabelText("原表第 3 行抽中 2 次");
+  fireEvent.click(repeated);
+  expect(repeated.closest("details")?.textContent).toContain("1、3");
+  expect(screen.getByText("2 条原记录，共抽中 3 次")).toBeTruthy();
   const attached = vi.fn();
   window.addEventListener(RESEARCH_ATTACHMENT_EVENT, attached, { once: true });
+  fireEvent.change(screen.getByLabelText("查找本轮成员"), {
+    target: { value: "cccc1" },
+  });
+  expect(screen.getByText("找到 1 条原记录，共抽中 2 次")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("查找本轮成员"), {
     target: { value: "aaaa1111" },
   });

@@ -8,14 +8,15 @@ export type Sample = components["schemas"]["SampleDistribution"];
 export type SampleSource = { researchId: string; runId: string; name: string };
 export type SampleTable = { columns: string[]; rows: string[][] };
 /** Row numbers are always relative to the saved source, never to the filtered view. */
-export function originalRowLabel(table: SampleTable | undefined, indices?: readonly number[] | null) {
+export function originalRowLabel(table: SampleTable | undefined, indices?: readonly number[] | null, tableName?: string) {
   if (indices?.length !== 1) return;
   const row = indices[0];
   const record = table?.rows[row];
   const names = table?.columns.flatMap((field, index) =>
     /^(?:(?:language|society)[ _])?name$|^(?:语言|社会)?名称$/i.test(field.trim()) &&
     record?.[index]?.trim() ? [record[index].trim()] : []);
-  return [...new Set(names), "原表第 " + (row + 1) + " 行"].join("，");
+  const source = tableName ? tableName + " " : "原表";
+  return [...new Set(names), source + "第 " + (row + 1) + " 行"].join("，");
 }
 export type SamplePair = {
   index: number;

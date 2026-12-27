@@ -84,17 +84,16 @@ def check(session, owner, ids):
         raise ConflictError("本次计算需要的个人笔记已不可用，请重新选择输入。")
 
 
-def register(service, owner, run, task):
-    """Inherited file handles are subject to the same withdrawal as a direct read."""
+def register(session, owner, run, task):
+    """The caller checked this exact command's grant under the writer lock."""
     ids = identities(run)
     if not ids:
         return
-    from grammosaic.research.knowledge.access import track
+    from grammosaic.research.knowledge.access import record_use
 
-    with service.database.session() as session:
-        check(session, owner, ids)
-        if task:
-            track(session, run.research_id, ids, task)
+    check(session, owner, ids)
+    if task:
+        record_use(session, run.research_id, ids, task["task_id"], task["generation"])
 
 
 def _value(service, owner, study, ref):

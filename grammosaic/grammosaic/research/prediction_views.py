@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 
+from research_methods.evaluation import SCORE_SUPPORT_FIELDS
 from research_methods.method_references import method_references
 from research_methods.results import save_results
 
@@ -62,6 +63,7 @@ def write_score_comparison(
             record = dict(
                 candidate_label=name,
                 baseline_label=baseline,
+                evaluation_unit=task["observation_unit"],
                 observation_key=p["key"],
                 observed=p["y"],
                 fold=p["fold"],
@@ -70,10 +72,15 @@ def write_score_comparison(
                 candidate=p["candidate"],
                 difference=p["difference"],
             )
+            # CSV text alone cannot distinguish a code like "1" from the number 1.
+            record["observation_json"] = json.dumps(
+                {k: record[k] for k in ("observation_key", "observed", "fold", "candidate_fold")},
+                ensure_ascii=False, allow_nan=False, default=lambda scalar: scalar.item(),
+            )
             if glottocodes is not None:
                 record.update(glottocode=glottocodes.get(p["key"]))
             for side in ("baseline", "candidate"):
-                for col in ("diagnostic", "pareto_k", "threshold", "psis_ess"):
+                for col in SCORE_SUPPORT_FIELDS:
                     record[f"{side}_{col}"] = p[side + "_support"].get(col)
             points.append(record)
         indices = list(range(first, len(points)))

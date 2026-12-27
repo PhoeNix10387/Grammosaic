@@ -1,8 +1,6 @@
 """Shared scalar semantics for measurement identities and grouping variables."""
 
-from collections.abc import Hashable
 from math import isfinite
-from numbers import Real
 
 import numpy as np
 
@@ -22,17 +20,11 @@ def _present(value):
 
 def valid_cluster_label(label):
     """A composite group exists only if every component of its key is known."""
-    if isinstance(label, tuple):
-        return bool(label) and all(map(valid_cluster_label, label))
-    if label is None or not isinstance(label, Hashable) or not str(label).strip():
-        return False
-    if isinstance(label, Real):
-        return isfinite(label)
-    # Self-equality is false for NaT and indeterminate for nullable scalars.
     try:
-        return bool(label == label)
-    except (TypeError, ValueError):
+        _cluster_key(label)
+    except ValueError:
         return False
+    return True
 
 
 def _identifier(value):
@@ -43,6 +35,22 @@ def _identifier(value):
     if type(value) is float and not isfinite(value):
         raise ValueError("Use a finite scalar identity")
     return _category(value)
+
+
+def _cluster_key(value):
+    """Typed identity for an observation, cluster or nonempty tuple of such keys."""
+    if isinstance(value, tuple) and value:
+        return "tuple", tuple(map(_cluster_key, value))
+    return _identifier(value)
+
+
+def _check_key_collisions(labels, name):
+    """Reject typed identities that a public mapping keyed by original values would merge."""
+    seen = {}
+    for label in labels:
+        identity = _cluster_key(label)
+        if seen.setdefault(label, identity) != identity:
+            raise ValueError(f"{name} contain distinct codes equal as dictionary keys: {label!r}")
 
 
 def _label(value, name):

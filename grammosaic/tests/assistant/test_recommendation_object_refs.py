@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.workflows.delivery import NextStepDraft, ResearchDelivery
+from grammosaic.research.evidence_readings import resolve
 
 
 def test_definition_handle_attaches_exact_measurement_and_rejects_other_read_items():

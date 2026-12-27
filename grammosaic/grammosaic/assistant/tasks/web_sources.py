@@ -3,8 +3,8 @@
 import hashlib
 import json
 
-from grammosaic.app.evidence.references import web_reading_metadata, web_reading_purpose
-from grammosaic.research.bibliography import web_source
+from grammosaic.research.evidence_readings import web_reading_metadata, web_reading_purpose
+from grammosaic.research.source_locations import web_source
 
 # A search observation is durable when first delivered, which can be before
 # the end of a CLI turn. Both event types publish the same receipt identity.

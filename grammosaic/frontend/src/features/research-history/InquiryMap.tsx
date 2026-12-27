@@ -10,14 +10,20 @@ import { InquirySource } from "./InquirySources";
 import { mapEvidence } from "./inquiryReadings";
 import { comparisonsFor } from "./ResearchComparisons";
 import { InquiryDossier, type Dossier } from "./InquiryDossier";
+import { AnalysisReadingLink } from "./AnalysisReadingLink";
+import { QuestionHistory } from "./QuestionLink";
+import { codePart, readingKey } from "../evidence/codeLocator";
 import {
   graphPage,
+  findingLabel,
   analysisName,
+  branchesOf,
   basis,
   position,
   relation,
   roles,
-  sameTable,
+  citedFigure,
+  citedLocations,
   measurementKey,
   type Branch,
   type Card,
@@ -66,12 +72,17 @@ type Props = {
   explicit?: boolean;
   reset?: () => void;
   reader?: { graph?: GraphPlace };
+  locateMaterial?: object;
+  onNavigate?: () => void;
+  materialHighlights?: ReadonlyMap<string, { label: string; used: boolean }>;
+  onInspect?: (current?: Dossier) => void;
   onSelect: (id: string) => void;
   onOpen: Open;
   onEdit?: (id: string) => void;
 };
 
 type WorkProps = {
+  relation?: { label: string; used: boolean };
   follow?: React.HTMLAttributes<HTMLElement>;
   card: Card;
   displayed: ReturnType<typeof graphPage>["displayed"];
@@ -85,54 +96,55 @@ type WorkProps = {
   wide: boolean;
 };
 
+function sharedRoles(card: Card, overview: InquiryOverview) {
+  const questions = branchesOf(overview);
+  if (card.here.some(({ q }) => !relation(q, card.analysis.id)?.role))
+    return "查看这项分析在各题中的用途";
+  return card.here.map(({ q }) => {
+    const use = relation(q, card.analysis.id)!;
+    return "问题 " + (questions.indexOf(q) + 1) + "　" + roles[use.role!];
+  }).join("，");
+}
+
 function LocalReading({
   card,
+  overview,
   displayed,
   heading,
   research,
-  visit,
+  visit: openSource,
   inspect,
   lit,
   reading,
   split,
-}: Pick<WorkProps, "card" | "displayed" | "research" | "visit" | "inspect" | "lit"> & {
+}: Pick<WorkProps, "card" | "overview" | "displayed" | "research" | "visit" | "inspect" | "lit"> & {
   heading: string;
   reading: Card["reading"];
   split?: boolean;
 }) {
   const { analysis } = card;
-  const { fact, question, usage } = reading;
-  const figure = analysis.figures?.find((v) =>
-    fact?.cited_files.some(([r, n]) => v.run_id === r && v.artifact_name === n),
-  );
-  // The table for a figure comes from its saved chart binding. An analysis
-  // may also carry a different table for a comparison under the same question.
-  const table = !figure ? usage?.table : undefined;
-  const tableLink = table &&
-    (analysis.tables.some((t) => sameTable(t, table)) ? (
-      <button
-        className="graph-table"
-        type="button"
-        title={table.artifact_name}
-        data-evidence={JSON.stringify(table)}
-        onClick={() =>
-          visit(
-            {
-              kind: "code",
-              id: table.run_id,
-              artifact_name: table.artifact_name,
-            },
-            table.artifact_name,
-          )
-        }
-      >
-        <Icon name="table" size={14} />
-        打开原表
-        <Icon name="chevron-right" size={13} />
-      </button>
-    ) : (
-      <p className="inquiry-unavailable">原表暂不可用（{table.artifact_name}）</p>
-    ));
+  const { fact, question, usage, purposes, locations } = reading;
+  // A sole owner or a clicked side is unambiguous. A shared, unsplit
+  // overview has no chosen side and must not invent a question.
+  const visit: Visit = (target, name) =>
+    openSource(target, name, split || lit || card.all.length === 1 ? question?.id : undefined);
+  const figure = purposes.length <= 1 && !locations.some(codePart) &&
+    (locations.length === 1
+      ? analysis.figures?.find(f => readingKey(f) === readingKey(locations[0]) && !!fact)
+      : citedFigure(analysis, fact));
+  const declared = purposes.flatMap(use => use.table ? [{ table: use.table, use }] : []);
+  const cited = citedLocations(fact);
+  // The preview has its own source link. A precise citation takes precedence
+  // over a whole-file shortcut, while the dossier retains every stated use.
+  const links = declared.length
+    ? declared
+    : cited.map(table => ({ table, use: undefined }));
+  // A preparatory reference often precedes the result. If the complete list
+  // will not fit, retain the question's direct evidence (in either direction)
+  // together or offer the full set, without breaking ties by file order.
+  const direct = links.filter(({use}) =>
+    use?.role === "support" || use?.role === "challenge" || use?.role === "subject");
+  const shown = links.length <= 4 ? links : direct.length <= 4 ? direct : [];
   const shared = !split && !lit && card.here.length > 1;
   // Only suppress a repeated reading, never the figure or the question-specific use.
   const repeated = !!fact && displayed.some(g => !g.scope && g.facts[0].id === fact.id);
@@ -141,6 +153,8 @@ function LocalReading({
     !repeated && fact?.title,
     purpose && !displayed.some(g => g.q?.id === question?.id && g.scope?.text === purpose) && purpose,
     !figure && !repeated && fact?.statement,
+    purposes.length > links.length && purposes.length > 1 && `查看本题中的 ${purposes.length} 种用途`,
+    shared && !fact && sharedRoles(card, overview),
   ].find(text => text && text !== heading);
   const open = () =>
     inspect({
@@ -168,7 +182,17 @@ function LocalReading({
       ) : !split && !repeated && fact && fact.statement !== message && fact.statement !== heading ? (
         <p className="graph-extract">{fact.statement}</p>
       ) : null}
-      {tableLink}
+      {!figure && shown.map(({ table, use }, i) => (
+        <AnalysisReadingLink
+          key={readingKey(table) + i}
+          analysis={analysis} reading={table} compact visit={visit}
+          role={links.length > 1 && use ? use.role ? roles[use.role] : "查阅" : undefined}
+          purpose={use?.purpose}
+        />
+      ))}
+      {!figure && links.length > shown.length && (
+        <button className="graph-table" type="button" onClick={open}>查看全部 {links.length} 处依据</button>
+      )}
     </>
   );
 }
@@ -187,11 +211,13 @@ function WorkCard(props: WorkProps) {
   const name =
     split && analysis.title === overview.title
       ? "同一项分析的不同用途"
-      : analysisName(analysis, overview, card.reading.fact);
+      : analysisName(analysis, overview, card.reading.fact, !split && lit ? card.owner?.q : undefined);
   return (
     <article
       className={"graph-card" + (lit && !card.owner ? " outside" : "") + (wide && split ? " divided" : "")}
       data-port={analysis.id}
+      data-material={props.relation && (props.relation.used ? "used" : "related")}
+      aria-description={props.relation?.label}
       {...props.follow}
       data-progress={props.progress?.kind}
     >
@@ -221,22 +247,34 @@ function WorkCard(props: WorkProps) {
                 data-finding={u.question?.id}
                 className={lit && card.owner?.q !== u.question ? "outside" : ""}
               >
+                {u.question && (
+                  <span className="graph-reading-role">
+                    问题 {branchesOf(overview).indexOf(u.question) + 1}
+                    {(wide || !u.usage?.table) && u.usage?.role && "　" + roles[u.usage.role]}
+                  </span>
+                )}
                 {wide ? (
                   <LocalReading {...props} heading={name} reading={u} split />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      inspect({
-                        question: u.question?.id,
-                        analysis: analysis.id,
-                      })
-                    }
-                  >
-                    <span>{u.usage?.purpose || u.question?.content.text}</span>
-                    <Icon name="chevron-right" size={15} />
-                  </button>
-                )}
+                ) : <>
+                  {!!u.fact?.comparisons?.length && (
+                    <InquiryMiniature fact={u.fact}
+                      visit={(target, title) => props.visit(target, title, u.question?.id)} />
+                  )}
+                  {u.usage?.table ? (
+                    <AnalysisReadingLink analysis={analysis} reading={u.usage.table} compact
+                      role={u.usage.role ? roles[u.usage.role] : "查阅"}
+                      purpose={u.usage.purpose}
+                      visit={(target, title) => props.visit(target, title, u.question?.id)} />
+                  ) : (
+                    <button type="button" className="graph-use-summary"
+                      onClick={() => inspect({question: u.question?.id, analysis: analysis.id})}>
+                      <span>{u.usage?.purpose || (u.purposes.length > 1
+                        ? `查看本题的 ${u.purposes.length} 处依据`
+                        : u.fact?.title || u.question?.content.text)}</span>
+                      <Icon name="chevron-right" size={15} />
+                    </button>
+                  )}
+                </>}
               </div>
             ))}
           </div>
@@ -274,15 +312,7 @@ function Finding({
 }) {
   const use = position(fact, question?.id);
   const pending = use?.status === "pending";
-  const name = pending
-    ? "需复核"
-    : fact.judgment_kind === "hypothesis"
-      ? "待检验的解释"
-      : basis(fact, live).size > 1
-        ? "综合判断"
-        : fact.judgment_kind === "observation"
-          ? "观察结果"
-          : "当前判断";
+  const name = findingLabel(fact, use);
   const detail = () => inspect(combined ? { combined: fact.id } : { question: question?.id, record: fact.id });
   return (
     <article
@@ -298,7 +328,7 @@ function Finding({
               {progress.label}
             </b>
           )}
-          {scope?.label ?? (pending && progress?.review ? "" : name)}
+          {use?.researcher_confirmed ? name : scope?.label ?? (pending && progress?.review ? "" : name)}
           {multi && question && <span title={question.content.text}>{question.content.text}</span>}
           {count > 1 && (
             <button type="button" data-graph-action="all" onClick={() => inspect({ question: question?.id })}>
@@ -321,8 +351,9 @@ function Finding({
       </button>
       {!scope && (pending ? <p>{use.reason}</p> :
         fact.title && fact.statement !== fact.title && <p className="graph-statement">{fact.statement}</p>)}
-      {!pending && fact.qualification && fact.qualification !== fact.statement &&
-        <p className="graph-limit">{fact.qualification}</p>}
+      {!pending && (use?.scope_limit || fact.qualification) &&
+        (use?.scope_limit || fact.qualification) !== fact.statement &&
+        <p className="graph-limit">{use?.scope_limit || fact.qualification}</p>}
     </article>
   );
 }
@@ -436,6 +467,10 @@ export function InquiryMap({
   explicit,
   reset,
   reader,
+  locateMaterial,
+  onNavigate,
+  materialHighlights,
+  onInspect,
   onSelect,
   onOpen,
   onEdit,
@@ -464,7 +499,10 @@ export function InquiryMap({
   const change = (patch: Partial<GraphPlace>) => set((old) => ({ ...old, ...patch }));
   const scale = state.zoom ?? 1;
   const viewport = useGraphViewport(canvas, scale, zoom => change({ zoom }));
+  // Looking up a source temporarily shows all the questions using it. Keep
+  // the previous focus intact so cancelling the lookup restores this page.
   const focused =
+    !locateMaterial &&
     !!selected &&
     (explicit ?? true) &&
     overview.items.some((item) => item.id === selected && item.content.kind === "question");
@@ -531,7 +569,7 @@ export function InquiryMap({
   const missing = current?.content.uses?.filter(
     (u) => !overview.analyses.some((a) => u.analysis_id === a.id),
   );
-  const visit: Visit = (target, name) =>
+  const visit: Visit = (target, name, questionId) =>
     onOpen({
       id: JSON.stringify(target),
       title: name,
@@ -540,8 +578,9 @@ export function InquiryMap({
       role: target.kind === "report" ? "report" : "analysis",
       status: "saved",
       target,
-    });
+    }, questionId ?? state.detail?.question);
   const focus = (id: string) => {
+    onNavigate?.();
     showTray(undefined);
     if (focused && selected === id && reset) {
       returning.current = true;
@@ -553,8 +592,13 @@ export function InquiryMap({
     onSelect(id);
   };
   const detail = state.detail;
+  useLayoutEffect(() => {
+    onInspect?.(detail);
+    return () => onInspect?.();
+  }, [onInspect, detail]);
   const subject = questions.find((q) => q.id === detail?.question);
   function inspect(next: Dossier) {
+    onNavigate?.();
     const viewport = canvas.current ?? root.current?.parentElement;
     const port = document.activeElement?.closest<HTMLElement>("[data-port]")?.dataset.port;
     const action = document.activeElement?.getAttribute("data-graph-action") ?? undefined;
@@ -588,6 +632,11 @@ export function InquiryMap({
       });
     });
   }
+  // Only the explicit lookup returns to the graph. A refreshed directory or
+  // a later inspection of a highlighted card must not move the reader.
+  useLayoutEffect(() => {
+    if (locateMaterial && detail) back();
+  }, [locateMaterial]);
   const { common, displayed } = page;
   function findingChange(fact: Fact, question?: Branch) {
     const marked = (q?: Branch) =>
@@ -659,8 +708,10 @@ export function InquiryMap({
     showTray(next === tray ? undefined : next);
   }
   const prompt = (q: Branch) =>
-    !q.content.uses?.length && !hasReading(q) && !allCards.some((c) => c.all.some((a) => a.q === q));
-  const early = !comparisons.length && !overview.analyses.length && !overview.findings?.length && questions.length <= 1;
+    !q.content.uses?.length && !q.content.evidence_uses?.length && !hasReading(q) &&
+    !allCards.some((c) => c.all.some((a) => a.q === q));
+  const early = !comparisons.length && !overview.analyses.length && !overview.findings?.length &&
+    !current?.content.evidence_uses?.length && questions.length <= 1;
   const toolbar = !detail && (
     <div role="group" aria-label="研究图工具" data-reader-controls className="graph-bar">
       {focused && reset ? (
@@ -786,6 +837,8 @@ export function InquiryMap({
                     const reading = !common && displayed.find(d=>d.q===q);
                     return (
                     <section key={q.id} className="graph-branch" data-port={q.id}
+                      data-material={materialHighlights?.has(q.id) ? materialHighlights.get(q.id)?.used ? "used" : "related" : undefined}
+                      aria-description={materialHighlights?.get(q.id)?.label}
                       data-progress={questionMark(q.id)?.review ? "review" : questionMark(q.id)?.kind}
                       {...follow(q.id)}>
                     <button
@@ -808,6 +861,11 @@ export function InquiryMap({
                       <Icon name="arrow-right" size={15} /></span>
                       <strong>{q.content.text}</strong>
                     </button>
+                    {!!q.content.evidence_uses?.length && cards.some(c => c.here.some(h => h.q.id === q.id)) && (
+                      <button type="button" className="graph-direct-link" onClick={() => inspect({question:q.id})}>
+                        {q.content.evidence_uses.length} 处直接引用的资料 <Icon name="chevron-right" size={13}/>
+                      </button>
+                    )}
                     {focused && current !== q && hasReading(q) && (
                       <button className="graph-branch-sibling" type="button" onClick={()=>focus(q.id)}>
                         转到这一问<Icon name="chevron-right" size={14}/>
@@ -831,6 +889,7 @@ export function InquiryMap({
                     {cells.map(({card,source}) => card ? (
                       <WorkCard
                         key={card.analysis.id}
+                        relation={materialHighlights?.get(card.analysis.id)}
                         follow={follow(card.analysis.id)}
                         card={card}
                         displayed={displayed}
@@ -905,6 +964,7 @@ export function InquiryMap({
                   )}
                   {(focused || questions.length === 1) &&
                     !cards.some((c) => c.owner) &&
+                    !current.content.evidence_uses?.length &&
                     !missing?.length &&
                     !current.clarification &&
                     !overview.judgment_questions?.includes(current.id) && (
@@ -960,6 +1020,7 @@ export function InquiryMap({
               closeTray();
             }}
           >
+            {current && (focused || questions.length === 1) && <QuestionHistory id={current.id} />}
             {judged.length > 0 &&
               (!focused || hasReading(current)) &&
               (!focused && judged.length > 1 ? (

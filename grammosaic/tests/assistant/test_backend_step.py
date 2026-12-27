@@ -6,12 +6,12 @@ from uuid import uuid4
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.app.research.contracts import CreateResearch
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.advice import native_choice_schema
 from grammosaic.assistant.workflows.runner import Decision, ResearchAgent, TaskRequirements
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.native import native_parameters
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -34,6 +34,7 @@ def test_invalid_source_locations_are_rejected(tools):
 def test_search_root_expansion_stays_brief_and_full_definition_is_addressable():
     source = {
         "tool": "variables.keyword",
+        "status": "ok",
         "result_ref": "search",
         "data": {
             "items": [
@@ -52,7 +53,10 @@ def test_search_root_expansion_stays_brief_and_full_definition_is_addressable():
     before = deepcopy(source)
     view = compact(source)
     assert len(str(view)) < 2000
-    wrapper = compact({"tool": "evidence.result", "data": {"value": source}})
+    wrapper = compact({
+        "tool": "evidence.result", "status": "ok", "result_ref": "result:expanded",
+        "input": {"result_ref": source["result_ref"]}, "data": {"value": source},
+    })
     assert len(str(wrapper)) < 2500
     assert source == before
     assert (

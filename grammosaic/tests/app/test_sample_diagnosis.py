@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from grammosaic.assistant.workflows.bulk_feedback import bulk_feedback
 from grammosaic.assistant.workflows.object_facts import common_sample_locator
+from grammosaic.errors import InvalidInputError
 from grammosaic.research.code_inputs import CommonSampleInput, resolve_files
 from grammosaic.research.common_samples import read_sample_location
 from grammosaic.research.evidence_parts import SampleReading
@@ -29,6 +30,20 @@ def reader(app, columns):
         )
 
     return run, (service, owner, study), ref
+
+
+def test_one_object_with_multiple_columns_is_connected_even_when_a_value_is_missing():
+    from grammosaic.research.sample_diagnosis import _check_columns
+
+    columns = {key: {"unit": "language"} for key in ("order", "position")}
+    single = AuditPosition(pattern={"connection": "single", "unavailable": ["position"]})
+    with pytest.raises(InvalidInputError, match="2 columns.*one column only.*connected"):
+        _check_columns(single, columns, {})
+    _check_columns(single, {"position": columns["position"]}, {})
+    paired = AuditPosition(pattern={"connection": "connected", "unavailable": ["position"]})
+    _check_columns(paired, columns, {})
+    with pytest.raises(InvalidInputError, match="one column only"):
+        _check_columns(paired, {"position": columns["position"]}, {})
 
 
 def test_disjoint_gaps_aggregate_to_joint_and_selection_reopens_in_code_and_dialog(
@@ -306,3 +321,23 @@ def test_restricted_joint_sample_retains_original_positions_and_mounts(foundatio
         )
     with pytest.raises(InvalidInputError, match=f"sample_ref={ref} "):
         diagnose_sample(*ctx, AuditQuery(sample_ref=selection))
+
+
+def test_inline_diagnostic_citation_returns_the_audit_not_the_last_table(foundation_app):
+    from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.evidence_trace import read_trace
+
+    run, ctx,ref=reader(foundation_app,["dplace:EA074","dplace:EA043"])
+    data=run()
+    original={"tool":"exploration.diagnose","result_ref":"result:diagnosis","data":{"value":data}}
+    for pointer in ("","/data/value","/data/value/missing_by_column/dplace:EA074"):
+        target,=cited_objects(original,pointer)
+        assert target.kind=="common_sample" and target.id==ref
+        assert target.sample_reading.audit is not None
+        audit=read_trace(*ctx,target).original["diagnosis"]
+        assert audit["missing_by_column"]=={"dplace:EA074":435,"dplace:EA043":17}
+        assert audit["missing_overlaps"][0]["units"]==8
+    # A single raw row must not be silently rebound to a whole audit.
+    row={**original, "data":{"value":run("records")}}
+    position,=cited_objects(row,"/data/value/rows/1")
+    assert position.kind=="observation" and position.pointer=="/data/value/rows/1"

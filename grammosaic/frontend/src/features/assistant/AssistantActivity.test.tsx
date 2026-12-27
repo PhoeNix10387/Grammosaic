@@ -1247,6 +1247,38 @@ it("shows one count for an inventory of tables beside the linked stage", () => {
   expect(open).toHaveBeenCalledWith(target);
 });
 
+it("lists whole files from the reply first and keeps same-named tables from other runs", () => {
+  const earlier = { kind: "code", id: "first", artifact_name: "values.csv" } as const;
+  const csv = { ...earlier, id: "second" };
+  const workbook = { ...csv, artifact_name: "values.xlsx" };
+  const source = { ...csv, artifact_name: "observations.csv" };
+  const saved = {
+    ...task, status: "succeeded",
+    products: [earlier, source, csv, workbook].map(target => ({
+      label: target === source ? "来源" : "编码表", target, artifact_category: "table",
+    })),
+    reply_links: {
+      row: { ...source, row_indices: [0] },
+      cell: { kind: "evidence", id: earlier.id, location: { ...earlier, column: "value" } },
+      file: { kind: "evidence", id: workbook.id, location: workbook },
+      view: csv,
+      download: { kind: "evidence", id: csv.id, location: csv },
+    },
+  } as Task;
+  const open = vi.fn();
+  const view = render(<AssistantPageLinks task={saved} onOpenDelivery={open} />);
+  fireEvent.click(screen.getByText("查看 4 张数表"));
+  const links = screen.getAllByRole("button");
+  expect(links.map(button => button.textContent)).toEqual([
+    "编码表 XLSX（答复引用）", "编码表 CSV（答复引用）", "编码表 CSV", "来源",
+  ]);
+  links.forEach(link => fireEvent.click(link));
+  expect(open.mock.calls).toEqual([[workbook], [csv], [earlier], [source]]);
+  view.rerender(<AssistantPageLinks task={{ ...saved, reply_links: {} }}
+    stageLinks={{ prior: earlier }} onOpenDelivery={open} />);
+  expect(screen.queryByText(/答复引用/)).toBeNull();
+});
+
 it("opens the cited edition once while leaving a different published report reachable", () => {
   const first = { kind: "report", id: "first" } as const;
   const second = { kind: "report", id: "second" } as const;

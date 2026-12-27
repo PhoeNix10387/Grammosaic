@@ -1,4 +1,5 @@
-import { sampleTitle } from "../samples/sampleReadings";
+import { codeLocator, codePart } from "../evidence/codeLocator";
+import { locatedSampleTitle } from "../samples/sampleReadings";
 import { useContext, useState, useEffect } from "react";
 import { ResearchMarkdown } from "../assistant/ResearchMarkdown";
 import { ReplyReading } from "../assistant/ReplyReading";
@@ -87,11 +88,12 @@ export function FindingOriginals({
   );
   for (const target of targets) {
     if (
-      ["passage", "message", "record", "measurement", "observation", "inquiry", "input"].includes(
+      ["passage", "message", "record", "measurement", "observation", "inquiry", "input", "upload", "knowledge"].includes(
         target.kind,
       ) ||
       target.column ||
-      target.pointer
+      target.pointer ||
+      target.version
     ) {
       originals.set(JSON.stringify(target), { kind: "evidence", target });
       continue;
@@ -122,8 +124,7 @@ export function FindingOriginals({
             kind: target.kind,
             id: target.id,
             artifact_name: target.artifact_name ?? null,
-            ...(target.selection_ids?.length ? { selection_ids: target.selection_ids } : {}),
-            ...(target.row_indices?.length ? { row_indices: target.row_indices } : {}),
+            ...codeLocator(target),
           }
         : target.kind === "common_sample"
           ? { kind: target.kind, id: target.id, sample_reading: target.sample_reading }
@@ -142,18 +143,16 @@ export function FindingOriginals({
     if (saved?.artifact_category === "table") return "查看原表";
     return target.artifact_name ? "打开 " + target.artifact_name : "打开原代码运行";
   };
-  const resultLabel = (target: FindingOriginal) =>
-    target.kind === "evidence"
-      ? "查看原始依据"
-        : target.kind === "visualization"
-          ? "打开原探索视图"
-          : target.kind === "common_sample"
-            ? (target.id.endsWith("/exact_glottocode") ? "查看精确匹配的" : "查看") + sampleTitle(target.sample_reading)
-            : target.selection_ids?.length
-              ? `查看原图选区（${target.selection_ids.length} 项）`
-              : target.row_indices?.length
-                ? `查看原表选区（${target.row_indices.length} 行）`
-                : artifactLabel(target);
+  const resultLabel = (target: FindingOriginal) => {
+    if (target.kind === "evidence") return "查看原始依据";
+    if (target.kind === "visualization") return "打开原探索视图";
+    if (target.kind === "common_sample") return "查看" + locatedSampleTitle(target.id, target.sample_reading);
+    if (target.member_focus) return "查看原图选区　" + codePart(target);
+    if (target.selection_ids?.length) return `查看原图选区（${target.selection_ids.length} 项）`;
+    if (target.row_indices?.length === 1) return "查看原表　" + codePart(target);
+    if (target.row_indices?.length) return `查看原表选区（${target.row_indices.length} 行）`;
+    return artifactLabel(target);
+  };
   const counts = new Map<string, number>();
   for (const target of originals.values()) {
     const label = resultLabel(target);
@@ -317,7 +316,9 @@ function LiteratureOriginal({
     <>
       {(authors || year) && <p>{[authors, year].filter(Boolean).join("　")}</p>}
       {Array.isArray(body.readings) && body.readings.length > 0 ? (
-        <LiteratureLocations researchId={research} readings={body.readings} openSource={onOpenSource} />
+        <LiteratureLocations researchId={research} readings={body.readings}
+          readable={typeof body.readable === "boolean" ? body.readable : undefined}
+          openSource={onOpenSource} />
       ) : body.origin === "web" ? (
         <>
           <p>{webReadingLabel(typeof body.reading_scope === "string" ? body.reading_scope : undefined)}</p>

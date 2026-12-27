@@ -15,6 +15,7 @@ import httpx
 from pydantic import Field
 
 from grammosaic.assistant.retrieval_metrics import stage
+from grammosaic.assistant.tools.handlers.public_links import link_kind
 from grammosaic.assistant.tools.handlers.public_proxy import (
     PublicProxyTransport,
     PublicSiteTLSFailure,
@@ -300,20 +301,22 @@ def _file_index(body, address):
         rows = [rows]
     if not isinstance(rows, list):
         return None
-    entries = []
+    entries = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
         fields = row.get("attributes", row)
         if not isinstance(fields, dict):
             continue
-        name = fields.get("name") or fields.get("title")
+        name = fields.get("name") or fields.get("key") or fields.get("title")
         if not isinstance(name, str) or not name.strip():
             continue
         links = row.get("links")
         download = _link(address, row.get("download_url") or (
             links.get("download") if isinstance(links, dict) else None
         ))
+        if not download and fields.get("key") and isinstance(links, dict):
+            download = _link(address, links.get("content") or links.get("self"))
         folder = row
         for key in ("relationships", "files", "links", "related"):
             folder = folder.get(key) if isinstance(folder, dict) else None
@@ -321,7 +324,8 @@ def _file_index(body, address):
         if not children and row.get("type") == "dir":
             children = _link(address, row.get("url"))
         if children or download:
-            entries.append({
+            kind = link_kind(download, name) if download else "data_links"
+            entries.setdefault(kind, []).append({
                 "name": name,
                 **({"download": download} if download else {}),
                 **({"listing": children} if children else {}),
@@ -332,7 +336,7 @@ def _file_index(body, address):
     next_page = _link(address, links.get("next")) if isinstance(links, dict) else None
     return {
         "format": "json", "title": "Repository file index", "metadata": text,
-        "passages": [], "locations": [], "data_links": entries,
+        "passages": [], "locations": [], **entries,
         **({"next_page": next_page} if next_page else {}),
     }
 
@@ -356,7 +360,34 @@ def _html(body, content_type, address=""):
     # HTTP 200 can contain only a browser verification shell. A title or brief
     # passage alone is insufficient to distinguish this from a real document.
     challenge = verification_title(title) and soup.find("script") is not None
-    for node in soup.select("script,style,noscript,template,head,svg,title"):
+    # Keep file addresses from navigation separately, never count the menu
+    # or a standalone download button as retrieved article text.
+    links = {}
+    for tag in soup.select("a[href]"):
+        if not tag.attrs:
+            continue
+        href = _link(address, tag.get("href"))
+        if not href:
+            continue
+        label = tag.get_text(" ", strip=True)
+        kind = link_kind(href, tag.get("download") or "")
+        if kind == "external_links" and not tag.has_attr("download") and not urlsplit(
+            href
+        ).path.lower().endswith((".xlsx", ".xls", ".docx", ".rar", ".gz", ".7z")):
+            continue
+        links.setdefault(kind, {}).setdefault(href, tag.get("download") or label)
+        # Preserve inline source wording and tables. Remove standalone controls.
+        if not tag.find_parent(["td", "th"]) and not any(
+            str(sibling).strip()
+            for sibling in (tag.previous_sibling, tag.next_sibling)
+            if isinstance(sibling, str)
+        ):
+            tag.decompose()
+    for node in soup.select(
+        "script,style,noscript,template,head,svg,title,nav,footer,"
+        "[role=navigation],[role=banner],[role=contentinfo],[role=search],"
+        "body > header:not(:has(.abstract, [role=doc-abstract], [itemprop=abstract], #abstract))"
+    ):
         node.decompose()
     if challenge and (notice := soup.find(id="loading-error")) is not None:
         notice.decompose()
@@ -443,15 +474,8 @@ def _html(body, content_type, address=""):
     visit(soup.body or soup)
     flush()
     page = {"format": "html", "title": title, "passages": passages, "locations": locations}
-    links = {}
-    for tag in soup.select("a[href]"):
-        href = _link(address, tag.get("href"))
-        if href and (tag.has_attr("download") or urlsplit(href).path.lower().endswith(
-            (".csv", ".tsv", ".tab", ".json", ".zip")
-        )):
-            links.setdefault(href, tag.get_text(" ", strip=True))
-    if links:
-        page["data_links"] = [{"name": label, "download": url} for url, label in links.items()]
+    for kind, addresses in links.items():
+        page[kind] = [{"name": label, "download": url} for url, label in addresses.items()]
     if verification_only(page):
         if not abstract_text:
             raise _verification_error()
@@ -491,7 +515,8 @@ def acquire(address, *, cancelled=None):
             "content_type", "No readable page. Use web.import_data for public CSV, TSV, JSON "
             "or ZIP datasets. For wording use a public HTML page or text PDF."
         )
-    if not page["passages"] and page["format"] != "json":
+    has_links = any(page.get(k) for k in ("data_links", "reading_links", "external_links"))
+    if not page["passages"] and page["format"] != "json" and not has_links:
         raise ToolFailure(
             "not_found", "No readable source text. Image-only pages were not transcribed."
         )
@@ -504,7 +529,7 @@ def acquire(address, *, cancelled=None):
     if page["format"] == "json":
         scope = "repository_metadata"
     elif not body_parts:
-        scope = "title_only"
+        scope = "links_only" if has_links else "title_only"
     elif all(part == "abstract" for part in body_parts):
         scope = "abstract_only"
     return {

@@ -1,0 +1,51 @@
+.inquiry-editor .question-materials > button:not(.primary) {
+  color: var(--color-primary);
+  padding-inline: 4px;
+}
+.question-material-link { border-block-start: 1px solid var(--color-border); }
+.inquiry-editor .question-material-link > button:not(.primary),
+.inquiry-editor .question-material-picker button:not(.primary) {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 8px;
+  color: var(--color-text);
+  font-size: 15px;
+}
+.question-material-role { flex: none; color: var(--color-primary); }
+.question-material-description { flex: 1; min-width: 0; }
+.question-material-label { display: block; overflow-wrap: anywhere; }
+.question-material-label > span {
+  display: inline-block;
+  margin-inline-start: 10px;
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+}
+.question-material-purpose { display: block; margin-top: 5px; }
+.question-material-fields {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: 12px;
+}
+.inquiry-editor .question-material-fields label { margin: 0; }
+.inquiry-editor .question-material-link textarea { min-height: 42px; }
+.inquiry-editor .question-material-link .inquiry-use-fields { padding-block: 12px 6px; }
+.inquiry-editor .question-material-link .inquiry-use-fields > label,
+.inquiry-editor .question-material-link .inquiry-use-fields > button,
+.question-material-link small + .question-material-fields { margin-top: 10px; }
+.question-material-picker {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 4px 8px;
+}
+.question-material-picker > div {
+  max-height: min(35dvh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.inquiry-editor .question-material-picker button + button:not(.primary) { border-block-start-color: var(--color-border); }
+@container (max-width: 600px) {
+  .question-material-fields { grid-template-columns: minmax(0, 1fr); }
+}

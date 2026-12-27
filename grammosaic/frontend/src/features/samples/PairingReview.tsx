@@ -2,17 +2,23 @@ import { useState } from "react";
 import { operationId, request } from "../../shared/api/client";
 import type { components } from "../../shared/api/generated";
 import { ReadFeedback } from "../../shared/ReadFeedback";
+import { databaseName, sourceNumber } from "../../shared/materials";
 import { useObjectRead } from "../../shared/useObjectRead";
+import type { FormationRecord } from "./CommonSampleFormation";
 import { correspondence } from "./sampleReadings";
+import { sampleReason } from "./sampleReasons";
 import { fractionText } from "../code/contributionReading";
 import "./pairing-review.css";
 
 type Choice = components["schemas"]["PairingChoice"]["disposition"];
+export type PairingReuse = { sample_ref: string; scenario_ref?: string };
 type Scope = {
   columns: Record<string, { measurement_id: string; name: string }>;
   research: string;
   sample: string;
   scenario?: string;
+  startWithPairing?: boolean;
+  onReusePairing?: (ref: PairingReuse) => void;
 };
 type Trial = { pair: Pair; language: Language | null } | "exact";
 type Try = { trial: (value: Trial) => void };
@@ -51,10 +57,15 @@ type Pair = {
   language_name: string | null;
   language_key: string | null;
   common_usable: boolean | null;
-  fixed_match?: { qualification?: string };
+  fixed_match?: {
+    qualification?: string | null;
+    state?: string;
+    basis?: string | null;
+  } | null;
 };
 type Page = { offset: number; next_offset: number | null; total: number };
 type Quality = Page & {
+  matching: components["schemas"]["SampleMatchingBinding"];
   society_count: number;
   matched_societies: number;
   usable_societies: number;
@@ -74,15 +85,51 @@ type Difference = {
   before_included: boolean;
   after_included: boolean;
 };
-type Language = { name: string; object_id: string; glottocode: string | null };
+type Language = {
+  name: string;
+  object_id: string;
+  glottocode: string | null;
+  classification?: { level: string | null };
+};
+type Observation = FormationRecord & {
+  column_id: string;
+  measurement_id: string;
+  object_key: string;
+  status: string;
+  source_citations?: string[];
+  source_notes?: Record<string, string | null>;
+};
+type Measurements = {
+  materials: Record<
+    string,
+    { object_keys: string[]; status: string; exclusions: string[] }
+  >;
+  observations: Observation[];
+};
 type Evidence = Page & {
+  sample_member: Pair;
+  chosen_language: Language | null;
+  selected_language: Language | null;
+  measurement_evidence: Measurements;
   candidates: {
     language: Language;
     fixed_adoption: boolean;
     geography: { distance_km: number | null };
-    recorded_candidate?: { relationship: string };
+    recorded_candidate?: {
+      relationship: string;
+      reason: string;
+      eligible: boolean;
+    } | null;
   }[];
-  society: { time?: { value?: number } };
+  society: Language & {
+    time?: { value?: number | null };
+    source_id: string;
+    language_level_glottocodes?: string[] | null;
+  };
+  society_record: {
+    _source_row?: number;
+    glottocode_comment?: string | null;
+  };
 };
 const decisions: Record<Choice, string> = {
   compare: "仅作比较",
@@ -136,25 +183,212 @@ function distance(km: number | null) {
   );
 }
 
-function Original({ research, params }: { research: string; params: object }) {
+function Original({
+  research,
+  params,
+  data,
+}: {
+  research: string;
+  params?: object;
+  data?: Evidence;
+}) {
   const [open, setOpen] = useState(false);
-  const read = usePage<unknown>(research, open ? params : null);
+  const read = usePage<unknown>(research, open && params ? params : null);
+  const value = data ?? read.value;
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>核对原始字段</summary>
       <ReadFeedback label="原始字段" {...read} />
-      {read.value != null && <pre>{JSON.stringify(read.value, null, 2)}</pre>}
+      {open && value != null && <pre>{JSON.stringify(value, null, 2)}</pre>}
     </details>
+  );
+}
+
+const matchReasons: Record<string, string> = {
+  outside_reused_pairing: "不在沿用的配对表中",
+  excluded_non_exact: "仅保留同码配对，本项排除",
+  withheld_assignment: "暂不配对",
+  missing_glottocode: "缺少语言标识",
+  unresolved_glottocode: "参照库未识别该标识",
+  research_assignment: "研究另选",
+  shared_language: "同一语言下不同方言",
+  nested_dialect: "方言层级相连",
+  coarse_group: "涉及上级分支",
+  classification_unavailable: "分类关系未确定",
+  selected_unique_eligible: "首选层级仅此一项",
+  selected_nearest: "同层级中距离最近",
+  selected_random_tie: "等距候选中抽取",
+  not_selected_random_tie: "同距抽取未入选",
+  lower_qualification: "有更优先的对应层级",
+  farther: "同层级中距离较远",
+  not_adopted: "未满足库内采用条件",
+};
+
+function explain(reason: string) {
+  return matchReasons[reason] ?? sampleReason(reason, correspondence(reason));
+}
+
+function choiceLabel(pair: Pair) {
+  const decision = pair.fixed_match;
+  if (decision?.state && decision.state !== "matched")
+    return explain(decision.state);
+  return decision?.qualification ? explain(decision.qualification) : "";
+}
+
+function levelLabel(item: Language, includeCode = true) {
+  const levels: Record<string, string> = {
+    language: "语言",
+    dialect: "方言",
+    family: "语系或分支",
+  };
+  return [
+    includeCode && item.glottocode,
+    levels[item.classification?.level ?? ""],
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function languageLabel(item: Language) {
+  const level = levelLabel(
+    item,
+    !item.object_id.endsWith(":" + item.glottocode),
+  );
+  return [item.name, item.object_id, level].filter(Boolean).join(" · ");
+}
+
+function Selection({ data }: { data: Evidence }) {
+  const {
+    society,
+    society_record: record,
+    sample_member: pair,
+    selected_language: initial,
+  } = data;
+  const key = pair.language_key;
+  const chosen =
+    data.chosen_language?.object_id === key
+      ? data.chosen_language
+      : data.candidates.find((c) => c.language.object_id === key)?.language;
+  const higher = society.language_level_glottocodes?.filter(
+    (k) => k !== society.glottocode,
+  );
+  return (
+    <div className="pairing-selection">
+      <p>
+        <strong>
+          {society.name}（{society.source_id}）
+        </strong>
+        {levelLabel(society)}
+        {!!higher?.length && "，语言层级 " + higher.join("、")}
+      </p>
+      <small>
+        D-PLACE 社会表
+        {record._source_row != null && "第 " + record._source_row + " 行"}，
+        参照年份 {society.time?.value ?? "未知"}。{record.glottocode_comment}
+      </small>
+      <p>
+        <strong>本表对应</strong>
+        {key
+          ? chosen
+            ? languageLabel(chosen)
+            : key
+          : choiceLabel(pair) || "未确定"}
+        {key && choiceLabel(pair) && "（" + choiceLabel(pair) + "）"}
+      </p>
+      {pair.fixed_match?.basis &&
+        pair.fixed_match.state !== "excluded_non_exact" && (
+          <p>
+            <strong>对应依据</strong>
+            {pair.fixed_match.basis}
+          </p>
+        )}
+      {initial && initial.object_id !== key && (
+        <small>库内初选为 {languageLabel(initial)}，本表未采用该项。</small>
+      )}
+    </div>
+  );
+}
+
+function MeasurementRows({
+  measurements,
+  columns,
+}: {
+  measurements: Measurements;
+  columns: Scope["columns"];
+}) {
+  return (
+    <dl className="pairing-measurements">
+      {Object.entries(measurements.materials).map(([id, material]) => {
+        const records = measurements.observations.filter(
+          (r) => r.column_id === id && r.kind !== "gap",
+        );
+        const label = columns[id]?.measurement_id ?? records[0]?.measurement_id;
+        const reasons = material.exclusions.length
+          ? material.exclusions
+          : [material.status];
+        return (
+          <div key={id}>
+            <dt title={columns[id]?.name}>
+              {label ? (sourceNumber(label) ?? label) : id}
+            </dt>
+            <dd>
+              {material.object_keys.length > 0 && (
+                <span>{material.object_keys.join("、")}</span>
+              )}
+              <strong>{reasons.map(explain).join("、")}</strong>
+              {records.map((record, index) => (
+                <details key={index}>
+                  <summary>
+                    {record.value ?? sampleReason(record.status)}
+                    {record.location
+                      ? " · 原表第 " + record.location.ordinal + " 行"
+                      : " · 记录详情"}
+                  </summary>
+                  {records.length > 1 && <p>{record.object_key}</p>}
+                  {record.observation_id && (
+                    <p>观察编号 {record.observation_id}</p>
+                  )}
+                  {record.observation_time?.raw != null && (
+                    <p>观察时期 {record.observation_time.raw}</p>
+                  )}
+                  {record.uploaded_file && (
+                    <p>
+                      {record.uploaded_file.file} {record.uploaded_file.sheet}{" "}
+                      {record.uploaded_file.worksheet_row}
+                    </p>
+                  )}
+                  {record.source && (
+                    <p>
+                      {databaseName(record.source.source)}{" "}
+                      {record.source.version} {record.location?.table}{" "}
+                      {record.location?.path?.join(" / ")}
+                    </p>
+                  )}
+                  {!!record.source_citations?.length && (
+                    <p>{record.source_citations.join("、")}</p>
+                  )}
+                  {Object.entries(record.source_notes ?? {}).map(
+                    ([field, text]) => text && <p key={field}>{text}</p>,
+                  )}
+                </details>
+              ))}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
   );
 }
 
 function Candidates({
   research,
   sample,
+  columns,
   pair,
   trial,
 }: { pair: Pair } & Scope & Try) {
   const [offset, setOffset] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const params = {
     view: "evidence",
     sample_ref: sample,
@@ -169,38 +403,71 @@ function Candidates({
       <ReadFeedback label="核对语言与社会" {...read} />
       {data && (
         <>
-          <p>
-            社会资料的参照年份为 {data.society.time?.value ?? "未知"}
-            。距离按两个来源记录的位置计算。
-          </p>
-          {!data.total && <p>底本未列出其他候选。</p>}
-          {data.candidates.map((c) => (
-            <p key={c.language.object_id}>
-              <strong>{c.language.name}</strong>　
-              {c.fixed_adoption ? "底本所用" : "候选"}　
-              {c.recorded_candidate?.relationship &&
-                correspondence(c.recorded_candidate.relationship)}
-              　{distance(c.geography.distance_km)}
-              {!c.fixed_adoption && (
-                <button
-                  type="button"
-                  onClick={() => trial({ pair, language: c.language })}
-                >
-                  试用这项对应
-                </button>
-              )}
-            </p>
-          ))}
-          <Pages page={data} change={setOffset} />
-          {pair.language_key && (
+          <Selection data={data} />
+          <MeasurementRows
+            measurements={data.measurement_evidence}
+            columns={columns}
+          />
+          {!data.total ? (
+            <p>库内未列出候选。</p>
+          ) : (
+            <details
+              className="pairing-candidates"
+              open={expanded}
+              onToggle={(e) => setExpanded(e.currentTarget.open)}
+            >
+              <summary>库内候选与取舍依据（{data.total} 项）</summary>
+              <small>
+                距离按两边来源记录的位置计算。缺少测量时保留原对应。
+              </small>
+              {data.candidates.map((c) => {
+                const selected =
+                  c.language.object_id === data.sample_member.language_key;
+                const candidate = c.recorded_candidate;
+                return (
+                  <div key={c.language.object_id}>
+                    <span>{languageLabel(c.language)}</span>
+                    <small>
+                      {[
+                        selected && "本表使用",
+                        c.fixed_adoption && "库内初选",
+                        candidate && explain(candidate.relationship),
+                        candidate && explain(candidate.reason),
+                        distance(c.geography.distance_km),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                    {!selected && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          trial({
+                            pair: data.sample_member,
+                            language: c.language,
+                          })
+                        }
+                      >
+                        试用这项对应
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              <Pages page={data} change={setOffset} />
+            </details>
+          )}
+          {data.sample_member.language_key && (
             <button
               type="button"
-              onClick={() => trial({ pair, language: null })}
+              onClick={() =>
+                trial({ pair: data.sample_member, language: null })
+              }
             >
               试算暂不配对
             </button>
           )}
-          <Original research={research} params={params} />
+          <Original research={research} data={data} />
         </>
       )}
     </div>
@@ -252,6 +519,24 @@ function Fixed(scope: Scope & Try) {
       <ReadFeedback label="固定配对" {...read} />
       {data && (
         <>
+          <div className="pairing-reference">
+            <strong>
+              参照库为 {databaseName(data.matching.language_source)}
+            </strong>
+            {data.matching.selection === "frozen" && (
+              <span>沿用已保存的配对</span>
+            )}
+            {scope.onReusePairing && (
+              <button
+                type="button"
+                onClick={() =>
+                  scope.onReusePairing?.({ sample_ref: scope.sample })
+                }
+              >
+                沿用这张配对表
+              </button>
+            )}
+          </div>
           <p>
             共 {data.society_count} 个社会，其中 {data.matched_societies}{" "}
             个有对应语言，{data.usable_societies} 个具备所选材料。
@@ -267,11 +552,12 @@ function Fixed(scope: Scope & Try) {
                 }
               >
                 <strong>{p.society_name || p.society_key}</strong>
-                <span>{p.language_name ?? p.language_key ?? "无对应语言"}</span>
                 <span>
-                  {p.fixed_match?.qualification &&
-                    correspondence(p.fixed_match.qualification)}
+                  {p.language_key
+                    ? (p.language_name ?? p.language_key)
+                    : "无对应语言"}
                 </span>
+                <span>{choiceLabel(p)}</span>
                 <span>
                   {p.common_usable == null
                     ? "待核对"
@@ -358,6 +644,7 @@ function Scenario({
   columns,
   research,
   sample,
+  onReusePairing,
   option,
   questions,
   refresh,
@@ -463,6 +750,14 @@ function Scenario({
         {option.removed > 0 && `原有配对退出 ${option.removed} 对。`}
         {option.added > 0 && `新增 ${option.added} 对。`}
       </p>
+      {onReusePairing && (
+        <button
+          type="button"
+          onClick={() => onReusePairing({sample_ref: sample, scenario_ref: option.scenario_ref})}
+        >
+          沿用这个配对方案
+        </button>
+      )}
       {option.reweighted > 0 && (
         <Reweighted research={research} option={option} />
       )}
@@ -757,7 +1052,7 @@ export function PairingReview(scope: Scope) {
 function PairingSession(scope: Scope) {
   const [trial, setTrial] = useState<Trial>();
   const [tab, setTab] = useState<"fixed" | "alternative" | null>(
-    scope.scenario ? "alternative" : null,
+    scope.scenario ? "alternative" : scope.startWithPairing ? "fixed" : null,
   );
   return (
     <div className="pairing-review">
@@ -769,7 +1064,7 @@ function PairingSession(scope: Scope) {
             setTab(tab === "fixed" ? null : "fixed");
           }}
         >
-          核对语言和社会
+          {scope.scenario ? "核对原样本的语言和社会" : "核对语言和社会"}
         </button>
         <button
           aria-expanded={tab === "alternative"}

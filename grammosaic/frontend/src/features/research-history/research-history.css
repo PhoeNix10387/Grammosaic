@@ -110,6 +110,11 @@
 .activity-original > header button:hover {
   background: var(--color-selected-surface);
 }
+.activity-original > header .message-command {
+  font-size: var(--text-small);
+  flex-shrink: 0;
+  gap: 4px;
+}
 .activity-members section button:has(strong),
 .activity-members .history-source {
   display: grid;

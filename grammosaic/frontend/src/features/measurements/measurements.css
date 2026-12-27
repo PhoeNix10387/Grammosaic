@@ -367,6 +367,21 @@
 .variable-reading .card-reader:focus-visible {
   outline-offset: -2px;
 }
+.card-reader .saved-material-scope {
+  border-inline-start: 2px solid var(--color-primary);
+  padding-inline-start: 12px;
+  margin: 0 0 16px;
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+.saved-material-scope strong,
+.saved-material-scope summary {
+  color: var(--color-primary);
+  font-weight: 550;
+}
+.saved-material-scope summary {
+  cursor: pointer;
+}
 .variable-reading .card-reader > :not(.variable-definition-layout, .variable-comparison-reading) {
   max-inline-size: var(--variable-reading-text-width);
 }

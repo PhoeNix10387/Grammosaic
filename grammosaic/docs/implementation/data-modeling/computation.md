@@ -23,6 +23,10 @@
 
 上表 HTTP 路径均相对于 `/api/researches/{research_id}`。从缺失选区回到原资料时，某项记录在来源中不存在也是一个结果。此时只能指出被查询的对象、原来源与查询边界，不能伪造缺失记录的来源行号。
 
+临时调整范围时，`input_materials` 中的工作副本保留当前研究已保存的材料编号、测量版本和采用依据。只读原件可直接使用来源接口。把来源变量编号填作材料编号无法创建新的研究材料。
+
+诊断中的 `pattern.connection` 说明列之间的对应关系，`unavailable` 列出该对应中不能用于分析的列。只有一列时使用 `single`。同一语言的两列能按对象对齐时使用 `connected`，即使其中一列没有观察值。进入明细时沿用概览给出的完整模式，避免把已有对应中的缺值和找不到对应对象混在一起。
+
 ## 从研究对象进入脚本
 
 [计算输入](../../../grammosaic/research/code_inputs.py)根据声明的角色解析读取范围。每个挂载名在一次运行中标识一份文件。研究身份和读取权限由宿主解析。脚本只使用实际挂载的资料和运行时允许的软件。
@@ -36,6 +40,18 @@
 | `artifact`、`chart_members` | 指向一次运行的文件、JSON 位置、保存的 CSV 记录或图元成员。核查图中比例时，先确定使用的是分子还是完整分母。 |
 | `run_input` | 按原运行和输入名读取已经保存的文件。默认沿用原名，比较同名文件时用 `input_name` 指定原名，`name` 指定本次挂载名。研究者只要求改变推断方法时，可据此在相同观察上比较读数。 |
 | `recovery_file` | 在同一研究中显式读取失败程序留下的文件。内容须重新核验，不能作为已完成的结果直接引用。 |
+
+挂载[公共原表](../../../grammosaic/data/sources/domain_files.py)时，`record_ids` 指定原记录身份，`filters` 在这些记录中按字段取值筛选。拼错的记录编号会报错，已知记录与筛选条件没有交集时可以返回零行。省略 `columns` 读取全部原列。显式选择至少一列，列名不得重复，输出按所选顺序排列。
+
+无单列主键时，`record_id_column` 为 `_source_row`。脚本挂载请求沿用字符串参数，第二行可写作 `record_ids=["2"]`，也可用 `{"column":"_source_row","values":["2"]}` 筛选。行号从 1 开始，不接受前导零、小数和布尔值。工作台把行号转成整数交给[数据读取器](../../../../research-data/docs/agent-interface.md)，并在 `rows[].ordinal` 和[知识出处](../../../grammosaic/research/knowledge/scope.py)中保留该整数。分页或筛选后不重新编号。
+
+要核对某个对象的地区和谱系，在 `data.connections` 用 `kind="objects"` 和只含一个来源对象键的 `object_ids` 读取 `items[0].evidence`。例如 `dplace:dplace-dataset-ea:Ie26` 的 `tied_reference_points` 同时列出 AUTOTYP 848、2391 及各自的地区和公里距离，实际供点见对象的 `geography.reference_id`。原始地区和坐标缺失等状态见 `geography.assignment_method`。[地理资料](../../../../research-data/docs/geographic-areas.md)独立于语言社会配对。
+
+在冻结样本中，`exploration.sample` 的 `view="relationships"` 配合 `object_key` 返回同一结构的 `relationships.object`。多语言来源时以 `column_id` 指明位置和谱系来自哪一列。[脚本输入](../../../grammosaic/research/relationship_inputs.py)可用 `attributes` 按 `object_keys` 取得对象列表，或将 `phylogeny` 绑定到样本或配对情景，按成员的 `language_object`、`society_key` 在 `objects` 中查对应对象。重复出现的同一对象只保留一份明细。
+
+`evidence.lineage` 用 Glottocode 和父节点标识路径，`edge_matches` 只列主码直接匹配的原叶。结合 `language_reference.match_kind`、`inherited_from` 及 `evidence.reference.kind` 区分直接命中、继承与补枝。继承的语言参照本身也可能经过补枝。没有数值树叶的对象仍可核对原始地理资料。[谱系参照规则](../../../../research-data/docs/language-references.md)
+
+[配对证据](../../../grammosaic/research/pairing_evidence.py)核对显式请求的语言和社会编号。原记录中写明的 Glottocode 可能在本版分类表中查不到。这时保留原对象和原码，将分类关系标成未知，固定配对不变。
 
 一次执行最多挂载 30 个具名文件、引用 100 项输入证据。继承冻结输入时按名称合并，同名替换只计一次。工具声明与执行器共用这两个上限。若只读原运行的一部分文件，可使用 `fresh_inputs` 并显式挂载所需的 `run_input`，避免一并带入未使用的文件。
 
@@ -75,6 +91,10 @@ Python 的 `research_methods.array_files.save_arrays("outputs/fit", arrays)` 可
 
 以[贝叶斯回归](../../../../research-methods/docs/regression.md)为例，结局和预测项分别声明。语言有多条社会贡献时，一种可能的生成机制是共同暴露。此时预测设计首先按语言合成，再由链接函数确定响应。如果对应候选互斥，需要依据其选择或概率机制解释混合，或逐情景比较。不同的计算目标及其识别条件见[样本、估计与比较](../../system-design/sample-and-analysis.md)。
 
+[回归结果交付](../../../grammosaic/research/regression_view.R)按一次拟合保存一份计算诊断。原件包括读取的冻结输入指纹、实际使用的抽样种子、抽取次数、求解状态和原始警告。多种情景和差值共用这份原件，每个科学量均可直接回读。若求解器明确失败，响应汇总只返回诊断，工作台不绘制估计和区间。状态缺报、相互矛盾、返回非零状态码或出现警告时，图题和图注标明需要复核。先验模拟单列。求解完成仍需结合实际观测支持、近似误差和模型假设解释。
+
+报告根据引用位置提取相关诊断。同一段落使用的所有估计共有的说明显示一次，仅影响某项的限制保留在该项旁。证据中仍按每个估计记录原件位置。
+
 声明语系分组可用于组内与组间分解。布朗运动项另需可用的数值树和观察到参考叶的映射。空间项需要说明位置取得方式、坐标单位和[范围先验](spatial-range-prior.md)。实际计算在采用这些成分时才需要相应资料。按不同空间假设所作的对照，还需指出位置或谱系缺失是否使样本一同改变。[依赖结构](../../../../research-methods/docs/dependence.md)说明固定根、路径归一化与贡献矩阵的计算。
 
 纳入分析要求先给出有资格进入目标分析的总体。在此总体内，根据实际纳入或退出构造指示量，保留未进入的原因。资料库未覆盖、测量本身不适用以及无法建立语言与社会对应的含义不同。仅在具有共同资格、可用协变量和明确分类的对象之间讨论纳入差异。用二元回归描述哪些对象易被纳入，仍无法直接恢复未见结局的分布。推广到未见结局需要明示缺失机制和外推依据。[缺失与样本选择](../../../../research-methods/docs/measurements.md#sample-selection-and-missing-data)所述的识别问题参见 [Rubin，1976](https://doi.org/10.1093/biomet/63.3.581)。
@@ -89,7 +109,10 @@ Python 的 `research_methods.array_files.save_arrays("outputs/fit", arrays)` 可
 
 ## 实现核对
 
+- [语言重抽](../../../tests/app/test_language_resampling.py)和[权重范围](../../../tests/app/test_sample_views_weight_scope.py)核对原行、抽样重数、独立支持、组间重叠及权重分母。
+- [辅助预测](../../../tests/app/test_auxiliary_views.py)和[整组缺失](../../../tests/app/test_completion_groups.py)核对留出原件、补全方案、阈值及适用范围。[公开资料复算入口](../../../scripts/experiments/sample_evaluation/README.md)提供相应的科学对照。
 - [三类结局从脚本交付](../../../tests/app/test_regression_delivery.py)检查冻结、拟合、读数和访问原件。
 - [独立方法的共同读取](../../../tests/app/test_scientific_readings.py)检查方法包、自写估计、部分结果和异常边界。
 - [计算工作区执行](../../../tests/app/test_code_workspace_execution.py)及[后台接续](../../../tests/app/test_code_continuation.py)检查修订、重启及待交付范围。
+- [求解诊断的交付](../../../tests/app/test_regression_diagnostics.py)核对脚本、图表、助手回执与报告中的计算状态。
 - [报告的科学量](../../../tests/app/test_report_science.py)检查估计、区间和诊断如何随引用进入交付。

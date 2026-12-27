@@ -47,11 +47,12 @@ def check(root: Path = PROJECT_ROOT):
                     if node.level:
                         from importlib.util import resolve_name
 
-                        imports.append(
-                            resolve_name("." * node.level + (node.module or ""), package)
-                        )
+                        source = resolve_name("." * node.level + (node.module or ""), package)
                     else:
-                        imports.append(node.module or "")
+                        source = node.module or ""
+                    imports.append(source)
+                    if source == "grammosaic":
+                        imports.extend(f"{source}.{item.name}" for item in node.names)
             for name in imports:
                 if (
                     name.startswith("test_")
@@ -61,10 +62,17 @@ def check(root: Path = PROJECT_ROOT):
                     errors.append(f"{relative}: obsolete import {name}")
                 if "archive" in name.split("."):
                     errors.append(f"{relative}: archive runtime dependency {name}")
+                if module.startswith("grammosaic.research.") and (
+                    name == "grammosaic.assistant" or name.startswith("grammosaic.assistant.")
+                ):
+                    errors.append(
+                        f"{relative}: research records depend on assistant orchestration: {name}"
+                    )
                 if module.startswith("grammosaic.platform.") and name.startswith(
                     (
                         "grammosaic.app",
                         "grammosaic.data",
+                        "grammosaic.research",
                         "grammosaic.assistant",
                     )
                 ):

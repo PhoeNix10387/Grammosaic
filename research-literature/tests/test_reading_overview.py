@@ -4,7 +4,7 @@ import json
 import sqlite3
 from unittest.mock import patch
 
-from research_literature.reading.chunks import ChunkReader
+from research_literature.reading.chunks import ChunkReader, located_block, navigation_kind
 from research_literature.reading.overview import _entries
 
 
@@ -104,6 +104,7 @@ def test_no_headings_does_not_fabricate_a_summary(tmp_path):
 
 def test_chapter_location_keeps_original_text_without_the_storage_page_number():
     from research_literature.reading.chunks import located_content
+
     chapter = {"id": "34", "title": "Chapter", "anchor": "chapter-34", "page_idx": 34}
     block = {"chapter": chapter, "pages": [35], "text": "Original", "section_path": ["Examples"]}
     adjacent = {"chapter": chapter, "page": 35, "text": "Related"}
@@ -113,3 +114,20 @@ def test_chapter_location_keeps_original_text_without_the_storage_page_number():
     assert "pages" not in value["hit"] and "page" not in value["related_units"][0]
     assert value["hit"]["chapter"] == {"id": "34", "title": "Chapter", "anchor": "chapter-34"}
     assert raw["hit"]["pages"] == [35]
+
+
+def test_navigation_retains_recorded_heading_decisions_and_native_contents():
+    unit = {"kind": "paragraph_title", "role": "body", "anchor": "p1:b0", "section": "p1:b0"}
+    assert located_block(unit)["navigation"] == "heading"
+    assert navigation_kind({**unit, "section": "preamble"}) is None
+    assert navigation_kind({**unit, "navigation": "work"}) == "work"
+    assert navigation_kind({"kind": "doc_title", "role": "body"}) is None
+    legacy = {"kind": "paragraph_title", "section_path": ["Book", "Chapter"], "text": "Chapter"}
+    assert navigation_kind(legacy) == "heading"
+    assert navigation_kind({**legacy, "text": "Chapter opening argument"}) is None
+    assert navigation_kind({**legacy, "anchor": "p2:b3", "section": "p2:b1"}) is None
+    assert navigation_kind({"role": "marginal"}) == "marginal"
+    assert navigation_kind({"role": "navigation"}) == "heading"
+    contents = {"kind": "list", "role": "body", "section_path": ["Book", "Table of contents."]}
+    assert located_block(contents)["navigation"] == "heading"
+    assert navigation_kind({**contents, "section_path": ["Book", "1. Methods"]}) is None

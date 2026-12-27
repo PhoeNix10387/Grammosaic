@@ -10,23 +10,39 @@ The common fitter averages contribution-level predictors on the linear predictor
 
 ### Freeze and fit an outcome
 
-Import `freeze_regression_input`, `BernoulliLogit`, `GaussianIdentity` or `OrdinalLogit` from the same module. Pass a new file path, the outcome declaration, an `outcomes` mapping keyed by language, eligible `rows`, `terms`, and an `intercept_prior` for the Bernoulli or Gaussian intercept. For example, `GaussianIdentity(variable_id="length", unit="mm")` uses the original numeric values. Bernoulli takes a source-code-to-0/1 mapping. Ordinal takes source codes ordered low to high and estimates cutpoints, with logit P(Y ≤ k) = threshold[k] − η. The INLA POM backend requires each declared level to occur. An absent or null language outcome leaves before centering and weighting. An undeclared category raises an error.
+Import `freeze_regression_input`, `BernoulliLogit`, `GaussianIdentity` or `OrdinalLogit` from the same module. Pass a new file path, the outcome declaration, an `outcomes` mapping keyed by language, eligible `rows`, `terms`, and an `intercept_prior` for the Bernoulli or Gaussian intercept. For example, `GaussianIdentity(variable_id="length", unit="mm")` uses the original numeric values. Bernoulli takes a source-code-to-0/1 mapping. Ordinal takes source codes ordered low to high and uses ordered cutpoints, with logit P(Y ≤ k) = threshold[k] − η. The INLA POM backend requires each declared level to occur. An absent or null language outcome leaves before centering and weighting. An undeclared category raises an error.
 
 Optional `phylogeny` and `language_references` freeze the normalized EDGE branch basis in likelihood order. Optional `spatial` settings (mesh_globe, range_km, range_probability, sigma, sigma_probability, point_role) and `coordinates` freeze the mesh recipe and latitude/longitude in degrees. With society points, key coordinates by (language, society). With language points, key them by language. Relative to its language each eligible contribution receives equal weight by default. The optional `contribution_weights` mapping keyed by (language, society) supplies positive weights that are normalized within each language. This choice affects predictor scaling, fixed design and spatial projection together. A frequency weight for independent observations has a different interpretation. The R reader projects the individual points onto the mesh before combining their spatial basis rows. One response per language enters the likelihood.
 
 Source `dependence/components.R` and `models/bayesian_regression/regression_input.R`. Use `z <- read_regression_input(path)` and `r <- fit_regression_input(z)`. Optional INLA hyperparameter lists supplied at freeze time as `bm_hyper` and `likelihood_hyper` control branch precision and family-specific hyperparameters. Omitting them uses installed INLA defaults; sphere range and variance priors are explicit. Gaussian estimates residual precision unless fixed. For joint posterior inference, map draws of `coef_id` back to declared coefficients via `r$prior_mean + r$coefficient_transform %*% draw`. Read the Gaussian mean, Bernoulli event probability or ordered category probabilities on the appropriate response scale.
 
-For ordinal outcomes the cutpoints set the location. The fixed-design rank and contrast diagnostics use differences between language rows after averaging contributions and applying the coefficient constraints. A shift shared by every language cannot be distinguished from shifting all cutpoints. These diagnostics describe information in the observed design alone, before any external constraints on the cutpoints. The stored predictor matrix and the prior retain their declared scales.
+For Gaussian observations set `likelihood_hyper={"prec": {"fixed": True, "initial": -2 * math.log(0.4)}}` to fix the residual SD at 0.4. The aliases `theta1` and `log precision` also resolve to `prec`. Supply only one. For three ordered categories, `{"theta1": {"fixed": True, "initial": -0.3}, "theta2": {"fixed": True, "initial": 0.5}}` gives cutpoints −0.3 and −0.3 + exp(0.5). Each subsequent internal coordinate is the log of a positive gap. The POM fit requires all cutpoints fixed or all free. Prior and joint posterior draws repeat fixed coordinates on the response model's parameter scale.
+
+With free ordinal cutpoints a common shift of the language predictors is confounded with a shift of all cutpoints. Rank and contrast diagnostics use between-language differences after averaging contributions and applying coefficient constraints. Fixing every cutpoint anchors the location. Diagnostics then use the unshifted design, still without an extra intercept. Check spatial resolution at the [actual supplied positions](dependence.md#check-spatial-resolution-at-the-analysis-sites).
 
 Supplying `family_roots` labels the language rows and supports a requested within/between decomposition of a fixed predictor. The common `fit_regression_input` includes the fixed design and only declared additional components. To estimate independent varying intercepts and/or a varying term, pass `family_effects=FamilyEffects(intercept=DeviationScale(sigma=1,tail=.05), slope_variable="X", slope=DeviationScale(sigma=.5))` and aligned roots at freeze time. With a tail probability, the PC prior places this probability above the given SD. Omitting the tail fixes that SD. The slope scale is the SD per resolved continuous increment or of a category pair difference under an orthonormal centered basis. For a decomposed focal term, the slope applies to its within-family component. Inspect within-family support and heterogeneity information before interpreting variation. A proper prior can yield finite predictions in groups with no empirical slope contrast.
 
-### 比较依赖假设和拟合状态
+### What to compare across fits
 
-对两份实际冻结文件解析后的字典调用 `compare_regression_inputs(before, after)`，可查各自增加、退出或编码改变的结局，贡献身份与权重变化，及模型设置差异。设计列不同时不按位置比较设计行。相同的输入也能计算不同的事件、参照和标准化目标，解释前须另核对这些条件。
+Pass decoded freezes to `compare_regression_inputs(before, after)` to inspect membership, outcome coding, contribution identities, weights and model settings. When columns differ the comparison does not pair design rows by position. Even on identical input, check the event, reference profile and averaging target used at prediction time.
 
-同一问题比较不同相关结构时，先固定观察对象、预测项、参照、事件编码和平均预测所覆盖的对象。若只有部分对象有直接树叶，先在这部分对象上比较，补枝或借用其他参照后扩大的样本单列。可用[结构重合诊断](dependence.md#谱系和空间结构重合时)描述给定空间尺度下的协方差几何。
+When comparing dependence assumptions, keep the units, predictors and contrasts fixed. If only some languages have direct tree tips, compare structures first on those languages. Report expanded samples using proxies or grafted tips separately. Inspect the [overlap of relationship structures](dependence.md#overlap-of-tree-and-spatial-covariance) at the spatial scale in question.
 
-`fit_regression_input` 和 `regression_joint_draws` 的 `numerics` 保留 INLA 的 `solver_ok`、`mode_status` 和 `warnings`。状态码取自求解器给出的 `mode.status`，缺报或两处相互矛盾时按未知处理。数值成功也需要报告哪些观测支撑结论、近似方法和有限抽取误差。区间端点接近零时，检查增大抽取数或改变合理先验后的结果。失败的模型保留失败原因。
+The frozen design records `raw_rank` before constraints and `condition_number` on the constrained design in its fitted units. Interpret `rank`, `diagnostic_condition_number` and `diagnostic_scale` on the numerical basis used to assess estimability. Rescaling this basis leaves the fit and the prior unchanged. When applying a frozen continuous term to a new profile, use `((x - origin) - offset) / amount` from `resolved_scale`. The displayed `reference` can lose a small offset when measurements have a large common origin.
+
+### Solver signals on the response scale
+
+`read_regression_input` uses R's `tools::sha256sum` on the exact bytes it parses. The fit, joint draws and `regression_responses` retain `input_sha256`. When reusing draws, the response carries their original `seed` and count. The identifier refers to the frozen input file. Record any later changes to a model separately.
+
+| `solver_status` | Basis and interpretation |
+|---|---|
+| `failed` | An explicit negative `solver_ok`. The summary contains diagnostics only. Drawing or scoring a failed fit stops. |
+| `unknown` | The success flag or the mode code is missing or unusable, or the two `mode.status` reports conflict. Inspect the recorded diagnostics before interpreting any estimate. |
+| `warning` | The solver reported success with a nonzero mode code or a warning during fitting or drawing. Review the code and messages. |
+| `ok` | Explicit success, mode code zero and no recorded warnings. |
+| `not_applicable` | Prior simulation, without a fit to the observations. |
+
+`numerics` preserves `solver_ok`, `mode_status`, warning text and conflicting mode reports. Solver success says little about observational support, approximation error or sensitivity to priors. For an interval boundary close to a consequential value, examine Monte Carlo uncertainty and reasonable changes in specification.
 
 ## Multiple contributions to one outcome
 
@@ -38,11 +54,11 @@ Use `research_methods.contributions.Contributions.align(keys, weights=...)`, wit
 
 For independent use, `within_between(values, groups, weights=...)` returns the centered group means, deviations, grand mean and group means of the supplied units. It decomposes the actual unit rows. Project multi-source predictors to language units first if the comparison concerns languages.
 
-### 来源观测和计数的分离
+### Original observations and counting rules
 
-等分同一语言的几行只规定描述性计数。把多处社会暴露同时纳入模型，需要独立说明共同归属和组合尺度的依据，可参考 [Tranmer 等（2014）](https://doi.org/10.1111/rssa.12021)。例如两处线性预测值为 −1 和 3 时，先取均值再作逻辑变换得到 0.731。若恰有一处为真且两者各有一半机会，先分别作变换再取均值得到 0.611。第二种解释还改变拟合的似然。相关候选的联合不确定性应从完整配法传递至估计，参见 [Sadinle（2018）](https://doi.org/10.1214/18-AOAS1178)。二者都不能从行权重推出。回归冻结输入记录实际进入的预测行与语言观测数、组合尺度及可选的 `exposure_basis`。缺少依据时，该模型只描述假设下的计算。
+Equal shares for several rows of one language specify [descriptive weights](sensitivity.md#allocating-contributions-and-estimating-a-contrast). Joint exposure requires a separate argument for the membership and scale of combination. See [Tranmer et al. (2014)](https://doi.org/10.1111/rssa.12021). For linear predictors −1 and 3, transforming their average with the inverse logit gives 0.731. If exactly one source applies and each is equally probable, the average probability is 0.611 and the likelihood changes. Propagate linked choices through [complete assignments](sensitivity.md#competing-and-linked-assignments). The frozen regression records the contribution and language counts, scale and optional `exposure_basis`. State any unverified aggregation assumption with the estimate.
 
-有原始材料支持的社群、变体或时期使用 `ScopedObservation(origin, language, scope, works)`。每项原始观测只占一行。相同范围的记载先核对是否重复。把连续量或分类指示列按相同顺序交给 `scoped_components(records, values, comparability=..., weights=...)`。未确认测量可比时只返回重复群体和共同文献。可比时返回组内偏差、相对总均值的组间差异以及两层是否实际有变异，参见 [van de Pol 与 Wright（2009）](https://doi.org/10.1016/j.anbehav.2008.11.006)。权重作用在原始观测上，默认各计一次。只有一个语言组时无语言间对照。共用来源可能造成的依赖仍须在估计或不确定性分析中处理。
+For actual community, variety or time-specific attestations use `research_methods.contributions.ScopedObservation(origin, language, scope, works)` once per original. Resolve duplicated reports of the same scope first. Pass continuous measurements or category indicators in the same order to `scoped_components(records, values, comparability=..., weights=...)`. Without a repeated language or a comparability argument, inspect the scope and source audit only. Otherwise the result includes within-language deviations, differences of language means from the grand mean and indicators of variation at both levels. Weights apply to originals, equally by default. One language supplies no between-language contrast. Shared works may induce dependence even across distinct attestations.
 
 ## Joint draws and response profiles
 

@@ -1,9 +1,9 @@
 """Paired predictive comparisons on explicitly identical observation support."""
 
-import math
 from typing import Literal, TypedDict
 
-import numpy as np
+from .evaluation import _score_index, _summary, _support_differences
+from .measurement_values import _cluster_key
 
 
 class PairedScoreSemantics(TypedDict):
@@ -49,36 +49,36 @@ def paired_elpd_difference(
     if not old_task or old_task != new_task:
         raise ValueError("Predictive tasks differ or are unspecified")
 
-    def index(points):
-        result = {}
+    def records(points):
         for item in points:
             item = item.model_dump() if hasattr(item, "model_dump") else dict(item)
-            identity = item[key]
-            if identity in result:
-                raise ValueError("LOO requires one contribution per held-out object")
-            if not math.isfinite(item["elpd_loo"]):
-                raise ValueError("LOO requires finite ELPD")
-            result[identity] = item
-        return result
+            yield dict(
+                key=item.get(key),
+                fold=item.get(key),
+                y=item.get("y"),
+                log_score=item.get("elpd_loo"),
+                pareto_k=item.get("pareto_k"),
+            )
 
-    old, new = index(old_points), index(new_points)
-    if not old or set(old) != set(new):
+    old, new = _score_index(records(old_points)), _score_index(records(new_points))
+    differences = _support_differences(old, new)
+    if "members" in differences:
         raise ValueError("Saved LOO sample identities differ from verified inputs")
+    if differences:
+        raise ValueError("Saved LOO outcome identities differ")
     points = []
-    for identity in sorted(old):
+    for identity in sorted(old, key=_cluster_key):
         a, b = old[identity], new[identity]
-        if a["y"] != b["y"]:
-            raise ValueError("Saved LOO outcome identities differ")
         points.append(
             dict(
                 **{key: identity},
                 y=a["y"],
-                elpd_new_minus_old=b["elpd_loo"] - a["elpd_loo"],
+                elpd_new_minus_old=b["log_score"] - a["log_score"],
                 old_pareto_k=a.get("pareto_k"),
                 new_pareto_k=b.get("pareto_k"),
             )
         )
-    values = [p["elpd_new_minus_old"] for p in points]
+    summary = _summary([p["elpd_new_minus_old"] for p in points])
     return dict(
         score_semantics=PairedScoreSemantics(
             unit="log_predictive_density",
@@ -89,6 +89,6 @@ def paired_elpd_difference(
             uncertainty="paired_standard_error_of_sum",
         ),
         pointwise=points,
-        elpd_new_minus_old=math.fsum(values),
-        paired_se=float(np.sqrt(len(values) * np.var(values, ddof=1))) if len(values) > 1 else None,
+        elpd_new_minus_old=summary["total"],
+        paired_se=summary["paired_se"],
     )

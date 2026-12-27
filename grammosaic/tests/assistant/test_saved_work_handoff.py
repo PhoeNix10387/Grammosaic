@@ -596,7 +596,8 @@ def test_consumed_passage_search_retains_every_source_location_and_explicit_read
 
 
 def test_receipts_identify_exact_resource_versions_without_confusing_them_with_observations():
-    from grammosaic.app.evidence.references import EvidenceHandles, resolve
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.research.evidence_readings import resolve
 
     prompt = SessionPrompt({}, [], SimpleNamespace(catalogue=lambda: []))
     prompt.messages("guide", [], [])

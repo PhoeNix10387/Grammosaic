@@ -22,8 +22,9 @@ regression_prior_draws <- function(z,n,seed,bm_sigma=NULL,residual_sigma=NULL,th
   type <- z$outcome$family
   sigma <- NULL
   if(type=="gaussian") sigma <- if(is.null(residual_sigma))
-    precision_scale(z$likelihood_hyper$prec) else scale_vector(residual_sigma)
+    precision_scale(.gaussian_precision(z$likelihood_hyper)) else scale_vector(residual_sigma)
   if(type=="ordinal") {
+    if(is.null(thresholds)) thresholds <- .fixed_pom(z$outcome,z$likelihood_hyper)
     if(is.null(thresholds)) stop("Supply ordered threshold draws under a declared prior")
     if(is.null(dim(thresholds))) thresholds <- matrix(rep(thresholds,each=n),nrow=n)
     if(nrow(thresholds)!=n || ncol(thresholds)!=length(z$outcome$levels)-1 ||
@@ -73,7 +74,7 @@ regression_prior_draws <- function(z,n,seed,bm_sigma=NULL,residual_sigma=NULL,th
     observed_design=z$X,observation=z$y,language_keys=names(z$y),
     outcome=z$outcome,aggregation=z$aggregation,random_components=names(effects),
     family_basis=z$family_basis,family_slope=slope,effects=effects,hyper=hyper,
-    seed=seed,origin="prior"),class="regression_joint_draws")
+    seed=seed,origin="prior",input_sha256=z$input_sha256),class="regression_joint_draws")
 }
 
 # Use the mesh's actual PC hyperparameters and linear constraints for each draw.

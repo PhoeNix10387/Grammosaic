@@ -3,8 +3,8 @@
 import json
 from collections import Counter
 
-from . import reference_tools
 from .linking.language_society import open_language_society
+from .selection import column_names
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = ("profiles", "objects", "matches", "candidates")
@@ -46,9 +46,6 @@ def open_resource(database=None, *, root=None, path=None):
     data = open_language_society(root=root, path=path)
     data.database = "language-society"
     return data
-
-
-protected_paths = reference_tools.protected_paths
 
 
 def source(data):
@@ -329,10 +326,7 @@ def rows(data, query):
     }
     fields = list(dict.fromkeys([*bases[form].split(), *(key for row in result for key in row)]))
     if query["columns"] is not None:
-        unknown = set(query["columns"]) - set(fields)
-        if unknown:
-            raise ValueError(f"Unknown language-society columns: {sorted(unknown)}")
-        fields = list(dict.fromkeys(query["columns"]))
+        fields = column_names(query["columns"], fields)
     columns = [
         {
             "field": key,

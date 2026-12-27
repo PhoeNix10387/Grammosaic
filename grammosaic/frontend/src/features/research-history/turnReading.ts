@@ -4,6 +4,10 @@ import { productNode, sourceKey } from "./researchHistoryProjection";
 
 export const noteNames = {
   question: "研究问题",
+  organization: "整理问题依据",
+  concept: "研究概念",
+  comparison: "保存比较",
+  sample_design: "冻结样本方案",
   clarify: "问题澄清",
   adopt: "采用条件",
   apply: "采用判断",
@@ -21,6 +25,13 @@ export const noteNames = {
 } satisfies Record<TurnNote["kind"], string>;
 
 export function noteLabel(note: TurnNote) {
+  if (note.kind === "organization" && note.links?.length) {
+    const removed = note.links.every(link => link.removed);
+    if (!removed && note.links.some(link => link.removed)) return "调整问题依据";
+    const challenge = note.links.every(link => link.role === "challenge");
+    if (removed) return challenge ? "解除反例关联" : "解除关联";
+    return challenge ? "关联反例" : "关联依据";
+  }
   if (note.actor === "user" && ["correct_fact", "clarify", "revise", "narrow"].includes(note.kind))
     return "专家纠正";
   if (note.kind === "expert_guidance" && note.previous_id)
@@ -67,12 +78,14 @@ export function turnParts(turn: HistoryTurn) {
   );
   const lead = corrections[0] ?? changes[0];
   const report = products.some((s) => s.ref.kind === "report");
+  const saved = products.find(s => s.work_label);
   const analyses = products.filter((s) =>
     ["analysis", "code", "result", "visualization"].includes(s.ref.kind),
   );
   const labels = [
     ...(lead ? [noteLabel(lead)] : []),
     ...(report ? ["报告交付"] : []),
+    ...(saved?.work_label && !lead && !report && !analyses.length ? [saved.work_label] : []),
     ...(analyses.length && !lead && !report ? [
       analyses.every((s) => ["failed","stopped","timed_out"].includes(s.status??"")) ? "分析未完成" :
       judgments.some(n=>n.kind==="apply") ? "采用判断" : "分析成果",
@@ -83,7 +96,7 @@ export function turnParts(turn: HistoryTurn) {
   const alternative = issues[0] ?? judgments[0] ?? reasons[0];
   if (!labels.length)
     labels.push(alternative ? noteLabel(alternative) : products.length ? "研究成果" : "讨论");
-  const main = lead ?? alternative;
+  const main = lead ?? (saved ? undefined : alternative);
   const title =
     question?.excerpt ||
     main?.question_at_time ||
@@ -91,7 +104,7 @@ export function turnParts(turn: HistoryTurn) {
     products[0]?.title ||
     messages[0]?.excerpt ||
     labels[0];
-  const subtitle = main?.question_at_time ? main.reason || main.text : main?.reason;
+  const subtitle = main?.question_at_time ? main.reason || main.text : main?.reason || main?.links?.[0]?.purpose;
   const quoted = !question && !main && !products.length && !!messages[0];
   const pending = judgments.some(j => useChanged(j, "pending"));
   const historical = judgments.some(j => useChanged(j, "history"));
@@ -160,6 +173,11 @@ export function adjacentAnalysis(turn: HistoryTurn, ordered: HistoryTurn[]) {
 // Only the original run and its saved destinations identify a product.
 // A discussion that reuses its evidence does not produce a second analysis.
 export function destinations(source: HistorySource, catalog?: Catalog, views?: HistoryTurn["views"]) {
+  if (source.target) {
+    // Older adoptions and upload selections must not be redirected through
+    // a current catalogue entry that shares the same object identity.
+    return [{ node: productNode(source)!, category: null }];
+  }
   const exact =
     source.ref.kind === "visualization"
       ? (views ?? []).filter((v) => v.target.id === source.ref.id).map((v) => ({ ...v, title: v.label }))
@@ -188,7 +206,8 @@ export function matchTitle(turn: HistoryTurn, query: string) {
   const note = turn.notes?.find((n) => matches.includes(n.id));
   if (!note) return;
   const needle = query.toLowerCase();
-  const text = [note.excerpt, note.text, note.previous, note.reason, note.qualification, note.question_at_time]
+  const text = [note.excerpt, note.text, note.previous, note.reason, note.qualification, note.question_at_time,
+      ...note.links?.flatMap(link => [link.title, link.purpose]) ?? []]
     .find(value => value?.toLowerCase().includes(needle)) || note.text;
   const start = text.toLowerCase().indexOf(needle);
   // The index is two lines wide. Leave room for the match even in a long rationale.

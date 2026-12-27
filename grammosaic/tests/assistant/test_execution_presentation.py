@@ -5,9 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
+from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.runner import ResearchAgent
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.tools import begin
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -436,7 +437,10 @@ def test_execute_and_root_reread_do_not_echo_script_or_inline_inputs(status, exi
         raw = resolve(evidence, detail["arguments"]["result_ref"])
         assert raw == original["data"]["value"][field]
         assert compact({"tool": "evidence.result", "data": {"value": raw}})["data"]["value"] == raw
-    reread = {"tool": "evidence.result", "data": {"value": original}}
+    reread = {
+        "tool": "evidence.result", "status": "ok", "result_ref": "result:reread",
+        "input": {"result_ref": original["result_ref"]}, "data": {"value": original},
+    }
     assert compact(reread)["data"]["value"] == shown
     assert original == before
 
@@ -502,4 +506,10 @@ def test_only_complete_embedded_arrays_can_be_presented_by_reference():
     assert actual[-1]["json_array_items"] == 300
     ref = actual[-1]["original_read"]["arguments"]["result_ref"]
     assert resolve({"result:run": record}, ref) == full
+    handles = EvidenceHandles()
+    handles.register(record)
+    encoded = handles.encode_receipt(compact(record))
+    preview = encoded["data"]["value"]["saved_tables"][0]
+    nested = preview["rows"][0][-1]["original_read"]["arguments"]["result_ref"]
+    assert nested.startswith("E1#") and handles.decode(nested) == ref
     assert record == before

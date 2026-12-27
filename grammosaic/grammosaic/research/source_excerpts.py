@@ -164,7 +164,7 @@ def selected_excerpt(saved, pointer, selected):
 
 def read_excerpts(service, owner, research_id, targets: list[RecordTarget]):
     """Read one paragraph in a single request. Failed addresses keep their positions."""
-    from grammosaic.app.evidence.references import (
+    from grammosaic.research.evidence_readings import (
         read_evidence_roots,
         resolve,
         restore_saved_selection,

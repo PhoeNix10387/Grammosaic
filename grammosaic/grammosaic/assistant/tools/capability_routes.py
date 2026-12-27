@@ -28,6 +28,9 @@ class Capability:
     terms: str
     tools: tuple[str, ...]
     objects: tuple[str, ...]
+    # A group can expose a subset of one contract. The function, authorization,
+    # argument validation and implementation are always the registered ones.
+    projection: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -37,8 +40,20 @@ class Domain:
     capabilities: tuple[Capability, ...]
 
 
-def capability(name, terms, tools, objects=""):
-    return Capability(name, terms, tuple(tools.split()), tuple(objects.split()))
+def capability(name, terms, tools, objects="", *, projection=None):
+    return Capability(name, terms, tuple(tools.split()), tuple(objects.split()), projection)
+
+
+REPORT_DRAFT = capability(
+    "report", "write generate export document read",
+    "workspace.report.generate workspace.report.read",
+    projection=("workspace.report.generate", "draft"),
+)
+REPORT_EDITION = capability(
+    "revise or publish report", "check edit citation text draft publish edition",
+    "workspace.report.read workspace.report.generate", "report",
+    projection=("workspace.report.generate", "edition"),
+)
 
 
 DOMAINS = (
@@ -91,9 +106,14 @@ DOMAINS = (
         "Find variables, verify definitions, reuse notes and compare research codings.",
         (
             capability(
+                "variable definitions",
+                "measurement feature dataset definition codes",
+                "variables.read",
+            ),
+            capability(
                 "variable search",
-                "find measurement feature dataset",
-                "variables.keyword variables.semantic variables.read",
+                "find measurement feature dataset concept",
+                "variables.keyword variables.semantic",
             ),
             capability(
                 "source documentation",
@@ -108,9 +128,15 @@ DOMAINS = (
             ),
             capability(
                 "save readings",
-                "annotate observations save criterion coding "
-                "exceptions retain personal notes copy edition",
+                "annotate observations save criterion retain personal notes copy edition",
                 "knowledge.save knowledge.retain knowledge.copy",
+                "knowledge",
+                projection=("knowledge.save", "notes"),
+            ),
+            capability(
+                "save coding table",
+                "keyed coding recoding table rows codes exceptions",
+                "knowledge.save",
                 "knowledge",
             ),
             capability(
@@ -153,6 +179,7 @@ DOMAINS = (
                 "source lookup table",
                 "save a table of named languages or societies extract rows export csv",
                 "variables.read data.source_schema code.execute",
+                projection=("code.execute", "source_table"),
             ),
             capability(
                 "language society matching",
@@ -170,6 +197,11 @@ DOMAINS = (
                 "original observations sample distribution missing joint coverage",
                 "exploration.read",
                 "material variable exploration trial",
+            ),
+            capability(
+                "member lists",
+                "reuse fixed selection original records pairs save filter conditions reapply",
+                "exploration.lists exploration.lists.save",
             ),
             capability(
                 "missing selection records",
@@ -222,7 +254,7 @@ DOMAINS = (
     ),
     Domain(
         "materials",
-        "Manage the material shelf, scopes, transformations, and reductions.",
+        "Manage study materials, scopes, transformations, and reductions.",
         (
             capability(
                 "shelf management",
@@ -259,7 +291,18 @@ DOMAINS = (
             capability(
                 "study overview",
                 "context goal research question aim current workspace",
-                "workspace.read research.context workspace.goal.save",
+                "workspace.read research.context",
+                projection=("workspace.read", "overview"),
+            ),
+            capability(
+                "change study goal",
+                "update goal aim",
+                "workspace.goal.save",
+            ),
+            capability(
+                "trace evidence",
+                "provenance trace inputs uses members evidence",
+                "workspace.read",
             ),
             capability(
                 "requirements",
@@ -291,11 +334,13 @@ DOMAINS = (
                 "code execution",
                 "python r script sandbox calculation compute statistics method fit model regression gaussian ordinal bernoulli prior posterior spatial phylogeny dependence predictive checks",
                 "code.execute",
+                projection=("code.execute", "general"),
             ),
             capability(
                 "reusable source files",
                 "persistent python r script workspace reuse edit fork import revision helper source code",
                 "code.workspace code.edit code.execute",
+                projection=("code.execute", "script"),
             ),
             capability(
                 "code jobs",
@@ -321,18 +366,22 @@ DOMAINS = (
         (
             capability(
                 "visualization",
-                "draw plot chart figure graph association",
+                "plot graph association map phylogeny",
                 "workspace.visualize workspace.visualization.read chart.save",
                 "csv visualization",
+                projection=("chart.save", "basic"),
+            ),
+            capability(
+                "CSV chart",
+                "draw chart from saved table figure comparison selections",
+                "chart.save",
+                "csv",
             ),
             capability(
                 "saved analysis", "record analysis output product", "workspace.analysis.save"
             ),
-            capability(
-                "report",
-                "write generate export document read",
-                "workspace.report.generate workspace.report.read",
-            ),
+            REPORT_DRAFT,
+            REPORT_EDITION,
             capability(
                 "progress snapshot",
                 "save progress snapshot",
@@ -342,17 +391,39 @@ DOMAINS = (
     ),
     Domain(
         "collaboration",
-        "Read study history, organize activities, save findings, or request review.",
+        "Read study history, organize activities and save findings.",
         (
             capability(
                 "research questions",
                 "inquiry concept measurement scope shared analysis purpose comparison design sensitivity target",
-                "workspace.inquiry.save workspace.judgment.save",
+                "workspace.read",
+                projection=("workspace.read", "overview"),
+            ),
+            capability(
+                "edit inquiry",
+                "link question analysis concept comparison design version",
+                "workspace.inquiry.save",
+            ),
+            capability(
+                "apply or reassess finding",
+                "judgment decision adopt correct use challenge basis scope",
+                "workspace.judgment.save",
             ),
             capability(
                 "research records",
                 "memory finding guidance objection decision reasoning",
-                "research.memory research.record.read research.record.save",
+                "research.memory research.record.read",
+            ),
+            capability(
+                "save finding",
+                "write record judgment comparison evidence scientific conclusion",
+                "research.record.save",
+                projection=("research.record.save", "finding"),
+            ),
+            capability(
+                "save reason or review",
+                "scientific concern closure judgment review reconsideration",
+                "research.record.save",
             ),
             capability(
                 "research history",
@@ -400,6 +471,15 @@ def _domain_name(query):
     return _DOMAIN_ALIASES.get(name, name)
 
 
+def available_tools(group, permitted):
+    """Concept search is an agent control, not its two private search engines."""
+    if group.name == "variable search" and "search_variables" in permitted:
+        return tuple(name for name in ("search_variables", "variables.read") if name in permitted)
+    if group.name == "revise or publish report" and "workspace.report.generate" not in permitted:
+        return ()
+    return tuple(name for name in group.tools if name in permitted)
+
+
 def matching_capabilities(query, permitted, objects=()):
     """Find exact groups or rank purpose terms within the discoverable surface."""
     query_words = _words(query)
@@ -414,7 +494,7 @@ def matching_capabilities(query, permitted, objects=()):
         if exact_domain and domain.name != domain_name:
             continue
         for group in domain.capabilities:
-            available = tuple(name for name in group.tools if name in permitted)
+            available = available_tools(group, permitted)
             if not available:
                 continue
             title = _words(group.name)
@@ -443,7 +523,7 @@ def matching_capabilities(query, permitted, objects=()):
     return [match for match in matches if match[0] >= matches[3][0]]
 
 
-def route_requests(names, permitted, objects=(), unavailable=()):
+def route_requests(names, permitted, objects=(), unavailable=(), *, selected=None):
     """Resolve navigation requests while preserving exact contract dispatch."""
     permitted = set(permitted)
     exact = []
@@ -479,6 +559,8 @@ def route_requests(names, permitted, objects=(), unavailable=()):
             named_domain = _domain_name(query) == domain.name
             clear_match = len(matches) == 1 or matches[0][0] > matches[1][0]
             if named_group or ((is_discovery or named_domain) and clear_match):
+                if selected is not None:
+                    selected.append(group)
                 exact.extend(tool for tool in available if tool not in unavailable)
                 continue
             if not is_discovery and (named_domain or instruction == "open"):

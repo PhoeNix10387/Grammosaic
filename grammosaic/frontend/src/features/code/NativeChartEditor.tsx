@@ -11,8 +11,36 @@ import { ApiError, operationId } from "../../shared/api/client";
 type Definition = Omit<
   NativeView,
   "columns" | "rows" | "row_indices" | "x_offsets" | "derived_selections" |
-  "generated_selection_ids" | "resolved_key_comparisons"
+  "generated_selection_ids" | "resolved_key_comparisons" | "linked_rows" | "empty_members"
 >;
+
+/** The plotted records survive a change of measure. A rate's operands do not. */
+function changeMeasure(value: Definition, y: string, runId: string): Definition {
+  const {chart} = value;
+  const contribution = chart.contributions;
+  const selections = value.selections?.map(mark => ({
+    ...mark,
+    sources: mark.sources.flatMap(source => {
+      if (!source.member_role && !(source.sample_members && contribution &&
+        source.artifact_name === contribution.artifact_name &&
+        (source.run_id ?? runId) === (contribution.run_id ?? runId))) return [source];
+      // One source may also be the selection's only anchor in the plotting CSV.
+      if (source.artifact_name !== chart.source.artifact_name ||
+          (source.run_id ?? runId) !== (chart.source.run_id ?? runId)) return [];
+      const {run_id, artifact_name, row_indices} = source;
+      return [{run_id, artifact_name, row_indices}];
+    }),
+  }));
+  return {
+    ...value, selections, key_comparisons: [], comparison_refs: [],
+    chart: {
+      ...chart, y, measure: null, contributions: null, y_label: null,
+      denominator_columns: [], category_labels: {}, group_labels: {},
+      member_links: chart.member_links?.filter(link => !link.member_role),
+      lower: null, upper: null,
+    },
+  };
+}
 
 export type ChartSaved = (artifact: CodeArtifact) => void | Promise<void | (() => void)>;
 type Attempt = {
@@ -249,11 +277,13 @@ export function NativeChartEditor({
               value={value.chart[field] ?? ""}
               onInvalid={() => setTab("数据映射")}
               required={field !== "group"}
-              onChange={(e) =>
+              onChange={(e) => {
+                if (field === "y" && e.target.value !== value.chart.y) {
+                  setValue(changeMeasure(value, e.target.value, runId));
+                  return;
+                }
                 update({
                   [field]: e.target.value || null,
-                  ...(field === "y" && e.target.value !== value.chart.y
-                    ? {measure: null, contributions: null, y_label: null} : {}),
                   ...(field === "x"
                     ? {
                         category_order: categoryScatter && e.target.value
@@ -269,8 +299,8 @@ export function NativeChartEditor({
                           group_keys: {},
                         }
                       : {}),
-                })
-              }
+                });
+              }}
             >
               <option value="">
                 {field === "group" ? "不分组" : "选择列"}
@@ -281,6 +311,9 @@ export function NativeChartEditor({
             </select>
           </label>
         ))}
+        {value.chart.y !== initial.chart.y && (
+          <p role="status">纵轴已更换，请核对标题与说明。原数值的比较和分母不会沿用。</p>
+        )}
         {categoryScatter && (
           <>
             <label>

@@ -189,6 +189,14 @@ it("opens linked literature at its retained page or exact library reader positio
 });
 
 it("opens each named artifact and the exact result referenced by a finding", async () => {
+  const cited = {
+    kind: "code" as const, id: "original-run", artifact_name: "estimates.view.json",
+    selection_ids: ["estimate:B"], member_focus: {
+      run_id: "earlier", artifact_name: "rows.csv", row_indices: [3, 7],
+      role: "numerator" as const, reference_rows: [3, 7, 9],
+    },
+  };
+  const earlier = { kind: "code" as const, id: "original-run", artifact_name: "prior.csv", version: "v1" };
   records.set(currentRecord.ref.id, {
     id: currentRecord.ref.id,
     kind: "evidence",
@@ -217,6 +225,8 @@ it("opens each named artifact and the exact result referenced by a finding", asy
         selection_ids: ["estimate:B"],
       },
       { kind: "common_sample", id: "sample/exact_glottocode" },
+      cited,
+      earlier,
     ],
   });
   const openFinding = vi.fn();
@@ -249,6 +259,10 @@ it("opens each named artifact and the exact result referenced by a finding", asy
   });
   fireEvent.click(screen.getByRole("button", { name: "查看精确匹配的共同样本" }));
   expect(openFinding).toHaveBeenLastCalledWith({ kind: "common_sample", id: "sample/exact_glottocode" });
+  fireEvent.click(screen.getByRole("button", { name: /这一档 2 行，参照 3 行/ }));
+  expect(openFinding).toHaveBeenLastCalledWith(cited);
+  fireEvent.click(screen.getByRole("button", { name: "查看原始依据" }));
+  expect(openFinding).toHaveBeenLastCalledWith({ kind: "evidence", target: earlier });
 });
 
 it("reads the chosen activity without a second graph and opens each saved product only once", async () => {
@@ -362,7 +376,7 @@ it("retains the original record comparison while continuing from the exact revis
   fireEvent.click(await screen.findByRole("button", { name: /共同样本不能证明关联/ }));
   fireEvent.click(screen.getByRole("button", { name: "读取后续修订" }));
   expect(screen.getByText("当前记录全文：current-record")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "从这条原内容继续讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "引用这条记录" }));
   expect(onDiscuss).toHaveBeenLastCalledWith({
     kind: "activity",
     activity_id: "reading",

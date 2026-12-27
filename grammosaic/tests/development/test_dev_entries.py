@@ -9,6 +9,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("flag,code", [("--help", 0), ("--dry-run", 2)])
+def test_data_installer_checks_flags_before_opening_stores(monkeypatch, flag, code):
+    from scripts.ops import install_data_assets
+
+    monkeypatch.setattr(install_data_assets, "ResourceConfig", lambda: pytest.fail("opened stores"))
+    with pytest.raises(SystemExit) as stopped:
+        install_data_assets.main([flag])
+    assert stopped.value.code == code
+
+
 def test_setup_installs_all_foundations_from_project_root(tmp_path):
     project = tmp_path / "checkout"
     scripts = project / "scripts/dev"
@@ -130,6 +140,40 @@ def test_environment_reuses_maintained_python():
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_development_respects_explicit_secrets_before_loading_machine_default(tmp_path):
+    (tmp_path / "env.sh").write_bytes((ROOT / "scripts/dev/env.sh").read_bytes())
+    (tmp_path / "env.local.sh").write_text("export GRAMMOSAIC_SECRETS_FILE=$PWD/machine.env\n")
+    (tmp_path / "machine.env").write_text("MACHINE_ONLY=yes\n")
+    selected = tmp_path / "isolated.env"
+    selected.write_text("LOCAL_ONLY=yes\n")
+    command = (
+        'source ./env.sh && source ./env.sh && '
+        '[[ "$GRAMMOSAIC_SECRETS_FILE" == "$PWD/isolated.env" '
+        '&& "$LOCAL_ONLY" == yes && -z "${MACHINE_ONLY:-}" ]]'
+    )
+    subprocess.run(
+        ["bash", "-c", command], cwd=tmp_path,
+        env={**os.environ, "GRAMMOSAIC_SECRETS_FILE": str(selected)}, check=True,
+    )
+
+
+@pytest.mark.parametrize("line", [
+    "from grammosaic.assistant.tasks import usage",
+    "from grammosaic import assistant as controller",
+    "from .. import assistant",
+    "import grammosaic.assistant.tools",
+])
+def test_research_module_never_requires_assistant_orchestration(tmp_path, monkeypatch, line):
+    from scripts.check import structure
+
+    monkeypatch.setattr(structure, "check_docs", lambda root: [])
+    module = tmp_path / "grammosaic/research/work.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("def lookup():\n    " + line + "\n")
+    with pytest.raises(SystemExit, match="research records depend on assistant orchestration"):
+        structure.check(tmp_path)
 
 
 def test_development_api_starts_without_a_frontend_build_or_prewarm(tmp_path, monkeypatch):

@@ -27,6 +27,7 @@ from grammosaic.research.evidence_parts import EvidencePart, SampleReading
 from grammosaic.research.materials import material_identity, same_material
 from grammosaic.research.memory_contracts import JudgmentCheck, JudgmentImpact, JudgmentKind
 from grammosaic.research.objects import RecordTarget, VisualizationReference
+from grammosaic.research.report_evidence import visible_report
 
 # Force the compact covering index: otherwise SQLite may choose the primary key
 # and parse every large receipt even though only identity fields are projected.
@@ -543,8 +544,6 @@ def _read(session, record, *, node_id=None, edge_id=None):
 
     # Keep evidence values inside SQLite. The graph needs only exact references;
     # extracting the evidence array would serialize old reports and prediction draws.
-    from grammosaic.app.reports import visible_report
-
     evidence = func.json_each(ReportRow.payload, "$.materials.evidence").table_valued("value")
     evidence_refs = (
         select(func.json_group_array(func.json_extract(evidence.c.value, "$.reference")))

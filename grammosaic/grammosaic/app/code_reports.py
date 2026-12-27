@@ -265,11 +265,17 @@ def render_saved_artifact(
         axes = [
             name + "：" + escape(chart[field]) for name, field in axis_fields if chart.get(field)
         ]
+        # Chart-level column roles are declarations. An aggregate can give
+        # groups equal weight even when its source lists counts of languages.
+        reading = ["；".join(axes)] if axes else []
+        weighting = ((chart.get("measure") or {}).get("weighting") or "").strip()
+        if weighting:
+            reading.append("计权方式　" + escape(weighting))
         fields = chart.get("denominator_columns") or []
         if fields:
-            axes.append("分母列为 " + "、".join(map(escape, fields)))
+            reading.append("制图时标为分母的列　" + "、".join(map(escape, fields)))
         source = '<p class="plot-origin">绘图原表　' + escape(data["name"]) + "</p>"
-        description = "；".join(axes)
+        description = "<br>".join(reading)
         if rendered_chart_tables is not None and key in rendered_chart_tables:
             source += '<details><summary>本图的读法与数据</summary>'
             source += (f"<p>{description}</p>" if description else "")
@@ -326,7 +332,7 @@ def render_chart_data(data, anchor, description=""):
     )
 
 
-def render_weighted_sources(comparison, attachments):
+def render_weighted_sources(comparison, attachments, downloads):
     rows = []
     files = {}
     labels = {}
@@ -357,8 +363,16 @@ def render_weighted_sources(comparison, attachments):
             (run_id, name, row, column, value) for (row, column), value in values.items()
         )
         encoded = base64.b64encode(stream.getvalue().encode()).decode()
+        # A second comparison can cite different cells of the same named table.
+        # Disambiguate only the exported slice, never the frozen source name.
+        filename = f"cited-{name}"
+        number = 1
+        while filename.casefold() in downloads:
+            number += 1
+            filename = f"cited-{number}-{name}"
+        downloads.add(filename.casefold())
         links.append(
-            f'<a download="cited-{escape(name, quote=True)}" '
+            f'<a download="{escape(filename, quote=True)}" '
             f'href="data:text/csv;charset=utf-8;base64,{encoded}">'
             f"下载{label}中引用的单元格</a>"
         )

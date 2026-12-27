@@ -99,7 +99,7 @@ def test_read_index_without_importing_data(monkeypatch):
     assert view["metadata_ref"] == "result:s#/data/value/metadata"
     assert not data["value"]["passages"] and "returned_text_ref" not in view
     assert data["value"]["metadata"] == payload.decode()
-    from grammosaic.app.evidence.references import public_document_reading
+    from grammosaic.research.evidence_readings import public_document_reading
 
     source = public_document_reading({"status": "ok", "tool": "web.fetch", "data": data}, "")
     assert source["reading"]["scope"] == "citation_only"
@@ -343,3 +343,39 @@ def test_web_permission_is_checked_before_download_and_at_commit(imports, monkey
     assert lab.a.get(lab.root + "/files").json() == []
     assert retrieve(lab).error.code == "invalid_authorization" and len(lab.transfers) == 1
     assert not list((lab.config.runtime_root / "uploads" / lab.research["id"]).glob("*/original"))
+
+
+@pytest.mark.parametrize("mime,body", [
+    ("text/html", b'<nav>Home</nav><a href="a.csv">Data</a>'
+                  b'<a href="notes.xlsx" download>Notes</a><a href="study.pdf">Study</a>'),
+    ("application/json", json.dumps({"files": [
+        {"key": "a.csv", "links": {"self": "a.csv"}},
+        {"key": "notes.xlsx", "links": {"self": "notes.xlsx"}},
+        {"key": "study.pdf", "links": {"self": "study.pdf"}},
+    ]}).encode()),
+])
+def test_file_hints_distinguish_data_readings_and_unread_attachments(mime, body, monkeypatch):
+    from grammosaic.assistant.tasks.writing_sources import located_writing_source
+    from grammosaic.assistant.tools.handlers.public_data import _filename
+
+    monkeypatch.setattr(public_text, "download", lambda u, **kw: (SITE, mime, body))
+    result = {"status": "ok", "result_ref": "E1", "tool": "web.fetch",
+              "data": public_text.acquire(SITE)}
+    view = compact(result)["data"]["value"]
+    assert "returned_text_ref" not in view and not result["data"]["value"]["passages"]
+    for key, filename in (("data_links", "a.csv"), ("reading_links", "study.pdf"),
+                          ("external_links", "notes.xlsx")):
+        assert view[key + "_total"] == 1 and view[key][0]["download"] == SITE + filename
+        assert view[key + "_ref"] == "E1#/data/value/" + key
+    address = view["data_links"][0]["download"]
+    assert _filename(address, address, "application/octet-stream", CSV, None) == "a.csv"
+    assert not located_writing_source("E1", lambda _: result)
+
+
+def test_dataset_fragment_retained_but_not_sent_to_the_download_host(imports):
+    lab = imports
+    receipt = retrieve(lab, "data.csv#row=7").data["value"]
+    assert receipt["url"] == SITE + "data.csv#row=7"
+    assert lab.transfers == [SITE + "data.csv"]
+    assert retrieve(lab, "data.csv").data["value"]["reused"]
+    assert len(lab.transfers) == 1

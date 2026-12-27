@@ -143,8 +143,9 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
                 prior["id"], prior["generation"], "result", {"text": "Read"}, status="succeeded"
             )
         current = start(parent_id=prior["id"])
-        gets = []
-        original_get = runtime.store.get
+        artifact_reads = []
+        restored = []
+        original_artifacts = runtime.store.artifacts
 
         def inherited(attempt):
             return [
@@ -154,21 +155,24 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
                 and item["generation"] == attempt["generation"]
             ]
 
-        def get(*args):
-            gets.append(args)
-            return original_get(*args)
+        def read_artifacts(owner, research_id, task_id, *, reusable_tools=None):
+            if reusable_tools is not None:
+                artifact_reads.append((owner, research_id, task_id))
+            return original_artifacts(owner, research_id, task_id, reusable_tools=reusable_tools)
 
         async def assist(_tools, invocation, _row, _emit):
-            assert invocation.results[evidence["result_ref"]] == evidence
+            restored.append(invocation.results[evidence["result_ref"]])
             raise RuntimeError("Stop after inspecting restored evidence; no model dispatch")
 
-        monkeypatch.setattr(runtime.store, "get", get)
+        monkeypatch.setattr(runtime.store, "artifacts", read_artifacts)
         monkeypatch.setattr(runtime, "_assist", assist)
         runtime._execute(ctx.owner, ctx.research_id, current)
         expected = [{"from_task": prior["id"], "result_refs": [evidence["result_ref"]]}]
         assert inherited(current) == expected
-        assert gets == [(ctx.owner, ctx.research_id, prior["id"])]
-        failed = original_get(ctx.owner, ctx.research_id, current["id"])
+        reads = [(ctx.owner, ctx.research_id, task["id"]) for task in (current, prior)]
+        assert artifact_reads == reads
+        assert restored == [evidence]
+        failed = runtime.store.get(ctx.owner, ctx.research_id, current["id"])
         assert failed["status"] == "failed"
         continued = runtime.store.command(
             ctx.owner,
@@ -182,7 +186,8 @@ def test_worker_imports_parent_read_once_and_keeps_it_on_continue(tools, monkeyp
         assert evidence["result_ref"] not in runtime.store.artifacts(
             ctx.owner, ctx.research_id, current["id"]
         )
-        assert gets == [(ctx.owner, ctx.research_id, prior["id"])] * 2
+        assert artifact_reads == reads * 2
+        assert restored == [evidence, evidence]
     finally:
         runtime.close()
 
@@ -208,12 +213,29 @@ def test_saved_card_reuse_ignores_unrelated_literature_and_index(tools):
     assert tools.source_read(ctx, "variables.read", original.input) == original
 
 
+def test_missing_literature_is_not_a_negative_search_result(tools, tmp_path):
+    tools.config = tools.config.model_copy(update={"literature_root": tmp_path / "missing"})
+    tools._literature_pointer = None
+    ctx = begin(tools, "blank")
+    result = tools.call(ctx, "literature.keyword", {"query": "possession"})
+    assert result.error.code == "service_unavailable"
+    tools._literature_pointer = b'{"sha256":"selected"}'
+    changed = tools.call(ctx, "literature.keyword", {"query": "possession"})
+    assert changed.error.code == "stale_version"
+    assert not tools.config.literature_root.exists()
+
+
 def test_real_foundation_keyword_reuses_current_hashed_cache(tools, tmp_path, monkeypatch):
     from grammosaic.assistant.variables.search import foundation_lexical_path
 
     ctx = begin(tools, "blank")
     config = tools.config.model_copy(
-        update={"variable_search_root": tmp_path / "isolated-lexical"}
+        update={
+            "runtime_root": tmp_path / "isolated",
+            "variable_search_root": None,
+            "environment": "test",
+            "cli_scope": "test",
+        }
     )
     catalog = FoundationCatalog(config.research_data_root)
     retrieval = Retrieval(config, catalog=catalog)
@@ -281,7 +303,11 @@ def test_saved_semantic_read_precedes_gpu_on_every_reuse(durable, monkeypatch):
     assert source_checks == [True, True]
     assert [kind for kind, _ in events] == ["evidence_reused", "evidence_reused"]
     assert events[0][1]["arguments"] != events[1][1]["arguments"]
-    assert events[0][1]["object_ref"] == events[1][1]["object_ref"] == original.result_ref + "#/data/items"
+    assert (
+        events[0][1]["object_ref"]
+        == events[1][1]["object_ref"]
+        == original.result_ref + "#/data/items"
+    )
     # Adding another observation preserves the saved read.
     call(worker, ctx, "variables.read", ids=["wals:58A"])
     progress = ctx.progress
@@ -604,12 +630,25 @@ def test_attempts_have_separate_outcomes_and_one_saved_reading(durable):
     assert wrong.status == "error" and wrong.object_ref is None
     with worker.runtime.store.database.session() as session:
         task = worker.row["id"]
-        events = session.scalars(select(EventRow).where(EventRow.task_id == task).order_by(EventRow.id)).all()
+        events = session.scalars(
+            select(EventRow).where(EventRow.task_id == task).order_by(EventRow.id)
+        ).all()
         completions = [e.payload["data"] for e in events if e.payload["kind"] == "tool_completed"]
         assert [e.get("object_ref") for e in completions] == [target, None, target, target]
         assert [e["status"] for e in completions] == ["ok", "error", "ok", "ok"]
         assert all(e["duration_ms"] >= 0 for e in completions)
-        starts = [e.payload["data"]["arguments"]["result_ref"] for e in events if e.payload["kind"] == "tool_started"]
-        assert starts == [target, first.result_ref + "#/data/absent", first.result_ref + "#/data", target]
-        artifacts = session.scalars(select(ArtifactRow.ref).where(ArtifactRow.task_id == task)).all()
+        starts = [
+            e.payload["data"]["arguments"]["result_ref"]
+            for e in events
+            if e.payload["kind"] == "tool_started"
+        ]
+        assert starts == [
+            target,
+            first.result_ref + "#/data/absent",
+            first.result_ref + "#/data",
+            target,
+        ]
+        artifacts = session.scalars(
+            select(ArtifactRow.ref).where(ArtifactRow.task_id == task)
+        ).all()
         assert artifacts == [first.result_ref]

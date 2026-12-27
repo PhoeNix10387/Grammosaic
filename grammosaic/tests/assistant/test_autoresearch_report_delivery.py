@@ -580,19 +580,28 @@ def test_default_authored_report_receipt_does_not_complete_mandate(delivery):
 
 
 def test_interim_draft_can_bind_its_review_without_inventing_text_edits(delivery):
-    from grammosaic.assistant.workflows.runner import ResearchAgent
+    from grammosaic.assistant.tools.capability_routes import REPORT_DRAFT
+    from tests.fixtures.assistant.advice import driver
 
     _, host, ctx, delegation = delivery
-    agent = SimpleNamespace(
-        requirements=SimpleNamespace(discoverable_tools=[]),
-        current_delegation=lambda: delegation,
-    )
+    agent = driver()
+    agent.current_delegation = lambda: delegation
+    agent.requirements.discoverable_tools.append("workspace.report.generate")
+    agent.open_tools(["workspace.report.generate"], groups=[REPORT_DRAFT])
+
+    def required_fields():
+        tools = agent.native_surface(hosted=True)[0]
+        return next(
+            t for t in tools if t["name"] == "workspace__report__generate"
+        )["parameters"]["required"]
 
     def save(**kwargs):
         receipt = host.workspace_generate_report(ctx, ReportGenerate(**kwargs))
-        return ResearchAgent.report_generation_feedback(agent, {"data": receipt}, kwargs, False)
+        return agent.report_generation_feedback({"data": receipt}, kwargs, False)
 
+    assert required_fields() == ["report"]
     initial = save(report=draft(finding()))
+    assert required_fields() == ["report_id"]
     assert "publish_after_check" not in initial
     assert "closure_record_id" in initial["next_action"]
     prior = initial["data"]["value"]["report_id"]
@@ -747,7 +756,7 @@ def test_incomplete_review_can_be_saved_with_an_interim_report(delivery):
 
 @pytest.mark.parametrize("reader_tool", ["literature.read", "literature.keyword"])
 def test_report_bibliography_survives_evidence_reader_wrappers(reader_tool):
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     source = dict(work_id="actual-work", title="Actual source", authors=["Actual author"])
     original = dict(

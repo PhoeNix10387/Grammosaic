@@ -52,13 +52,16 @@ class SampleComparisonCounts(Model):
     shared_weight_changes: int
 
 
-def support_counts(left,right):
+def support_counts(left, right):
     """Same membership accounting for keyed codings and native sample sites."""
-    shared=left.keys() & right.keys()
+    shared = left.keys() & right.keys()
     return SampleComparisonCounts(
-        left=len(left),right=len(right),shared=len(shared),
-        left_only=len(left)-len(shared),right_only=len(right)-len(shared),
-        shared_weight_changes=sum(left[k]!=right[k] for k in shared),
+        left=len(left),
+        right=len(right),
+        shared=len(shared),
+        left_only=len(left) - len(shared),
+        right_only=len(right) - len(shared),
+        shared_weight_changes=sum(left[k] != right[k] for k in shared),
     )
 
 
@@ -73,6 +76,18 @@ class SampleComparison(Model):
     right_only: list[SampleMemberComparison]
 
 
+def _language_sources(sample):
+    """The live reader supplies object origins. Saved sites have source-qualified keys."""
+    if "object_sources" in sample:
+        return sample["object_sources"]
+    return {
+        key: key.partition(":")[0]
+        for site in sample["sample_sites"]
+        for key in site["object_keys"]
+        if ":" in key
+    }
+
+
 def compare_samples(left, right) -> SampleComparison:
     """Compare two sample reads by original keys or exact frozen language–society pairs."""
     basis = left["basis"]
@@ -80,37 +95,69 @@ def compare_samples(left, right) -> SampleComparison:
         raise InvalidInputError("Sample comparison requires the same counting basis")
     left_assets, right_assets = left.get("read_assets_id"), right.get("read_assets_id")
     paired = basis == "language_equal_paired"
+    language_only = basis == "language_equal"
+    left_origins = _language_sources(left) if language_only else {}
+    right_origins = _language_sources(right) if language_only else {}
+    common_sources = set(left_origins.values()) & set(right_origins.values())
 
-    def identity(site):
+    def identities(site, origins, side, binding):
         if paired:
-            return site["language_key"] or "", site["society_key"] or ""
-        return tuple(sorted(site["object_keys"]))
+            yield (
+                binding["language_source"],
+                binding["society_collection_id"],
+                site["language_key"] or "",
+                site["society_key"] or "",
+            )
+            return
+        objects = sorted(set(site["object_keys"]))
+        if not language_only:
+            yield tuple(objects)
+            return
+        projected = tuple((origins[k], k) for k in objects if origins.get(k) in common_sources)
+        if not projected:
+            # Unrelated local IDs can have the same spelling. Keep each side's own count.
+            yield (side, *objects)
+            return
+        if site["common_usable"] is True and len({s for s, _ in projected}) < len(projected):
+            raise InvalidInputError("A member projects to several objects in the same source.")
+        if len(common_sources) == 1:
+            # A rejected join can explain losses of several same-code originals. It
+            # cannot contribute those objects as multiple members.
+            for source, key in projected:
+                yield ("shared", source, key)
+        else:
+            yield ("shared", *projected)
 
-    def indexed(sample):
-        candidates = {identity(site): site for site in sample["sample_sites"]}
-        if len(candidates) != len(sample["sample_sites"]):
-            raise InvalidInputError("Sample candidate identities must be unique")
+    def indexed(sample, origins, side):
+        if paired and not sample["matching"]:
+            raise InvalidInputError("A fixed-pair comparison requires each matching source.")
+        candidates = {}
+        for site in sample["sample_sites"]:
+            for key in identities(site, origins, side, sample["matching"]):
+                if key in candidates:
+                    raise InvalidInputError("Sample candidate identities must be unique")
+                candidates[key] = site
         members = {key for key, site in candidates.items() if site["common_usable"] is True}
         by_society = {
-            site["society_key"]: site
+            (sample["matching"]["society_collection_id"], site["society_key"]): site
             for site in candidates.values()
             if paired and site["society_key"] is not None
         }
         return candidates, members, by_society
 
-    left_sites, left_members, left_societies = indexed(left)
-    right_sites, right_members, right_societies = indexed(right)
+    left_sites, left_members, left_societies = indexed(left, left_origins, "left")
+    right_sites, right_members, right_societies = indexed(right, right_origins, "right")
 
     def reasons(key, sites, societies):
         if key in sites:
             return sites[key]["reasons"]
         if paired:
-            language, society = key
-            counterpart = societies.get(society)
+            source, collection, language, society = key
+            counterpart = societies.get((collection, society))
             if counterpart is not None:
                 reason = "different_fixed_pair" if counterpart["language_key"] else "no_fixed_pair"
                 return {"__sample__": reason, **counterpart["reasons"]}
-            language_site = sites.get((language, ""))
+            language_site = sites.get((source, collection, language, ""))
             if language_site is not None:
                 return language_site["reasons"]
         return {"__sample__": "outside_candidate_population"}
@@ -118,13 +165,21 @@ def compare_samples(left, right) -> SampleComparison:
     def compare_member(key):
         left_site, right_site = left_sites.get(key), right_sites.get(key)
         site = left_site if key in left_members else right_site
+        objects = set(site["object_keys"])
+        language = site["language_key"]
+        if language_only and key in left_members and key in right_members:
+            objects.update(right_site["object_keys"])
+            if len(common_sources) == 1:
+                language = key[-1]
+                if left_site["language_key"] != language and right_site["language_key"] == language:
+                    site = right_site
         left_weight = left_site["weight"] if key in left_members else None
         right_weight = right_site["weight"] if key in right_members else None
         return SampleMemberComparison(
             identity=SampleMemberIdentity(
-                language_key=site["language_key"],
+                language_key=language,
                 society_key=site["society_key"],
-                object_keys=[value for value in key if value],
+                object_keys=[language, site["society_key"]] if paired else sorted(objects),
             ),
             label=site.get("name"),
             left_weight=left_weight,
@@ -156,8 +211,10 @@ def compare_samples(left, right) -> SampleComparison:
         basis=basis,
         left=support(left),
         right=support(right),
-        counts=support_counts({k:left_sites[k]["weight"] for k in left_members},
-                              {k:right_sites[k]["weight"] for k in right_members}),
+        counts=support_counts(
+            {k: left_sites[k]["weight"] for k in left_members},
+            {k: right_sites[k]["weight"] for k in right_members},
+        ),
         shared=shared,
         left_only=left_only,
         right_only=right_only,

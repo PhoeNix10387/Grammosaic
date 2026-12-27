@@ -1,5 +1,6 @@
 """Visible work updates from the original journal, without exposing model internals."""
 
+from concurrent.futures import Future
 from copy import deepcopy
 
 import pytest
@@ -9,6 +10,33 @@ from grammosaic.assistant.tools.contracts import ToolResult
 from grammosaic.errors import NotFoundError
 from tests.fixtures.workspace import clients as clients  # noqa: F401
 from tests.fixtures.workspace import create, op
+
+
+def test_unsubmitted_start_has_distinct_version_error_and_safe_retry(clients, monkeypatch):
+    client, _, _ = clients
+    study = create(client)
+    submitted = []
+    queued = Future()
+
+    def enqueue(*args):
+        submitted.append(args[-1])
+        return queued
+
+    monkeypatch.setattr(client.app.state.assistant.turns, "submit", enqueue)
+    path = f"/api/researches/{study['id']}/tasks"
+    body = op(expected_version=study["version"] + 1, question="根据选中的资料比较")
+    rejected = client.post(path, json=body)
+    assert rejected.status_code == 409
+    assert rejected.json()["code"] == "research_version_changed"
+    assert not submitted and not client.get(path).json()
+
+    body.update(expected_version=study["version"], question="只比较其中两个地区")
+    started = client.post(path, json=body).json()
+    assert client.post(path, json=body).json()["id"] == started["id"]
+    assert len(client.get(path).json()) == 1
+    queued.cancel()
+    assert len(submitted) == 1
+    assert submitted[0]["question"] == body["question"]
 
 
 def test_single_artifact_reads_only_requested_owned_result(clients, monkeypatch):
@@ -362,13 +390,13 @@ def test_unchanged_task_poll_skips_assembly_but_checks_owner(clients, monkeypatc
 
 
 def test_workbench_hides_live_disabled_worker_roles_but_keeps_saved_reviews(clients, monkeypatch):
-    from grammosaic import assistant
+    from grammosaic import policy
 
     client, _, _ = clients
     study = create(client)
     runtime = client.app.state.assistant
     monkeypatch.setattr(runtime, "submit", lambda *_: None)
-    monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", False)
+    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", False)
     root = f"/api/researches/{study['id']}/tasks"
     parent = client.post(root, json=op(expected_version=study["version"], question="检查配对")).json()
     read_summaries = runtime.store.summaries

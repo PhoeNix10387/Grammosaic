@@ -122,6 +122,10 @@ class DiscoveryReader:
 
     def measurements(self, query=None, dataset_id=None):
         self._check()
+        if dataset_id is not None:
+            if self.database != "dplace":
+                raise ValueError("Discovery dataset_id is supported only for D-PLACE")
+            self.source._selection([dataset_id], "datasets", "contribution_id")
         rows = self.source.table("variables")
         return [
             self._measurement(row)

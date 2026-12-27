@@ -13,7 +13,40 @@ import {
   type ScientificReading,
 } from "../../shared/api/code";
 import { ScientificReadingPanel } from "./ScientificReadingPanel";
-import { predictionAxis, ScientificDetail } from "./ScientificDetail";
+import { predictionAxis, ResultNumbers, ScientificDetail } from "./ScientificDetail";
+
+it("shows routine solver notes without a warning and keeps the exact diagnostic accessible", () => {
+  const open = vi.fn();
+  const source = {role: "diagnostic", run_id: "r", artifact_name: "fit-diagnostics.json", sha256: "s"};
+  const signal = {affects: "calculation", severity: "note", message: "求解完成", source};
+  const item = {
+    source, position: 0, kind: "prediction", key: "x", label: "预测", values: {},
+    fields: {}, references: [], diagnostics: [signal], relations: [],
+  };
+  const view = render(<ScientificDetail item={item} open={open}/>);
+  expect(screen.getByText(/求解完成/).className).toBe("scientific-note");
+  const warning = {...signal, severity: "warning", message: "未取得完整的求解状态"};
+  view.rerender(<ScientificDetail item={{...item, diagnostics: [warning]}} open={open}/>);
+  expect(screen.getByText(/未取得完整/).className).toBe("scientific-limitation");
+  fireEvent.click(screen.getByRole("button", {name: "查看核查依据"}));
+  expect(open).toHaveBeenCalledWith(source);
+});
+
+it("explains a failed calculation once and preserves separate interval problems", () => {
+  const source = {role: "diagnostic", run_id: "r", artifact_name: "fit-diagnostics.json", sha256: "s"};
+  const item = {
+    source, position: 0, kind: "diagnostic", key: "x", label: "预测", values: {},
+    fields: {}, references: [], relations: [], point_status: "not_estimable", interval_status: "unavailable",
+    diagnostics: [{affects: "calculation", severity: "error", message: "模型求解失败", source}],
+  };
+  const view = render(<><ResultNumbers item={item} summary/><ScientificDetail item={item}/></>);
+  expect(screen.getByText("计算失败")).toBeTruthy();
+  expect(screen.getAllByText(/模型求解失败/)).toHaveLength(1);
+  expect(screen.queryByText(/无法估计|区间不可用/)).toBeNull();
+  view.rerender(<ScientificDetail item={{...item, kind: "prediction", point_status: "reported", values: {point: 0.5}, diagnostics: []}}/>);
+  expect(screen.getByText("0.5")).toBeTruthy();
+  expect(screen.getByText("区间不可用")).toBeTruthy();
+});
 
 it("opens the bound comparable or untested records, never selecting by a matching count", () => {
   const open = vi.fn();
@@ -148,7 +181,10 @@ it("preserves diagnostic scope, file order and actual membership across the roun
   expect(await screen.findByText("Last")).toBeTruthy();
   expect(screen.getByText("Abc")).toBeTruthy();
   expect(screen.queryByText("Excluded")).toBeNull();
+  expect(screen.getByRole("link", {name: "下载 raw.csv"})).toBeTruthy();
+  expect(screen.getByRole("button", {name: "连同来源下载"})).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "返回逐项结果" }));
+  expect(screen.queryByRole("button", {name: "连同来源下载"})).toBeNull();
   expect(
     within(screen.getByRole("article")).getByText("同地区和同组"),
   ).toBeTruthy();
@@ -356,8 +392,8 @@ it("keeps the missingness range distinct from sampling uncertainty and restores 
   expect(
     screen.getByText(/22 个适用社会中，20 个有记录，2 个缺值/),
   ).toBeTruthy();
-  expect(button(/有记载 68\.03%/)).toBeTruthy();
-  expect(button(/另一方案 68\.02%/)).toBeTruthy();
+  expect(button(/^有记载 ?68\.03% ?已记录 20 \/ 22$/)).toBeTruthy();
+  expect(button(/^另一方案 ?68\.02% ?补值 2 个社会，共 20 份情景$/)).toBeTruthy();
   expect(container.querySelector(".completion-interval")).toBeNull();
   expect(container.querySelector(".completion-bound")).toBeTruthy();
   expect(screen.getByText(/95% 区间.*<50.00%/)).toBeTruthy();

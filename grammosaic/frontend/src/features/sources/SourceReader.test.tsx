@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SourceReader } from "./SourceReader";
@@ -45,6 +46,109 @@ const makeStudy = (document_id = reader.document_id) =>
     },
     updateContext: vi.fn(),
   }) as unknown as Study;
+it("keeps every requested prose neighbor across intervening notes, including its PDF page and discussion target", async () => {
+  const hit = {
+    id: reader.identity, pages: [9], text: "Main hit",
+    previous_id: "note", next_id: "figure",
+  };
+  const previous = {id: "chunk:before", pages: [8,9], direction: "previous", text: "Earlier prose"};
+  const next = {id: "chunk:after", pages: [10], direction: "next", text: "Later prose"};
+  const related = {id: "unit:table", page: 29, text: "Related table"};
+  const book = {title: "Paper", work_id: "work"};
+  vi.mocked(request).mockResolvedValueOnce({
+    source: book,
+    content: {hit, adjacent_blocks: [next, previous], related_units: [related]},
+  }).mockResolvedValueOnce({source: book, content: {hit: related}});
+  const study = makeStudy();
+  const onPassage = vi.fn();
+  const view = render(<SourceReader study={study} onPassage={onPassage} />);
+  await screen.findByText("Main hit");
+  const articles = screen.getAllByRole("article");
+  expect(articles.map(node => node.dataset.sourceUnit)).toEqual([
+    previous.id, hit.id, next.id, related.id,
+  ]);
+  expect(articles.filter(node => node.classList.contains("focused"))).toEqual([articles[1]]);
+  expect(within(articles[0]).getByText("第 8–9 页")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name: "PDF 原文"}));
+  expect(study.updateContext).toHaveBeenLastCalledWith({
+    reader: {...reader, mode: "pdf", page: 9},
+  });
+  fireEvent.click(within(articles[3]).getByRole("button", {name: "定位此处"}));
+  const selected = {...reader, identity: related.id, scroll: 0, offset: 0, page: 29};
+  expect(study.updateContext).toHaveBeenLastCalledWith({reader: selected});
+  view.rerender(<SourceReader study={{
+    ...study, context: {...study.context, reader: selected},
+  } as Study} onPassage={onPassage} />);
+  await waitFor(() => expect(onPassage).toHaveBeenLastCalledWith({
+    kind: "literature", work_id: "work", document_id: reader.document_id,
+    release: reader.release, identity: related.id,
+  }));
+  expect(vi.mocked(request).mock.calls[1][0]).toContain("identity=unit%3Atable");
+  fireEvent.click(screen.getByRole("button", {name: "返回原定位段落"}));
+  expect(study.updateContext).toHaveBeenLastCalledWith({reader});
+});
+
+it("keeps a single previous paragraph on the same page ahead of the hit", async () => {
+  vi.mocked(request).mockResolvedValue({
+    ...source,
+    content: {
+      hit: {id: reader.identity, text: "Primary", pages: [9]},
+      adjacent_blocks: [{id: "a", direction: "previous", text: "Before", pages: [9]}],
+    },
+  });
+  render(<SourceReader study={makeStudy()} />);
+  await screen.findByText("Primary");
+  expect(screen.getAllByRole("article").map(node => node.dataset.sourceUnit))
+    .toEqual(["a", reader.identity]);
+});
+
+it("keeps volume browsing distinct from its introductory heading and locates an actual table", async () => {
+  const chapter = {id: "s1", title: "Introduction", anchor: "intro"};
+  const other = {id: "90", title: "Chapter 90", anchor: "chapter-90"};
+  const book = {title: "Atlas", source_format: "html", work_id: "whole-work"};
+  const heading = {id: "unit:title", text: "Heading", chapter, navigation: "chapter", role: "heading"};
+  const table = {id: "unit:90B", text: "Actual table", chapter: other, native_anchor: "table-90B"};
+  vi.mocked(request).mockResolvedValueOnce({
+    source: {...book, chapter}, content: {units: [heading, table]},
+  }).mockResolvedValueOnce({
+    source: {...book, chapter: other, publication: {
+      scope: "measurement", variable_ids: ["90B"], measurements: [
+        {variable_id: "90B", name: "One"}, {variable_id: "90C", name: "Two"},
+      ],
+    }},
+    content: {hit: table},
+  });
+  const initial = makeStudy();
+  const study = {...initial, context: {
+    ...initial.context, reader: {...reader, identity: null},
+  }} as Study;
+  const onPassage = vi.fn();
+  const view = render(<SourceReader study={study} onPassage={onPassage} />);
+  await screen.findByText("章节入口，仅作定位");
+  expect(document.querySelector(".reader-header strong")?.textContent).toBe("Atlas");
+  expect(onPassage).toHaveBeenLastCalledWith({
+    kind: "literature", work_id: "whole-work", release: reader.release,
+  });
+  const row = within(screen.getByText("Actual table").closest("article")!);
+  expect(row.queryByText(/仅作定位/)).toBeNull();
+  fireEvent.click(row.getByRole("button", {name: "查看原章"}));
+  expect(study.updateContext).toHaveBeenLastCalledWith({
+    reader: {...reader, identity: table.id, scroll: 0, offset: 0, mode: "pdf"},
+  });
+  fireEvent.click(row.getByRole("button", {name: "定位此处"}));
+  const selected = {...reader, identity: table.id, scroll: 0, offset: 0};
+  expect(study.updateContext).toHaveBeenLastCalledWith({reader: selected});
+  const original = (mode: string) => <SourceReader study={{
+    ...study, context: {...study.context, reader: {...selected, mode}},
+  } as Study} onPassage={onPassage} openMeasurement={vi.fn()} />;
+  view.rerender(original("text"));
+  fireEvent.click(await screen.findByRole("button", {name: "关联测量"}));
+  expect(screen.getByText("本段说明 90B。")).toBeTruthy();
+  expect(screen.getByText("90C").closest("button")?.className).toBe("");
+  expect(onPassage).toHaveBeenLastCalledWith(expect.objectContaining({identity: table.id}));
+  view.rerender(original("pdf"));
+  expect(screen.getByTitle("Atlas HTML 原文").getAttribute("src")).toContain("#table-90B");
+});
 it("leaves return navigation to the definition window when embedded", async () => {
   vi.mocked(request).mockResolvedValue(source);
   render(<SourceReader study={makeStudy()} embedded />);

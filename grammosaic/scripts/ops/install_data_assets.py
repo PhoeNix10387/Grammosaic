@@ -1,9 +1,13 @@
 """Validate prepared research-data and prepare only the application keyword index."""
 
+import argparse
 import json
-import sqlite3
 
-from grammosaic.assistant.variables.search import build_foundation_lexical, foundation_lexical_path
+from grammosaic.assistant.variables.search import (
+    build_foundation_lexical,
+    foundation_lexical_path,
+    verify_lexical,
+)
 from grammosaic.config import ResourceConfig, variable_search_root
 from grammosaic.data.sources.foundation import DATABASES, FoundationData
 from grammosaic.data.variables.catalog import FoundationCatalog
@@ -18,14 +22,7 @@ def install(config):
     root = variable_search_root(config)
     target = foundation_lexical_path(root, catalog)
     if target.exists():
-        with sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True) as db:
-            row = db.execute(
-                "SELECT value FROM metadata WHERE key='catalog_fingerprint'"
-            ).fetchone()
-        if row is None or row[0] != catalog.fingerprint:
-            raise ValueError(
-                "Keyword index differs from source definitions; select a new search root"
-            )
+        verify_lexical(target, catalog.fingerprint)
     else:
         build_foundation_lexical(catalog, target)
     catalog.check()
@@ -33,5 +30,10 @@ def install(config):
     return {"id": release_id, "sources": list(DATABASES), "keyword_index": str(target)}
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
     print(json.dumps(install(ResourceConfig()), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

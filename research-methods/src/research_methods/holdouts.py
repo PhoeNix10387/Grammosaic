@@ -12,7 +12,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .measurement_values import _identifier, _present
+from .measurement_values import _identifier, _native, _present
 
 
 class Holdout(BaseModel):
@@ -58,6 +58,17 @@ class Partition:
     # Purging is based on the original holdout. These withheld records can
     # explain removals even though they never reach the prediction worker.
     no_training_peer: tuple[int, ...] = ()
+
+    def check(self, records, *, unit):
+        """Check external partitions before releasing labels or resolving local ids."""
+        identities = set()
+        for i in chain(self.test, self.train, self.purged, self.no_training_peer):
+            if type(_native(i)) is not int or not 0 <= i < len(records):
+                raise ValueError("Partition positions must be valid zero-based row indices.")
+            identity = _identifier(records[i][unit])
+            if identity in identities:
+                raise ValueError("Training, test and withheld units must be distinct and disjoint.")
+            identities.add(identity)
 
 
 @dataclass(frozen=True)
@@ -129,6 +140,7 @@ def split_records(
         if not _present(r.get(target)):
             unavailable[i] = "target_unobserved"
             continue
+        _identifier(r[target])  # Non-finite or nullable sentinels cannot supply a label.
         missing = []
         for field in axes:
             if field not in r:

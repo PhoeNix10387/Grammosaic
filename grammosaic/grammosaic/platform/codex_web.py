@@ -11,12 +11,17 @@ _ACTIONS = {
 }
 
 
+class WebPermissionRevoked(Exception):
+    """A live connection lost permission before any turn input was written."""
+
+
 class WebSearch:
     """Report actual CLI actions without feeding their results back to the same CLI."""
 
-    def __init__(self, enabled=False, progress=None):
+    def __init__(self, enabled=False, progress=None, *, allowed=None):
         self.enabled = enabled
         self.progress = progress
+        self.allowed = allowed
         self.pending = set()
         self.completed = {}
 
@@ -24,19 +29,24 @@ class WebSearch:
     def mode(self):
         return "live" if self.enabled else "disabled"
 
+    def check_before_send(self):
+        if self.enabled and self.allowed and not self.allowed():
+            raise WebPermissionRevoked
+
     def observe(self, item, *, done):
+        """Return true only for the first completed result for this identity."""
         if not self.enabled:
             raise ModelResponseError("Unexpected native web action", code="provider_error")
         identity = item.get("call_id") or item.get("id")
         if not isinstance(identity, str) or not identity:
             raise ModelResponseError("Codex web event has no identifier")
         if identity in self.completed:
-            return
+            return False
         if not done:
             if not self.pending and self.progress:
                 self.progress("web_active")
             self.pending.add(identity)
-            return
+            return False
         self.pending.discard(identity)
         action = item.get("action") or {}
         kind = _ACTIONS.get(action.get("type"), "other")
@@ -63,6 +73,7 @@ class WebSearch:
         }
         if not self.pending and self.progress:
             self.progress("web_finished")
+        return True
 
     def metrics(self):
         return {"codex_web_mode": self.mode, "codex_web_actions": len(self.completed)}

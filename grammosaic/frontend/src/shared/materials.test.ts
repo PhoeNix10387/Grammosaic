@@ -12,5 +12,5 @@ it("resolves shelf order and current names from one material catalogue", () => {
 it("rejects a dangling material reference instead of silently hiding it", () => {
   expect(() =>
     bagMaterials({ materials: [], bag: ["missing-material"] }),
-  ).toThrow("材料架引用的材料不存在：missing-material");
+  ).toThrow("固定列表引用的材料不存在：missing-material");
 });

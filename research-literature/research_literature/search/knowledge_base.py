@@ -5,18 +5,26 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections import OrderedDict
-from contextlib import contextmanager
+from collections import Counter, OrderedDict
+from contextlib import closing, contextmanager
+from copy import deepcopy
 from functools import cached_property, lru_cache
 from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
 
+from research_literature.catalog.bibliography import doi, doi_conflicts
 from research_literature.catalog.concordance import Concordance
 from research_literature.catalog.curation import CATEGORIES, PRIORITIES
 from research_literature.errors import LiteratureDocumentNotFound, LiteratureUnavailableError
-from research_literature.reading.chunks import ChunkReader, located_block, located_content
+from research_literature.reading.chunks import (
+    ChunkReader,
+    ReadingLocations,
+    located_block,
+    located_content,
+    unit_source,
+)
 from research_literature.reading.identity import sha256, text_hash
 from research_literature.reading.validation import (
     catalog_signature,
@@ -26,6 +34,7 @@ from research_literature.reading.validation import (
 )
 from research_literature.releases import embedding_path, reading_path, reading_set_digest, selected
 from research_literature.releases import inside as _inside
+from research_literature.search.catalogue import catalogue_keys
 from research_literature.search.index import LiteratureSearchIndex, verify_release
 
 
@@ -46,7 +55,7 @@ def _validate_catalog(path, expected, *, force=False):
         raise ValueError("Selected catalogue changed; create and audit a new release") from None
 
 
-def selected_release(root: Path) -> dict:
+def selected_release(root: Path, *, digest=sha256) -> dict:
     """Full manifest-chain validation for maintenance, separate from on-demand reading."""
     root = Path(root).resolve()
     pointer = (root / "current.json").read_bytes()
@@ -72,7 +81,7 @@ def selected_release(root: Path) -> dict:
             (embedding_path(search["profile"], item), "embedding_id"),
         ):
             path = _inside(root, relative / "manifest.json")
-            if sha256(path) != item[key]:
+            if digest(path) != item[key]:
                 raise ValueError("Knowledge-base component manifest changed")
             record = json.loads(path.read_bytes())
             if record["document_id"] != did or record["file_sha256"] != item["file_sha256"]:
@@ -94,6 +103,16 @@ def selected_release(root: Path) -> dict:
     if (root / "current.json").read_bytes() != pointer:
         raise ValueError("Selected knowledge-base pointer changed")
     return release
+
+
+@lru_cache(maxsize=8)
+def _disputed_dois(path: Path, signature: tuple) -> frozenset[str]:
+    """Detect collisions across the verified catalogue, independent of filtering or paging."""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        conflicts = frozenset(item["doi"] for item in doi_conflicts(db))
+    if catalog_signature(path) != signature:
+        raise ValueError("Catalogue changed while checking work identities")
+    return conflicts
 
 
 def _immutable(value):
@@ -183,6 +202,7 @@ class LiteratureKnowledgeBase:
             "title": source_info["title"],
             "year": source_info["year"],
             "work_id": item["work_id"],
+            "reading_id": item["reading_id"],
             "file_sha256": item["file_sha256"],
             "release": json.loads(self._pointer)["sha256"],
         }
@@ -194,7 +214,7 @@ class LiteratureKnowledgeBase:
             raise LiteratureUnavailableError(
                 "Literature search index is not installed; catalogue and text remain available"
             )
-        return LiteratureSearchIndex(self.folder)
+        return LiteratureSearchIndex(self.folder, selected_search=self.release["search"])
 
     @cached_property
     def _search_files(self):
@@ -221,11 +241,62 @@ class LiteratureKnowledgeBase:
         if not include_search:
             return basic
         keyword, semantic = self._search_files if readable else (False, False)
-        searchable_text = bool(readable and item["counts"]["prose_blocks"] > 0)
+        searchable_text = bool(readable and item.get("counts", {}).get("prose_blocks", 0) > 0)
         return {
             **basic,
             "keyword_searchable": searchable_text and keyword,
             "semantic_searchable": searchable_text and semantic,
+        }
+
+    def installed_coverage(self):
+        """Check installation paths. No verification of postings, vectors or model runtime."""
+        self.check()
+        counts = Counter()
+        for did, record in self.documents.items():
+            installed = self.availability(did)
+            counts.update(key for key, available in installed.items() if available)
+            if installed["keyword_searchable"]:
+                counts["rows"] += record["counts"]["prose_blocks"]
+        self.check()
+        return {
+            "release": self.release["id"],
+            "documents": self.catalog.execute("SELECT count(*) FROM documents").fetchone()[0],
+            "selected_readings": len(self.documents),
+            "readable_documents": counts["readable"],
+            "lexical_documents": counts["keyword_searchable"],
+            "lexical_rows": counts["rows"],
+            "hybrid_documents": counts["semantic_searchable"],
+            "hybrid_artifacts_present": self._search_files[1],
+            "hybrid_runtime_checked": False,
+            "index_verified": False,
+        }
+
+    def holdings(self):
+        """Summarize works without loading their abstracts or curation histories."""
+        self.check()
+        categories, priorities, availability = Counter(), Counter(), Counter()
+        for did, priority, labels in self.catalog.execute(
+            "SELECT s.selected_document_id,c.priority,json_extract(c.record,'$.categories') "
+            "FROM works w LEFT JOIN work_classifications c USING(work_id) "
+            "LEFT JOIN work_selections s USING(work_id)"
+        ):
+            categories.update(json.loads(labels or "[]") or ["unclassified"])
+            priorities[priority or "unclassified"] += 1
+            availability.update(self.availability(did))
+        self.check()
+        return {
+            "work_count": priorities.total(),
+            "categories": dict(categories),
+            "priorities": dict(priorities),
+            "availability_counts": {
+                key: availability[key]
+                for key in (
+                    "file_available",
+                    "readable",
+                    "keyword_searchable",
+                    "semantic_searchable",
+                )
+            },
         }
 
     def document_source(self, document_id: str) -> dict:
@@ -252,6 +323,15 @@ class LiteratureKnowledgeBase:
                 force=version != self._catalog_version,
             )
             self._catalog_version = version
+
+    @cached_property
+    def _conflicts(self):
+        return _disputed_dois(self._catalog_path, self._catalog_stat)
+
+    def _doi_status(self, identifier):
+        if (code := doi(identifier)) and code in self._conflicts:
+            return {"doi_conflict": True}
+        return {}
 
     def _catalog_signature(self):
         return catalog_signature(self._catalog_path)
@@ -336,30 +416,52 @@ class LiteratureKnowledgeBase:
         work_ids: list[str] | None = None,
     ) -> list[dict]:
         """Work identities, version decisions and classifications; not evidence synthesis."""
+        return self.catalogue_page(
+            query, priority, categories=categories, work_ids=work_ids, limit=None
+        )["items"]
+
+    def catalogue_page(
+        self,
+        query="",
+        priority=None,
+        *,
+        categories=None,
+        work_ids=None,
+        offset=0,
+        limit=30,
+        prefer_p1=False,
+    ):
+        """Stable page within a release. Recheck availability only for requested works."""
+        if offset < 0 or (limit is not None and limit < 1):
+            raise ValueError("Invalid catalogue page")
         self.check()
         scope, parameters = self._work_scope(categories, work_ids, priority)
-        chapters = self.concordance.catalogue_matches(query)
+        keys, chapters = catalogue_keys(
+            self._catalog_path,
+            self._catalog_stat,
+            query.strip(),
+            scope,
+            tuple(parameters),
+            prefer_p1,
+        )
+        page = keys[offset : None if limit is None else offset + limit]
         result = []
         for row in self.catalog.execute(
             "SELECT w.work_id,w.payload,c.record,s.canonical_work_id,"
-            "s.selected_document_id,s.status FROM works w "
+            "s.selected_document_id,s.status FROM json_each(?) p "
+            "JOIN works w ON w.work_id=p.value "
             "LEFT JOIN work_classifications c USING(work_id) "
-            "LEFT JOIN work_selections s USING(work_id) "
-            f"WHERE {scope} ORDER BY w.work_id",
-            parameters,
+            "LEFT JOIN work_selections s USING(work_id) ORDER BY p.key",
+            (json.dumps(page),),
         ):
             metadata = json.loads(row["payload"])
             classification = json.loads(row["record"]) if row["record"] else {}
-            matched = chapters.get(row["selected_document_id"], [])
-            if (
-                not matched
-                and query.casefold() not in json.dumps(metadata, ensure_ascii=False).casefold()
-            ):
-                continue
+            matched = deepcopy(chapters.get(row["selected_document_id"], []))
             result.append(
                 {
                     "work_id": row["work_id"],
                     "metadata": metadata,
+                    **self._doi_status(metadata.get("doi")),
                     "classification": classification,
                     **({"matched_chapters": matched} if matched else {}),
                     "canonical_work_id": row["canonical_work_id"],
@@ -368,7 +470,8 @@ class LiteratureKnowledgeBase:
                     **self.availability(row["selected_document_id"]),
                 }
             )
-        return result
+        self.check()
+        return {"items": result, "total": len(keys), "offset": offset}
 
     def read(self, document_id: str, identity: str, *, kind="chunks", adjacent=True) -> dict:
         with self.reader(document_id) as reader:
@@ -380,9 +483,11 @@ class LiteratureKnowledgeBase:
         return self._located_read(self.documents[document_id], value)
 
     def _located_read(self, item, value):
-        source = self._source(item, location=value.get("hit", value))
-        if source.get("location_kind") == "chapter":
-            value = located_content(value)
+        locations = ReadingLocations(self.concordance, item["document_id"])
+        value = located_content(value, locate=locations.block)
+        source = unit_source(
+            self._source(item), value.get("hit", value), chapter_measurements=locations.measurements
+        )
         return {"source": source, "content": value}
 
     def reading_context(self, document_id: str, identity: str) -> dict:
@@ -432,16 +537,27 @@ class LiteratureKnowledgeBase:
                         "next_offset": offset + limit if offset + limit < total else None,
                         "units": units,
                     }
-        source = self._source(self.documents[document_id], location=chapter)
-        if source.get("location_kind") == "chapter":
-            key = "entries" if view == "overview" else "units"
-            page[key] = [located_block(unit) for unit in page[key]]
+        source = self._source(self.documents[document_id])
+        locations = ReadingLocations(self.concordance, document_id, chapter)
+        if chapter:
+            source = unit_source(
+                source,
+                locations.block({"chapter": chapter["chapter"]}),
+                chapter_measurements=locations.measurements,
+            )
+        if view == "overview":
+            page["entries"] = [located_block(entry) for entry in page["entries"]]
+        else:
+            page["units"] = [locations.block(unit) for unit in page["units"]]
+            if not chapter and locations.measurements:
+                page["chapter_measurements"] = locations.measurements
         return {"source": source, **page}
 
     def quote(self, document_id, unit_id, start, end, text_sha256):
         with self.reader(document_id) as reader:
             quote = reader.quote(unit_id, start, end, text_sha256)
-        return {**quote, "source": self._source(self.documents[document_id], location=quote)}
+        reading = self._located_read(self.documents[document_id], quote)
+        return {**reading["content"], "source": reading["source"]}
 
     def close(self) -> None:
         for _, reader in self._readers.values():
@@ -457,7 +573,7 @@ class LiteratureKnowledgeBase:
     def __exit__(self, *_exc) -> None:
         self.close()
 
-    def _source(self, hit: dict, *, location: dict | None = None) -> dict:
+    def _source(self, hit: dict) -> dict:
         row = self.catalog.execute(
             "SELECT d.work_id,d.sha256,d.source_path,d.title,d.authors,d.year,"
             "d.doi,d.venue,c.record "
@@ -483,6 +599,7 @@ class LiteratureKnowledgeBase:
             "authors": json.loads(row["authors"]),
             "year": row["year"],
             "doi": row["doi"],
+            **self._doi_status(row["doi"]),
             "venue": row["venue"],
             "classification": {
                 key: value
@@ -490,18 +607,13 @@ class LiteratureKnowledgeBase:
                 if key in {"categories", "priority", "reason"}
             },
         }
+        if reading_id := self.documents.get(hit["document_id"], {}).get("reading_id"):
+            source["reading_id"] = reading_id
         if source_format == "pdf":
             source["pdf_path"] = str(path)
             source["location_kind"] = "page"
         elif source_format == "html":
             source["location_kind"] = "chapter"
-            if location and location.get("chapter"):
-                source["chapter"] = {
-                    k: v for k, v in location["chapter"].items() if k != "page_idx"
-                }
-                related = self.concordance.related(hit["document_id"], location)
-                if related:
-                    source["publication"] = related
         return source
 
     def hit(self, ordinal: int, *, adjacent: bool = False) -> dict:
@@ -520,23 +632,28 @@ class LiteratureKnowledgeBase:
         context, source = reading["content"], reading["source"]
         if source.get("location_kind") == "chapter":
             hit = {k: v for k, v in hit.items() if k not in {"page", "pages"}}
+        for key in ("role", "navigation", "publication"):
+            if key in context["hit"]:
+                hit[key] = context["hit"][key]
         return {"hit": hit, "source": source, "context": context}
 
-    def _retrieve(self, search, limit, *, categories, work_ids, priority):
+    def _retrieve(self, search, limit, *, categories, work_ids, priority, trace):
         """Apply explicit catalogue filters before channel candidate selection."""
         self.check()
         scope, parameters = self._work_scope(categories, work_ids, priority)
         selected = None
         if categories is not None or work_ids is not None or priority is not None:
-            selected = [
-                row[0]
-                for row in self.catalog.execute(
-                    "SELECT w.work_id FROM works w "
-                    "LEFT JOIN work_classifications c USING(work_id) "
-                    f"WHERE {scope} ORDER BY w.work_id",
-                    parameters,
-                )
-            ]
+            scoped = self.catalog.execute(
+                "SELECT w.work_id,s.selected_document_id FROM works w "
+                "LEFT JOIN work_classifications c USING(work_id) "
+                "LEFT JOIN work_selections s USING(work_id) "
+                f"WHERE {scope} ORDER BY w.work_id",
+                parameters,
+            ).fetchall()
+            selected = [row[0] for row in scoped]
+            if selected and not any(row[1] in self.documents for row in scoped):
+                trace["status"] = "no_selected_text"
+                return []
         if limit <= 0 or selected == [] or self.release.get("empty"):
             return []
         return search(selected)[:limit]
@@ -563,11 +680,19 @@ class LiteratureKnowledgeBase:
         group_by,
         chapter_id,
         literal=False,
+        trace=None,
+        force_semantic=False,
     ):
         from functools import cache
 
         from research_literature.search.retrieval import materialize, retrieve
 
+        if trace is None:
+            trace = {}
+        trace.clear()
+        trace.update(channels=[], status="not_run")
+        if self.release.get("empty"):
+            trace["status"] = "empty_library"
         if callable(vector):
             vector = cache(vector)
         ranked = self._retrieve(
@@ -581,12 +706,17 @@ class LiteratureKnowledgeBase:
                 group_by=group_by,
                 prefer_p1=prefer_p1,
                 literal=literal,
+                trace=trace,
+                force_semantic=force_semantic,
             ),
             limit,
+            trace=trace,
             categories=categories,
             work_ids=work_ids,
             priority=priority,
         )
+        if trace["channels"]:
+            trace["status"] = "matches" if ranked else "no_matches"
         return [materialize(self, item) for item in ranked]
 
     def lexical(
@@ -601,11 +731,13 @@ class LiteratureKnowledgeBase:
         group_by: str = "passage",
         prefer_p1: bool = False,
         literal: bool = False,
+        trace: dict | None = None,
     ) -> list[dict]:
         return self._find(
             query,
             limit,
             vector=None,
+            trace=trace,
             literal=literal,
             categories=categories,
             work_ids=work_ids,
@@ -627,12 +759,16 @@ class LiteratureKnowledgeBase:
         chapter_id: str | None = None,
         group_by: str = "passage",
         prefer_p1: bool = False,
+        trace: dict | None = None,
+        force_semantic: bool = False,
     ) -> list[dict]:
         """Pass a query vector or a zero-argument supplier, called only for open searches."""
         return self._find(
             query,
             limit,
             vector=vector,
+            trace=trace,
+            force_semantic=force_semantic,
             categories=categories,
             work_ids=work_ids,
             priority=priority,
@@ -674,7 +810,7 @@ def material_metadata(root: Path, work_id: str, release: str) -> dict:
     pointer = (root / "current.json").read_bytes()
     with LiteratureKnowledgeBase(root) as library:
         row = library.catalog.execute(
-            "SELECT w.payload,s.selected_document_id FROM works w "
+            "SELECT w.payload,s.* FROM works w "
             "LEFT JOIN work_selections s USING(work_id) WHERE w.work_id=?",
             (work_id,),
         ).fetchone()
@@ -691,12 +827,17 @@ def material_metadata(root: Path, work_id: str, release: str) -> dict:
                 raise ValueError("Selected document differs from catalogue work")
             metadata = source
             file_sha256 = source["file_sha256"]
-        readable = library.availability(document_id, include_search=False)["readable"]
+        availability = library.availability(document_id)
+        doi_status = library._doi_status(metadata.get("doi"))
+        canonical = dict(row).get("canonical_work_id")
+        reading_id = library.documents.get(document_id, {}).get("reading_id")
         library.check()
         if (root / "current.json").read_bytes() != pointer:
             raise ValueError("Source release changed during reading")
     return dict(
         work_id=work_id,
+        canonical_work_id=canonical or work_id,
+        reading_id=reading_id,
         release=release,
         document_id=document_id,
         title=metadata["title"],
@@ -704,5 +845,6 @@ def material_metadata(root: Path, work_id: str, release: str) -> dict:
         year=metadata.get("year"),
         doi=metadata.get("doi"),
         file_sha256=file_sha256,
-        readable=readable,
+        **doi_status,
+        **availability,
     )

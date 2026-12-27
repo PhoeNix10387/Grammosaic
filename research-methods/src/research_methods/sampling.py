@@ -1,11 +1,16 @@
 """Repeated stratified selection of units, with a record of every attempted draw."""
 
+import hashlib
+import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from math import expm1, fsum, isfinite, log1p
 from random import Random
 
+import numpy as np
+
+from .measurement_values import _native
 from .method_references import method_references
 
 
@@ -50,6 +55,51 @@ class SamplingSeries:
     units: list[dict]
     draws: list[Draw]
     summary: dict
+
+    def check_frame(self, frame):
+        """Match the ordered input, allowing additional display-only columns."""
+        rows = frame_records(frame)
+        binding = self.design["frame"]
+        if _frame_binding(rows, binding["columns"]) != binding:
+            raise ValueError(
+                "Draw positions do not address this frame. Reuse the original input "
+                "or rerun the design and estimator on the changed records."
+            )
+        if (
+            "fixed_frame" in self.design
+            and _frame_binding(self.design["fixed_rows"]) != self.design["fixed_frame"]
+        ):
+            raise ValueError("The fixed reference no longer matches the original input")
+        return rows
+
+
+def _cell(value):
+    # DataFrame/NumPy scalar wrappers are incidental. Codes such as True, 1,
+    # 1.0 and "1" are different observations even if Python considers them equal.
+    value = _native(value)
+    if isinstance(value, Mapping):
+        return ["map", sorted((k, _cell(v)) for k, v in value.items())]
+    if isinstance(value, (list, tuple)):
+        return [type(value).__name__, list(map(_cell, value))]
+    if hasattr(value, "isoformat"):
+        return [type(value).__name__, value.isoformat()]
+    return value
+
+
+def _frame_binding(rows, columns=None):
+    if columns is None:
+        fields = {k for row in rows for k in row}
+        if not all(isinstance(k, str) and k.strip() for k in fields):
+            raise ValueError("Use named columns in the sampling frame")
+        columns = sorted(fields)
+    digest = hashlib.sha256()
+    for row in rows:
+        # A missing cell and an explicit null must remain distinguishable.
+        ordered = [[_cell(row[k])] if k in row else [] for k in columns]
+        record = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
+        digest.update(record.encode("utf-8"))
+        digest.update(b"\n")
+    return dict(columns=columns, rows=len(rows), sha256=digest.hexdigest())
 
 
 def _opportunity(n, k, with_replacement):
@@ -127,27 +177,26 @@ def _allocation(groups, strata, quota, replacement, shortfall):
     return cells, problems
 
 
-def stratified_draws(
+def draw_units(
     frame: Sequence[Mapping],
     *,
     unit: str,
     quota: int | Mapping[tuple[str, ...], int],
     repeats: int,
     seed: int,
-    estimate: Callable[[tuple[int, ...]], float | str | None],
     strata: Sequence[str] = (),
     replacement: bool = False,
     shortfall: str = "fail",
     reject: Callable[[tuple[int, ...]], str | None] | None = None,
     constraint: str | None = None,
     max_attempts: int = 1,
+    generator: str = "MT19937",
 ) -> SamplingSeries:
     """Sample units uniformly within strata and carry all their records together.
 
-    The estimator gets zero-based positions in frame order within each selected unit,
-    including repeated selections. Return a finite estimate or a reason a draw cannot
-    be evaluated. A rejection rule returns a nonempty reason or None. Rejection may
-    trigger a fresh attempt; a poor or missing estimate never does.
+    Retain ordered positions, including multiplicity. A rejection rule returns
+    a nonempty reason or None and may trigger a fresh attempt. Subsequent
+    estimation never changes the selected units.
     """
     if isinstance(strata, str) or len(set(strata)) != len(strata):
         raise ValueError("Supply a sequence of distinct stratification column names")
@@ -164,11 +213,14 @@ def stratified_draws(
         or (callable(reject) and isinstance(constraint, str) and constraint.strip())
     ):
         raise ValueError("Additional attempts require a named rejection rule")
+    if generator not in ("MT19937", "PCG64"):
+        raise ValueError("Select MT19937 or PCG64")
     frame = frame_records(frame)
     units, groups = _index(frame, unit, strata)
     cells, problems = _allocation(groups, strata, quota, replacement, shortfall)
     design = dict(
         unit=unit,
+        frame=_frame_binding(frame),
         strata=tuple(strata),
         allocation=cells,
         replacement=replacement,
@@ -176,11 +228,20 @@ def stratified_draws(
         repeats=repeats,
         max_attempts=max_attempts,
         seed=seed,
-        generator="Python random.Random (MT19937)",
+        generator="NumPy PCG64" if generator == "PCG64" else "Python random.Random (MT19937)",
         constraint=constraint,
         references=method_references("stratified-design"),
     )
-    rng = Random(seed)
+    rng = Random(seed) if generator == "MT19937" else np.random.Generator(np.random.PCG64(seed))
+
+    def sample(pool, k, replace):
+        if isinstance(rng, Random):
+            return rng.choices(pool, k=k) if replace else rng.sample(pool, k)
+        positions = (
+            rng.integers(len(pool), size=k) if replace else rng.choice(len(pool), k, replace=False)
+        )
+        return [pool[i] for i in positions]
+
     proposals, appearances, multiplicities = Counter(), Counter(), Counter()
     draws = []
     for i in range(1, repeats + 1):
@@ -195,13 +256,13 @@ def stratified_draws(
                     continue
                 pool = groups[cell["stratum"]]
                 if replacement:
-                    chosen.extend(rng.choices(pool, k=k))
+                    chosen.extend(sample(pool, k, True))
                 elif k >= n:
                     chosen.extend(pool)
                     if k > n:
-                        chosen.extend(rng.choices(pool, k=k - n))
+                        chosen.extend(sample(pool, k - n, True))
                 else:
-                    chosen.extend(rng.sample(pool, k))
+                    chosen.extend(sample(pool, k, False))
             positions = tuple(row for key in chosen for row in units[key])
             proposals.update(set(chosen))
             refusal = reject(positions) if reject is not None else None
@@ -212,26 +273,11 @@ def stratified_draws(
                 continue
             appearances.update(set(chosen))
             multiplicities.update(chosen)
-            value = estimate(positions)
-            if value is None or isinstance(value, str):
-                draws.append(
-                    Draw(
-                        i,
-                        j,
-                        "not_estimable",
-                        positions,
-                        None,
-                        (value or "").strip() or "not_estimable",
-                    )
-                )
-            else:
-                if isinstance(value, bool) or not isfinite(value):
-                    raise ValueError("Return a finite estimate or a reason for non-estimability")
-                draws.append(Draw(i, j, "estimated", positions, float(value), None))
+            draws.append(Draw(i, j, "selected", positions, None, None))
             break
 
     counts = Counter(d.state for d in draws)
-    accepted = counts["estimated"] + counts["not_estimable"]
+    accepted = counts["selected"]
     chances = []
     for cell in cells:
         group = cell["stratum"]
@@ -276,6 +322,103 @@ def stratified_draws(
     return SamplingSeries(design, chances, draws, summary)
 
 
+def estimate_draws(
+    plan: SamplingSeries,
+    frame,
+    *,
+    estimate: Callable[[tuple[int, ...]], float | str | None],
+) -> SamplingSeries:
+    """Apply one estimator to the accepted positions of a saved design.
+
+    The callback receives positions including repeated rows, and may report a
+    failure as a nonempty reason or None. All columns supplied to the estimator
+    are bound to its result. Add display-only columns at export time. Inputs
+    outside the frame remain the caller's responsibility.
+    """
+    rows = plan.check_frame(frame)
+    binding = plan.design["frame"]
+    if any(key not in binding["columns"] for row in rows for key in row):
+        binding = _frame_binding(rows)
+    result = _estimated_series(
+        plan,
+        (
+            estimate(draw.rows)
+            for draw in plan.draws
+            if draw.state not in {"infeasible", "rejected"}
+        ),
+    )
+    result.design["frame"] = binding
+    return result
+
+
+def _estimated_series(plan, values):
+    """Bind precomputed or streamed estimates in proposal order."""
+    draws = []
+    iterator = iter(values)
+    for draw in plan.draws:
+        if draw.state in {"rejected", "infeasible"}:
+            draws.append(draw)
+            continue
+        value = next(iterator)
+        if value is None or isinstance(value, str):
+            draws.append(
+                replace(
+                    draw,
+                    state="not_estimable",
+                    estimate=None,
+                    reason=(value or "").strip() or "not_estimable",
+                )
+            )
+        elif isinstance(value, bool) or not isfinite(value):
+            raise ValueError("Return a finite estimate or a reason for non-estimability")
+        else:
+            draws.append(replace(draw, state="estimated", estimate=float(value), reason=None))
+    estimated = sum(draw.state == "estimated" for draw in draws)
+    summary = dict(
+        plan.summary, estimated=estimated, not_estimable=plan.summary["accepted"] - estimated
+    )
+    # An inference describes its associated estimator, not the selection alone.
+    design = {
+        k: v for k, v in plan.design.items() if k not in {"inference", "fixed_rows", "fixed_frame"}
+    }
+    return replace(plan, draws=draws, summary=summary, design=design)
+
+
+def stratified_draws(
+    frame,
+    *,
+    unit,
+    quota,
+    repeats,
+    seed,
+    estimate,
+    strata=(),
+    replacement=False,
+    shortfall="fail",
+    reject=None,
+    constraint=None,
+    max_attempts=1,
+    generator="MT19937",
+) -> SamplingSeries:
+    """Draw units and estimate once per accepted draw, without retrying failed estimates."""
+    rows = frame_records(frame)
+    plan = draw_units(
+        rows,
+        unit=unit,
+        quota=quota,
+        repeats=repeats,
+        seed=seed,
+        strata=strata,
+        replacement=replacement,
+        shortfall=shortfall,
+        reject=reject,
+        constraint=constraint,
+        max_attempts=max_attempts,
+        generator=generator,
+    )
+    return estimate_draws(plan, rows, estimate=estimate)
+
+
 def paired_draws(frame, *, estimators, baseline, target, **design):
     """One proposal and one rejection decision per attempt for all estimates.
 
@@ -293,29 +436,17 @@ def paired_draws(frame, *, estimators, baseline, target, **design):
         )
     ):
         raise ValueError("Declare a shared target, baseline and named estimators")
-    first = stratified_draws(frame, estimate=estimators[baseline], **design)
-    series, comparisons = {baseline: first}, {}
-    for label, estimator in estimators.items():
+    rows = frame_records(frame)
+    plan = draw_units(rows, **design)
+    series = {key: estimate_draws(plan, rows, estimate=f) for key, f in estimators.items()}
+    first, comparisons = series[baseline], {}
+    for label, other in series.items():
         if label == baseline:
             continue
-        draws, deltas = [], []
-        for before in first.draws:
-            if before.state not in {"estimated", "not_estimable"}:
-                draws.append(before)
+        deltas = []
+        for before, after in zip(first.draws, other.draws, strict=True):
+            if before.state in {"infeasible", "rejected"}:
                 continue
-            value = estimator(before.rows)
-            if value is None or isinstance(value, str):
-                after = replace(
-                    before,
-                    state="not_estimable",
-                    estimate=None,
-                    reason=(value or "").strip() or "not_estimable",
-                )
-            elif isinstance(value, bool) or not isfinite(value):
-                raise ValueError("Return a finite estimate or a reason for non-estimability")
-            else:
-                after = replace(before, state="estimated", estimate=float(value), reason=None)
-            draws.append(after)
             delta = (
                 after.estimate - before.estimate
                 if after.estimate is not None and before.estimate is not None
@@ -332,12 +463,6 @@ def paired_draws(frame, *, estimators, baseline, target, **design):
                     alternative_reason=after.reason,
                 )
             )
-        success = sum(d.state == "estimated" for d in draws)
-        series[label] = replace(
-            first,
-            draws=draws,
-            summary=dict(first.summary, estimated=success, not_estimable=len(deltas) - success),
-        )
         shared = [d["delta"] for d in deltas if d["delta"] is not None]
         comparisons[label] = dict(
             attempted=first.summary["attempts"],
@@ -347,3 +472,57 @@ def paired_draws(frame, *, estimators, baseline, target, **design):
             paired=deltas,
         )
     return dict(baseline=baseline, target=target, series=series, comparisons=comparisons)
+
+
+def resampling_interval(estimates, *, independent_counts, confidence_level=0.95, identical=False):
+    """Describe estimable repetitions separately from percentile inference.
+
+    Each count addresses one required, randomly sampled arm. A fixed benchmark
+    is excluded by design. An exact identity can be asserted only on scientific
+    grounds, never inferred from a negligible spread among repetitions.
+    """
+    counts = tuple(independent_counts)
+    if not counts or any(type(n) is not int or n < 0 for n in counts):
+        raise ValueError("Specify observed independent unit counts for every random arm")
+    if not isfinite(confidence_level) or not 0 < confidence_level < 1:
+        raise ValueError("Supply a confidence level strictly between zero and one")
+    values = [v for v in estimates if v is not None]
+    if any(isinstance(v, bool) or not isfinite(v) for v in values):
+        raise ValueError("Supply finite repetition estimates or None for unavailable draws")
+    if identical and any(v != 0 for v in values):
+        raise ValueError("A difference by identity must be zero")
+    result = dict(
+        successful_replicates=len(values),
+        observed_range=[min(values), max(values)] if values else None,
+        interval=None,
+    )
+    if identical and values:
+        reason = "identity"
+    elif min(counts) < 2:
+        reason = "insufficient_independent_units"
+    elif len(values) < 2:
+        reason = "insufficient_estimable_replicates"
+    else:
+        alpha = (1 - confidence_level) / 2
+        # Centering interpolation on one endpoint can overflow for finite
+        # values of opposite signs. In that case use a convex combination.
+        with np.errstate(over="ignore", invalid="ignore"):
+            low, high = np.quantile(values, [alpha, 1 - alpha]).tolist()
+        if not (isfinite(low) and isfinite(high)):
+            ordered = sorted(values)
+
+            def quantile(p):
+                position = p * (len(ordered) - 1)
+                index = int(position)
+                fraction = position - index
+                if not fraction:
+                    return ordered[index]
+                return ordered[index] * (1 - fraction) + ordered[index + 1] * fraction
+
+            low, high = quantile(alpha), quantile(1 - alpha)
+        if low == high:
+            reason = "collapsed_percentiles"
+        else:
+            result["interval"] = [low, high]
+            reason = "percentile"
+    return dict(**result, interpretation=reason)

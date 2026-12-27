@@ -293,6 +293,83 @@ def test_passage_opens_the_cited_original_unit_only_and_respects_ownership(clien
     assert client.post(f"/api/researches/{foreign}/evidence/trace", json=address.model_dump()).status_code == 404
 
 
+def test_sample_original_reply_opens_the_read_page_not_the_joint_sample(clients):
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.assistant.workflows.reply_links import evidence_links
+    from grammosaic.research.cited_objects import cited_objects
+    from tests.fixtures.workspace import create
+
+    client, _, _ = clients
+    rid = create(client)["id"]
+    page = {
+        "object_key": "society:3", "offset": 2, "total": 3, "next_offset": None,
+        "observations": [{
+            "object_key": "society:3", "observation_id": "obs-3",
+            "column_id": "land", "value": "1", "source_notes": {"comment": "restricted"},
+        }],
+    }
+    ref = "result:" + "c" * 64
+    receipt = {
+        "tool": "exploration.sample", "status": "ok", "research_id": rid, "result_ref": ref,
+        "input": {"view": "observations", "object_key": "society:3", "offset": 2},
+        "data": {"value": {
+            "sample_ref": "sample:" + "d" * 64, "count": 811, "weighting": "members",
+            "observation_evidence": page,
+        }},
+    }
+    save_artifacts(client.app, client.get("/api/auth/me").json()["id"], rid, [receipt])
+    handles = EvidenceHandles()
+    handles.register(receipt)
+    scope = "/data/value/observation_evidence"
+    row = scope + "/observations/0"
+    text = f"[原记录](E1#/data/value) [页](E1) [这一项](E1#{row}) [样本量](E1#/data/value/count)"
+    links = evidence_links(rid, text, handles, {ref: receipt}.get)
+    assert links["E1"] == links["E1#/data/value"]
+    assert links["E1#/data/value/count"]["location"]["kind"] == "common_sample"
+    for key, pointer, expected in [
+        ("E1", scope, page), (f"E1#{row}", row, page["observations"][0]),
+    ]:
+        dest = links[key]["location"]
+        assert dest == {"kind": "observation", "id": ref, "pointer": pointer}
+        assert cited_objects(receipt, pointer, for_write=True)[0].pointer == pointer
+        response = client.post(f"/api/researches/{rid}/evidence/trace", json=dest)
+        response.raise_for_status()
+        assert response.json()["original"]["value"] == expected
+    foreign = create(client)["id"]
+    assert client.post(
+        f"/api/researches/{foreign}/evidence/trace", json=links["E1"]["location"]
+    ).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "view, field, value, focus",
+    [
+        ("observations", "observation_evidence", {"observations": []}, "/observation_evidence"),
+        ("formation", "formation_rows", [], "/formation_rows"),
+        ("formation", "formation", {"stages": []}, "/formation"),
+        ("levels", "levels", {"0": "n/a"}, ""),
+        ("relationships", "relationships", {"sites": []}, "/relationships"),
+    ],
+)
+def test_sample_non_member_views_preserve_the_original_reading(view, field, value, focus):
+    from grammosaic.research.cited_objects import cited_objects
+
+    sample = {"sample_ref": "sample:" + "e" * 64, "formation": {"stages": []}, field: value}
+    receipt = {
+        "tool": "exploration.sample", "result_ref": "result:" + "a" * 64,
+        "input": {"view": view}, "data": {"value": sample},
+    }
+    for path in ("", "/data", "/data/value"):
+        target, = cited_objects(receipt, path)
+        assert target.kind == "observation" and target.pointer == "/data/value" + focus
+    exact = "/data/value/" + field
+    assert cited_objects(receipt, exact)[0].pointer == exact
+    overview = {**receipt, "input": {"view": "overview"}, "data": {"value": {
+        "sample_ref": sample["sample_ref"], "formation": sample["formation"],
+    }}}
+    assert cited_objects(overview)[0].kind == "common_sample"
+
+
 def test_excerpt_identifies_assistant_prose_without_rewriting_it():
     from grammosaic.research.source_excerpts import _message
 

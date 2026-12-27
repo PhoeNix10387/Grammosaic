@@ -202,7 +202,9 @@ def test_discovery_metadata_does_not_change_native_functions_or_permissions():
     original_native, _, _ = agent.native_surface()
     native_by_name = {item["name"]: item for item in original_native}
     for name, tool in agent.tools.tools.items():
-        assert native_by_name[name.replace(".", "__")]["description"] == tool.description
+        assert {target for target, _ in tool.next_actions} <= set(allowed)
+        expected = tool.descriptor()["description"]
+        assert native_by_name[name.replace(".", "__")]["description"] == expected
     agent.tools.tools = {
         name: replace(tool, discovery_summary="Different discovery summary")
         for name, tool in agent.tools.tools.items()

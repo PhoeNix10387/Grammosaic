@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from itertools import combinations
 
+from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
 from grammosaic.research.common_samples import formation_rows, materialize
@@ -166,27 +167,24 @@ def review_facts(candidate, columns, endpoints):
 
     row = _candidate(candidate, columns, endpoints, AuditPosition())
     return {
-        **{k:row[k] for k in ("id","connection","usable","unavailable","groups")},
-        "classification_path":[{"id":n["id"]} for n in row["classification_path"]],
+        **{k: row[k] for k in ("id", "connection", "usable", "unavailable", "groups")},
+        "classification_path": [{"id": n["id"]} for n in row["classification_path"]],
         "records": {
-            k:[{"value":v.get("value"), "status":v["status"]} for v in material["records"]]
-            for k,material in candidate["materials"].items()
+            k: [{"value": v.get("value"), "status": v["status"]} for v in material["records"]]
+            for k, material in candidate["materials"].items()
         },
     }
 
 
 def selected_for_review(facts, site, audit):
     """Apply the same selection and complement as the original diagnostic, not a page offset."""
-    row = dict(facts)
-    row["values"] = {k:_code(records) for k,records in facts["records"].items()}
+    row = dict(facts, site_index=site)
+    row["values"] = {k: _code(records) for k, records in facts["records"].items()}
     row["arm"] = row["values"][audit.contrast.column_id] if audit.contrast else None
     row["condition"] = _condition(
-        audit.condition, {k:dict(records=v) for k,v in facts["records"].items()}
+        audit.condition, {k: dict(records=v) for k, v in facts["records"].items()}
     )
-    ids = set(audit.members) if audit.members is not None else None
-    if audit.site_indices is not None and site not in audit.site_indices:
-        ids = set()
-    return _in_base(row,audit) and _in_selection(row,audit,ids)
+    return _in_base(row, audit) and _in_selection(row, audit, audit.members, audit.site_indices)
 
 
 def _frame(service, study, sample, audit):
@@ -198,6 +196,7 @@ def _frame(service, study, sample, audit):
         }
         for col in columns
     }
+    _check_columns(audit, columns, endpoints)
     if len(columns) == 1:
         column = next(iter(columns))
         candidates = (_single(column, e) for e in endpoints[column].values())
@@ -205,7 +204,10 @@ def _frame(service, study, sample, audit):
         candidates = formation_rows(service, study, sample, "candidate_pairs")
     qualification = sample.get("match_filter")
     for index, raw in enumerate(candidates):
-        if qualification and (raw.get("fixed_match") or {}).get("qualification") != qualification:
+        if qualification and (
+            not raw["common_usable"]
+            or (raw.get("fixed_match") or {}).get("qualification") != qualification
+        ):
             continue
         row = _candidate(raw, columns, endpoints, audit)
         row["site_index"] = index if len(columns) > 1 else raw.get("site_index")
@@ -222,9 +224,10 @@ def _in_base(row, audit):
     )
 
 
-def _in_selection(row, audit, ids):
+def _in_selection(row, audit, ids, sites):
     selected = (
         (ids is None or row["id"] in ids)
+        and (sites is None or row["site_index"] in sites)
         and all(row["values"][f.column_id] in f.codes for f in audit.codes)
         and (
             audit.pattern is None
@@ -234,7 +237,10 @@ def _in_selection(row, audit, ids):
             )
         )
         and (audit.group is None or audit.group == [row["groups"][dim] for dim in audit.by])
-        and (not audit.lineage or any(n["id"] == audit.lineage for n in row["classification_path"]))
+        and (
+            audit.lineage is None
+            or any(n["id"] == audit.lineage for n in row["classification_path"])
+        )
         and (not audit.condition_state or row["condition"] == audit.condition_state)
     )
     return not selected if audit.complement else selected
@@ -392,32 +398,125 @@ def _dependencies(rows, columns):
     ]
 
 
-def _check_columns(audit, columns):
-    requested = list(audit.pattern.unavailable) if audit.pattern else []
-    requested.extend(f.column_id for f in audit.base_codes + audit.codes)
+def _check_columns(audit, columns, endpoints):
+    codes = defaultdict(set)
+    for choice in audit.base_codes + audit.codes:
+        codes[choice.column_id].update(choice.codes)
+    requested = set(audit.pattern.unavailable) if audit.pattern else set()
     if audit.condition:
-        requested += [audit.condition.target, audit.condition.indicator]
+        requested.add(audit.condition.target)
+        codes[audit.condition.indicator].update(
+            audit.condition.supporting_codes + audit.condition.contrary_codes
+        )
     if audit.contrast:
-        requested.append(audit.contrast.column_id)
-    if audit.outcome:
-        requested.append(audit.outcome)
-    if not set(requested) <= columns.keys():
-        raise InvalidInputError("Select column IDs from the frozen sample.")
-    for criteria in (audit.base_codes, audit.codes):
-        for choice in criteria:
-            column, codes = choice.column_id, choice.codes
-            levels = columns[column].get("categories")
-            if not codes or levels and set(codes) - levels.keys():
-                raise InvalidInputError("Select existing codes from the frozen column.")
-    if audit.condition:
-        known = columns[audit.condition.indicator].get("categories")
-        codes = audit.condition.supporting_codes + audit.condition.contrary_codes
-        if known and set(codes) - known.keys():
-            raise InvalidInputError("Use the indicator's frozen category codes.")
-    if audit.contrast:
-        known = columns[audit.contrast.column_id].get("categories")
-        if known and set(audit.contrast.codes) - known.keys():
-            raise InvalidInputError("Use the grouping column's frozen category codes.")
+        codes[audit.contrast.column_id].update(audit.contrast.codes)
+    if audit.outcome is not None:
+        requested.add(audit.outcome)
+    unknown = (requested | codes.keys()) - columns.keys()
+    if unknown:
+        raise InvalidInputError(
+            f"Unknown column {min(unknown)!r}. Use column IDs from this sample's overview."
+        )
+    for column, selected in codes.items():
+        if columns[column]["kind"] == "continuous":
+            raise InvalidInputError(f"Category codes do not apply to continuous column {column}.")
+        declared = columns[column].get("categories")
+        levels = declared or display_codes(
+            (
+                record["value"]
+                for endpoint in endpoints[column].values()
+                for record in endpoint["records"]
+                if record["status"] == "usable"
+            ),
+            column,
+        )
+        if unknown := selected - levels.keys():
+            view = (
+                "view=levels"
+                if declared
+                else "view=formation and stage=enumerated_population on the full sample"
+            )
+            raise InvalidInputError(
+                f"Unknown code {min(unknown)!r} for {column}. "
+                f"Read exploration.sample with this column_id and {view}."
+            )
+
+    units = {column["unit"] for column in columns.values()}
+    if audit.pattern:
+        link = audit.pattern.connection
+        absent_unit = {
+            "language_without_society": SOCIETY,
+            "society_without_language": LANGUAGE,
+        }.get(link)
+        if (link == "single") != (len(columns) == 1):
+            width = "one column" if len(columns) == 1 else f"{len(columns)} columns"
+            raise InvalidInputError(
+                f"Invalid pattern.connection {link!r} for {width}. "
+                "'single' is for one column only. "
+                "Use 'connected' for columns matched on the same object. "
+                "Reuse the exact pattern in the overview."
+            )
+        if absent_unit and units != {LANGUAGE, SOCIETY}:
+            raise InvalidInputError(
+                f"Pattern connection {link!r} does not apply here. Read patterns in the overview."
+            )
+        if any(columns[c]["unit"] == absent_unit for c in audit.pattern.unavailable):
+            raise InvalidInputError(
+                f"For {link}, unavailable may only list columns on a present endpoint. "
+                "Read patterns in the overview."
+            )
+    for dim in audit.by:
+        if dim == "source":
+            continue
+        unit = SOCIETY if dim == "society_area" else LANGUAGE
+        if unit not in units:
+            raise InvalidInputError(f"Grouping by {dim} requires a {unit} column.")
+        if dim.startswith("wals_"):
+            field = "wals.languages." + dim.removeprefix("wals_")
+            if not any(
+                field in (endpoint.get("source_groups") or {})
+                for population in endpoints.values()
+                for endpoint in population.values()
+            ):
+                raise InvalidInputError(f"Grouping by {dim} requires frozen {GROUP_SOURCES[dim]}.")
+
+
+def _reference_rows(frame, audit):
+    """Check each identity in the full frame, even if another restriction removes every row."""
+    members = set(audit.members or ())
+    sites = set(audit.site_indices or ())
+    lineage = audit.lineage
+    groups = dict(zip(audit.by, audit.group, strict=True)) if audit.group is not None else {}
+    base = []
+    for row in frame:
+        members.discard(row["id"])
+        sites.discard(row["site_index"])
+        if lineage is not None and any(n["id"] == lineage for n in row["classification_path"]):
+            lineage = None
+        for dim in audit.by:
+            if dim in groups and groups[dim] == row["groups"][dim]:
+                del groups[dim]
+        if _in_base(row, audit):
+            base.append(row)
+    if members:
+        raise InvalidInputError(
+            f"Unknown candidate ID {min(members)!r}. Read candidate IDs with view=members."
+        )
+    if sites:
+        raise InvalidInputError(
+            f"Selected position {min(sites)} is outside this frozen frame. "
+            "Read site_index with view=members."
+        )
+    if lineage is not None:
+        raise InvalidInputError(
+            f"Unknown lineage {lineage!r}. Read classification_path IDs with view=points."
+        )
+    if groups:
+        dim, key = next(iter(groups.items()))
+        raise InvalidInputError(
+            f"Unknown {dim} key {key!r}. Read view=groups with only {dim} in by and omit group."
+        )
+    return base
 
 
 def _atlas(base, selected):
@@ -456,19 +555,10 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
             "This selection contains complete pairs only. Use base=joint here, "
             f"or sample_ref={parent} to examine losses before selection."
         )
-    _check_columns(audit, sample["columns"])
-    base = [r for r in _frame(service, study, sample, audit) if _in_base(r, audit)]
-    ids = set(audit.members) if audit.members else None
-    if audit.site_indices is not None:
-        site_set = set(audit.site_indices)
-        positions = {row["site_index"]: row["id"] for row in base if row["site_index"] is not None}
-        if not site_set <= positions.keys():
-            raise InvalidInputError("A selected position is outside this frozen frame.")
-        site_ids = {positions[i] for i in site_set}
-        ids = ids & site_ids if ids is not None else site_ids
-    if ids and ids - {row["id"] for row in base}:
-        raise InvalidInputError("Selected candidates do not belong to this reference frame.")
-    rows = [row for row in base if _in_selection(row, audit, ids)]
+    base = _reference_rows(_frame(service, study, sample, audit), audit)
+    ids = set(audit.members) if audit.members is not None else None
+    sites = set(audit.site_indices) if audit.site_indices is not None else None
+    rows = [row for row in base if _in_selection(row, audit, ids, sites)]
     groups = _groups(rows, base, audit)
     position = audit.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
     result = {
@@ -486,6 +576,8 @@ def diagnose_sample(service, owner, study, query: AuditQuery, *, mount=False, at
         "view": query.view,
         **_summary(rows, base, audit, groups),
     }
+    if audit.complement:
+        result["matched_before_complement"] = len(base) - len(rows)
     if sample["match_filter"]:
         result["match_filter"] = sample["match_filter"]
     works = []

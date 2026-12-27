@@ -5,7 +5,7 @@ from math import fsum, isfinite
 
 
 def _validate_object_key(key):
-    if not isinstance(key, str) or not key:
+    if not isinstance(key, str) or not key.strip():
         raise ValueError("Original object keys must be nonempty strings")
 
 
@@ -22,7 +22,7 @@ def original_language_groups(partitions):
             _validate_object_key(object_key)
             if code is not None and not isinstance(code, str):
                 raise ValueError("Original Glottocode must be a string or null")
-            code = code or None
+            code = code if code and code.strip() else None
             if originals.setdefault(object_key, code) != code:
                 raise ValueError("Original language object has conflicting Glottocodes")
             identity = (code, None) if code else (None, object_key)

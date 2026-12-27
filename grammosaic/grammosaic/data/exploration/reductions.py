@@ -7,6 +7,7 @@ from research_methods.reduction import (
     project_reduction_values,
 )
 
+from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.exploration.transforms import _actual_domain_rows, _all_rows
 from grammosaic.data.exploration.types import (
     ExplorationQuery,
@@ -140,23 +141,28 @@ def fit_reduction(
         raise InvalidInputError(
             "Reduction requires at least two complete unambiguous fitting objects"
         )
+    columns = {i: [estimate_groups[k][i][0].value for k in fit_keys] for i in ids}
+    labels = {}
+    for i, continuous in zip(ids, numeric, strict=True):
+        if not continuous:
+            display_codes(columns[i], i)
+            categories = by_id[i].measurement.value_domain.categories
+            display_codes((c.code for c in categories), i)
+            labels[i] = {str(c.code): str(c.label or c.code) for c in categories}
     try:
         parameters = fit_reduction_values(
-            {i: [estimate_groups[k][i][0].value for k in fit_keys] for i in ids},
+            columns,
             numeric,
             algorithm=algorithm,
             names={i: by_id[i].measurement.name for i in ids},
-            category_labels={
-                i: {
-                    str(c.code): str(c.label or c.code)
-                    for c in by_id[i].measurement.value_domain.categories
-                }
-                for i in ids
-            },
         )
     except ValueError as exc:
         raise InvalidInputError(str(exc)) from exc
     specs = parameters["features"]
+    for feature in specs:
+        if feature["category"] is not None:
+            code = str(feature["category"])
+            feature["label"] = labels[feature["variable_id"]].get(code, code)
     vt = parameters["components"]
     eigenvalues = parameters["eigenvalues"]
     total = parameters["total_inertia"]
@@ -174,7 +180,7 @@ def fit_reduction(
                 coefficients=[
                     ReductionCoefficient(
                         variable_id=s["variable_id"],
-                        category=s["category"],
+                        category=str(s["category"]) if s["category"] is not None else None,
                         label=s["label"],
                         coefficient=float(c),
                         contribution=float(c * c),

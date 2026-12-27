@@ -21,7 +21,7 @@ def test_fetch_preserves_all_passages_and_points_to_saved_text(monkeypatch):
 
 
 def test_short_page_displays_addressable_original_passages():
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     original = receipt("web.fetch", {"value": {
         "url": "https://example.org", "title": "Title", "passages": ["First.", "Second."],

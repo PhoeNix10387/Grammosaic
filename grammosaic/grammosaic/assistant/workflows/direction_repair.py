@@ -9,12 +9,13 @@ from grammosaic.assistant.workflows.research_guidance import research_instructio
 from grammosaic.platform.contracts import Model
 from grammosaic.platform.model_requests import ModelResponseError
 from grammosaic.research.discussion import DirectionReceipt, DiscussionUpdate
-from grammosaic.research.inquiry import AnalysisFile, Statement
+from grammosaic.research.inquiry import AnalysisReading, Statement
 
 
 class AnalysisPointer(Model):
+    index: int | None = Field(default=None, ge=1, description="One-based failed analysis use.")
     analysis_id: Statement
-    table: AnalysisFile | None = None
+    table: AnalysisReading | None = None
 
 
 class FindingPointer(Model):
@@ -25,14 +26,29 @@ class FindingPointer(Model):
 
 
 class LinkRepair(Model):
-    analysis: AnalysisPointer | None = None
+    analysis: AnalysisPointer | list[AnalysisPointer] | None = None
     judgments: list[FindingPointer] = Field(default_factory=list)
 
     def apply(self, update: DiscussionUpdate, receipt: DirectionReceipt):
         revised = update.model_copy(deep=True)
-        if receipt.analysis_error and self.analysis:
-            revised.analysis.analysis_id = self.analysis.analysis_id
-            revised.analysis.table = self.analysis.table
+        if receipt.analysis_errors and self.analysis:
+            uses = revised.analysis_uses()
+            taken = {
+                use.key() for i, use in enumerate(uses, 1) if i not in receipt.analysis_errors
+            }
+            for pointer in self.analysis if isinstance(self.analysis, list) else [self.analysis]:
+                index = pointer.index
+                if index is None and len(receipt.analysis_errors) == 1:
+                    index = next(iter(receipt.analysis_errors))
+                if index in receipt.analysis_errors:
+                    use = uses[index - 1]
+                    corrected = use.model_copy(update={
+                        "analysis_id": pointer.analysis_id, "table": pointer.table,
+                    })
+                    if corrected.key() not in taken:
+                        use.analysis_id = pointer.analysis_id
+                        use.table = pointer.table
+                        taken.add(corrected.key())
         for pointer in self.judgments:
             receipt.amend(revised, pointer.index, pointer.finding)
         return revised
@@ -43,7 +59,9 @@ async def repair_links(agent, conversation, call_id, directory, update, receipt)
     feedback = {
         "status": "reply_held",
         "accepted_judgment_indices": receipt.accepted,
-        "failed_analysis": receipt.analysis_error,
+        "failed_analysis": [
+            {"index": index, "error": error} for index, error in receipt.analysis_errors.items()
+        ],
         "failed_judgments": [
             {"index": index, "error": error} for index, error in receipt.finding_errors.items()
         ],

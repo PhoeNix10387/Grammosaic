@@ -6,10 +6,10 @@ from uuid import uuid4
 from pydantic import Field
 from sqlalchemy import select
 
-from grammosaic.app.evidence.references import resolve_owned
 from grammosaic.app.storage import ArtifactRow, EventRow, ProposalRecord, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.evidence_readings import resolve_owned
 from grammosaic.research.objects import (
     ChoiceOrigin,
     Measurement,

@@ -70,6 +70,7 @@ def _instructions(data):
                 "",
                 "table.csv 使用 UTF-8 编码，按字段名称读取，保留前导零和未知值。",
                 "记录键、列定义、条件、例外与无法判断的值见 table。行索引从零开始，不计表头。",
+                "空串只在该列的 labels 中有名称且未列入 unknown 时作为类别。纯空白字符为未定。",
                 "同一行可能使用多条来源记录。links.json 如有列出，位置对应于原输入的顺序。",
             ]
         )
@@ -128,6 +129,11 @@ def bundle(service, owner, study, selection: ExportEdition):
     }
     files["edition.json"] = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode()
     files["README.txt"] = _instructions(data)
+    return archive(service, files)
+
+
+def archive(service, files):
+    """Seal a finite, explicitly selected set of files without local paths or credentials."""
     files["SHA256SUMS"] = "".join(
         f"{assets.digest(files[name])}  {name}\n" for name in sorted(files)
     ).encode()

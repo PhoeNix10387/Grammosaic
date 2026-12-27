@@ -35,6 +35,9 @@ export function ResearchHistoryWindow({
       className="research-path-window"
       close={close}
       discussionReference={
+        // The record reader anchors a turn on its first message. This is a
+        // navigation cursor, not a second quotation of the author's question.
+        view.selection?.source?.kind === "message" ? null :
         view.selection?.activity_id || view.selection?.source
           ? {
               kind: "activity",

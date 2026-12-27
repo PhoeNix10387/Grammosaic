@@ -36,7 +36,7 @@ from grammosaic.app.storage import (
     TaskRow,
 )
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
-from grammosaic.research.report_evidence import evidence_updates
+from grammosaic.research.report_evidence import evidence_updates, report_origin, visible_report
 
 
 def _report_projection(model):
@@ -56,21 +56,6 @@ def _report_projection(model):
     return fields, func.json_extract(ReportRow.payload, *paths, type_=JSON)
 
 
-def report_origin():
-    """Only the live generation that delivered this edition may complete its scope."""
-    return (
-        (TaskRow.id == ReportRow.payload["source_task_id"].as_string())
-        & (TaskRow.generation == ReportRow.payload["source_task_generation"].as_integer())
-        & (TaskRow.research_id == ReportRow.research_id)
-        & (func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False))
-    )
-
-
-def visible_report():
-    """A draft or a progress snapshot never appears as a delivered report."""
-    return ReportRow.payload["publication"].as_string() == "published"
-
-
 def list_reports(researches, owner, research_id, *, include_drafts=True):
     fields, projection = _report_projection(ReportSummary)
     with researches.database.session() as session:
@@ -81,13 +66,22 @@ def list_reports(researches, owner, research_id, *, include_drafts=True):
     return sorted(values, key=lambda item: (item.created_at, item.id), reverse=True)
 
 
+def _annotated(session, report):
+    """Recheck direct citations for this reading or delivery, leaving stored prose intact."""
+    if report.materials.narrative:
+        report.evidence_updates = evidence_updates(session, report.research_id, report.id).get(
+            report.id, {}
+        )
+    return report
+
+
 def read_report(researches, owner, research_id, report_id):
     with researches.database.session() as session:
         researches.owned(session, owner, research_id)
         row = session.get(ReportRow, report_id)
         if row is None or row.research_id != research_id:
             raise NotFoundError("研究中找不到这份报告。")
-        return ProgressReport.model_validate(row.payload)
+        return _annotated(session, ProgressReport.model_validate(row.payload))
 
 
 def _report_changes(session, research, citations):
@@ -152,12 +146,17 @@ def read_report_preview(
         )
         changes = _report_changes(session, study, citations)
         direct = evidence_updates(session, research_id, report_id).get(report_id, {})
+        passages = affected_passages(changes, direct)
         if discussion:
             value["judgment_citations"] = citations
             value["judgment_updates"] = changes
-            value["evidence_updates"] = direct
+            value["evidence_updates"] = {
+                path: passage.evidence_changes
+                for path, passage in passages.items()
+                if passage.evidence_changes
+            }
         else:
-            value["affected_passages"] = affected_passages(changes, direct)
+            value["affected_passages"] = passages
         return model.model_validate(value)
 
 
@@ -457,13 +456,13 @@ def publish_saved_report(
         if delegation_id is None:
             _require_bounded_report_request(session, current, task, row, report)
             if report.publication == "published":
-                return report
+                return _annotated(session, report)
         else:
             if (
                 row.payload.get("final_for_delegation_id") == delegation_id
                 and task.payload.get("delegation_id") == delegation_id
             ):
-                return report
+                return _annotated(session, report)
             delegation = active_for_task(current, task)
             if delegation is None or delegation["id"] != delegation_id:
                 raise ConflictError("报告必须来自当前研究委托。")
@@ -476,7 +475,16 @@ def publish_saved_report(
                 )
 
         _require_latest_draft(session, row)
-        citations = report.materials.judgment_citations
+        # A checked draft can precede the same turn's explicit application.
+        # Validate the reading shown in preview without editing the saved edition.
+        same_turn = (
+            row.payload.get("source_task_id") == task.id
+            and row.payload.get("source_task_generation") == task.generation
+            and not task.payload.get("withdrawn")
+        )
+        citations = DeliveredCitations(session, research_id).read(
+            report.materials.judgment_citations, task.id if same_turn else None
+        )
         if citations or delegation_id is not None:
             records = read_records(session, current)
             check_current(citations, records, report_id=report_id)
@@ -510,7 +518,7 @@ def publish_saved_report(
         row.payload = publication
         report = ProgressReport.model_validate(row.payload)
         session.commit()
-        return report
+        return _annotated(session, report)
 
 
 def checked_caption_revision(session, task, report, revision):
@@ -751,7 +759,9 @@ def generate_report(
                 id=report.id,
                 research_id=research_id,
                 payload={
-                    **report.model_dump(mode="json", exclude={"final_for_delegation_id"}),
+                    **report.model_dump(
+                        mode="json", exclude={"final_for_delegation_id", "evidence_updates"}
+                    ),
                     "source_task_id": task_context["task_id"] if task_context else None,
                     "source_task_generation": task_context["generation"] if task_context else None,
                     **({"closure_delivery_basis": delivery_basis} if delivery_basis else {}),
@@ -761,4 +771,4 @@ def generate_report(
             )
         )
         session.commit()
-    return report
+        return _annotated(session, report)

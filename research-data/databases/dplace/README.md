@@ -23,7 +23,9 @@
 
 ## Python 读取
 
-新包尚未安装进 Grammosaic 环境。开发时先在 Grammosaic 目录执行 `source scripts/dev/env.sh`，再切换到 `research-data` 目录运行 Python，以使用本目录的新代码。
+在仓库根目录执行 `source grammosaic/scripts/dev/env.sh`，再进入 `research-data` 目录。独立环境需先安装 `research-data`，将 `RESEARCH_DATA_ROOT` 指向含 `databases/dplace/prepared/data.sqlite` 的公开资料根。软件包不携带公开快照，详见[新环境重建](../../README.md#新环境重建)。
+
+Grammosaic 已声明该包为直接依赖，开发环境使用本仓库可编辑安装。工作台的[公开资料读取器](../../../grammosaic/grammosaic/data/sources/foundation.py)从 `GRAMMOSAIC_RESEARCH_DATA_ROOT` 读取 D-PLACE、其他五个来源及三类关联。联合验收时将两个环境变量设为同一完整安装，见[隔离环境](../../../grammosaic/docs/operations/commands.md#隔离开发环境)。
 
 ```python
 from research_data.access import open_database
@@ -145,12 +147,12 @@ prepare(
 
 输出目录须不存在、为空或仅有空 `.gitkeep`。生成时检查 ID 和必要关联，并在成功后发布完整数据库；不会覆盖已有准备库。来源数据异常的处理限于结构错误，不做样本筛除、数值重编码或社会合并。
 
-## 验证与下一步
+## 验证
 
 七张 CSV 共 704,401 条记录已逐行、逐字段核对，所有原单元格及源行顺序一致。真实案例覆盖 EA066 空值且带编码、Jenkins 变量在 EA 上的读取、CCMC 多条观察及未声明类型。另验证列表、精度、URI、只读访问和失败时不发布产物。
 
 第二步已核对：95 个 Continuous 变量的 56,224 个值成功解析，无数值解析错误；来源缺失仍为 189,477 条。EA 上 EA066 和 BirdRichness 的非空社会数分别为 1,109 和 1,226，宽表保留全部 1,291 条 EA 社会；共同非空社会为 1,049 条，其集合与直接读取 CSV 得到的集合一致。CCMC1 的 1,007 条观察仍完整保留，176 个社会存在重复观察，宽表会明确列出这些冲突。
 
-本次仅更新新项目生成库至 `dplace-prepared-v2`，未改写原始资料或 Grammosaic 现有读取。Agent 数据工具和 CLI 已接通，见[接口说明](../../docs/agent-interface.md)。后续再决定 Grammosaic 接入。
+当前读取格式为 `dplace-prepared-v2`。Agent 数据工具和 CLI 共用同一读取入口，见[接口说明](../../docs/agent-interface.md)。
 
 完整设计见[设计书](../../docs/dplace.md)。

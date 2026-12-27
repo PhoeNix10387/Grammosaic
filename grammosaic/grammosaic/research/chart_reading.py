@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research.chart_records import member_dimensions
 from grammosaic.research.key_comparisons import ResolvedComparisonGroup
 
 
@@ -36,7 +37,10 @@ class ChartMeasure(Model):
     unit: Literal[
         "fraction", "percent", "percentage_points", "count", "difference", "ratio", "value"
     ]
-    decimals: int | None = Field(default=None, ge=0, le=12, description="Display precision only.")
+    decimals: int | None = Field(
+        default=None, ge=0, le=12,
+        description="Display decimal places in the stored unit. Use 3 for 0.934, 1 for 93.4%.",
+    )
     focal: str | None = None
     reference: str | None = Field(
         default=None, description="The side subtracted from focal, or its divisor for a ratio."
@@ -265,7 +269,9 @@ def _checked_rates(chart, columns, rows, counts, *, unit=None, partition=False):
     return GroupRates(unit=unit, scale=scales.pop(), cells=cells, partition=partition)
 
 
-def group_rates(chart, columns, rows, selections, *, comparisons=(), contributions=()):
+def group_rates(
+    chart, columns, rows, selections, *, comparisons=(), contributions=(), empty_members=None,
+):
     """Show verified fractions even when bars have different denominators.
 
     A stack additionally requires the same original denominator within each
@@ -282,7 +288,9 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
             for group in item.groups
         }
         return _checked_rates(chart, columns, rows, counts, unit="语言")
-    if not any(src.member_role for m in selections for src in m.sources):
+    if not any(
+        src.member_role in {"numerator", "denominator"} for m in selections for src in m.sources
+    ):
         if not (chart.measure and chart.denominator_columns and comparisons):
             return None
         return _checked_rates(chart, columns, rows, _comparison_counts(chart, comparisons))
@@ -292,21 +300,16 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
     if any(not g.strip() for g in groups) or any(not row[x].strip() for row in rows):
         return None
     by_row = {}
+    verified_zeros = set()
     identity = None
     for mark in selections:
         plot, positive, denominator = [], set(), set()
         for src in mark.sources:
             if (src.run_id, src.artifact_name) == (chart.source.run_id, chart.source.artifact_name):
                 plot.extend(src.row_indices)
-            if not src.member_role:
+            if src.member_role not in {"numerator", "denominator"}:
                 continue
-            source = (
-                src.run_id,
-                src.artifact_name,
-                src.member_unit,
-                src.glottocode_column,
-                src.language_key_column,
-            )
+            source = (src.run_id, src.artifact_name, *member_dimensions(src))
             if identity is not None and identity != source:
                 return None
             identity = source
@@ -314,6 +317,13 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
         if len(plot) != 1 or plot[0] in by_row or not denominator or not positive <= denominator:
             return None
         by_row[plot[0]] = (positive, denominator)
+        if not positive and any(
+            link.member_role == "numerator" and (
+                link.run_id, link.artifact_name, *member_dimensions(link),
+            ) == identity
+            for link in (empty_members or {}).get(mark.id, ())
+        ):
+            verified_zeros.add(plot[0])
     if identity is None or set(by_row) != set(range(len(rows))):
         return None
     strata = defaultdict(list)
@@ -334,8 +344,11 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
             seen.update(positive)
         if seen != population:
             partition = False
-    # The remaining classes account for a zero only in a complete partition.
-    if not partition and any(not positive for positive, _ in by_row.values()):
+    # A missing numerator does not mean zero. Only an explicit empty set or
+    # the other classes of a complete partition can establish that fact.
+    if not partition and any(
+        not positive and i not in verified_zeros for i, (positive, _) in by_row.items()
+    ):
         return None
     counts = {
         index: GroupCount(count=len(positive), total=len(denominator))
@@ -347,6 +360,33 @@ def group_rates(chart, columns, rows, selections, *, comparisons=(), contributio
 def plotted_support(view, index):
     """Carry a validated rate to the mark. Never attach other groups from the same chart."""
     chart = view.chart
+    if spec := chart.contributions:
+        prior = next((c for c in view.contribution_readings if c.plot_row == index), None)
+        if prior is None:
+            return {}
+        delta = len(prior.groups) == 2
+        support = {
+            "row_index": index,
+            "count_unit": "语言",
+            "weighting": spec.weight or "equal_language",
+            "outcome": spec.target,
+            "unit": (
+                ("percentage_points" if spec.scale == "percent" else "difference")
+                if delta
+                else spec.scale
+            ),
+        }
+        for side, group in zip(("focal", "reference"), prior.groups, strict=False):
+            prefix = side + "_" if delta else ""
+            if delta:
+                support[side] = spec.groups[group.group]
+            if spec.weight:
+                support[prefix + "numerator_weight"] = str(group.positive_weight)
+                support[prefix + "denominator_weight"] = str(group.weight_sum)
+            else:
+                support[prefix + "numerator"] = group.positive
+                support[prefix + "denominator"] = len(group.row_indices)
+        return support
     if rates := view.group_rates:
         cell = rates.cells[index]
         return {

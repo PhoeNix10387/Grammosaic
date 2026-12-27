@@ -2,12 +2,12 @@ import { WebReadings } from "../features/evidence/WebReadings";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   LiteratureMaterial,
-  PathNode,
   PathTarget,
   ReportDelivery,
   ResearchAnalysis,
   workspaceApi,
 } from "../shared/api/workspace";
+import type { Open } from "../features/research-history/inquiryLayout";
 import type { CodeRunSummary } from "../shared/api/code";
 import { Icon } from "../shared/Icon";
 import {
@@ -58,8 +58,12 @@ type Props = {
   analyses?: ResearchAnalysis[];
   drafts?: { count: number; content: React.ReactNode };
   onDirectoryChange?: (open: boolean) => void;
+  locateMaterial?: object;
+  onNavigate?: () => void;
+  materialHighlights?: ReadonlyMap<string, { label: string; used: boolean }>;
+  onInspect?: (current?: import("../features/research-history/InquiryDossier").Dossier) => void;
   onHistory: (place: HistorySelection) => void;
-  onEvidence: (node: PathNode) => void;
+  onEvidence: Open;
   onOpen: (target: PathTarget) => void;
   onResume?: () => void;
   onDiscussion?: () => void;
@@ -87,6 +91,10 @@ export function ResearchOverview({
   analyses,
   drafts,
   onDirectoryChange,
+  locateMaterial,
+  onNavigate,
+  materialHighlights,
+  onInspect,
   onEvidence,
   onOpen,
   onResume,
@@ -98,6 +106,9 @@ export function ResearchOverview({
     [catalog, delivery, analyses, drafts?.count],
   );
   const [place, setPlace] = useState(reader.directory);
+  useLayoutEffect(() => {
+    if (locateMaterial) setPlace(undefined);
+  }, [locateMaterial]);
   const inquiry = graphOverview(catalog);
   const initialSection = directory.available[0];
   const section = place && directory.available.includes(place.section) ? place.section : initialSection;
@@ -109,7 +120,10 @@ export function ResearchOverview({
     return () => onDirectoryChange?.(false);
   }, [showingDirectory, onDirectoryChange]);
   const current = showingDirectory ? (place?.section === section ? place : { section }) : undefined;
-  const read = (section: Section) => setPlace({ section });
+  const read = (section: Section) => {
+    onNavigate?.();
+    setPlace({ section });
+  };
   const totals = directory.counts;
   const shortcut = (key: Section, label: string) =>
     totals[key] ? (
@@ -178,6 +192,10 @@ export function ResearchOverview({
           selected={inquiryFocus.questionId}
           explicit={inquiryFocus.explicit}
           reset={inquiryFocus.reset}
+          locateMaterial={locateMaterial}
+          onNavigate={onNavigate}
+          materialHighlights={materialHighlights}
+          onInspect={onInspect}
           onSelect={inquiryFocus.select}
           onOpen={onEvidence}
           directory={

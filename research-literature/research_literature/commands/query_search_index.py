@@ -14,6 +14,7 @@ def record(item):
     hit, source = item["hit"], item["source"]
     return {
         "title": source["title"],
+        **({"page": hit["page"]} if hit.get("page") and not source.get("chapter") else {}),
         **{
             key: hit[key]
             for key in (

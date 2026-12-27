@@ -1,10 +1,11 @@
 """Describe which scientific question each saved receipt can answer and how to read it."""
 
-from grammosaic.app.evidence.references import (
+from grammosaic.research.evidence_readings import (
     original_evidence_location,
     selected_source_observation,
     web_reading_purpose,
 )
+from grammosaic.research.library_readings import library_reading, library_receipt
 
 from .analysis_evidence import evidence_read
 from .literature_feedback import literature_reading
@@ -184,7 +185,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
             "read": evidence_read(reference),
         }
     if name == "web.fetch":
-        from grammosaic.app.evidence.references import public_document_reading
+        from grammosaic.research.evidence_readings import public_document_reading
 
         reading = public_document_reading(original, pointer)
         if reading:
@@ -444,13 +445,12 @@ def evidence_reading(result, results, *, supplied_matching=None):
             )
     if kind is None and result["tool"] == "evidence.result":
         kind, answers = "located_receipt", "Saved evidence at the original recorded location."
-    if name in {"literature.read", "literature.web", "literature.quote", "literature.contents"}:
-        from grammosaic.app.evidence.references import saved_library_unit
-
-        unit = saved_library_unit(original, pointer)
-        location.update(literature_reading(unit or value, target))
-        if name == "literature.contents" and "units" not in value and "reading" in location:
-            location["reading"]["scope"] = "source_contents"
+    if original and library_receipt(original):
+        selection = library_reading(original, pointer)
+        if selection:
+            location.update(literature_reading(selection, target))
+    elif name in {"literature.read", "literature.web"}:
+        location.update(literature_reading(value, target))
     if original is not None and name and (name.startswith("literature.") or name in {"research.files", "variables.read", "variables.source"}):
         observation = selected_source_observation(original, pointer)
         if observation:
@@ -461,7 +461,7 @@ def evidence_reading(result, results, *, supplied_matching=None):
                 location["read"] = evidence_read(reference)
             scope = observation["scope"]
             if name == "research.files" and scope == "uploaded_passage":
-                from grammosaic.app.evidence.references import selected_upload_hit
+                from grammosaic.research.evidence_readings import selected_upload_hit
 
                 if hit := selected_upload_hit(value, pointer):
                     reading["location"] = {"page": hit["page"], "passage_id": hit["passage_id"]}
@@ -471,6 +471,8 @@ def evidence_reading(result, results, *, supplied_matching=None):
                 kind, answers = "source_definition", "The selected published measurement wording or code meaning."
             elif scope == "selected_search_passage":
                 kind, answers = "source_text", "The selected passage returned by the library search."
+            elif scope in {"located_source_text", "selected_source_unit", "selected_source_units"}:
+                kind, answers = "source_text", "Source wording at the selected library position."
             elif scope == "located_quotation":
                 kind, answers = "source_text", "The selected source wording at verified offsets."
             elif scope in {"uploaded_passage", "uploaded_preview", "published_source_text"}:

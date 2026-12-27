@@ -9,10 +9,12 @@ from uuid import uuid4
 import pytest
 
 from grammosaic.assistant.tasks.execution import LoggedClient
+from grammosaic.assistant.tasks.usage import codex_usage_delta
 from grammosaic.assistant.workflows.conversation import ModelExchange
 from grammosaic.assistant.workflows.native_turn import NativeTurn
 from grammosaic.platform.codex_cli import TERMINAL_SCHEMA, ContinuousCodexClient
 from grammosaic.platform.codex_session import CodexSession
+from grammosaic.platform.codex_web import WebSearch
 from grammosaic.platform.codex_workbench import WORKBENCH, verify_registration
 from grammosaic.platform.model_requests import ModelResponseError
 
@@ -59,6 +61,156 @@ def _session(events):
     session.process = SimpleNamespace(stdout=SimpleNamespace(readline=read))
     session._send = send
     return session, sent
+
+
+@pytest.mark.parametrize(
+    "action", ["callback", "declined", "unnamed", "search", "delayed_search", "none"],
+)
+@pytest.mark.parametrize("final", ["missing", "duplicate", "before_text", "after_text"])
+def test_only_new_readings_cover_another_response_after_tool_feedback(action, final):
+    async def invoke(*args):
+        return {"results": [{"value": 1}], "updates": [], "tools": None}
+
+    def reading(sent, hit, output):
+        return _event("thread/tokenUsage/updated", tokenUsage={"total": {
+            "inputTokens": sent, "cachedInputTokens": hit, "outputTokens": output,
+        }})
+
+    first, last = reading(100, 60, 3), reading(300, 180, 40)
+    events = [first]
+    native = action in {"callback", "declined", "unnamed"}
+    if action == "callback":
+        events.append(_callback())
+    if action == "declined":
+        events.append(_callback(arguments={"calls": []}))
+    if action == "unnamed":
+        events.append(_callback(callId=None))
+    if action in {"search", "delayed_search"}:
+        events.append(_event("item/completed", item={"type": "webSearch", "id": "lookup"}))
+    if action == "delayed_search":
+        first = reading(130, 66, 6)
+        events.append(first)
+    events.append(_event("item/started", item={"type": "agentMessage", "id": "answer"}))
+    if final == "before_text":
+        events.append(last)
+    events.append(_event("item/completed", item={
+        "type": "agentMessage", "id": "answer", "text": '{"text":"ok"}',
+    }))
+    if final in {"after_text", "duplicate"}:
+        events.append(first if final == "duplicate" else last)
+    if action == "search":
+        events.append(_event("item/completed", item={"type": "webSearch", "id": "lookup"}))
+    if native:
+        # A second rejection of the same call and requests from unrelated
+        # turns cannot invalidate an intervening final reading.
+        events.extend([
+            _callback(3, callId="different", threadId="foreign"),
+            _callback(4, callId="other", turnId="earlier"),
+            _callback(callId=None) if action == "unnamed" else _callback(5, arguments={}),
+        ])
+    session, _ = _session([*events, _done()])
+    session.web = WebSearch(action in {"search", "delayed_search"})
+    session.receipt.update(codex_usage_incomplete=True, codex_resumed=False)
+    session.receipt.pop("codex_not_sent")
+    result, _ = asyncio.run(session._completion(
+        "t", deque(), 1, native=SimpleNamespace(invoke=invoke) if native else None,
+    ))
+    assert result == {"text": "ok"}
+    assert session.receipt.get("codex_native_callbacks", 0) == int(action == "callback")
+    advanced = final in {"before_text", "after_text"}
+    gap = action != "none" and not advanced
+    baseline = 130 if action == "delayed_search" else 100
+    assert session.receipt["codex_thread_usage"]["input_tokens"] == (300 if advanced else baseline)
+    assert bool(session.receipt.get("codex_usage_incomplete")) == gap
+    threads = {}
+    counted = codex_usage_delta(session.receipt, threads)
+    assert (counted is None) == gap
+    following = codex_usage_delta({
+        "codex_thread_id": "r", "codex_resumed": True,
+        "codex_thread_usage": {
+            "input_tokens": 500, "cached_input_tokens": 300, "output_tokens": 70,
+        },
+    }, threads)
+    assert following.spans_gap == gap
+    assert following.tokens["input_tokens"] == (500 if gap else 200 if advanced else 400)
+
+
+@pytest.mark.parametrize("outcome", ["missing", "duplicate", "after_start", "after_answer"])
+def test_snapshot_buffered_before_start_ack_does_not_cover_another_response(outcome):
+    def usage(sent, hit, output):
+        return _event("thread/tokenUsage/updated", tokenUsage={"total": {
+            "inputTokens": sent, "cachedInputTokens": hit, "outputTokens": output,
+        }})
+
+    async def invoke(*args):
+        return {"results": [{"value": 1}], "updates": [], "tools": None}
+
+    async def run():
+        old, new = usage(100, 60, 3), usage(300, 180, 40)
+        events = [
+            _callback(), old, {"id": 1, "result": {"turn": {"id": "t"}}},
+            _event("item/started", item={"type": "agentMessage", "id": "answer"}),
+        ]
+        if outcome == "after_start":
+            events.append(new)
+        events.append(_event("item/completed", item={
+            "type": "agentMessage", "id": "answer", "text": '{"text":"ok"}',
+        }))
+        if outcome in {"duplicate", "after_answer"}:
+            events.append(old if outcome == "duplicate" else new)
+        session, sent = _session([*events, _done()])
+        session.web = WebSearch(False)
+        session.receipt.update(codex_usage_incomplete=True, codex_resumed=False)
+        session.receipt.pop("codex_not_sent")
+        early = deque()
+        await session._rpc("turn/start", {}, early=early)
+        assert list(early) == [_callback(), old] and len(sent) == 1
+        body, _ = await session._completion("t", early, 1, native=SimpleNamespace(invoke=invoke))
+        assert body == {"text": "ok"} and sent[1]["result"]["success"]
+        return session.receipt
+
+    receipt = asyncio.run(run())
+    gap = outcome in {"missing", "duplicate"}
+    assert receipt["codex_thread_usage"]["input_tokens"] == (100 if gap else 300)
+    assert (codex_usage_delta(receipt, {}) is None) == gap
+
+
+def test_revocation_during_native_tool_preserves_feedback_and_disables_the_next_turn(tmp_path):
+    client = ContinuousCodexClient(codex_home=tmp_path, native_web=True)
+    client.executable = "unused"
+    client.bind_research_thread(SimpleNamespace(
+        claim=lambda: "r", save=lambda *a, **kw: None, prompt_state={},
+        tool_catalog={}, cwd=tmp_path,
+    ))
+    allowed = True
+    client.web_allowed = lambda: allowed
+    answer = _event("item/completed", item={
+        "type": "agentMessage", "text": '{"text":"ok","calls":[]}',
+    })
+    session, sent = _session([_callback(), answer, _done(), answer, _done()])
+    modes = []
+
+    async def invoke(*args):
+        nonlocal allowed
+        allowed = False
+        return {"results": [{"value": 11}], "updates": [], "tools": None}
+
+    async def step(*args, native, web, **kwargs):
+        modes.append(web.mode)
+        session.reset_receipt("r")
+        session.web = web
+        body, _ = await session._completion("t", deque(), 1, native=native)
+        return body, session.receipt
+
+    client.session = SimpleNamespace(step=step)
+    for _ in range(2):
+        response, _ = asyncio.run(client.respond(
+            owner_id="owner", input=[], tools=[], native=SimpleNamespace(invoke=invoke, tools=[]),
+        ))
+        assert response["status"] == "completed"
+    assert modes == ["live", "disabled"]
+    feedback = {"results": [{"value": 11}], "updates": [], "tools": None}
+    assert sent == [{"id": 2, "result": {"success": True, "structuredContent": feedback}}]
 
 
 def test_callbacks_require_the_current_turn_exact_registration_and_one_dispatch():
@@ -139,7 +291,9 @@ def test_interrupt_rejects_queued_callback_and_drains_usage_without_delivering()
     assert sent[1]["id"] == 3 and not sent[1]["result"]["success"]
 
 
-@pytest.mark.parametrize("final_usage", [True, False])
+@pytest.mark.parametrize(
+    "final_usage", [True, False, None], ids=["increased", "missing", "breakdown-only"],
+)
 def test_stalled_structural_whitespace_retires_only_this_turn_and_drains_usage(
     monkeypatch, final_usage,
 ):
@@ -162,6 +316,10 @@ def test_stalled_structural_whitespace_retires_only_this_turn_and_drains_usage(
     ]
     if final_usage:
         events.append((65, _event("thread/tokenUsage/updated", tokenUsage={"total": latest})))
+    elif final_usage is None:
+        events.append((65, _event("thread/tokenUsage/updated", tokenUsage={
+            "total": {**earlier, "reasoningOutputTokens": 1},
+        })))
     events.append((66, _done("interrupted")))
 
     def schedule():
@@ -185,7 +343,7 @@ def test_stalled_structural_whitespace_retires_only_this_turn_and_drains_usage(
     assert not notices
     assert session.receipt["codex_padding_characters"] == 100_004
     assert session.receipt["codex_padding_ms"] == 61_000
-    assert bool(session.receipt.get("codex_usage_incomplete")) is not final_usage
+    assert bool(session.receipt.get("codex_usage_incomplete")) is not bool(final_usage)
     assert session.receipt["codex_thread_usage"]["output_tokens"] == (300 if final_usage else 3)
     assert "private" not in json.dumps(session.receipt)
 

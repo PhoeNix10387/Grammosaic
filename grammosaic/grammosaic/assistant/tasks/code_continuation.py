@@ -10,11 +10,12 @@ import logging
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import aliased
 
-from grammosaic import assistant
+from grammosaic import policy
 from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, bound_user_message
 from grammosaic.app.storage import CodeRunRow, EventRow, ResearchRecord, TaskRow
-from grammosaic.assistant.tasks.interjections import work_ended
 from grammosaic.errors import ConflictError, NotFoundError, diagnostic
+from grammosaic.research.background_work import responsibility_columns, responsible_turn
+from grammosaic.research.task_admission import work_ended
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,11 @@ def install(runtime):
             _enqueue(runtime, owner, research_id, context)
 
     service.code_stopped = stopped
+    # A cancelled queued turn never enters the worker. A waiting turn already
+    # left it. In both cases a committed stop can unblock a different request.
+    runtime.store.on_stopped = lambda owner, rid, task_id, generation: after_turn(
+        runtime, owner, rid, task_id, generation,
+    )
 
 
 def _run_read(run_id, status, interrupted):
@@ -47,6 +53,7 @@ def _run_read(run_id, status, interrupted):
 
 def completed_run_reads(session, research_id, continuation_id):
     """Return the exact runs that caused this continuation, including earlier saved turns."""
+    task_id, _ = responsibility_columns()
     runs = session.execute(
         select(
             CodeRunRow.id, CodeRunRow.payload["status"].as_string(),
@@ -55,7 +62,7 @@ def completed_run_reads(session, research_id, continuation_id):
         .where(
             CodeRunRow.research_id == research_id,
             CodeRunRow.payload["continuation_task_id"].as_string() == continuation_id,
-            CodeRunRow.payload["task_context"]["task_id"].as_string() != continuation_id,
+            task_id != continuation_id,
         )
         .order_by(CodeRunRow.payload["created_at"].as_string(), CodeRunRow.id)
     )
@@ -79,10 +86,11 @@ def recovery_reads(session, task):
         else request["generation"] if request.get("task_id") == task.id else 1
     )
     run = CodeRunRow.payload
+    task_id, generation = responsibility_columns()
     direct = session.scalars(select(CodeRunRow.id).where(
         CodeRunRow.research_id == task.research_id,
-        run["task_context"]["task_id"].as_string() == task.id,
-        run["task_context"]["generation"].as_integer().between(floor, task.generation),
+        task_id == task.id,
+        generation.between(floor, task.generation),
         run["status"].as_string() == "stopped",
         run["interrupted_at"].as_string().is_not(None),
     ).order_by(run["created_at"].as_string(), CodeRunRow.id))
@@ -137,16 +145,16 @@ def can_resume_delivery(session, task):
         return False
     # A saved notification may contain both a confirmed result and another run
     # whose outcome is unknown. Only a confirmed result can wake the assistant.
-    runs = session.execute(select(CodeRunRow.id, CodeRunRow.payload["task_context"]).where(
+    runs = session.execute(select(CodeRunRow.id, *responsibility_columns()).where(
         CodeRunRow.research_id == task.research_id,
         CodeRunRow.payload["continuation_task_id"].as_string() == task.id,
         CodeRunRow.payload["background"].as_boolean().is_(True),
         CodeRunRow.payload["status"].as_string().in_(("succeeded", "failed", "timed_out")),
     ))
-    for run_id, origin in runs:
-        source = session.get(TaskRow, origin["task_id"])
+    for run_id, task_id, generation in runs:
+        source = session.get(TaskRow, task_id)
         if (
-            source and source.generation == origin["generation"]
+            source and source.generation == generation
             and source.research_id == task.research_id and source.status == "succeeded"
             and latest_background_turn(session, source) is task
             and run_id in outstanding_code_ids(session, source, parent)
@@ -216,15 +224,16 @@ def _ready():
 
 
 def _pending_contexts(runtime, research_id=None):
-    """Look up undelivered runs only for their exact originating attempt."""
+    """Look up undelivered runs for the exact attempt responsible for delivery."""
     with runtime.store.service.database.session() as session:
         notice = CodeRunRow.payload["continuation_task_id"].as_string()
         origin = aliased(TaskRow)
-        context = CodeRunRow.payload["task_context"]
+        task_id, generation = responsibility_columns()
         rows = session.execute(
-            select(origin.payload["owner"].as_string(), CodeRunRow.research_id, context, notice)
-            .join(origin, (origin.id == context["task_id"].as_string())
-                  & (origin.generation == context["generation"].as_integer())
+            select(origin.payload["owner"].as_string(), CodeRunRow.research_id,
+                   task_id, generation, notice)
+            .join(origin, (origin.id == task_id)
+                  & (origin.generation == generation)
                   & (origin.research_id == CodeRunRow.research_id))
             .outerjoin(TaskRow, TaskRow.id == notice)
             .where(
@@ -238,7 +247,8 @@ def _pending_contexts(runtime, research_id=None):
             ).distinct()
         )
         return [
-            (owner, rid, context) for owner, rid, context, notice_id in rows
+            (owner, rid, {"task_id": task_id, "generation": generation})
+            for owner, rid, task_id, generation, notice_id in rows
             if not notice_id or _was_superseded(session, session.get(TaskRow, notice_id))
         ]
 
@@ -330,7 +340,7 @@ def _ready_siblings(session, source, known, deferred):
     )):
         if not _undelivered(session, row):
             continue
-        context = row.payload.get("task_context") or {}
+        context = responsible_turn(row.payload) or {}
         origin = context.get("task_id"), context.get("generation")
         if origin not in origins:
             continue
@@ -360,7 +370,7 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
     if scope is None:
         return
     worker, delegation_id = scope
-    if worker and not assistant.MULTI_AGENT_ENABLED:
+    if worker and not policy.MULTI_AGENT_ENABLED:
         return
     if delegation_id:
         with service.database.session() as session:
@@ -375,12 +385,12 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
             ):
                 return
             if source.status in {"running", "succeeded", "waiting_for_input"}:
-                saved = CodeRunRow.payload["task_context"]
+                task_id, generation = responsibility_columns()
                 for row in session.scalars(
                     select(CodeRunRow).where(
                         CodeRunRow.research_id == research_id,
-                        saved["task_id"].as_string() == source.id,
-                        saved["generation"].as_integer() == source.generation,
+                        task_id == source.id,
+                        generation == source.generation,
                         CodeRunRow.payload["background"].as_boolean().is_(True),
                         _ready(),
                     )
@@ -403,17 +413,18 @@ def _deliver(runtime, owner, research_id, context, run_id=None, *, recovering=Fa
                     or source.payload.get("owner", owner) != owner
                 ):
                     return
+                task_id, generation = responsibility_columns()
                 rows = list(
                     session.scalars(
                         select(CodeRunRow).where(
                             CodeRunRow.research_id == research_id,
                             CodeRunRow.payload["background"].as_boolean().is_(True),
-                            CodeRunRow.payload["task_context"]["task_id"].as_string() == source.id,
+                            task_id == source.id,
+                            generation == source.generation,
                             _ready(),
                         )
                     )
                 )
-                rows = [row for row in rows if row.payload.get("task_context") == context]
                 if not rows or run_id is not None and not any(row.id == run_id for row in rows):
                     return
                 rows = [

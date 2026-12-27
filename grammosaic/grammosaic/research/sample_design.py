@@ -6,27 +6,33 @@ from math import fsum
 from typing import Literal
 
 from pydantic import Field, model_validator
+from sqlalchemy import text
 from sqlalchemy.dialects.sqlite import insert
 
 from grammosaic.app.storage import SampleDesignRow
 from grammosaic.data.exploration.formation import FORMATION_VERSION
+from grammosaic.data.exploration.measurement_reading import display_codes
 from grammosaic.data.exploration.sampling import contribution_weights, select_population_sample
-from grammosaic.data.exploration.types import MatchingLanguageSource
+from grammosaic.data.exploration.types import MatchingLanguageSource, PairingReference
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
 from grammosaic.errors import AssetChangedError, ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.common_samples import prepared_sample, save_sample
+from grammosaic.research.common_samples import prepared_sample, sample_exclusions, save_sample
 from grammosaic.research.comparison_target import (
     CountingUnit,
     GroupContrast,
     Weighting,
-    question_version,
+    comparison_domain,
+    current_question,
+    require_comparison_codes,
 )
 from grammosaic.research.contribution_readings import contribution_summary
 from grammosaic.research.material_description import read_material_population
+from grammosaic.research.materials import saved_materials
 from grammosaic.research.measurement_interpretations import exploration_inputs
 from grammosaic.research.objects import ResearchExplorationQuery
+from grammosaic.research.question_materials import question_inputs
 from grammosaic.research.transforms import saved_products
 
 
@@ -54,7 +60,8 @@ class SampleUse(Model):
         "otherwise the sample unit. A pair need not be an independent observation.",
     )
     category: str | None = Field(
-        default=None, min_length=1, description="Exact outcome code for a proportion."
+        default=None,
+        description="Exact outcome code for a proportion. Empty only for an adopted category.",
     )
     contrast: GroupContrast | None = Field(
         default=None, description="Group by another material ID. Comparison minus reference."
@@ -67,8 +74,10 @@ class SampleUse(Model):
     def distinct_columns(self):
         if self.outcome_id is not None and self.outcome_id not in self.material_ids:
             raise ValueError("Include this outcome in the material IDs of its analysis.")
-        if (self.category or self.contrast) and not self.outcome_id:
+        if (self.category is not None or self.contrast) and not self.outcome_id:
             raise ValueError("Name the outcome for a category or group comparison.")
+        if self.category and not self.category.strip():
+            raise ValueError("A whitespace-only code cannot identify an outcome.")
         if self.contrast and (
             self.contrast.column not in self.material_ids or self.contrast.column == self.outcome_id
         ):
@@ -76,6 +85,11 @@ class SampleUse(Model):
         if len(set(self.material_ids)) != len(self.material_ids):
             raise ValueError("Use each material once in an analysis.")
         return self
+
+
+class Counterfactual(Model):
+    material_ids: list[str] = Field(min_length=1, description="Excluded material IDs to test.")
+    reason: str = Field(min_length=1, pattern=r"\S", description="Why test this alternative?")
 
 
 class SampleDesign(Model):
@@ -97,8 +111,14 @@ class SampleDesign(Model):
         description="Optional explicit allocation. For language comparisons, "
         "the default divides one vote across each language's retained pairs.",
     )
+    counterfactual: Counterfactual | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Explicit separate what-if analysis only. Does not lift any exclusion.",
+    )
     matching_language_source: MatchingLanguageSource | None = None
-    society_collection_id: str | None = None
+    pairing_from: PairingReference | None = Field(default=None, exclude_if=lambda v: v is None)
+    society_collection_id: str | None = Field(default=None, min_length=1)
     preview_id: str | None = Field(
         default=None, description="If freezing a particular preview, bind its version."
     )
@@ -131,6 +151,7 @@ def _scope(population, columns):
     """Restrict the already resolved population. A missing, unused column cannot remove a member."""
     cards = [c for c in population.variables if c.column_id in columns]
     units = {card.unit for card in cards}
+    complete_request = len(cards) == len(population.variables)
     if "external_record" in units:
         raise InvalidInputError(
             "Connect external rows to identified language or society objects first."
@@ -141,11 +162,11 @@ def _scope(population, columns):
             "column_ids": list(columns),
             "sample_column_ids": list(columns),
             "matching_language_source": population.query.matching_language_source
-            if len(units) > 1
+            if complete_request or len(units) > 1
             else None,
             "society_collection_id": (
                 population.query.society_collection_id
-                if "original_society_record" in units
+                if complete_request or "original_society_record" in units
                 else None
             ),
         }
@@ -153,6 +174,7 @@ def _scope(population, columns):
     return population.model_copy(
         update={
             "query": query,
+            "paired_input": population.paired_input if len(units) > 1 or complete_request else None,
             "variables": cards,
             "observations": [r for r in population.observations if r.column_id in columns],
         }
@@ -170,7 +192,7 @@ def _use_target(use, population, request, version):
     ):
         raise InvalidInputError("The requested counting unit is absent from this use.")
     for column, codes in (
-        (use.outcome_id, [use.category] if use.category else []),
+        (use.outcome_id, [use.category] if use.category is not None else []),
         (use.contrast.column, [use.contrast.reference, use.contrast.comparison])
         if use.contrast
         else (None, []),
@@ -178,18 +200,17 @@ def _use_target(use, population, request, version):
         if not codes:
             continue
         card = cards[column]
-        levels = (
-            {str(c.code) for c in card.measurement.value_domain.categories}
-            if card.measurement
-            else set()
+        require_comparison_codes(
+            card.column_name or card.variable_id, comparison_domain(card), codes
         )
-        if not levels:
-            levels = {
-                str(r.value)
-                for r in population.observations
-                if r.column_id == column and r.value is not None
-            }
-        if card.distribution_kind == "continuous" or not set(codes) <= levels:
+        declared = card.measurement.value_domain.categories if card.measurement else ()
+        levels = display_codes(
+            (c.code for c in declared)
+            if declared
+            else (r.value for r in population.observations if r.column_id == column),
+            column,
+        )
+        if card.distribution_kind == "continuous" or not set(codes) <= levels.keys():
             raise InvalidInputError(f"Choose category codes defined for {column}.")
     if use.joint_exposure is not None and (
         not use.joint_exposure.strip()
@@ -209,7 +230,7 @@ def _use_target(use, population, request, version):
         "unit": unit,
         "outcome_id": use.outcome_id,
         "quantity": "proportion"
-        if use.category
+        if use.category is not None
         else "mean"
         if outcome and outcome.distribution_kind == "continuous"
         else "distribution",
@@ -220,17 +241,13 @@ def _use_target(use, population, request, version):
     return {k: v for k, v in target.items() if v is not None}
 
 
-def _index(sample, weighting):
+def _weights(sample, weighting):
     members = sample["members"]
     if weighting == "equal_language" and sample["basis"] == "society_equal":
         raise InvalidInputError(
             "An unpaired society set has no language weights. Use member counts."
         )
-    weights = contribution_weights(members, weighting)
-    return {
-        (row["language_key"], row["society_key"]): weight
-        for row, weight in zip(members, weights, strict=True)
-    }
+    return contribution_weights(members, weighting)
 
 
 def _describe(sample, weights, weighting, pending):
@@ -246,7 +263,7 @@ def _describe(sample, weights, weighting, pending):
         "languages": sample["counts"]["language_count"],
         "societies": sample["counts"]["society_count"],
         "weighting": weighting,
-        "total_weight": fsum(weights.values()),
+        "total_weight": fsum(weights),
     }
     if pending is not None:
         item.update(
@@ -261,10 +278,27 @@ def _describe(sample, weights, weighting, pending):
     return item
 
 
-def _overlap(one, joint, own_weights, shared_weights):
+def _project(members, weights, columns):
+    """Use a common tuple of original objects, independent of the type of join key."""
+    result = {}
+    for member, weight in zip(members, weights, strict=True):
+        objects = member["object_keys"]
+        key = tuple(objects.get(column) for column in columns)
+        if None in key or key in result:
+            return None
+        result[key] = weight
+    return result
+
+
+def _overlap(one, joint, own, shared, weights):
     # Counts are comparable only at the same level and on the same fixed anchor.
     if one["unit"] != joint["unit"] or one["matching_source"] != joint["matching_source"]:
         return {"comparison": "different_unit_or_anchor"}
+    columns = one["columns"]
+    own_weights = _project(own["members"], weights, columns)
+    shared_weights = _project(shared["members"], _weights(shared, one["weighting"]), columns)
+    if own_weights is None or shared_weights is None:
+        return {"comparison": "ambiguous_projection"}
     common = own_weights.keys() & shared_weights.keys()
     return {
         "comparison": "same_unit",
@@ -275,7 +309,7 @@ def _overlap(one, joint, own_weights, shared_weights):
     }
 
 
-def form_sample(service, owner, research_id, request: SampleDesign):
+def form_sample(service, owner, research_id, request: SampleDesign, *, task_context=None):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
         if request.mode == "read":
@@ -283,15 +317,41 @@ def form_sample(service, owner, research_id, request: SampleDesign):
             if row is None:
                 raise NotFoundError("本研究中未找到这份样本形成方案。")
             return row.description["receipt"]
-        version_number = question_version(session, research_id, request.question_id)
+        question = current_question(session, research_id, request.question_id)
+        version_number = question.version if question else None
         groups = [tuple(sorted(u.material_ids)) for u in request.uses]
         joint = tuple(sorted(set().union(*groups)))
+        payload = record.payload
+        scenario = None
+        if trial := request.counterfactual:
+            excluded = sample_exclusions(
+                payload.get("exclusions", []),
+                {m["id"]: m["measurement"]["id"] for m in saved_materials(payload, joint)},
+            )
+            if sorted(trial.material_ids) != sorted(excluded):
+                raise InvalidInputError("反事实试算须逐项指明本次所用且已排除的材料。")
+            scenario = {"excluded": excluded, "reason": trial.reason}
+            payload = {
+                **payload,
+                "exclusions": [
+                    entry
+                    for entry in payload["exclusions"]
+                    if not any(
+                        entry["kind"] == e["kind"] and entry["id"] == e["id"]
+                        for matches in excluded.values()
+                        for e in matches
+                    )
+                ],
+            }
+        versions, bindings = question_inputs(session, record, question, joint)
         query = ResearchExplorationQuery(
             variables=list(joint),
+            input_materials=versions,
+            pairing_from=request.pairing_from,
             matching_language_source=request.matching_language_source,
             society_collection_id=request.society_collection_id,
         )
-        inputs = exploration_inputs(session, research_id, record.payload, query)
+        inputs = exploration_inputs(session, research_id, payload, query)
         products = saved_products(session, research_id)
     freeze = request.mode == "freeze"
     try:
@@ -333,22 +393,17 @@ def form_sample(service, owner, research_id, request: SampleDesign):
             sample = select_population_sample(assets, frame, frame.observations, list(columns))
             samples[columns] = sample
             if freeze:
-                pending[columns] = prepared_sample(frame, sample)
+                pending[columns] = prepared_sample(frame, sample, counterfactual=scenario)
 
         def describe(columns, rule):
-            weights = _index(samples[columns], rule)
+            weights = _weights(samples[columns], rule)
             return _describe(samples[columns], weights, rule, pending.get(columns)), weights
 
         shared, _ = describe(joint, joint_rule)
         uses = []
         for use, columns, target, rule in zip(request.uses, groups, targets, rules, strict=True):
             scope, own = describe(columns, rule)
-            overlap = _overlap(
-                scope,
-                shared,
-                own,
-                _index(samples[joint], rule) if scope["unit"] == shared["unit"] else {},
-            )
+            overlap = _overlap(scope, shared, samples[columns], samples[joint], own)
             uses.append(
                 dict(
                     label=use.label,
@@ -372,6 +427,8 @@ def form_sample(service, owner, research_id, request: SampleDesign):
 
     result = {
         "state": "frozen" if freeze else "preview",
+        **({"counterfactual": scenario} if scenario else {}),
+        **({"question_adoptions": bindings} if bindings else {}),
         "preview_id": preview_id,
         "formation_version": FORMATION_VERSION,
         "target_population": request.target_population,
@@ -415,8 +472,13 @@ def form_sample(service, owner, research_id, request: SampleDesign):
             use["joint_selection"] = {"sample_ref": shared["sample_ref"], "design": binding}
     if len(uses) == 1:
         shared["mount"]["design"] = uses[0]["mount"]["design"]
+    from grammosaic.research.workspace import now
+
     with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, research_id)
+        task = service.check_task(session, research_id, task_context)
+        origin = service.choice_origin(session, task)
         for prepared in pending.values():
             save_sample(session, research_id, prepared)
         session.execute(
@@ -425,7 +487,12 @@ def form_sample(service, owner, research_id, request: SampleDesign):
                 research_id=research_id,
                 ref=ref,
                 joint_ref=pending[joint].ref,
-                description={"rule": design, "version": version, "receipt": result},
+                # Provenance belongs to the first save, outside the content-addressed
+                # receipt. A repeated freeze keeps the original date.
+                description={
+                    "rule": design, "version": version, "receipt": result,
+                    "created_at": now(), "origin": origin.model_dump(mode="json"),
+                },
             )
             .on_conflict_do_nothing()
         )

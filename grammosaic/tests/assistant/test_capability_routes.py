@@ -5,10 +5,110 @@ from grammosaic.assistant.tools.registry import capability_navigation, register_
 from tests.fixtures.assistant.advice import driver
 
 
-def test_registered_tools_are_reachable_from_domains(monkeypatch):
-    from grammosaic import assistant
+def test_concept_search_opens_the_real_control_and_definition_reader_together():
+    from grammosaic.assistant.workflows.runner import Decision
 
-    monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", True)
+    agent = driver()
+    agent.reference_kinds = {"material"}
+    assert "search_variables" not in agent.native_surface()[2]
+    opened = agent.apply(Decision(step={"kind": "tools", "names": ["discover:variable search"]}))
+    assert set(opened["opened_tools"]) == {"search_variables", "variables.read"}
+    group, = opened["catalogue"]["results"][0]["groups"]
+    assert group["controls"] == ["search_variables"]
+    assert [t["name"] for t in group["tools"]] == ["variables.read"]
+    assert {"search_variables", "variables__read"} <= agent.native_surface()[2].keys()
+    assert not {"variables.keyword", "variables.semantic"} & set(agent.requirements.allowed_tools)
+
+
+def test_read_only_follow_through_does_not_offer_a_fresh_computation_or_publication():
+    from grammosaic.assistant.tools.discovery import discovery_instructions, optional_routes
+
+    agent = driver()
+    agent.requirements.allowed_tools = ["code.workspace", "workspace.report.read"]
+    agent.requirements.discoverable_tools = ["variables.read"]
+    agent.requirements.background_delivery = True
+    permitted, controls = agent.permitted_routes(), optional_routes(agent)
+    index = capability_navigation(agent.tools.tools, permitted, controls=controls)
+    assert "revise or publish report" not in str(index)
+    assert "variable search" not in str(index)
+    exposed = {f["name"]: f["description"] for f in agent.native_surface(hosted=True)[0]}
+    guidance = discovery_instructions(permitted, controls) + str(exposed)
+    for name in ("search_variables", "code.execute", "code.edit", "workspace.report.generate"):
+        assert name not in guidance
+
+
+def test_directory_and_open_contract_follow_the_same_workspace_permissions():
+    from grammosaic.assistant.workflows.research_guidance import research_instructions
+    from grammosaic.assistant.workflows.runner import Decision
+
+    assert "finish.direction" not in research_instructions()
+    for background in (True, False):
+        agent = driver()
+        agent.requirements.background_delivery = background
+        agent.requirements.allowed_tools = []
+        permitted = ["code.workspace", "research.files"]
+        if not background:
+            permitted += ["code.execute", "code.edit", "workspace.inquiry.save"]
+        agent.requirements.discoverable_tools = permitted
+        original = agent.tools.tools["code.workspace"]
+        index = agent.apply(Decision(step={"kind": "tools", "names": ["discover:functions"]}))
+        entries = index["catalogue"]["results"][0]["tools"]
+        summary = next(t["description"] for t in entries if t["name"] == "code.workspace")
+        agent.apply(Decision(step={"kind": "tools", "names": ["code.workspace", "research.files"]}))
+        surface = {fn["name"]: fn for fn in agent.native_surface(hosted=True)[0]}
+        workspace = surface["code__workspace"]
+        actions = workspace["parameters"]["properties"]["action"]["enum"]
+        for verb in ("fork", "create"):
+            assert (verb in summary.lower()) == (verb in actions) == (not background)
+        assert ("code.execute" in surface["research__files"]["description"]) == (not background)
+        assert ("finish.direction" in surface["finish"]["description"]) == (not background)
+        assert agent.tools.tools["code.workspace"] is original
+        assert "fork" in original.discovery_summary
+
+
+def test_partial_delivery_menu_names_only_the_available_action():
+    agent = driver()
+    for operation, present, absent in [
+        ("chart.save", "create charts", "generate"),
+        ("workspace.report.generate", "report", "chart"),
+    ]:
+        routes = {operation, "workspace.report.read"}
+        index = capability_navigation(agent.tools.tools, routes)
+        delivery = next(d for d in index["domains"] if d["name"] == "delivery")
+        assert present in delivery["description"].lower()
+        assert absent not in delivery["description"].lower()
+
+
+def test_only_a_repeated_unchanged_directory_stops_and_never_a_research_read():
+    import pytest
+
+    from grammosaic.assistant.tools.discovery import DiscoveryProgress
+
+    progress = DiscoveryProgress()
+    def observe(version=1, work=None, **extra):
+        receipt = {"opened_tools": [], "already_available": ["research.history"], **extra}
+        progress.observe(["research.history"], receipt, version=version, work=work)
+        return receipt
+
+    assert "instruction" not in observe()
+    assert "instruction" in observe()
+    assert "instruction" not in observe(2)
+    assert "instruction" not in observe(2, work={"available": ["a"]})
+    assert "instruction" not in observe(2, opened_tools=["research.history"])
+    assert "instruction" not in observe(2)
+    assert "instruction" not in observe(2, catalogue=["different result"])
+    assert "instruction" not in observe(2, kept_readings=["result"])
+    progress.reset()
+    assert "instruction" not in observe()
+    assert "instruction" in observe()
+    with pytest.raises(RuntimeError, match="no_progress"):
+        observe()
+
+
+def test_registered_tools_are_reachable_from_domains(monkeypatch):
+    from grammosaic import policy
+
+    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", True)
     dispatcher = driver().tools
     dispatcher.web_provider = "codex"
     register_tools(dispatcher)

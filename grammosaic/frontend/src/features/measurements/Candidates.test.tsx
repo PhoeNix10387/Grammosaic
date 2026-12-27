@@ -147,6 +147,94 @@ const makeStudy = () =>
     updateContext: vi.fn(),
   }) as unknown as Study;
 
+const catalogueCard = {
+  ...language.measurement,
+  database: language.database,
+  name: language.name,
+  description: language.definition,
+  path: "card.json",
+};
+
+it("keeps a saved unpinned source out of both add actions, even with a restored selection", async () => {
+  const study = makeStudy();
+  const original = material(language.measurement);
+  original.adoption = { id: original.id, digest: "source" };
+  study.server.materials = [original];
+  study.context.candidates!.selected = [language.measurement.id];
+  const readings = new Map([["source", {
+    material: original, source_declaration: true, interpretation: "",
+  }]]);
+  const save = vi.fn(async () => {});
+  render(<Candidates study={study} task={task} cards={[catalogueCard]} readings={readings}
+    openCard={vi.fn()} save={save}/>);
+  const suggestions = within(screen.getByRole("region", { name: "候选列表" }));
+  const saved = suggestions.getByRole("checkbox", { name: "选择 Alienability" });
+  expect(saved).toHaveProperty("checked", true);
+  expect(saved).toHaveProperty("disabled", true);
+  expect(suggestions.getByText("已保存，未固定").title).toContain("固定所选");
+  expect(screen.queryByRole("button", { name: /加入研究（/ })).toBeNull();
+  fireEvent.click(suggestions.getByRole("checkbox", { name: "选择 Class differentiation" }));
+  fireEvent.click(screen.getByRole("button", { name: "加入研究（1）" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith([social.measurement]));
+  fireEvent.click(screen.getByRole("button", { name: "按名称或编号" }));
+  expect(screen.getByRole("checkbox", { name: /Alienability/ })).toHaveProperty("disabled", true);
+  expect(within(screen.getByRole("region", { name: "按名称或编号查找" })).getByText("已保存，未固定")).toBeTruthy();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it("allows saving the source alongside narrower scopes, alternate readings, older versions and discussion attachments", async () => {
+  const study = makeStudy();
+  const original = material(language.measurement);
+  const other = { ...original, id: "other", adoption: { id: "other", digest: "local" } };
+  study.server.materials = [
+    { ...original, id: "excluded-scope", scope: { kind: "language", family_roots: ["F"] } },
+    { ...original, id: "narrow", scope: { kind: "language", excluded_family_roots: ["G"] } },
+    { ...original, id: "codes", included_codes: ["1"] },
+    { ...original, id: "attachment", reference_only: true },
+    material({ ...language.measurement, sha256: "old" }),
+    other,
+  ];
+  study.server.bag = ["narrow", "codes", "other"];
+  study.server.exclusions = [
+    { kind: "material", id: "excluded-scope", reason: "", origin: { actor: "user" } },
+  ];
+  const readings = new Map([["local", {
+    material: other, source_declaration: false, interpretation: "Other meaning",
+  }]]);
+  const save = vi.fn(async () => {});
+  render(<Candidates study={study} task={task} cards={[catalogueCard]} readings={readings}
+    openCard={vi.fn()} save={save}/>);
+  expect(screen.getByRole("checkbox", { name: "选择 Alienability" })).toHaveProperty("disabled", false);
+  fireEvent.click(screen.getByRole("button", { name: "按名称或编号" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Alienability/ }));
+  fireEvent.click(screen.getByRole("button", { name: "加入研究（1）" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith([language.measurement]));
+  fireEvent.click(screen.getByRole("button", { name: "按研究问题" }));
+  expect(screen.getByRole("checkbox", { name: "选择 Alienability" })).toHaveProperty("disabled", true);
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it("respects exclusion of one original without hiding another available copy", () => {
+  const study = makeStudy();
+  const original = material(language.measurement);
+  const other = { ...original, id: "other" };
+  study.server.materials = [original];
+  study.server.exclusions = [
+    { kind: "material", id: original.id, reason: "", origin: { actor: "user" } },
+  ];
+  const view = render(<Candidates study={study} task={task}/>);
+  const checkbox = screen.getByRole("checkbox", { name: "选择 Alienability" });
+  expect(checkbox).toHaveProperty("checked", false);
+  expect(checkbox).toHaveProperty("disabled", true);
+  expect(screen.getByText(/已排除。可在“全部材料”的“已排除”中解除排除/)).toBeTruthy();
+  for (const order of [[original, other], [other, original]]) {
+    study.server.materials = order;
+    view.rerender(<Candidates study={study} task={task}/>);
+    expect(checkbox).toHaveProperty("checked", true);
+    expect(screen.getByText("已保存，未固定")).toBeTruthy();
+  }
+});
+
 it("shows each candidate's first source sentence and keeps its full name", () => {
   const known = {
     ...language,
@@ -233,16 +321,15 @@ it("previews independently of selection, switches concepts, and adds only once w
   const list = view.container.querySelector(".candidate-list")!;
   list.scrollTop = 120;
   fireEvent.scroll(list);
-  fireEvent.click(screen.getByRole("button", { name: "加入材料架（2）" }));
+  fireEvent.click(screen.getByRole("button", { name: "加入研究（2）" }));
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith([
-      existing,
       social.measurement,
       language.measurement,
     ]),
   );
   await waitFor(() =>
-    expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull(),
+    expect(screen.queryByRole("button", { name: /加入研究（/ })).toBeNull(),
   );
   expect(screen.getAllByText(/已加入/)).toHaveLength(2);
   expect(body.scrollTop).toBe(93);
@@ -295,8 +382,8 @@ it("opens an adjacent candidate from the concept overview and reads its domain d
     },
   } as Task;
   render(<Candidates study={makeStudy()} task={stored} />);
-  expect(concept(/^Alienability 2 项/)).toBeTruthy();
-  expect(concept(/^Hierarchy 1 项/)).toBeTruthy();
+  expect(concept(/^Alienability ?2 项$/)).toBeTruthy();
+  expect(concept(/^Hierarchy ?1 项$/)).toBeTruthy();
   const adjacent = screen.getByRole("button", {
     name: "预览 Class differentiation",
   });
@@ -755,7 +842,7 @@ it("keeps excluded candidates unselected and save failure visible without claimi
   fireEvent.click(
     screen.getByRole("checkbox", { name: "选择 Class differentiation" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "加入材料架（1）" }));
+  fireEvent.click(screen.getByRole("button", { name: "加入研究（1）" }));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Save offline",
   );
@@ -763,21 +850,21 @@ it("keeps excluded candidates unselected and save failure visible without claimi
   expect(
     (
       screen.getByRole("button", {
-        name: "加入材料架（1）",
+        name: "加入研究（1）",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
 });
 
-it("uses the refreshed shared bag after adding, including a later removal", async () => {
+it("uses the refreshed research after adding, including a later exclusion", async () => {
   const study = makeStudy();
   const save = vi.fn(async () => {});
   const view = render(<Candidates study={study} task={task} save={save} />);
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 Alienability" }));
-  fireEvent.click(screen.getByRole("button", { name: "加入材料架（1）" }));
+  fireEvent.click(screen.getByRole("button", { name: "加入研究（1）" }));
   await within(
     screen.getByRole("button", { name: "预览 Alienability" }),
-  ).findByText("已加入材料架");
+  ).findByText("已加入研究");
   study.server.materials = [material(language.measurement)];
   study.server.bag = [material(language.measurement).id];
   view.rerender(<Candidates study={study} task={task} save={save} />);
@@ -863,7 +950,7 @@ it("shows removable selection tags across concepts without explanatory footer te
   );
   expect(screen.queryByText("查找变量")).toBeNull();
   expect(screen.queryByRole("searchbox")).toBeNull();
-  expect(screen.queryByText("勾选后加入材料架，预览不会改变选择。")).toBeNull();
+  expect(screen.queryByText("勾选后加入研究，预览不会改变选择。")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "选择 Alienability" }));
   fireEvent.click(
     screen.getByRole("checkbox", { name: "选择 Class differentiation" }),
@@ -877,7 +964,7 @@ it("shows removable selection tags across concepts without explanatory footer te
     }),
   );
   expect(within(tags).getAllByRole("listitem")).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "加入材料架（1）" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "加入研究（1）" })).toBeTruthy();
   expect(screen.queryByRole("region", { name: "当前定义预览" })).toBeNull();
   fireEvent.click(concept(/^Alienability/));
   expect(
@@ -891,7 +978,7 @@ it("shows removable selection tags across concepts without explanatory footer te
     within(tags).getByRole("button", { name: "取消选择 Alienability" }),
   );
   expect(within(tags).queryByRole("listitem")).toBeNull();
-  expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /加入研究（/ })).toBeNull();
 });
 
 it("restores a saved batch, checked choices and both reading positions after remount", async () => {
@@ -1101,7 +1188,7 @@ it.each(["succeeded", "stopped", "failed"] as const)(
         .getByRole("checkbox", { name: "选择 Alienability" })
         .getAttribute("checked"),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: /加入材料架（/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /加入研究（/ })).toBeNull();
     if (status === "succeeded")
       expect(screen.getByRole("status").textContent).toBe("部分候选已返回");
   },
@@ -1230,12 +1317,12 @@ it("keeps problem drafts separate from direct lookup and saves only selected ver
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.change(query, { target: { value: "85A" } });
   fireEvent.click(screen.getByRole("checkbox"));
-  click("加入材料架（2）");
+  click("加入研究（2）");
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
     "保存失败",
   );
-  click("加入材料架（2）");
+  click("加入研究（2）");
   await waitFor(() =>
     expect(screen.queryByLabelText("待加入的目录变量")).toBeNull(),
   );

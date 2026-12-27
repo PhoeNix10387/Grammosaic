@@ -15,6 +15,8 @@ import type { components } from "../../shared/api/generated";
 import type { Study } from "../../shared/study";
 import type { ResearchObjectReference as DiscussionRequest } from "../../shared/api/workspace";
 import { ModalDiscussionContext } from "../../shared/ModalAssistant";
+import { BrowserDrafts, DraftContext, useBrowserDrafts } from "../../shared/browserDrafts";
+import { readComposer } from "./composerDraft";
 import { readingKey } from "./DraftReading";
 import {
   RESEARCH_ELEMENT_MIME,
@@ -63,6 +65,7 @@ const question: S["QuestionOut"] = {
 const originalTask = {
   references: [],
   id: "original-task",
+  assistant_message_event_id: 314,
   research_id: "r",
   kind: "assistant",
   status: "waiting_for_input",
@@ -82,7 +85,7 @@ const originalTask = {
   },
 } as unknown as Task;
 const study = {
-  server: { id: "r", version: 1, evidence: null },
+  server: { id: "r", version: 1, evidence: null, web_search_enabled: false },
   draft: { question: "研究问题", measurements: [] },
   context: {},
   updateContext: vi.fn(),
@@ -144,6 +147,7 @@ function View({
   unconfirmed,
   newDiscussion = false,
   requestedTask,
+  lastRead,
   deliveredTaskId,
   acceptedMessage,
   replaceMessage,
@@ -162,11 +166,13 @@ function View({
   unconfirmed?: Assistance["unconfirmed"];
   newDiscussion?: boolean;
   requestedTask?: { id: string; questionId?: string };
+  lastRead?: Task;
   deliveredTaskId?: string;
   acceptedMessage?: Assistance["acceptedMessage"];
   replaceMessage?: Assistance["replaceMessage"];
 }) {
-  const [prompt, setPrompt] = useState("未发送的普通消息");
+  const { book } = useBrowserDrafts();
+  const [prompt, setPrompt] = useState(() => book ? readComposer(book, "r")?.prompt ?? "" : "未发送的普通消息");
   const [addedReferences, setAddedReferences] = useState<DiscussionRequest[]>([]);
   return (
     <ModalDiscussionContext.Provider value={implicit ?? null}>
@@ -177,7 +183,11 @@ function View({
         requestedTask={requestedTask}
         deliveredTaskId={deliveredTaskId}
         newDiscussion={newDiscussion}
-        study={study}
+        study={lastRead ? {
+          ...study, context: { ...study.context, reading_place: {
+            discussion: { task_id: lastRead.id, generation: lastRead.generation },
+          } },
+        } : study}
         inquiryAtSend={inquiryAtSend}
         assistance={{ ...assistance, tasks, loadingTasks, acceptedMessage, replaceMessage, unconfirmed }}
         openCard={vi.fn()}
@@ -186,7 +196,7 @@ function View({
         references={discussion ? [discussion, ...addedReferences] : addedReferences}
         attachmentRequest={attachmentRequest}
         replaceReferences={setAddedReferences}
-        removeReference={at => setAddedReferences(prev => prev.filter((_, index) => index !== at))}
+        removeReference={at => setAddedReferences(prev => prev.filter((_, index) => index !== at - (discussion ? 1 : 0)))}
         addReference={(reference) =>
           setAddedReferences((current) => [...current, structuredClone(reference)])
         }
@@ -582,24 +592,24 @@ it("previews the visible answer beside the ordinary draft while preserving the u
   fireEvent.click(
     within(answer.closest<HTMLElement>(".assistant-message")!).getByRole(
       "button",
-      { name: "从这里继续讨论" },
+      { name: "引用这句话" },
     ),
   );
   expect(message().value).toBe("未发送的普通消息");
   const composer = within(message().closest("form")!);
-  expect(composer.getAllByText("先检查资料覆盖，再决定模型。")).toHaveLength(1);
+  expect(composer.getByText(/^助手原话/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "普通草稿资料" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "正式回答资料" })).toBeNull();
   expect(writes).toHaveLength(0);
   expect(assistance.send).not.toHaveBeenCalled();
   fillAnswer();
   expect(message().value).toBe("未提交的正式回答");
-  expect(composer.queryByRole("group", { name: "正在回复" })).toBeNull();
+  expect(composer.queryByText(/^助手原话/)).toBeNull();
   exitAnswer();
   expect(message().value).toBe("未发送的普通消息");
-  expect(composer.getByRole("group", { name: "正在回复" }).textContent).toContain("先检查资料覆盖，再决定模型。");
-  fireEvent.click(composer.getByRole("button", { name: "取消引用" }));
-  expect(composer.queryByText("先检查资料覆盖，再决定模型。")).toBeNull();
+  expect(composer.getByText(/^助手原话/)).toBeTruthy();
+  fireEvent.click(composer.getByRole("button", { name: "移除引用 2" }));
+  expect(composer.queryByText(/^助手原话/)).toBeNull();
   fillAnswer();
   expect(message().value).toBe("未提交的正式回答");
   expect(screen.getByRole("button", { name: "正式回答资料" })).toBeTruthy();
@@ -631,7 +641,7 @@ it.each(["click", "Escape"])("restores the composer draft and editing focus afte
   expect(replaceMessage).not.toHaveBeenCalled();
 });
 
-it("uses the visible completed discussion as the parent of an ordinary message", async () => {
+it("keeps the current pending discussion as parent while inspecting an older completed one", async () => {
   questions = [];
   const finished = {
     ...originalTask,
@@ -650,7 +660,7 @@ it("uses the visible completed discussion as the parent of an ordinary message",
   await waitFor(() =>
     expect(assistance.send).toHaveBeenCalledWith("未发送的普通消息", {
       references: [],
-      parentTaskId: finished.id,
+      parentTaskId: originalTask.id,
     }),
   );
   expect(assistance.command).not.toHaveBeenCalled();
@@ -716,6 +726,186 @@ const rows = (indices: number[]): DiscussionRequest => ({
   kind: "code", run_id: "named", artifact_name: "members.csv", row_indices: indices,
 });
 
+const turns = ["核查英语编码", "另存修订表", "原表还计入度量单位"].map((text, i): Task => ({
+  ...originalTask, id: "turn-" + (i + 1), status: "succeeded",
+  question: text, result: { ...originalTask.result!, text: "答复 " + (i + 1) },
+}));
+
+const citation = {
+  kind: "activity", source: {kind: "message", id:"104"}, excerpt:"英语改为「无」",
+} as const;
+const followUp = "那英语在这个口径下该怎么标？先别改表。";
+
+it("quotes a formatted number in the current answer with the precision of the saved utterance", async () => {
+  questions = [];
+  const answer = "362 种（71.0%）";
+  const task = {...turns[2], assistant_message_event_id: 329,
+    result: {...turns[2].result!, text:"510 种语言中，**" + answer + "**进入了主比较。"}};
+  render(<View tasks={[task]} />);
+  const words = await screen.findByText(answer, { selector:"strong" });
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent.click(within(words.closest<HTMLElement>(".assistant-message")!).getByRole("button",{name:"引用这句话"}));
+  selection.removeAllRanges();
+  const text = "这一处百分比的分母是什么？";
+  fireEvent.change(message(),{target:{value:text}});
+  fireEvent.keyDown(message(),{key:"Enter",ctrlKey:true});
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith(text, {
+    parentTaskId:task.id, references:[{kind:"activity",source:{kind:"message",id:"329"},excerpt:answer}],
+  }));
+});
+
+it.each(["both", "row", "quote"] as const)("keeps the user's words independent of the implicit row and quotation (%s)", async keep => {
+  questions = [];
+  const props = {tasks: turns, implicit: rows([0])};
+  const {rerender} = render(<View {...props} />);
+  fireEvent.change(message(), {target: {value: followUp}});
+  rerender(<View {...props} attachmentRequest={{
+    researchId:"r", intent:"ask", references:[citation], selectionLabel:"助手原话　英语改为「无」",
+  }} />);
+  expect(message().value).toBe(followUp);
+  if (keep === "row") fireEvent.click(screen.getByRole("button", { name: "移除引用 1" }));
+  if (keep === "quote") fireEvent.click(screen.getByRole("button", { name: "本条消息不带入当前查看的内容" }));
+  rerender(<View {...props} implicit={rows([1])} />);
+  fireEvent.keyDown(message(), {key:"Enter", ctrlKey:true});
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith(followUp, {
+    references: keep === "row" ? [] : [citation], parentTaskId: turns[2].id,
+    ...(keep === "quote" ? {reading_cleared:true} : {viewing:rows([0])}),
+  }));
+});
+
+it.each(["replace", "clear", "undo"] as const)("changes explicit evidence without changing a selected discussion (%s)", async action => {
+  questions = [];
+  const props = {tasks: turns, implicit: rows([0])};
+  const {rerender} = render(<View {...props} attachmentRequest={{
+    researchId:"r", intent:"ask", references:[rows([0]), citation],
+  }} />);
+  fireEvent.change(message(), {target: {value: followUp}});
+  rerender(<View tasks={turns} implicit={rows([2])} />);
+  if (action === "replace")
+    fireEvent.click(screen.getByRole("button",{name:"用当前选区替换引用 1"}));
+  else fireEvent.click(screen.getByRole("button",{name:"移除引用 1"}));
+  rerender(<View tasks={turns} implicit={rows([2])} attachmentRequest={{
+    researchId:"r", intent:"ask", references:[], continueFrom:{taskId: turns[0].id, eventId: 104},
+  }} />);
+  if (action === "undo") fireEvent.click(screen.getByRole("button", {name:"撤销引用变更"}));
+  fireEvent.keyDown(message(), {key:"Enter", ctrlKey:true});
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith(followUp, {
+    parentTaskId: turns[0].id, parentEventId:104,
+    references: action === "clear" ? [citation] : [rows([action === "replace" ? 2 : 0]),citation],
+    ...(action === "clear" && {reading_cleared:true}),
+  }));
+});
+
+it.each([false,true])("distinguishes an old message in the current task from its newer turn (return: %s)", async back => {
+  questions = [];
+  render(<View tasks={turns} inquiryAtSend="graph-question" attachmentRequest={{
+    researchId:"r", intent:"ask", references:[], continueFrom:{taskId:turns[2].id,eventId:86},
+  }} />);
+  const origin = screen.getByRole("group",{name:"接续讨论"});
+  expect(origin.textContent).not.toContain(turns[2].question);
+  if (back) fireEvent.click(within(origin).getByRole("button", { name:"接回当前讨论" }));
+  fireEvent.change(message(), {target:{value:followUp}});
+  fireEvent.keyDown(message(), {key:"Enter",ctrlKey:true});
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith(followUp, {
+    parentTaskId: turns[2].id, references:[],
+    ...(back ? {inquiry_id:"graph-question"} : {parentEventId:86}),
+  }));
+});
+
+it.each(["restored", "returned", "new"] as const)(
+  "keeps an ordinary follow-up on the latest discussion when reading an earlier reply (%s)",
+  async mode => {
+    questions = [];
+    render(<View tasks={turns} lastRead={turns[0]} implicit={rows([3])} newDiscussion={mode === "new"} />);
+    await screen.findByText(turns[0].question, {selector: ".user-question"});
+    if (mode === "returned") {
+      fireEvent.click(screen.getByRole("button", { name: "返回当前讨论" }));
+      await screen.findByText(turns[2].question, {selector: ".user-question"});
+    }
+    fireEvent.change(message(), { target: { value: "这条记录为什么不同？" } });
+    fireEvent.keyDown(message(), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith("这条记录为什么不同？", {
+      parentTaskId: mode === "new" ? null : turns[2].id,
+      references: [], viewing: rows([3]),
+    }));
+  },
+);
+
+it("restores a browser draft's own parent and table row independently of the reply being read", async () => {
+  questions = [];
+  const book = new BrowserDrafts("draft-owner");
+  const view = render(
+    <DraftContext.Provider value={book}>
+      <View tasks={turns.slice(0, 1)} implicit={rows([3])} />
+    </DraftContext.Provider>,
+  );
+  fireEvent.change(message(), { target: { value: "当时按哪一条标准判断？" } });
+  view.unmount();
+  const restored = new BrowserDrafts("draft-owner");
+  expect(readComposer(restored, "r")?.reading).toMatchObject({parentTaskId: turns[0].id, viewing: rows([3])});
+  expect(readComposer(new BrowserDrafts("different-owner"), "r")).toBeUndefined();
+  render(
+    <DraftContext.Provider value={restored}>
+      <View tasks={turns} lastRead={turns[1]} implicit={rows([7])} />
+    </DraftContext.Provider>,
+  );
+  await screen.findByText(turns[1].question, {selector: ".user-question"});
+  expect(message().value).toBe("当时按哪一条标准判断？");
+  fireEvent.keyDown(message(), { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith("当时按哪一条标准判断？", {
+    parentTaskId: turns[0].id, references: [], viewing: rows([3]),
+  }));
+  restored.logout();
+  expect(readComposer(new BrowserDrafts("draft-owner"), "r")).toBeUndefined();
+});
+
+it.each([false, true])("resolves an early draft after closing before the task list arrived (new discussion: %s)", async (fresh) => {
+  questions = [];
+  const owner = "early-" + fresh;
+  const editor = render(
+    <DraftContext.Provider value={new BrowserDrafts(owner)}>
+      <View tasks={[]} loadingTasks lastRead={turns[0]} implicit={rows([3])} newDiscussion={fresh} />
+    </DraftContext.Provider>,
+  );
+  fireEvent.change(message(), { target: { value: "怎样解释这个编码？" } });
+  editor.unmount();
+  const book = new BrowserDrafts(owner);
+  expect(!!readComposer(book, "r")?.reading?.pendingParent).toBe(!fresh);
+  render(
+    <DraftContext.Provider value={book}>
+      <View tasks={turns} lastRead={turns[0]} implicit={rows([7])} newDiscussion={fresh} />
+    </DraftContext.Provider>,
+  );
+  await screen.findByText(turns[0].question, {selector: ".user-question"});
+  expect(readComposer(book, "r")?.reading?.pendingParent).toBeUndefined();
+  fireEvent.keyDown(message(), { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith("怎样解释这个编码？", {
+    parentTaskId: fresh ? null : turns[2].id, references: [], viewing: rows([3]),
+  }));
+  book.logout();
+});
+
+it("labels a union as original and reference rows without implying an unweighted estimate", async () => {
+  questions = [];
+  const original = { ...originalTask, status: "succeeded" as const };
+  const union: DiscussionRequest = {
+    kind:"code", run_id:"chart", artifact_name:"rates.view.json", selection_ids:["b","a"],
+    member_focus:{run_id:"named", artifact_name:"members.csv", role:"numerator",
+      row_indices:[2,4], reference_rows:[0,1,2,3,4]},
+  };
+  render(<View tasks={[original]} implicit={union} />);
+  expect(screen.getByText(/所选档位 2 行，参照 5 行/)).toBeTruthy();
+  expect(screen.queryByText(/2\/5/)).toBeNull();
+  fireEvent.change(message(), {target:{value:"两组有没有重复的语言？"}});
+  fireEvent.keyDown(message(), {key:"Enter", ctrlKey:true});
+  await waitFor(() => expect(assistance.send).toHaveBeenCalledWith("两组有没有重复的语言？",
+    expect.objectContaining({viewing:union})));
+});
+
 it("keeps the draft on its selected row when a background answer completes the same discussion", async () => {
   questions = [];
   const original = { ...originalTask, status: "succeeded" as const };
@@ -745,7 +935,8 @@ it("preserves exact members and parent when a separate discussion arrives while 
   rerender(<View tasks={[original, another]} implicit={rows([5, 7])} requestedTask={{ id: another.id }} />);
   fireEvent.change(message(), { target: { value: "这两种语言为什么在这里？" } });
   fireEvent.click(screen.getByRole("button", { name: "更换" }));
-  expect(screen.getByText(/另一组语言的分布如何？/, { selector: ".assistant-draft-reading span" })).toBeTruthy();
+  expect(screen.getByLabelText("接续讨论").textContent).toContain(original.question);
+  expect(screen.getByRole("button", { name: "接回当前讨论" }).title).toBe(another.question);
   fireEvent.click(screen.getByRole("button", { name: "保留原处" }));
   fireEvent.keyDown(message(), { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(assistance.send).toHaveBeenCalledExactlyOnceWith("这两种语言为什么在这里？", {
@@ -930,7 +1121,7 @@ it("keeps the follow-up readable and opens the answer from its actual background
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "查看原问题的答复" }));
 });
 
-it("delivers the answering follow-up and parents the next message to the discussion being read", async () => {
+it("keeps the latest turn as parent even after reading the original interrupted question", async () => {
   questions = [];
   const original = {
     ...originalTask, id: "13c14", generation: 1, status: "running", result: null, origin: "initial_question",
@@ -984,7 +1175,7 @@ it("delivers the answering follow-up and parents the next message to the discuss
   fireEvent.change(message(), {target: {value: "回到最初的样本定义"}});
   fireEvent.click(screen.getByRole("button", {name: "发送"}));
   await waitFor(() => expect(assistance.send).toHaveBeenLastCalledWith(
-    "回到最初的样本定义", expect.objectContaining({ parentTaskId: original.id }),
+    "回到最初的样本定义", expect.objectContaining({ parentTaskId: completed.id }),
   ));
 });
 
@@ -1073,4 +1264,43 @@ it("opens the cited comparison with its answer, then restores the exact follow-u
   expect(message().value).toBe("确认分母");
   view.rerender(show({...done, generation:3}));
   expect(screen.queryByRole("button", {name:/一起看新图/})).toBeNull();
+});
+
+it("previews each saved sample cell in its original scope, including after removing the first", async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const attachment = (exact: boolean): ResearchAttachment => ({
+    researchId: "r",
+    selectionLabel: exact ? "5 / 14　仅精确匹配" : "5 / 17　全部已配对",
+    references: [{
+      kind: "common_sample",
+      sample_ref: exact ? "sample:x/exact_glottocode" : "sample:x",
+      sample_reading: { axes: ["a", "b"], cell: ["absent", "Frequent"], metric: "row_proportion", weighting: "equal_language" },
+    }],
+  });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).endsWith("/samples/read")) return original(url, init);
+    const query = JSON.parse(String(init?.body));
+    return json({
+      sample_ref: query.sample_ref, columns: {}, unit: "language_society_pair", total_weight: 1,
+      count: query.sample_ref === "sample:x" ? 74 : 62,
+    });
+  });
+  const exact = attachment(true), all = attachment(false);
+  const page = render(<View tasks={[]} attachmentRequest={exact} />);
+  page.rerender(<View tasks={[]} attachmentRequest={all} />);
+  for (const which of [all, exact, all]) {
+    const card = screen.getByRole("button", { name: which === exact ? /5 \/ 14/ : /5 \/ 17/ });
+    fireEvent.click(card);
+    await screen.findByText(which === exact ? "62" : "74");
+    const call = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/samples/read")).at(-1);
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      sample_ref: which === exact ? "sample:x/exact_glottocode" : "sample:x",
+      column_ids: ["a", "b"], cell: ["absent", "Frequent"], weighting: "equal_language",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+    if (which === exact) fireEvent.click(screen.getByRole("button", { name: "移除引用 1" }));
+  }
+  expect(screen.queryByRole("button", { name: /5 \/ 14/ })).toBeNull();
 });

@@ -20,7 +20,7 @@ import {
   type ExplorationReference,
 } from "./explorationPages";
 
-vi.mock("../features/samples/SourceExploration", () => ({
+vi.mock("../features/samples/LazyExploration", () => ({
   SourceExploration: () => null,
 }));
 afterEach(cleanup);
@@ -41,7 +41,8 @@ it("adds, removes and drops actual materials independently of their shared measu
   const study = {
     server: {
       id: "study",
-      bag: [first.id, second.id],
+      bag: [first.id],
+      exclusions: [],
       materials: [first, second],
     },
   } as unknown as Study;
@@ -144,6 +145,7 @@ it("preserves pinned material copies when adding and removing current materials"
     server: {
       id: "study",
       bag: [current.id, added.id],
+      exclusions: [],
       materials: [current, added],
     },
   } as unknown as Study;

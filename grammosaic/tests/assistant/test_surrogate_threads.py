@@ -335,3 +335,33 @@ def test_waiting_branch_cannot_take_parent_cursor_from_a_later_attempt(store):
     current = start(store, "alice", study, successor)
     set_status(store, current, "running")
     assert binding(store, "alice", current).claim() == "private-to-resumed-question"
+
+
+@pytest.mark.parametrize("claim_first", [False, True])
+def test_formal_reply_and_queued_sibling_cannot_both_acquire_waiting_thread(store, claim_first):
+    study = create_research(store, "alice")
+    original = start(store, "alice", study)
+    set_status(store, original, "running")
+    first = binding(store, "alice", original)
+    assert first.claim() is None
+    first.save("original", prompt_state={"compacted": True}, tool_catalog={})
+    set_status(store, original, "waiting_for_input")
+    sibling = start(store, "alice", study, original)
+    set_status(store, sibling, "running")
+    branch = binding(store, "alice", sibling)
+    if claim_first:
+        assert branch.claim() == "original"
+    command = TaskCommand(
+        operation_id=str(uuid4()), expected_version=original["version"], reply="Only X"
+    )
+    answer = store.command("alice", study, "reply", command, original["id"])
+    assert store.command("alice", study, "reply", command, original["id"]) == answer
+    set_status(store, answer, "running")
+    first.save("late", prompt_state={"old": True})
+    if not claim_first:
+        assert branch.claim() is None
+    resumed = binding(store, "alice", answer)
+    assert resumed.claim() == (None if claim_first else "original")
+    assert resumed.prompt_state == ({} if claim_first else {"compacted": True})
+    with pytest.raises(ResearchThreadClaimRejected):
+        binding(store, "alice", answer).claim()

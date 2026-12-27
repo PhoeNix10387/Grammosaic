@@ -16,6 +16,39 @@ from tests.fixtures.assistant.native import current_frame, tool_receipts, user_t
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
+@pytest.mark.parametrize("read_between", [False, True])
+def test_only_unchanged_consecutive_discovery_stops_the_live_loop(tools, read_between):
+    from grammosaic.assistant.workflows.hosted_prompt import hosted_conversation
+    from tests.fixtures.assistant.native import response
+
+    study = tools.service.command("alice", "create", CreateResearch(operation_id=str(uuid4())))
+    agent = ResearchAgent(tools, tools.begin("alice", study["id"]),
+                          TaskRequirements(allowed_tools=["data.assets"]))
+    agent.open_conversation = hosted_conversation(
+        {}, lambda state: None, agent.handles, restart_thread=lambda: False, read_branch=lambda: [],
+    )
+    menu = {"kind": "tools", "names": ["data.assets"]}
+    read = {"kind": "tool", "name": "data.assets", "arguments": {}}
+    steps = [
+        menu, menu, *([read, read] if read_between else []), menu, {"kind": "answer", "text": "OK"}
+    ]
+    requests = []
+
+    async def send(**request):
+        requests.append(request)
+        return response({"step": steps[len(requests) - 1]}), {}
+
+    run = agent.run(SimpleNamespace(respond=send), {"current_request": {"text": "Which sources?"}})
+    if read_between:
+        assert asyncio.run(run)["status"] == "answered"
+        assert len(requests) == 6
+    else:
+        with pytest.raises(RuntimeError, match="no_progress"):
+            asyncio.run(run)
+        assert len(requests) == 3
+    assert "same menu again" in json.dumps(requests[2]["input"])
+
+
 @pytest.mark.parametrize("allow_evidence", [True, False])
 def test_search_receipt_opens_its_permitted_readers_in_the_next_cli_step(tools, monkeypatch, allow_evidence):
     from grammosaic.assistant.workflows.hosted_prompt import hosted_conversation
@@ -1087,7 +1120,10 @@ def test_tools_are_discovered_without_skill_loading_and_scope_errors_return_feed
     assert not agent.active_skills
     assert "variables.card" not in tools.tools
     first = client.requests[0]
-    assert current_frame(first["input"])["capabilities"]["domains"][0]["name"] == "planning"
+    domains = {
+        d["name"]: d["groups"] for d in current_frame(first["input"])["capabilities"]["domains"]
+    }
+    assert domains == {"planning": ["study overview"], "measurements": ["variable search"]}
     assert "research.context" not in str(current_frame(first["input"])["capabilities"])
 
 

@@ -50,6 +50,11 @@ def test_support_is_independent_of_fit_and_survives_a_new_reading(foundation_app
     options = dict(mode="freeze", preview_id=preview["preview_id"], weighting="equal_language")
     frozen = form(**options)
     assert form(**options) == frozen
+    renamed = client.patch(
+        root + "/materials/" + a, json={"operation_id": str(uuid4()), "name": "本题结果"}
+    )
+    renamed.raise_for_status()
+    assert form(**options) == frozen
     assert _counts(service, study) == (2, 1, 0)
     baseline, first, second, description = frozen["uses"]
     assert baseline["relative_to_joint"]["comparison"] == "different_unit_or_anchor"
@@ -77,6 +82,18 @@ def test_support_is_independent_of_fit_and_survives_a_new_reading(foundation_app
     assert form()["joint"]["members"] == 17
     read = {"mode": "read", "design_ref": frozen["design_ref"]}
     assert client.post(root + "/samples/form", json=read).json() == frozen
+    from grammosaic.assistant.tools.dispatcher import ResearchTools
+    from grammosaic.assistant.workflows.runner import CallStep, ResearchAgent
+
+    tools = ResearchTools(service, client.app.state.assistant.config)
+    try:
+        ctx = tools.begin(owner, study)
+        step = CallStep(kind="tool", name="exploration.form", arguments=read)
+        result = tools.call(ctx, step.name, ResearchAgent(tools, ctx).call_arguments(step))
+        assert result.status == "ok", result.error
+        assert result.data["value"] == frozen
+    finally:
+        tools.close()
     file = CommonSampleInput(**joint["mount"])
     (mounted,) = resolve_files(service, owner, study, [file], tmp_path / "frozen")
     assert mounted.rows == 74

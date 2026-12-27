@@ -222,3 +222,13 @@ def research_user_inputs_since(session, research_id, cursor):
             }
         )
     return inputs
+
+
+def preserve_user_request(session, task):
+    """Carry the latest real input across a handoff, never the host's message."""
+    current = task.payload.get("user_message_event_id")
+    if current and current != (task.payload.get("delegated_request") or {}).get("event_id"):
+        task.payload = {
+            **task.payload,
+            "delegated_request": read_user_message(session, task).model_dump(mode="json"),
+        }

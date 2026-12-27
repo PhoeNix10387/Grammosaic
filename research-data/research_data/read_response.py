@@ -8,29 +8,26 @@ from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 
+from .selection import column_names
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 
-def _export_paths(output_path, prepared_dir, protected_source_paths, root):
+def _export_paths(output_path, protected_paths):
     if not output_path:
         raise ValueError(
             "output_path is required for export; choose a consumer work directory"
         )
     destination = Path(output_path).expanduser().absolute()
     metadata = destination.with_name(destination.name + ".metadata.json")
-    protected = [prepared_dir, Path(__file__).resolve().parent.parent]
-    if root is not None:
-        protected.append(Path(root).expanduser())
-    protected.extend(protected_source_paths())
+    protected = {(Path(os.path.abspath(p)), p.resolve()) for p in protected_paths}
     for target in (destination, metadata):
         # A mounted source can link out of the project, and a consumer directory
         # can link back in. Respect both the named and the resolved boundary.
         named = Path(os.path.abspath(target))
         resolved = target.resolve()
         if any(
-            named.is_relative_to(os.path.abspath(parent))
-            or resolved.is_relative_to(parent.resolve())
-            for parent in protected
+            named.is_relative_to(parent) or resolved.is_relative_to(real_parent)
+            for parent, real_parent in protected
         ):
             raise ValueError(
                 "Export outside source, prepared and research-data project directories"
@@ -63,9 +60,7 @@ def read_response(
     limit,
     output_path,
     output_format,
-    prepared_dir,
-    protected_source_paths,
-    root,
+    protected_paths,
 ):
     result = {
         "ok": True,
@@ -82,14 +77,16 @@ def read_response(
     null_counts = Counter()
     row_count = 0
     source_missing_count = number_error_count = 0
-    names = [col["field"] for col in definitions]
+    names = column_names([col["field"] for col in definitions])
+    if query.get("columns") is not None and names != list(query["columns"]):
+        raise ValueError("Column definitions do not match the requested field order")
     temp_paths = []
     published = []
     try:
         with ExitStack() as data_file:
             if mode == "export":
                 destination, sidecar = _export_paths(
-                    output_path, prepared_dir, protected_source_paths, root
+                    output_path, protected_paths
                 )
                 stream = data_file.enter_context(
                     tempfile.NamedTemporaryFile(
@@ -105,6 +102,9 @@ def read_response(
                 if writer:
                     writer.writerow(names)
             for row in rows:
+                # Discovery overviews intentionally avoid loading document bodies.
+                if mode != "overview" and list(row) != names:
+                    raise ValueError("Row fields do not match the declared columns in order")
                 for name, value in row.items():
                     if value is None:
                         null_counts[name] += 1
@@ -116,7 +116,7 @@ def read_response(
                     retained.append(row)
                 elif mode == "export":
                     if writer:
-                        writer.writerow([_csv_cell(row.get(name)) for name in names])
+                        writer.writerow([_csv_cell(row[name]) for name in names])
                     else:
                         stream.write(
                             json.dumps(

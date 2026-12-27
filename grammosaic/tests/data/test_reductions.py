@@ -406,3 +406,26 @@ def test_selected_material_estimation_and_application_keep_same_exclusions(monke
     component = component_product(result, 1, "derived:selected-component")
     assert next(row for row in component.observations if row.object_key == "3").value is None
     assert component.fixed_parameters["input_category_selections"] == {ids[1]: ["a", "b"]}
+
+
+def test_fractional_constants_and_true_small_measurements_have_distinct_outcomes(monkeypatch):
+    ids, scope, *_ = setup(monkeypatch, [[0.1] * 3, [0, 1, 2]], ["continuous"] * 2)
+    with pytest.raises(InvalidInputError, match="dplace:0 is constant"):
+        fit(ids, scope, "pca")
+    for origin, step in [(0.0, 1e-200), (1e15, 0.125)]:
+        x = [origin + i * step for i in (0, 1, 3)]
+        ids, scope, *_ = setup(monkeypatch, [x, [0, 1, 3]], ["continuous"] * 2)
+        result = fit(ids, scope, "pca")
+        frozen = ReductionFit.model_validate_json(result.model_dump_json())
+        assert len(frozen.components) == 1
+        assert frozen.components[0].eigenvalue == pytest.approx(2)
+        assert sum(score.values[0] for score in frozen.scores) == pytest.approx(0, abs=1e-14)
+
+
+def test_ambiguous_categorical_display_cannot_be_frozen_as_one_level(monkeypatch):
+    ids, scope, rows, *_ = setup(
+        monkeypatch, [["1.0", "1.0", "other"], [0, 1, 2]], ["nominal", "continuous"]
+    )
+    rows[0].value = 1.0
+    with pytest.raises(InvalidInputError, match="Ambiguous category"):
+        fit(ids, scope, "famd")

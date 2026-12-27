@@ -39,6 +39,21 @@ def csv_bytes(names, records):
     return text.getvalue().encode()
 
 
+def undetermined_codes(table):
+    """Resolve a code in its edition and field, preserving exact CSV strings."""
+    unknown = {field: set(values) for field, values in table["unknown"].items()}
+    zero_markers = {v["column"] for v in table.get("labels", []) if v["code"] == ""}
+
+    def unavailable(field, value):
+        if value in unknown.get(field, ()):
+            return True
+        if value == "":
+            return field not in zero_markers
+        return not value.strip()
+
+    return unavailable
+
+
 def project(records, table):
     if not records:
         raise InvalidInputError("所选表没有可定位的记录。")
@@ -54,11 +69,21 @@ def project(records, table):
         raise InvalidInputError(
             "每个分类名称应对应表内一列的一个取值。同一列的同一值只能命名一次。"
         )
+    zero_markers = [item.column for item in table.labels if item.code == ""]
+    for field in zero_markers:
+        if "" in table.unknown.get(field, ()):
+            raise InvalidInputError(f"{field} 列的空串同时有分类名称和未定声明。请只保留一种。")
     seen = set()
     for i, row in enumerate(records):
         missing = names.difference(row)
         if missing:
             raise InvalidInputError(f"原表第 {i + 1} 条没有所选字段 " + ", ".join(sorted(missing)))
+        # CSV writes a null as an empty field. Avoid turning it into an observed code.
+        for field in zero_markers:
+            if row[field] is None:
+                raise InvalidInputError(
+                    f"第 {i + 1} 条 {field} 列为空值，空串已用作分类。请另设未定码。"
+                )
         key = tuple("" if row[col] is None else str(row[col]) for col in table.key)
         if key in seen or not all(k.strip() for k in key):
             raise InvalidInputError(f"第 {i + 1} 条对象键缺失或重复。请保留可区分实际记录的字段。")
@@ -156,6 +181,7 @@ def _adjust(ctx, table):
         raise InvalidInputError("请合并同一条记录的局部调整。")
     rows = []
     positions = []
+    edited = {}
     for index, row in enumerate(records):
         adjustment = changes.pop(tuple(row[k] for k in table.key), None)
         if adjustment:
@@ -163,6 +189,9 @@ def _adjust(ctx, table):
                 continue
             if not set(adjustment.values) <= (set(table.fields) - set(table.key)) & set(row):
                 raise InvalidInputError("局部修订只适用于选定的非键字段。")
+            for field, value in adjustment.values.items():
+                if row[field] != value:
+                    edited.setdefault(field, []).append(len(rows))
             row.update(adjustment.values)
         rows.append(row)
         positions.append(index)
@@ -185,7 +214,7 @@ def _adjust(ctx, table):
         mount: {name: [values[i] for i in positions] for name, values in columns.items()}
         for mount, columns in links.items()
     }
-    return fields, rows, source, positions, lineage, rule
+    return fields, rows, source, positions, edited, lineage, rule
 
 
 def prepare(ctx, draft, chosen):
@@ -210,9 +239,11 @@ def prepare(ctx, draft, chosen):
     if ref.kind == "manual":
         records = ref.records
     elif ref.kind == "edition":
-        table, records, source, positions, relations, parent_rule = _adjust(ctx, table)
+        table, records, source, positions, edited, relations, parent_rule = _adjust(ctx, table)
         original = source["sha256"]
         payload["base_positions"] = positions
+        # Store addresses only. Later correction checks need no table or script reads.
+        payload["edited_positions"] = edited
         if not table.criterion_id:
             criterion = source.get("criterion")
             if parent_rule:

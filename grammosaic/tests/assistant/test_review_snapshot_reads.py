@@ -3,7 +3,6 @@ from uuid import uuid4
 
 import pytest
 
-
 from grammosaic.app.storage import MemoryRow, ReportRow
 from grammosaic.assistant.tasks import reviewers
 from grammosaic.assistant.tasks.store import StartTask
@@ -50,7 +49,7 @@ def case(clients, monkeypatch):
                 "input": {"document_id": "paper", "view": "units"},
                 "data": {"value": {"content": "Complete original scientific passage"}}}
 
-    monkeypatch.setattr("grammosaic.assistant.tasks.session.saved_evidence", read)
+    monkeypatch.setattr("grammosaic.research.evidence_readings.read_saved_evidence", read)
     return runtime, ctx, calls
 
 

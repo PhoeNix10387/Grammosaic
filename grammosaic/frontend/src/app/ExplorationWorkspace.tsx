@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { SourceExploration } from "../features/samples/SourceExploration";
+import { SourceExploration } from "../features/samples/LazyExploration";
+import { BrowseMembers } from "../shared/MemberLists";
+import { droppedMaterials } from "../features/measurements/droppedMaterials";
 import { Icon } from "../shared/Icon";
 import {
   ResearchElement,
@@ -8,8 +10,11 @@ import {
 } from "../shared/ResearchElement";
 import type { CardRef } from "../shared/contracts";
 import type { Study } from "../shared/study";
-import type { ExplorationReference } from "./explorationPages";
-import { bagMaterials, materialLimits, sourceNumber } from "../shared/materials";
+import { changeExplorationMaterials, type ExplorationReference } from "./explorationPages";
+import type { Material } from "../shared/api/workspace";
+import { materialExcluded, materialLimits, sourceNumber, type MaterialReadingSummary } from "../shared/materials";
+import {pairingMime,type PairingReference} from "./tableInputs";
+import {PairingTools} from "./PairingTools";
 import "./exploration-workspace.css";
 
 export function ExplorationWorkspace({
@@ -18,24 +23,28 @@ export function ExplorationWorkspace({
   reference,
   active,
   onChange,
+  onReusePairing,
   onProcessing,
   onScope,
   openMaterials,
+  readings,
 }: {
   study: Study;
   cards: CardRef[];
   reference: ExplorationReference;
   active: boolean;
+  onReusePairing?: (ref:PairingReference,here:boolean)=>void;
   onChange: (reference: ExplorationReference) => void;
   onProcessing: () => void;
   onScope?: () => void;
   openMaterials: () => void;
+  readings?: ReadonlyMap<string, MaterialReadingSummary>;
 }) {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState("");
   const [groupReading, setGroupReading] = useState<ExplorationReference>();
   const ids = reference.query.variables;
-  const available = bagMaterials(study.server);
+  const available = study.server.materials.filter(m => !m.reference_only && !materialExcluded(study.server,m));
   const pinned = reference.query.input_materials;
   const materialFor = (id: string) =>
     pinned?.find((m) => m.id === id) ??
@@ -56,43 +65,20 @@ export function ExplorationWorkspace({
     return [source, materialLimits(material)].filter(Boolean).join("，");
   });
   const name = (id: string) => materialFor(id)?.name ?? id;
-  const changeMaterials = (next: string[]) => {
+  const changeMaterials = (next:string[], added:Material[] = []) => {
     if (!next.length) {
-      setError("至少保留一份观察材料；关闭页面可结束本次阅读。");
+      setError("至少保留一份观察材料。关闭页面可结束本次阅读。");
       return;
     }
     setError("");
-    if (next.length === ids.length && next.every((id, i) => id === ids[i])) return;
-    setGroupReading(undefined);
-    const sources = new Set(
-      next.map((id) => materialFor(id)?.measurement.id.split(":")[0]),
-    );
-    const anchor = reference.query.matching_language_source;
-    onChange({
-      ...reference,
-      query: {
-        ...reference.query,
-        variables: next,
-        ...(pinned != null
-          ? {
-              input_materials: next.flatMap((id) => {
-                const material = materialFor(id);
-                return material ? [material] : [];
-              }),
-            }
-          : {}),
-        society_collection_id: null,
-        matching_language_source:
-          anchor && sources.has(anchor) && sources.has("dplace")
-            ? anchor
-            : null,
-        sample_variables: null,
-        offset: 0,
-      },
-      object_keys: null,
-      coverage: null,
-      reading: { view: "distribution" },
-    });
+    try {
+      const updated = changeExplorationMaterials(reference,next,study.server.materials,added);
+      if (updated === reference) return;
+      setGroupReading(undefined);
+      onChange(updated);
+    } catch (error) {
+      setError((error as Error).message);
+    }
   };
   return (
     <div
@@ -108,17 +94,19 @@ export function ExplorationWorkspace({
           setError("请取用当前研究的材料。");
           return;
         }
-        const materials = value.references.flatMap((ref) =>
-          ref.kind === "material" ? [ref.material_id] : [],
-        );
-        if (
-          materials.length !== value.references.length ||
-          materials.some((id) => !available.some((m) => m.id === id))
-        ) {
-          setError("请先将要观察的变量保存到材料架，再拖入这里。");
+        const table = event.dataTransfer.getData(pairingMime);
+        if (table && onReusePairing && value.references.length === 1 &&
+            value.references[0].kind === "common_sample" && value.references[0].sample_ref === table) {
+          setError("");
+          onReusePairing({sample_ref:table},true);
           return;
         }
-        changeMaterials([...new Set([...ids, ...materials])]);
+        try {
+          const materials = droppedMaterials(value.references, available, readings);
+          changeMaterials([...new Set([...ids, ...materials.map(m => m.id)])],materials);
+        } catch (error) {
+          setError((error as Error).message);
+        }
       }}
     >
       <header className="exploration-object-bar" aria-label="当前观察材料">
@@ -150,7 +138,7 @@ export function ExplorationWorkspace({
                             limit: 100,
                           },
                         }
-                      : { kind: "material", material_id: id }
+                      : { kind: "material", material_id: id, adoption_digest: materialFor(id)?.adoption?.digest }
                   }
                   label={name(id)}
                 />
@@ -176,6 +164,17 @@ export function ExplorationWorkspace({
             role="group"
             aria-label="材料操作"
           >
+            {reference.query.member_list_ref ?
+              <button className="text-button" type="button" title="取消名单限制，查看这些材料原有范围内的记录"
+                onClick={() => {
+                  setGroupReading(undefined);
+                  onChange({
+                    kind:"exploration",
+                    query:{...reference.query, member_list_ref:null, offset:0},
+                    reading:reference.reading,
+                  });
+                }}>解除名单</button>
+              : <BrowseMembers title="名单" />}
             <button
               className="text-button"
               onClick={onProcessing}
@@ -195,7 +194,7 @@ export function ExplorationWorkspace({
               </button>
             )}
           </div>
-          {mixedLanguageSources && (
+          {mixedLanguageSources && !reference.query.pairing_from && (
             <select
               aria-label="语言—社会配对基准"
               title="语言—社会配对基准"
@@ -211,6 +210,8 @@ export function ExplorationWorkspace({
                       | null,
                   },
                   object_keys: null,
+                  site_indices: null, selection_mode: null, common_sample_ref: null, matrix_base: null,
+                  missing_pattern: null, missing_scope: null, selection_label: null,
                   coverage: null,
                 })
               }
@@ -223,6 +224,13 @@ export function ExplorationWorkspace({
         </div>
         <div ref={setToolbar} className="exploration-reading-toolbar" />
       </header>
+      {reference.query.pairing_from && (
+        <PairingTools research={study.server.id} available={available} current={ids.flatMap(id=>materialFor(id)??[])}
+          reference={reference}
+          replace={(old,next)=> changeMaterials(ids.map(id=>id===old?next.id:id),[next])}
+          release={next=>{setGroupReading(undefined);setError("");onChange(next)}}
+        />
+      )}
       {(groupReading || !!reference.query.sample_variables?.length) && (
         <div className="exploration-sample-note">
           {groupReading && <button className="text-button" onClick={() => {
@@ -241,6 +249,7 @@ export function ExplorationWorkspace({
       )}
       {error && <p role="alert">{error}</p>}
       <SourceExploration
+        onReusePairing={onReusePairing ? ref=>onReusePairing(ref,false) : undefined}
         study={study}
         cards={cards}
         reference={reference}

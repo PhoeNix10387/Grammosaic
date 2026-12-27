@@ -11,15 +11,16 @@ from pydantic import Field, JsonValue, model_validator
 
 from grammosaic.app.report_comparisons import render_comparisons
 from grammosaic.platform.contracts import Model
-from grammosaic.research.bibliography import attribution
+from grammosaic.research.bibliography import attribution, selection_key
 from grammosaic.research.bibliography import doi as normalized_doi
 from grammosaic.research.cited_objects import cited_objects, selected_judgment
 from grammosaic.research.claims import Claim
 from grammosaic.research.judgment_state import JudgmentKind
 from grammosaic.research.key_comparisons import ComparisonRef, ResolvedKeyComparison
+from grammosaic.research.library_readings import library_reading, library_receipt
 from grammosaic.research.objects import RecordTarget, VisualizationReference, VisualizationView
 from grammosaic.research.quantity_readings import CitedQuantity, cited_quantities
-from grammosaic.research.report_evidence import located_claims, located_parts
+from grammosaic.research.report_evidence import located_claims, located_parts, report_link_labels
 
 PROSE = MarkdownIt("commonmark", {"html": False}).enable("table")
 BIBLIOGRAPHY_FIELDS = (
@@ -77,6 +78,7 @@ class ComparisonSelection(Model):
 
 
 SourceUse = Literal["lead", "bibliography", "method", "passage", "author_view", "empirical"]
+_WORK_ONLY = {"lead", "bibliography"}
 
 
 class ReportClaim(Claim, ComparisonSelection):
@@ -198,18 +200,46 @@ def cited_method_evidence(draft):
             )
 
 
+def _library_citation(selection):
+    """Keep the selected unit's address and coverage, never surrounding text or index rows."""
+    source = selection["source"]
+    fields = {
+        k: v for k, v in source.items()
+        if k in (*BIBLIOGRAPHY_FIELDS, "work_id", "canonical_work_id", "reading_id", "file_sha256")
+        and v is not None
+    }
+    if source.get("doi_conflict"):
+        # Keep the ambiguity in the source snapshot, without issuing a disputed link.
+        fields.pop("doi", None)
+        fields.pop("bibliographic_url", None)
+        fields["doi_conflict"] = True
+    if chapter := source.get("chapter"):
+        fields["chapter"] = {
+            key: val for key, val in chapter.items()
+            if key in (*BIBLIOGRAPHY_FIELDS, "id", "anchor", "page_idx")
+        }
+    position = selection["reading"].get("location") or {}
+    location = {
+        k: v for k, v in position.items()
+        if k not in {"chapter", "section_path"}
+    }
+    return {"source": fields, **({"location": location} if location else {})}
+
+
 def report_evidence(reference, artifact, resolved, *, literature=()):
     """Preserve source identity and only values consumed by report prose rendering."""
 
+    from grammosaic.research.evidence_readings import selected_source_observation
     from grammosaic.research.passages import span_location, split_span
 
     tool = artifact["tool"]
-    base_path, span = split_span(reference.partition("#")[2])
+    pointer = reference.partition("#")[2]
+    base_path, span = split_span(pointer)
     value = resolved if not isinstance(resolved, (dict, list)) else None
     reading_scope = None
     text_origins = {}
     if tool == "research.files":
-        from grammosaic.app.evidence.references import upload_reading
+        from grammosaic.research.evidence_readings import upload_reading
 
         upload = upload_reading((artifact.get("data") or {}).get("value") or {}, base_path)
         value = ({"source": upload["source"], "location": upload["reading"]["location"]}
@@ -225,9 +255,11 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
         # The run and file are also located by workbench_objects. A selected
         # scalar is itself part of the quotation, not a file-level overview.
         if isinstance(original, dict) and not (base_path and value is not None):
-            value = {key: original[key] for key in ("run_id", "name") if key in original}
+            value = {
+                key: original[key] for key in ("run_id", "name", "view_title") if key in original
+            }
     elif tool == "variables.read":
-        from grammosaic.app.evidence.references import selected_public_definition
+        from grammosaic.research.evidence_readings import selected_public_definition
 
         source = selected_public_definition(artifact, reference.partition("#")[2])
         if source:
@@ -273,16 +305,26 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
                 "source": {key: dataset[key] for key in ("citation", "doi") if dataset.get(key)}
             }
     elif tool == "web.fetch":
-        from grammosaic.app.evidence.references import public_document_reading
+        from grammosaic.research.evidence_readings import public_document_reading
 
         reading = public_document_reading(artifact, reference.partition("#")[2])
         value = None
         if reading:
             value = {"source": reading["source"]}
+    elif library_receipt(artifact) and (selection := library_reading(artifact, pointer)):
+        value = _library_citation(selection)
+        reading_scope = selection["reading"]["scope"]
+    elif library_receipt(artifact) and pointer and not selected_source_observation(artifact, pointer):
+        # Only an existing field may supply a bibliography. Never fall back to
+        # the parent hit when the selected unit or text range does not exist.
+        reading_scope = "citation_only"
+        value = None
     elif tool.startswith("literature."):
 
         def bibliography(part):
             if isinstance(part, dict):
+                if part.get("doi_conflict"):
+                    return _library_citation({"source": part, "reading": {}})["source"]
                 projected = {}
                 for key, child in part.items():
                     if key in BIBLIOGRAPHY_FIELDS or key == "work_id":
@@ -320,10 +362,9 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
             else resolved
         )
         # A passage pointer still cites its enclosing source, never neighboring hits.
-        pointer = base_path
         ancestors = [artifact]
         current = artifact
-        for token in pointer[1:].split("/") if pointer else []:
+        for token in base_path[1:].split("/") if base_path else []:
             token = token.replace("~1", "/").replace("~0", "~")
             current = current[int(token)] if isinstance(current, list) else current[token]
             ancestors.append(current)
@@ -372,17 +413,19 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
                 value["location"] = location
         else:
             value = bibliography(returned)
-    if tool.startswith("literature.") or tool in {"web.fetch", "research.files", "variables.source"}:
-        from grammosaic.app.evidence.references import selected_source_observation
-
-        observation = selected_source_observation(artifact, reference.partition("#")[2]) or {}
+    if not reading_scope and (
+        tool.startswith("literature.") or tool in {"web.fetch", "research.files", "variables.source"}
+    ):
+        observation = selected_source_observation(artifact, pointer) or {}
         reading_scope = observation.get("scope")
         text_origins = observation.get("text_origins", {})
     if isinstance(value, dict) and value.get("source") and reading_scope:
         # Freeze the current attribution alongside the cited location. A later
         # correction changes future reports, never a published report's text.
-        ref = artifact.get("object_ref") if tool == "literature.read" else None
-        if tool in {"literature.read", "web.fetch"}:
+        ref = None
+        if tool == "literature.read" and selection_key(reference) == reference.partition("#")[0]:
+            ref = artifact.get("object_ref")
+        if tool == "web.fetch" or (tool == "literature.read" and not library_receipt(artifact)):
             location = (reading.get("reading") or {}).get("location") if tool == "web.fetch" else (
                 ((artifact.get("data") or {}).get("value") or {}).get("reading") or {}
             ).get("location")
@@ -396,8 +439,13 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
             value["work"] = work
     if text_origins and isinstance(value, dict):
         value["text_origins"] = text_origins
-    pointer = reference.partition("#")[2]
-    objects = cited_objects(artifact, pointer)
+    objects = cited_objects(artifact, pointer, for_write=True)
+    # Two readings of this sample can identify different pre-selection observations.
+    if (
+        tool == "workspace.read" and value is None and any(t.source_record for t in objects)
+        and (title := (artifact["data"].get("evidence") or {}).get("title"))
+    ):
+        value = {"observation_title": title}
     judgment_id, question_id = selected_judgment(artifact, pointer)
     access = None
     if reading_scope and isinstance(value, dict) and (source := value.get("source")):
@@ -422,7 +470,13 @@ def report_evidence(reference, artifact, resolved, *, literature=()):
         workbench_objects=objects,
         quantities=[
             q for q in cited_quantities(reference, artifact, base_path)
-            if q.kind in {"sample_rate", "plotted_value", "table_cell","coding_contrast"}
+            if q.kind in {
+                "sample_rate",
+                "plotted_value",
+                "table_cell",
+                "coding_contrast",
+                "sample_contrast",
+            }
         ],
         reference=reference,
         tool=tool,
@@ -550,6 +604,35 @@ def _citation_scope(cite):
     return cite.record_id, cite.question_id, cite.decision_id, cite.scope_limit, cite.use
 
 
+def _finding_credit(cite, record):
+    """Use the edition's own finding and application, even after a later correction."""
+    origin = getattr(record, "origin", None)
+    if not origin:
+        return None
+    author = "Astra " if origin.actor == "assistant" else "研究者"
+    use = next((u for u in record.question_uses if u.question_id == cite.question_id), None)
+    if record.judgment_kind == "hypothesis":
+        label = f"{author}提出的假设"
+    elif record.basis == "program_fact":
+        label = "计算结果"
+    elif record.basis == "source":
+        label = "原资料记载"
+    elif record.basis == "inference" or record.judgment_kind == "interpretation":
+        label = f"{author}提出的解释"
+    else:
+        label = f"{author}记录的判断"
+    parts = [label]
+    if use and use.question:
+        parts.append(f"用于「{use.question}」")
+    if use and use.researcher_confirmed:
+        parts.append("研究者在本题采纳")
+    if record.evidence_scope:
+        parts.append(record.evidence_scope)
+    elif (use.scope_basis if use else record.scope_basis) == "frozen":
+        parts.append("仅限所引版本")
+    return "　".join(parts)
+
+
 def _local_limits(cite, record, records):
     if cite.use == "historical":
         return
@@ -594,7 +677,9 @@ class _JudgmentNotes:
             )
             excluded = {text for _, text in local}
             notes = [
-                text for text in dict.fromkeys([record.qualification, *record.limitations])
+                text for text in dict.fromkeys([
+                    _finding_credit(cite, record), record.qualification, *record.limitations
+                ])
                 if text and text not in excluded
             ]
             if not notes:
@@ -665,7 +750,7 @@ def source_entry(entry):
         else None
     )
     if url:
-        from grammosaic.research.bibliography import web_source
+        from grammosaic.research.source_locations import web_source
 
         if UPLOAD_URL.fullmatch(url) or web_source(url, None):
             return f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(entry)}</a>'
@@ -710,6 +795,15 @@ def access_label(access):
     return f"<small>　{label}</small>" if label else ""
 
 
+def _whole_web_reading(item):
+    return (
+        item.tool in {"web.fetch", "literature.web"}
+        and item.reading_scope == "page_read"
+        and (item.source_reference or item.reference).partition("#")[2]
+        in {"", "/data", "/data/value", "/data/value/passages", "/data/value/content"}
+    )
+
+
 def _reading_label(item, ordinal):
     value = item.value if isinstance(item.value, dict) else {}
     location = value.get("location") or {}
@@ -729,6 +823,8 @@ def _reading_label(item, ordinal):
     if location.get("table") or locator.get("table"):
         details.append("表格")
     if not details:
+        if _whole_web_reading(item):
+            return "网页记录"
         return f"引文 {ordinal}"
     return " ".join(details)
 
@@ -808,7 +904,7 @@ def _literature_sources(evidence):
             identifier = (
                 "upload:" + str(source["upload_id"]) + ":" + str(source.get("sha256", ""))
                 if source.get("upload_id")
-                else source.get("doi") or source.get("work_id")
+                else source.get("work_id") or source.get("doi")
             )
             # URLs are case-sensitive; distinct web pages must retain distinct identities.
             durable_identity = (
@@ -829,9 +925,9 @@ def _literature_sources(evidence):
             # A plain web URL may serve many works. Only an explicit chapter URL
             # can link a database passage to the same contribution in the library.
             if work and not chapter.get("url"):
-                identity = ("doi", normalized_doi(work["doi"])) if normalized_doi(work.get("doi")) else (
-                    "work", work["work_id"]
-                )
+                identity = ("work", work["work_id"])
+            elif not chapter and (library_id := source.get("canonical_work_id") or source.get("work_id")):
+                identity = ("work", library_id)
             elif not chapter and not source.get("upload_id") and (
                 durable := normalized_doi(source.get("doi")) or normalized_doi(source.get("url"))
             ):
@@ -960,7 +1056,7 @@ def _source_use_issue(claim, items, methods):
     if not use:
         return
     readings = [items.get(r) for r in (claim.source_refs or claim.evidence_refs)]
-    if use in {"lead", "bibliography"}:
+    if use in _WORK_ONLY:
         if any(_source_citation(item) for item in readings):
             return
         return "Attach the observed bibliographic location or search lead in source_refs."
@@ -1042,17 +1138,22 @@ def render_narrative(materials, created):
 
     draft = ReportDraft.model_validate(materials.narrative)
     citations = {}
+    work_citations = {}
     evidence_by_ref = {item.reference: item for item in materials.evidence}
-    cited_refs = {
-        reference
-        for claim in draft.claims()
-        for reference in (claim.source_refs or claim.evidence_refs)
-        if (
-            claim.citation_status != "unresolved"
-            or _source_citation(evidence_by_ref.get(reference))
-        )
-    }
-    cited_refs.update(url for claim in draft.claims() for url in claim.method_references)
+    # A single receipt can identify a work in one paragraph and supply
+    # a quoted passage in another. The use belongs to the claim.
+    cited_refs = set()
+    reading_refs = set()
+    for claim in draft.claims():
+        cited_refs.update(claim.method_references)
+        for ref in claim.source_refs or claim.evidence_refs:
+            if claim.citation_status == "unresolved" and not _source_citation(
+                evidence_by_ref.get(ref)
+            ):
+                continue
+            cited_refs.add(ref)
+            if claim.source_use not in _WORK_ONLY:
+                reading_refs.add(ref)
     bibliography = _literature_sources(
         [item for item in materials.evidence if item.reference in cited_refs]
     )
@@ -1063,7 +1164,8 @@ def render_narrative(materials, created):
         positions = {
             ref: _reading_label(evidence_by_ref[ref], ordinal)
             for ordinal, ref in enumerate(references, 1)
-            if any(target.kind == "passage" for target in evidence_by_ref[ref].workbench_objects)
+            if ref in reading_refs
+            and any(target.kind == "passage" for target in evidence_by_ref[ref].workbench_objects)
         }
         occurrences = Counter(positions.values())
         for ordinal, (reference, locations) in enumerate(references.items(), 1):
@@ -1085,11 +1187,14 @@ def render_narrative(materials, created):
                     else "（检索所得）"
                 )
             passages = [t for t in item.workbench_objects if t.kind == "passage"]
-            if passages and item.reading_scope not in {"citation_only", "title_only", "search_snippet"}:
+            work_citations.setdefault(reference, []).append((f"report-source-{index}", label))
+            if reference in positions and item.reading_scope not in {
+                "citation_only", "title_only", "search_snippet",
+            }:
                 anchor = f"report-source-{index}-reading-{ordinal}"
                 short = positions[reference]
                 if occurrences[short] > 1:
-                    short += f"（引文 {ordinal}）"
+                    short += f"（{ordinal}）" if _whole_web_reading(item) else f"（引文 {ordinal}）"
                 reading_links[reference] = (index, anchor, short, locations, passages)
                 citations.setdefault(reference, []).append((anchor, f"{label}　{short}"))
                 continue
@@ -1147,6 +1252,7 @@ def render_narrative(materials, created):
 
     claim_comparisons = {}
     comparison_number = 0
+    cell_downloads = set()
 
     def comparisons_at(item, *, chart=None, is_claim=False):
         selected = list(selected_comparisons(item))
@@ -1187,7 +1293,7 @@ def render_narrative(materials, created):
                     selected.append((comparison, None))
         html = render_comparisons(
             selected, charts=charts, link=workbench_link, attachments=attachments,
-            identify=identify if is_claim else None,
+            identify=identify if is_claim else None, downloads=cell_downloads,
         )
         if references:
             links = "、".join(
@@ -1235,80 +1341,7 @@ def render_narrative(materials, created):
             )
         return f'<span hidden data-workbench-object="{address}">{escape(label)}</span>'
 
-    run_titles, chart_titles = {}, {}
-    source_titles = {}
-    for item in materials.evidence:
-        source = item.value.get("source") if isinstance(item.value, dict) else None
-        for target in item.workbench_objects:
-            if item.tool == "research.files" and source and source.get("filename"):
-                location = item.value.get("location") or {}
-                row = location.get("row")
-                source_titles[target.id, target.pointer] = source["filename"] + (
-                    f" 第 {row} 行" if row else ""
-                )
-            elif source and isinstance(source.get("chapter"), dict):
-                number = str(source["chapter"].get("id", ""))
-                source_titles[target.id, target.pointer] = (
-                    f"查看第 {number} 章原文" if number.isdecimal() else "查看章节原文"
-                )
-            elif item.tool == "research.history":
-                source_titles[target.id, target.pointer] = "查看研究记录"
-    for saved in getattr(materials, "code_artifacts", ()):
-        run_id = saved.get("run_id")
-        if not run_id:
-            continue
-        if title := (saved.get("execution") or {}).get("title"):
-            run_titles[run_id] = title
-        if title := (saved.get("view_manifest") or {}).get("title"):
-            chart_titles[run_id, saved["name"]] = title
-
-    def link_label(target):
-        if target.kind == "upload":
-            rows = target.row_indices
-            if not rows:
-                return "查看上传原件"
-            return (
-                f"查看上传原表第 {rows[0] + 2} 行"
-                if len(rows) == 1
-                else f"查看上传原表的 {len(rows)} 行"
-            )
-        if target.kind == "common_sample":
-            focus = target.sample_reading
-            return "查看" + (focus.title() if focus else "共同样本")
-        if target.kind in {"input", "inquiry"}:
-            return {"input": "查看运行时输入", "inquiry": "查看问题或概念"}[target.kind]
-        if target.kind == "record":
-            if not target.pointer:
-                # The label must describe the edition cited here, even after a correction.
-                title = getattr(frozen_records.get(target.id), "title", None)
-                return f"查看原判断《{title}》" if title else "查看原判断"
-            index = target.pointer.removeprefix("/key_comparisons/")
-            comparisons = getattr(frozen_records.get(target.id), "key_comparisons", ())
-            if index.isdecimal() and int(index) < len(comparisons):
-                scope = getattr(comparisons[int(index)], "scope", None)
-                if scope:
-                    return f"查看比较依据（{scope}）"
-            return "查看比较依据"
-        if target.kind == "knowledge":
-            return "查看本版编码或笔记"
-        if target.kind in {"passage", "measurement", "message", "observation"}:
-            if source_title := source_titles.get((target.id, target.pointer)):
-                return source_title
-            return {
-                "passage": "查看来源原文",
-                "measurement": "查看测量定义",
-                "message": "查看研究原话",
-                "observation": "查看原始读件",
-            }[target.kind]
-        if target.selection_ids:
-            return f"查看图中选区（{len(target.selection_ids)} 项）"
-        if target.row_indices:
-            return f"{target.artifact_name or '查看原表选区'}（{len(target.row_indices)} 行）"
-        if target.artifact_name:
-            title = chart_titles.get((target.id, target.artifact_name))
-            return f"查看图表《{title}》" if title else f"查看 {target.artifact_name}"
-        title = run_titles.get(target.id)
-        return f"查看分析《{title}》" if title else "查看代码运行"
+    link_label = report_link_labels(materials)
 
     from grammosaic.app.report_science import at_use, calculation_list, cited_values
 
@@ -1316,6 +1349,7 @@ def render_narrative(materials, created):
 
     def render_claim(claim, path):
         objects = {}
+        work_only = claim.source_use in _WORK_ONLY
         for ref in [
             *claim.evidence_refs,
             *getattr(claim, "source_refs", ()),
@@ -1330,7 +1364,9 @@ def render_narrative(materials, created):
                         and any(path in v.uses for v in scientific.results)
                     ):
                         continue
-                    if target.kind == "passage" and ref in reading_links:
+                    if target.kind == "passage" and (
+                        ref in reading_links or (work_only and ref in work_citations)
+                    ):
                         continue
                     if target.kind in {
                         "code",
@@ -1356,7 +1392,9 @@ def render_narrative(materials, created):
             target = RecordTarget(kind="record", id=choice.record_id)
             objects[target.model_dump_json(exclude_none=True)] = target
         links = [workbench_link(target, link_label(target)) for target in objects.values()]
-        body = history_label(path) + claim_html(claim, citations, workbench_links=links)
+        body = history_label(path) + claim_html(
+            claim, work_citations if work_only else citations, workbench_links=links
+        )
         return (
             body
             + comparisons_at(claim, is_claim=True)
@@ -1516,13 +1554,15 @@ def render_narrative(materials, created):
                     continue
                 positioned.update(locations)
                 titles = "；".join(dict.fromkeys(locations))
+                item = evidence_by_ref[reference]
+                link = "查看保存的网页内容" if _whole_web_reading(item) else "查看保存原文"
                 links = " ".join(
-                    workbench_link(target, "查看保存原文" if len(passages) == 1 else f"查看原文 {i}")
+                    workbench_link(target, link if len(passages) == 1 else f"{link} {i}")
                     for i, target in enumerate(passages, 1)
                 )
                 rows.append(
                     f'<div class="source-position" id="{anchor}"><strong>{escape(short)}</strong>'
-                    + access_label(evidence_by_ref[reference].access)
+                    + access_label(item.access)
                     + links
                     + (f"<small>{escape(titles)}</small>" if titles else "")
                     + "</div>"

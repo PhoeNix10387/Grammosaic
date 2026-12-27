@@ -303,7 +303,7 @@ def test_only_targeted_citation_return_control_is_visible_by_default_css():
     assert 'id="report-result-1"' in html
 
 
-def saved_comparison(scope, focal, reference, *, source="run"):
+def saved_comparison(scope, focal, reference, *, source="run", weighting=None):
     from types import SimpleNamespace
 
     from grammosaic.research.key_comparisons import KeyComparison, resolve_key_comparisons
@@ -317,7 +317,7 @@ def saved_comparison(scope, focal, reference, *, source="run"):
         )
 
     item = KeyComparison(
-        kind="group_contrast", scope=scope, outcome="观察比例",
+        kind="group_contrast", scope=scope, outcome="观察比例", weighting=weighting,
         focal=group("第一组", 0), reference=group("参照组", 1),
     )
     table = SimpleNamespace(
@@ -325,6 +325,50 @@ def saved_comparison(scope, focal, reference, *, source="run"):
         rows=[list(map(str, group)) for group in (focal, reference)],
     )
     return resolve_key_comparisons([item], lambda *_: table)[0]
+
+
+def test_weight_labels_are_compact_but_distinct_downloads_keep_each_original_cell():
+    import base64
+    import csv
+    from decimal import Decimal
+    from io import StringIO
+    from types import SimpleNamespace
+
+    from bs4 import BeautifulSoup
+
+    from grammosaic.app.report_narrative import render_narrative
+
+    denominator = "21.999999999999999900"
+    weighting = "每组等权。"
+    first = saved_comparison("全部", ("8.043956043956043876", denominator), (13, 32),
+                             source="all", weighting=weighting)
+    second = saved_comparison("排除单例", (3, 9), (5, 15), source="multi", weighting=weighting)
+    record = SimpleNamespace(
+        id="finding", status="active", action="note", concern=None, key_comparisons=[first, second],
+    )
+
+    def mention(index):
+        return {
+            **claim("各组的比例").model_dump(),
+            "comparison_refs": [{"record_id": "finding", "comparison_index": index}],
+        }
+
+    draft = ReportDraft(title="研究", introduction=[mention(0)], answer=mention(1))
+    materials = SimpleNamespace(narrative=draft, evidence=[], code_artifacts=[], records=[record])
+    doc = BeautifulSoup(render_narrative(materials, "today"), "html.parser")
+    exports = doc.select("a[download]")
+    assert len(exports) == len({a["download"].casefold() for a in exports}) == 2
+    assert "≈8.04396/≈22" in first.caption
+    assert "加权规则为“每组等权”。" in first.caption
+    assert first.focal.denominator_weight == Decimal(denominator)
+    assert denominator not in first.caption
+    assert denominator in doc.select_one(".comparison-reading table").get_text()
+    for link, run, total in zip(exports, ["all", "multi"], [denominator, "9"], strict=True):
+        data = base64.b64decode(link["href"].split(",", 1)[1]).decode()
+        cells = list(csv.DictReader(StringIO(data)))
+        assert {row["run_id"] for row in cells} == {run}
+        assert all(row["artifact_name"] == "counts.csv" for row in cells)
+        assert cells[1]["value"] == total
 
 
 def test_comparison_reading_distinguishes_no_denominator_zero_and_a_small_change():

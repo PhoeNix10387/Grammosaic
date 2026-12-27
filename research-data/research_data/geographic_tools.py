@@ -2,29 +2,28 @@
 
 from collections import Counter
 
-from . import reference_tools
 from .linking.geographic_areas import SOURCES, open_geographic_areas
-from .linking.selection import require_objects
+from .selection import column_names
 from .tool_response import ENCODING, continuation, json_safe, next_offset
 
 FORMS = ("objects", "reference_points", "areas")
 METHOD = {
     "method": "geographic_area_association",
     "rules": [
-        "Each namespaced source object retains its original coordinates; no Glottolog "
-        "coordinate imputation or Glottocode merging is performed.",
-        "Published AUTOTYP Area is retained even without valid coordinates. Otherwise the "
-        "nearest original AUTOTYP point with a published Area supplies that point's own Area.",
-        "Spherical distance is an approximate JSON number in km; original coordinates remain "
-        "exact decimal text. Exact distance ties choose a reference point, not an Area or "
+        ("Each namespaced source object retains its original coordinates; no Glottolog "
+        "coordinate imputation or Glottocode merging is performed."),
+        ("Published AUTOTYP Area is retained even without valid coordinates. Otherwise the "
+        "nearest original AUTOTYP point with a published Area supplies that point's own Area."),
+        ("Spherical distance is an approximate JSON number in km; original coordinates remain "
+        "exact decimal text. Equal 60-digit decimal haversines choose a reference point, not an Area or "
         "Glottocode: LID-sorted candidates are sampled with a fixed seed and "
         "canonical-coordinate-local random generator. Inferred assignments at equal "
-        "coordinates share a choice; published AUTOTYP Areas remain unchanged.",
-        "Objects without usable coordinates and without published Area remain present with "
+        "coordinates share a choice; published AUTOTYP Areas remain unchanged."),
+        ("Objects without usable coordinates and without published Area remain present with "
         "null Area and an explicit assignment status. No scientific eligibility or "
-        "research-sample restriction is applied.",
-        "Counts refer to original source objects, not independent languages or a research "
-        "sample. Different source objects can share coordinates, Glottocodes or Areas.",
+        "research-sample restriction is applied."),
+        ("Counts refer to original source objects, not independent languages or a research "
+        "sample. Different source objects can share coordinates, Glottocodes or Areas."),
     ],
 }
 
@@ -52,9 +51,6 @@ def source(data):
             for name, item in data.metadata["inputs"].items()
         },
     }
-
-
-protected_paths = reference_tools.protected_paths
 
 
 def _source_filter(value):
@@ -94,25 +90,25 @@ def catalog(
                 for r in items
                 if query.casefold() in json.dumps(json_safe(r), ensure_ascii=False).casefold()
             ]
-        request = dict(
-            database="geographic-areas",
-            kind=kind,
-            query=query,
-            source=source_filter,
-            society_collection_id=collection,
-            offset=offset,
-            limit=limit,
-        )
+        request = {
+            "database": "geographic-areas",
+            "kind": kind,
+            "query": query,
+            "source": source_filter,
+            "society_collection_id": collection,
+            "offset": offset,
+            "limit": limit,
+        }
         total = len(items)
         following_offset = next_offset(offset, limit, total)
         return json_safe(
-            dict(
-                ok=True,
-                items=items[offset : offset + limit],
-                total=total,
-                next_offset=following_offset,
-                read_again=continuation("data_catalog", request, following_offset),
-                details={
+            {
+                "ok": True,
+                "items": items[offset : offset + limit],
+                "total": total,
+                "next_offset": following_offset,
+                "read_again": continuation("data_catalog", request, following_offset),
+                "details": {
                     "tool": "data_describe",
                     "database": "geographic-areas",
                     "kind": {"objects": "object", "areas": "area"}.get(kind, "method"),
@@ -124,9 +120,9 @@ def catalog(
                         else {}
                     ),
                 },
-                source=source(data),
-                query=request,
-            )
+                "source": source(data),
+                "query": request,
+            }
         )
 
 
@@ -171,7 +167,7 @@ def describe(kind, identifier, excluded, **location):
             raise ValueError(
                 "geographic-areas describe supports source, method, object, area or reference"
             )
-        return json_safe(dict(ok=True, data=value, source=source(data), encoding=ENCODING))
+        return json_safe({"ok": True, "data": value, "source": source(data), "encoding": ENCODING})
 
 
 def rows(data, query):
@@ -204,7 +200,6 @@ def rows(data, query):
         raise ValueError("source/object_ids/collection_ids apply only to form=objects")
     if form != "reference_points" and query["reference_ids"] is not None:
         raise ValueError("reference_ids applies only to form=reference_points")
-    require_objects(data.connection, query["object_ids"])
     result = (
         list(data.objects(query["source"], query["object_ids"], query["collection_ids"]))
         if form == "objects"
@@ -237,12 +232,8 @@ def rows(data, query):
         "areas": "Area Definition",
     }
     fields = list(dict.fromkeys([*base[form].split(), *(k for r in result for k in r)]))
-    selected = query["columns"]
-    if selected is not None:
-        unknown = set(selected) - set(fields)
-        if unknown:
-            raise ValueError(f"Unknown geographic-areas columns: {sorted(unknown)}")
-        fields = list(dict.fromkeys(selected))
+    if query["columns"] is not None:
+        fields = column_names(query["columns"], fields)
     columns = [
         {
             "field": k,

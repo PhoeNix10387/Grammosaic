@@ -5,18 +5,20 @@ from __future__ import annotations
 import argparse
 import ctypes
 import errno
-import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 
 from research_literature.catalog.source_store import SourceStore
-from research_literature.releases import catalog_path, embedding_path, reading_path
-from research_literature.search.knowledge_base import selected_release
+from research_literature.commands.recovery_files import RecoveryFiles, resource
+from research_literature.commands.recovery_files import copy_file as _copy
+from research_literature.commands.verify_knowledge_base import verify as audit_publication
+from research_literature.reading.validation import catalog_signature
+from research_literature.releases import embedding_path, reading_path, selected
 
 MANIFEST = "recovery-manifest.json"
 
@@ -25,118 +27,169 @@ def _encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n"
 
 
-def _path(root, relative):
-    relative = Path(relative)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError(f"Unsafe resource path: {relative}")
-    path = root / relative
-    for component in [path, *path.parents]:
-        if component == root.parent:
-            break
-        if component.is_symlink():
-            raise ValueError(f"Symlink resource: {relative}")
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"Resource path leaves root: {relative}")
-    return path
-
-
-def _allowed(relative, version):
-    shared = relative in {"literature/catalog.sqlite", "docs/catalog.json"} or relative.startswith(
-        ("literature/documents/", "literature/parsed/", "literature/chunks/", "docs/papers/")
-    )
-    selected = version == 3 and (
-        relative == "literature/current.json"
-        or relative.startswith(
-            ("literature/embeddings/", "literature/readings/", "literature/releases/")
-        )
-    )
-    return shared or selected
-
-
-def _digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def _copy(source, target):
-    """Independent bytes, using copy-on-write reflinks when the filesystem supports them."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    before = source.stat()
-    if not source.is_file() or source.is_symlink():
-        raise ValueError(f"Not a regular resource: {source}")
-    try:
-        import fcntl
-
-        with source.open("rb") as src, target.open("xb") as dst:
-            fcntl.ioctl(dst.fileno(), 0x40049409, src.fileno())  # Linux FICLONE
-    except (ImportError, OSError):
-        shutil.copyfile(source, target)
-    after = source.stat()
-    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-        after.st_size,
-        after.st_mtime_ns,
-        after.st_ctime_ns,
-    ):
-        raise ValueError(f"Resource changed during snapshot: {source}")
-
-
 def _connect(path):
-    return closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True))
+    return closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True))
 
 
-def _check_catalog(root, expected=None):
-    """Validate the frozen catalogue and its local original/representation file links."""
-    with _connect(catalog_path(root)) as db:
+def _require_sealed_database(path: Path):
+    """A sealed SQLite file must be self-contained before any reader opens it."""
+    if not path.is_file():
+        raise ValueError(f"Missing SQLite resource: {path}")
+    for suffix in ("-wal", "-shm", "-journal"):
+        if os.path.lexists(str(path) + suffix):
+            raise ValueError(f"Unexpected SQLite sidecar: {path}{suffix}")
+    # Even a checkpointed file in WAL mode can create sidecars on a read-only open.
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if not header.startswith(b"SQLite format 3\0"):
+        raise ValueError(f"Invalid SQLite resource: {path}")
+    if header[18:20] == b"\x02\x02":
+        raise ValueError(f"Published database still uses WAL: {path}")
+
+
+def _publication(files, root):
+    """Follow only the pinned publication, including its per-document component manifests."""
+    include = partial(files.include, "literature", origin=root)
+    pointer = json.loads(include("current.json").read_bytes())
+    descriptor = Path(pointer["release"])
+    if (
+        len(descriptor.parts) != 3
+        or descriptor.parts[0] != "releases"
+        or descriptor.name != "manifest.json"
+    ):
+        raise ValueError("Unsafe knowledge-base release descriptor")
+    include(pointer["release"], checksum=pointer["sha256"])
+    folder, release = selected(files.library)
+    directory = folder.relative_to(files.library)
+    catalogue = directory / "catalog.sqlite"
+    _require_sealed_database(resource(root, catalogue))
+    include(catalogue)
+    for item in release["readings"]:
+        reading = reading_path(item)
+        path = include(reading / "manifest.json", checksum=item["reading_id"])
+        assets = json.loads(path.read_bytes())["files"]
+        for relative, digest in assets.items():
+            if relative not in {"content.sqlite", "document.json"} and not relative.startswith(
+                "assets/"
+            ):
+                raise ValueError(f"Unsupported reading asset: {relative}")
+            include(f"{reading}/{relative}", checksum=digest)
+        if not {"content.sqlite", "document.json"} <= assets.keys():
+            raise ValueError(f"Incomplete reading: {reading}")
+        _require_sealed_database(resource(root, reading / "content.sqlite"))
+        vectors = embedding_path(release["search"]["profile"], item)
+        path = include(vectors / "manifest.json", checksum=item["embedding_id"])
+        include(vectors / "vectors.npy", checksum=json.loads(path.read_bytes())["vectors_sha256"])
+    if search := release.get("search"):
+        _require_sealed_database(resource(root, directory / "search.sqlite"))
+        include(directory / "search.sqlite", checksum=search["database_sha256"])
+        include(directory / "vectors.npy", checksum=search["vectors_sha256"])
+    return files.library / catalogue
+
+
+def _workspace(files, root):
+    """Keep the separate workspace backup, including unsealed parse and chunk outputs."""
+    if files.creating:
+        source = resource(root, "catalog.sqlite")
+        target = files.library / "catalog.sqlite"
+        # Opening even a read-only SQLite connection may create WAL/SHM in the source.
+        # Let SQLite recover committed frames on an independent, stable pair of copies.
+        if os.path.lexists(str(source) + "-shm") and not Path(str(source) + "-wal").is_file():
+            raise ValueError("Catalogue shared memory has no matching SQLite WAL")
+        before = catalog_signature(source)
+        if os.path.lexists(str(source) + "-journal"):
+            raise ValueError("Catalogue transaction in progress")
+        _copy(source, target)
+        if before[1]:
+            _copy(resource(root, "catalog.sqlite-wal"), files.library / "catalog.sqlite-wal")
+        if before != catalog_signature(source) or os.path.lexists(str(source) + "-journal"):
+            raise ValueError("Catalogue changed during snapshot")
+        with closing(sqlite3.connect(target)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+        catalogue = files.include("literature", "catalog.sqlite")
+    else:
+        _require_sealed_database(resource(root, "catalog.sqlite"))
+        catalogue = files.include("literature", "catalog.sqlite", root)
+    for directory in ("parsed", "chunks"):
+        for path in resource(root, directory).rglob("*"):
+            if not path.is_dir() or path.is_symlink():
+                files.include("literature", path.relative_to(root), root)
+    return catalogue
+
+
+def _catalogue(files, root, catalogue):
+    """The catalogue owns the complete set of originals, even those without readings."""
+    originals = {}
+    counts = {"documents": 0, "parsed_links": 0}
+    with _connect(catalogue) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Catalogue integrity check failed")
         if db.execute("PRAGMA foreign_key_check").fetchall():
             raise ValueError("Catalogue foreign key check failed")
-        counts = {"documents": 0, "parsed_links": 0}
         for digest, source, parsed in db.execute(
             "SELECT sha256,source_path,parsed_path FROM documents"
         ):
             if not source.startswith("documents/"):
                 raise ValueError("Original document outside documents directory")
-            if expected is not None and "literature/" + source not in expected:
-                raise ValueError(f"Original document missing from manifest: {source}")
-            if _digest(_path(root, source)) != digest:
-                raise ValueError(f"Original document identity mismatch: {source}")
+            files.include("literature", source, root, checksum=digest)
+            originals[source] = digest
             counts["documents"] += 1
             if parsed:
-                if expected is not None and "literature/" + parsed not in expected:
-                    raise ValueError(f"Parsed bundle missing from manifest: {parsed}")
-                if not parsed.startswith("parsed/") or not _path(root, parsed).is_file():
-                    raise ValueError(f"Missing or unsafe parsed bundle: {parsed}")
+                if not parsed.startswith("parsed/"):
+                    raise ValueError(f"Unsafe parsed bundle: {parsed}")
+                files.include("literature", parsed, root)
                 counts["parsed_links"] += 1
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='representations'").fetchone():
             for (path,) in db.execute("SELECT path FROM representations"):
-                if expected is not None and "literature/" + path not in expected:
-                    raise ValueError(f"Representation missing from manifest: {path}")
-                if not path.startswith("parsed/") or not _path(root, path).is_file():
-                    raise ValueError(f"Missing or unsafe representation: {path}")
-        return counts
+                if not path.startswith("parsed/"):
+                    raise ValueError(f"Unsafe representation: {path}")
+                files.include("literature", path, root)
+    return counts, originals
 
 
-def _export(root):
-    with _connect(catalog_path(root)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='aliases'").fetchone():
-            raise ValueError("Schema 3 requires --docs-catalog for its portable references")
-    return SourceStore(root).export_references()
-
-
-def _references(package, document, base, expected=None):
+def _references(files, catalogue, originals, base, docs):
+    exported = None
+    if base == "literature":
+        with _connect(catalogue) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='aliases'").fetchone():
+                raise ValueError("Schema 3 requires --docs-catalog for its portable references")
+        exported = SourceStore(files.library).export_references()
+        if docs is None:
+            (files.package / "docs").mkdir()
+            (files.package / "docs/catalog.json").write_text(_encoded(exported))
+    if docs is not None and files.creating:
+        _copy(docs, files.package / "docs/catalog.json")
+    path = files.include("docs", "catalog.json", None if files.creating else docs.parent)
+    document = json.loads(path.read_bytes())
+    if exported is not None and document != exported:
+        raise ValueError("Portable references do not match the catalogue")
     for record in document["records"]:
-        for file in record.get("files", []):
-            relative = file["path"]
-            if base == "docs" and not relative.startswith("papers/"):
-                raise ValueError("Portable docs references must be local papers")
-            if base == "literature" and not relative.startswith("documents/"):
-                raise ValueError("Catalogue references must be local documents")
-            if expected is not None and base + "/" + relative not in expected:
-                raise ValueError(f"Citation file missing from manifest: {relative}")
-            path = _path(package, base + "/" + relative)
-            if _digest(path) != file["sha256"]:
+        for entry in record.get("files", []):
+            relative = entry["path"]
+            if base == "docs":
+                if not relative.startswith("papers/"):
+                    raise ValueError("Portable docs references must be local papers")
+                files.include("docs", relative, docs.parent, checksum=entry["sha256"])
+            elif relative not in originals or originals[relative] != entry["sha256"]:
                 raise ValueError(f"Citation file identity mismatch: {relative}")
+
+
+def _collect(files, root, published, base, docs):
+    catalogue = _publication(files, root) if published else _workspace(files, root)
+    counts, originals = _catalogue(files, root, catalogue)
+    _references(files, catalogue, originals, base, docs)
+    if published:
+        # Reuse the complete publication audit, including shard, row-order and FTS checks.
+        audit_publication(files.library, digest=files.digest)
+    entries = files.finish()
+    pointer = resource(root, "current.json")
+    if pointer.exists() != published or (
+        published
+        and root != files.library
+        and pointer.read_bytes() != (files.library / "current.json").read_bytes()
+    ):
+        raise ValueError("Selected knowledge-base pointer changed during recovery")
+    return counts, entries
 
 
 def _publish(stage, output):
@@ -155,161 +208,78 @@ def _publish(stage, output):
         raise OSError(error, os.strerror(error), str(output))
 
 
+def _fresh_directory(source, target):
+    target = Path(target).absolute()
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(target)
+    if target.resolve().is_relative_to(source):
+        raise ValueError("Recovery target must be outside its source")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def snapshot(root: Path, output: Path, docs_catalog: Path | None = None):
-    """Back up SQLite consistently and preserve originals/parsed bytes without extraction."""
-    root, output = Path(root).resolve(), Path(output).absolute()
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(output)
-    if output.resolve().is_relative_to(root):
-        raise ValueError("Snapshot target must be outside its source resource")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    """Freeze exactly the selected library or an isolated production workspace."""
+    root = Path(root).resolve()
+    output = _fresh_directory(root, output)
+    published = os.path.lexists(root / "current.json")
+    base = "docs" if docs_catalog is not None else "literature"
+    docs = Path(docs_catalog).absolute() if docs_catalog is not None else None
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".recovery-") as temporary:
-        stage = Path(temporary) / "package"
-        (stage / "literature").mkdir(parents=True)
-        selected = (root / "current.json").is_file()
-        target = stage / "literature"
-        if selected:
-            release = selected_release(root)
-            folder = Path("releases") / release["id"]
-            _copy(root / "current.json", target / "current.json")
-            directories = [Path("documents")]
-            for item in release["readings"]:
-                directories.extend(
-                    (reading_path(item), embedding_path(release["search"]["profile"], item))
-                )
-            files = ["manifest.json", "catalog.sqlite"]
-            if release.get("search"):
-                files += ["search.sqlite", "vectors.npy"]
-            for filename in files:
-                _copy(_path(root, folder / filename), target / folder / filename)
-        else:
-            with (
-                _connect(root / "catalog.sqlite") as src,
-                closing(sqlite3.connect(target / "catalog.sqlite")) as dst,
-            ):
-                src.backup(dst)
-                dst.execute("PRAGMA journal_mode=DELETE")
-            directories = ("documents", "parsed", "chunks")
-        for directory in directories:
-            source = _path(root, directory)
-            if source.exists():
-                for path in sorted(source.rglob("*")):
-                    relative = path.relative_to(root).as_posix()
-                    checked = _path(root, relative)
-                    if checked.is_file():
-                        _copy(checked, stage / "literature" / relative)
-                    elif not checked.is_dir():
-                        raise ValueError(f"Not a regular resource: {relative}")
-        counts = _check_catalog(stage / "literature")
-        if docs_catalog is None:
-            document, base = _export(stage / "literature"), "literature"
-        else:
-            docs_catalog = Path(docs_catalog).resolve()
-            document, base = json.loads(docs_catalog.read_text()), "docs"
-            for record in document["records"]:
-                for file in record.get("files", []):
-                    relative = file["path"]
-                    if not relative.startswith("papers/"):
-                        raise ValueError("Portable docs references must be local papers")
-                    _copy(_path(docs_catalog.parent, relative), _path(stage, "docs/" + relative))
-        (stage / "docs").mkdir(exist_ok=True)
-        (stage / "docs/catalog.json").write_text(_encoded(document))
-        _references(stage, document, base)
-        files = []
-        for path in sorted(stage.rglob("*")):
-            if path.is_file():
-                files.append(
-                    {
-                        "path": path.relative_to(stage).as_posix(),
-                        "bytes": path.stat().st_size,
-                        "sha256": _digest(path),
-                    }
-                )
+        stage = Path(temporary).resolve() / "package"
+        counts, files = _collect(RecoveryFiles(stage), root, published, base, docs)
         manifest = {
-            "format": 3 if selected else 1,
+            "format": 3 if published else 1,
             "scope": (
                 "catalogue, originals, readings, selected vectors/search, portable references"
-                if selected
+                if published
                 else "catalogue, originals, parsed bytes, optional chunks, portable references"
             ),
             "excluded": ["models", "accounts", "code"]
-            if selected
+            if published
             else ["vectors", "search indexes", "models", "accounts", "code"],
             "docs_file_base": base,
             "counts": counts,
             "files": files,
         }
         (stage / MANIFEST).write_text(_encoded(manifest))
-        verify(stage)
         _publish(stage, output)
     return manifest
 
 
-def verify(package: Path):
-    package = Path(package).resolve()
-    manifest = json.loads(_path(package, MANIFEST).read_text())
-    if manifest.get("format") not in {1, 3} or manifest.get("docs_file_base") not in {
-        "docs",
-        "literature",
-    }:
+def _check(package, stage):
+    raw = resource(package, MANIFEST).read_bytes()
+    manifest = json.loads(raw)
+    base = manifest.get("docs_file_base")
+    if manifest.get("format") not in {1, 3} or base not in {"docs", "literature"}:
         raise ValueError("Unsupported recovery manifest")
-    expected = set()
-    for file in manifest["files"]:
-        relative = file["path"]
-        if not _allowed(relative, manifest["format"]) or relative in expected:
-            raise ValueError(f"Unsupported or duplicate recovery asset: {relative}")
-        expected.add(relative)
-        path = _path(package, relative)
-        if path.stat().st_size != file["bytes"] or _digest(path) != file["sha256"]:
-            raise ValueError(f"Recovery checksum mismatch: {relative}")
-    needed = {"docs/catalog.json"}
-    if manifest["format"] == 3:
-        needed.add("literature/current.json")
-        if "literature/current.json" not in expected:
-            raise ValueError("Selected knowledge-base pointer missing from recovery package")
-        release = selected_release(package / "literature")
-        directory = "literature/releases/" + release["id"] + "/"
-        needed.update(directory + filename for filename in ("catalog.sqlite", "manifest.json"))
-        if release.get("search"):
-            needed.update(directory + filename for filename in ("search.sqlite", "vectors.npy"))
-        for item in release["readings"]:
-            reading = "literature/" + str(reading_path(item)) + "/"
-            metadata = json.loads(_path(package, reading + "manifest.json").read_bytes())
-            needed.add(reading + "manifest.json")
-            needed.update(reading + f for f in metadata["files"])
-            vectors = str(embedding_path(release["search"]["profile"], item))
-            needed.update(
-                "literature/" + vectors + "/" + f for f in ("manifest.json", "vectors.npy")
-            )
-    else:
-        needed.add("literature/catalog.sqlite")
-    if not needed <= expected:
-        raise ValueError("Recovery package lacks catalogue or portable references")
-    counts = _check_catalog(package / "literature", expected)
-    document = json.loads(_path(package, "docs/catalog.json").read_text())
-    _references(package, document, manifest["docs_file_base"], expected)
-    if manifest["docs_file_base"] == "literature" and document != _export(package / "literature"):
-        raise ValueError("Portable references do not match the catalogue")
+    source = resource(package, "literature")
+    published = manifest["format"] == 3
+    if published != os.path.lexists(source / "current.json"):
+        raise ValueError("Recovery format does not match the publication pointer")
+    files = RecoveryFiles(stage, manifest)
+    counts, entries = _collect(
+        files, source, published, base, resource(package, "docs/catalog.json")
+    )
     if counts != manifest["counts"]:
         raise ValueError("Recovery catalogue counts mismatch")
-    return {"passed": True, "counts": counts, "files": len(expected)}
+    if stage != package:
+        (stage / MANIFEST).write_bytes(raw)
+    return {"passed": True, "counts": counts, "files": len(entries)}
+
+
+def verify(package: Path):
+    package = Path(package).resolve()
+    return _check(package, package)
 
 
 def restore(package: Path, target: Path):
-    """Restore only an isolated complete matching package, never overwrite installations."""
-    package, target = Path(package).resolve(), Path(target).absolute()
-    if target.exists() or target.is_symlink():
-        raise FileExistsError(target)
-    verify(package)
-    manifest = json.loads((package / MANIFEST).read_text())
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Validate the actual restored bytes and search tables before exposing a new directory."""
+    package = Path(package).resolve()
+    target = _fresh_directory(package, target)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".restore-") as temporary:
-        stage = Path(temporary) / "package"
-        stage.mkdir()
-        for file in manifest["files"]:
-            _copy(_path(package, file["path"]), _path(stage, file["path"]))
-        _copy(package / MANIFEST, stage / MANIFEST)
-        result = verify(stage)
+        stage = Path(temporary).resolve() / "package"
+        result = _check(package, stage)
         _publish(stage, target)
     return result
 

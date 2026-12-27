@@ -108,6 +108,7 @@ def _project_members(sample, members, weighting, observation_index):
             language_id=language,
             society_id=society,
             object_keys=member["object_keys"],
+            observation_ids=member["observation_ids"],
             values=member["values"],
             weight=weight,
         )
@@ -253,9 +254,17 @@ def resolve_column(data, column_or_measurement_ref):
     return matches[0]
 
 
+def resolve_group(data, target, group_column):
+    """A scoped copy of a measurement is not an independent grouping variable."""
+    group = resolve_column(data, group_column)
+    if data.columns[target]["measurement_id"] == data.columns[group]["measurement_id"]:
+        raise InvalidInputError("Use separate outcome and group columns.")
+    return group
+
+
 def sensitivity_rows(data, target_column, group_column=None):
     target = resolve_column(data, target_column)
-    group = resolve_column(data, group_column) if group_column else None
+    group = resolve_group(data, target, group_column) if group_column else None
     rows = []
     for row in data.rows:
         unit, language = row["unit_key"], row["language_id"]
@@ -263,14 +272,17 @@ def sensitivity_rows(data, target_column, group_column=None):
             # Adding a second source changes the join key, not the target language.
             # Its original object must share one draw across both samples.
             unit = language = row["object_keys"][target]
+        observation = row.get("observation_ids", {}).get(target)
         level = row["values"][group] if group else None
         rows.append(
             dict(
                 unit_key=unit,
                 language_id=language,
                 assignment_key=language if row["society_id"] else None,
+                outcome_observation=(row["object_keys"][target], str(observation))
+                if observation is not None else None,
                 value=row["values"][target],
-                group=str(level) if level is not None else None,
+                group=level,
                 weight=row["weight"],
             )
         )
@@ -329,7 +341,7 @@ def masking_rows(data, target_column, predictor_columns):
             family=row["family"],
             area=row["areas"][target][0],
         )
-        if unit_id in rows and rows[unit_id] != projected:
+        if unit_id in rows and _encoded(rows[unit_id]) != _encoded(projected):
             raise InvalidInputError(
                 "A repeated target has conflicting predictor values or group memberships. "
                 "Choose a sample with one predictor profile per target observation."

@@ -15,6 +15,9 @@ def overview(value, base):
             "estimates": {
                 name: {
                     **est,
+                    **{key + "_ref": base + "/details/" + name.replace("~", "~0").replace("/", "~1")
+                      + "/within/" + key for key in ("observations", "exclusions")
+                      if key in value.get("details",{}).get(name,{}).get("within",{})},
                     "strata_ref": base
                     + "/details/"
                     + name.replace("~", "~0").replace("/", "~1")
@@ -100,9 +103,25 @@ def detail_view(value, pointer, base):
             return {
                 k: {"count": len(v), "result_ref": base + path + "/" + k} for k, v in item.items()
             }
+        if len(parts) == 5 and parts[4] == "observations":
+            return {
+                "count": len(item["observations"]),
+                "observation_ref_template": base + path + "/INDEX",
+            }
+        if len(parts) == 5 and parts[4] == "exclusions":
+            return {
+                key:{"strata":len(data["strata"]), "rows":len(data["rows"]),
+                     "result_ref": base + path + "/" + key.replace("~","~0").replace("/","~1")}
+                for key,data in item["exclusions"].items()
+            }
         if len(parts) == 5 and parts[4] == "strata":
             return {
                 "groups": len(item["strata"]),
+                "exclusions_ref": base + path.rsplit("/",1)[0] + "/exclusions",
+                "excluded_by_reason": {
+                    key:{"strata":len(data["strata"]), "rows":len(data["rows"])}
+                    for key,data in item.get("exclusions",{}).items()
+                },
                 "supported": [
                     {
                         "stratum": group["stratum"],

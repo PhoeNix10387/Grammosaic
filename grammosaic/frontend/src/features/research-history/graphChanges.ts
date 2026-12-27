@@ -1,6 +1,15 @@
 import { useMemo, useState } from "react";
+import { fileReading, readingKey } from "../evidence/codeLocator";
 import type { InquiryOverview } from "../../shared/api/workspace";
-import { analysisName, analysisQuestions, branchesOf, factsOf, position } from "./inquiryLayout";
+import type { ReadingUpdate } from "../../shared/api/report";
+import { readerPlaceKey } from "../../shared/readerPlace";
+import {
+  analysisName,
+  analysisQuestions,
+  branchesOf,
+  factsOf,
+  position,
+} from "./inquiryLayout";
 
 export type GraphChange = {
   kind: "question" | "analysis" | "judgment" | "report";
@@ -15,6 +24,16 @@ export type GraphChange = {
   records?: string[];
 };
 
+// The reader retains one set of object IDs and short comparison keys. Titles,
+// statements, measurements and evidence come from the next live catalog.
+export type GraphStamp = {
+  research: string;
+  questions: Record<string, { wording: string; links: string }>;
+  analyses: Record<string, string>;
+  judgments: Record<string, Record<string, string>>;
+  reports: string[];
+};
+
 function ordered(values: unknown[]) {
   return values
     .map((item) => JSON.stringify(item))
@@ -24,159 +43,251 @@ function ordered(values: unknown[]) {
 
 // Ignore volatile timestamps, ordering and editor-only versions. Each use of a
 // shared judgment belongs to its question, including its review status.
-function snapshot(graph: InquiryOverview) {
+function snapshot(research: string, graph: InquiryOverview) {
   const branches = branchesOf(graph);
-  const questions = new Map(
+  const questions = Object.fromEntries(
     branches.map((q) => [
       q.id,
       {
-        text: q.content.text,
-        clarification: q.clarification,
-        links: ordered(
-          (q.content.uses ?? []).map((use) => [
-            use.analysis_id,
-            use.role,
-            use.purpose,
-            use.table?.run_id,
-            use.table?.artifact_name,
-          ]),
+        wording: readerPlaceKey(q.content.text, q.clarification),
+        links: readerPlaceKey(
+          ordered(
+            (q.content.uses ?? []).map((use) => [
+              use.analysis_id,
+              use.role,
+              use.purpose,
+              use.table && readingKey(use.table),
+            ]),
+          ),
+          ordered(q.content.concept_ids ?? []),
+          ordered(q.content.related_ids ?? []),
         ),
-        concepts: ordered(q.content.concept_ids ?? []),
-        related: ordered(q.content.related_ids ?? []),
       },
     ]),
   );
-  const owners = analysisQuestions(graph, branches);
-  const analyses = new Map(
+  const analyses = Object.fromEntries(
     graph.analyses.map((a) => [
       a.id,
-      {
-        name: analysisName(a, graph),
-        files: ordered([...a.tables, ...(a.figures ?? [])].map((f) => [f.run_id, f.artifact_name])),
-        question: owners.get(a.id)?.[0]?.q.id,
-      },
+      readerPlaceKey(
+        ordered(
+          [...a.tables, ...(a.figures ?? [])].map((f) => [
+            f.run_id,
+            f.artifact_name,
+          ]),
+        ),
+      ),
     ]),
   );
-  const judgments = new Map(
-    (branches.length ? branches : [undefined]).map((q) => {
-      const facts = factsOf(graph, q);
-      return [
-        q?.id,
-        new Map(
-          facts.map((f) => {
-            const use = position(f, q?.id);
-            return [
-              f.id,
-              {
-                statement: f.statement,
-                signature: JSON.stringify([
-                  f.statement,
-                  f.qualification,
-                  use?.decision,
-                  use?.reason,
-                  use?.status,
-                ]),
-                pending: use?.status === "pending",
-              },
-            ];
+  // A mounted sample is not evidence of its use. Compare only cited readings
+  // and the observed comparisons, including scope, denominator and weights.
+  const evidence = new Map(
+    (graph.findings ?? []).map((f) => [
+      f.id,
+      readerPlaceKey(
+        f.statement,
+        f.qualification,
+        f.judgment_kind,
+        f.basis,
+        ordered(
+          (f.readings ?? []).map((target) => {
+            const file = fileReading(target);
+            return file ? readingKey(file) : target;
           }),
         ),
-      ];
-    }),
+        ordered(f.comparisons ?? []),
+      ),
+    ]),
   );
-  const reports = new Map(graph.reports?.map((r) => [r.id, r.title]));
-  return { questions, analyses, judgments, reports };
+  const groups = (branches.length ? branches : [undefined]).map((q) => ({
+    q,
+    facts: factsOf(graph, q),
+  }));
+  const judgments = Object.fromEntries(
+    groups.map(({ q, facts }) => [
+      q?.id ?? "",
+      Object.fromEntries(
+        facts.map((f) => {
+          const use = position(f, q?.id);
+          return [
+            f.id,
+            readerPlaceKey(
+              evidence.get(f.id),
+              use?.decision,
+              use?.reason,
+              use?.status,
+            ),
+          ];
+        }),
+      ),
+    ]),
+  );
+  const reports = (graph.reports ?? []).map((r) => r.id);
+  const stamp: GraphStamp = {
+    research,
+    questions,
+    analyses,
+    judgments,
+    reports,
+  };
+  return { graph, branches, groups, stamp };
 }
 
 type Snapshot = ReturnType<typeof snapshot>;
 
-function compare(old: Snapshot, next: Snapshot): GraphChange[] {
+function compare(
+  old: GraphStamp,
+  { graph, branches, groups, stamp }: Snapshot,
+): GraphChange[] {
   const changes: GraphChange[] = [];
-  for (const [question, value] of next.questions) {
-    const prev = old.questions.get(question);
+  for (const { id: question, content } of branches) {
+    const value = stamp.questions[question];
+    const prev = old.questions[question];
     const label = !prev
       ? "新增问题"
-      : prev.text !== value.text || prev.clarification !== value.clarification
+      : prev.wording !== value.wording
         ? "问题已修改"
-        : prev.links !== value.links || prev.concepts !== value.concepts || prev.related !== value.related
+        : prev.links !== value.links
           ? "关联已调整"
           : undefined;
-    if (label) changes.push({ kind: "question", question, title: value.text, label });
+    if (label)
+      changes.push({ kind: "question", question, title: content.text, label });
   }
-  for (const [analysis, value] of next.analyses) {
-    const prev = old.analyses.get(analysis);
-    if (!prev || prev.files !== value.files)
+  const owners = analysisQuestions(graph, branches);
+  for (const item of graph.analyses) {
+    const analysis = item.id;
+    const prev = old.analyses[analysis];
+    if (prev !== stamp.analyses[analysis])
       changes.push({
         kind: "analysis",
         analysis,
-        question: value.question,
-        title: value.name,
+        question: owners.get(analysis)?.[0]?.q.id,
+        title: analysisName(item, graph),
         label: prev ? "分析已更新" : "新增分析",
       });
   }
-  for (const [question, uses] of next.judgments) {
-    const prev = old.judgments.get(question);
+  for (const { q, facts } of groups) {
+    const question = q?.id;
+    const prev = old.judgments[question ?? ""];
+    const uses = stamp.judgments[question ?? ""];
     // When grouping starts, an unassigned finding hasn't been retracted.
-    if (!question && old.questions.size) continue;
-    const changed = Array.from(uses).filter(([id, use]) => prev?.get(id)?.signature !== use.signature);
-    const removed = prev && Array.from(prev.keys()).some((id) => !uses.has(id));
-    const title = (question && next.questions.get(question)?.text) || "研究判断";
+    if (!question && Object.keys(old.questions).length) continue;
+    const changed = facts.filter(({ id }) => prev?.[id] !== uses[id]);
+    const removed =
+      prev && Object.keys(prev).some((id) => !Object.hasOwn(uses, id));
+    const title = q?.content.text || "研究判断";
     // A single question can gain a new observation while a different
     // interpretation is challenged. Neither can lend its status to the other.
-    const pending = changed.filter(([, value]) => value.pending).map(([id]) => id);
+    const pending = changed.filter(
+      (f) => position(f, question)?.status === "pending",
+    );
     if (pending.length)
       changes.push({
         kind: "judgment",
         question,
         title,
         label: "判断待复核",
-        records: pending,
-        statement: uses.get(pending[0])?.statement,
+        records: pending.map((f) => f.id),
+        statement: pending[0].statement,
         review: true,
       });
-    const current = changed.filter(([, value]) => !value.pending).map(([id]) => id);
+    const current = changed.filter(
+      (f) => position(f, question)?.status !== "pending",
+    );
     if (current.length || removed) {
       const label = !current.length
         ? "判断已移出"
-        : removed || current.some((id) => prev?.has(id))
+        : removed || current.some(({ id }) => prev && Object.hasOwn(prev, id))
           ? "判断已修订"
           : "新增判断";
       changes.push({
-        kind: "judgment", question, title, label, records: current, review: false,
-        statement: uses.get(current[0])?.statement,
+        kind: "judgment",
+        question,
+        title,
+        label,
+        records: current.map((f) => f.id),
+        review: false,
+        statement: current[0]?.statement,
       });
     }
   }
-  for (const [report, title] of next.reports) {
-    if (!old.reports.has(report)) changes.push({ kind: "report", label: "报告已完成", report, title });
+  const ready = new Set(old.reports);
+  for (const { id: report, title } of graph.reports ?? []) {
+    if (!ready.has(report))
+      changes.push({ kind: "report", label: "报告已完成", report, title });
   }
   return changes;
 }
 
 export function graphChanges(before: InquiryOverview, after: InquiryOverview) {
-  return compare(snapshot(before), snapshot(after));
+  return compare(snapshot("", before).stamp, snapshot("", after));
 }
 
-// Only a session-local comparison. Never persist a second history, infer
-// progress from task completion, or use the opening inventory as a change.
+/** A comparison beside the open table/report has a direct link to the
+ * new result. Keep unrelated uses of the same evidence in the header. */
+export function otherChanges(changes: GraphChange[], shown?: ReadingUpdate[]) {
+  if (!shown?.length) return changes;
+  return changes.filter((change) => {
+    if (change.kind === "report" && change.report)
+      return !shown.some((item) => item.after.report_id === change.report);
+    if (change.kind !== "judgment" || change.review || !change.records?.length)
+      return true;
+    return !change.records.every((id) =>
+      shown.some(
+        (item) =>
+          item.question_id === change.question && item.after.record_id === id,
+      ),
+    );
+  });
+}
+
+// The latest observed catalog travels with this window's reading position.
+// During loading, preserve the previous stamp. A first visit has no baseline.
 export function useGraphChanges(
   research: string,
   graph: InquiryOverview | null | undefined,
   turn?: string,
+  saved?: GraphStamp,
 ) {
-  const next = useMemo(() => graph && snapshot(graph), [graph]);
+  const next = useMemo(
+    () => graph && snapshot(research, graph),
+    [research, graph],
+  );
+  const previous =
+    saved?.research === research &&
+    saved.questions &&
+    saved.analyses &&
+    saved.judgments &&
+    Array.isArray(saved.reports)
+      ? saved
+      : undefined;
   const [state, set] = useState<{
     research: string;
-    base?: Snapshot;
-    seen?: Snapshot;
+    base?: GraphStamp;
+    seen?: GraphStamp;
     turn?: string;
     changes: GraphChange[];
-  }>({ research, changes: [] });
-  if (state.research !== research) set({ research, changes: [] });
-  else if (next && next !== state.seen) {
-    const base = state.turn === turn ? state.base : state.seen;
+  }>({ research, seen: previous, changes: [] });
+  if (state.research !== research)
+    set({ research, seen: previous, changes: [] });
+  else if (next && next.stamp !== state.seen) {
+    // The graph can arrive before the task list. Learning the opening task's
+    // ID must not discard the changes just observed against the prior visit.
+    const base =
+      state.turn && state.turn !== turn
+        ? state.seen
+        : (state.base ?? state.seen);
     const changes = base ? compare(base, next) : [];
-    set({ research, base: base ?? next, seen: next, turn, changes });
+    set({
+      research,
+      base: base ?? next.stamp,
+      seen: next.stamp,
+      turn,
+      changes,
+    });
   }
-  return { changes: state.changes, clear: () => set({ ...state, base: state.seen, changes: [] }) };
+  return {
+    stamp: state.seen,
+    changes: state.changes,
+    clear: () => set({ ...state, base: state.seen, changes: [] }),
+  };
 }

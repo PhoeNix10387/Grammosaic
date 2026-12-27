@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useReaderControls } from "../../shared/readerPlace";
 import "./spatial-workbench.css";
 
 export type SpatialLayout = "map" | "tree" | "split";
@@ -16,6 +17,7 @@ function SpatialPane({ visible, children }: { visible: boolean; children: ReactN
 }
 
 export function SpatialWorkbench({
+  placeKey,
   view,
   onView,
   map,
@@ -25,6 +27,7 @@ export function SpatialWorkbench({
   selection,
   legend,
 }: {
+  placeKey?: string;
   view: SpatialLayout;
   onView: (view: SpatialLayout) => void;
   map?: ReactNode;
@@ -36,7 +39,9 @@ export function SpatialWorkbench({
   legend?: ReactNode;
 }) {
   const canvas = useRef<HTMLDivElement>(null);
-  const lastPane = useRef<"map" | "tree">("map");
+  const [{ lastPane, share }, update] = useReaderControls<{
+    lastPane: "map" | "tree"; share: number;
+  }>("panes:" + placeKey, { lastPane: "map", share: 50 });
   const [bounds, setBounds] = useState<{width: number; height: number}>();
   useEffect(() => {
     if (!canvas.current || typeof ResizeObserver === "undefined") return;
@@ -46,13 +51,12 @@ export function SpatialWorkbench({
     observer.observe(canvas.current);
     return () => observer.disconnect();
   }, []);
-  const [share, setShare] = useState(50);
   const room = !bounds || (bounds.width >= 2 * minPane + separator && bounds.height >= 320);
   const limit = bounds && room ? Math.max(20, minPane / (bounds.width - separator) * 100) : 20;
   const clamp = (value: number) => Math.max(limit, Math.min(100 - limit, value));
   const shown = clamp(share);
-  const resize = (value: number) => setShare(clamp(value));
-  const layout = !tree ? "map" : !map ? "tree" : view === "split" && !room ? lastPane.current : view;
+  const resize = (value: number) => update({ share: clamp(value) });
+  const layout = !tree ? "map" : !map ? "tree" : view === "split" && !room ? lastPane : view;
   const hasTools = !!controls || !!(tree && map);
   const selected = selection && <div className="spatial-reading-selection">{selection}</div>;
   return (
@@ -69,7 +73,7 @@ export function SpatialWorkbench({
                   disabled={item === "split" && !room}
                   title={item === "split" && !room ? "画布较小，专注画布或扩大窗口可并列查看" : undefined}
                   onClick={() => {
-                    if (item !== "split") lastPane.current = item;
+                    if (item !== "split") update({ lastPane: item });
                     onView(item);
                   }}
                 >
@@ -89,7 +93,10 @@ export function SpatialWorkbench({
         ref={canvas}
         onPointerDownCapture={event => {
           const pane = (event.target as Element).closest(".spatial-pane");
-          if (pane) lastPane.current = pane === canvas.current?.firstElementChild ? "map" : "tree";
+          if (pane) {
+            const next = map && pane === canvas.current?.firstElementChild ? "map" : "tree";
+            if (next !== lastPane) update({ lastPane: next });
+          }
         }}
         style={{
           gridTemplateColumns:

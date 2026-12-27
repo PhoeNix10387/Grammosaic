@@ -34,6 +34,13 @@ from grammosaic.research.operation_receipts import read_receipt, request_digest,
 from grammosaic.research.privacy import finish_deletion
 
 
+class ViewPositionChanged(ConflictError):
+    """Only a superseded navigation position may be retried against a fresh view."""
+
+    code = "view_position_changed"
+    user_message = "浏览位置已在其他窗口更新。"
+
+
 def now():
     return utc_now().isoformat()
 
@@ -184,10 +191,17 @@ class ResearchService:
         except (OperationalError, OSError) as error:
             raise ResearchReadInterrupted() from error
 
-    def get(self, owner, identity):
+    def get(self, owner, identity, *, include_processing=False):
         try:
             with self.database.session() as s:
-                return open_record(self.owned(s, owner, identity))
+                if include_processing:
+                    s.execute(text("BEGIN"))
+                value = open_record(self.owned(s, owner, identity))
+                if include_processing:
+                    from grammosaic.app.research.processing_drafts import processing_drafts
+
+                    value["processing_drafts"] = processing_drafts(s, identity)
+                return value
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise UnreadableResearchError() from error
         except (OperationalError, OSError) as error:
@@ -472,24 +486,17 @@ class ResearchService:
             r.updated_at = now()
             return output(r)
         if action == "view":
-            if body["expected_version"] != r.view_version:
-                raise ConflictError("View version changed")
             from grammosaic.app.research.continuity import preserve_view_continuity
 
             body["view"] = preserve_view_continuity(
                 r.view, body["view"], continuity_explicit="continuity" in body["view"]
             )
+            if body["expected_version"] < r.view_version:
+                raise ViewPositionChanged
+            if body["expected_version"] > r.view_version:
+                raise ConflictError("View version changed")
             if body["view"].get("card"):
                 self.validate_measurements(r, [body["view"]["card"]])
-            from grammosaic.research.materials import saved_materials
-
-            for page in body["view"]["processing_pages"]:
-                saved_materials(r.payload, page["material_ids"])
-                calculation_id = page["draft"]["reductionId"]
-                if calculation_id and not any(
-                    item["id"] == calculation_id for item in r.payload.get("reductions", [])
-                ):
-                    raise NotFoundError("本研究中没有该降维计算")
             from grammosaic.research.analyses import get as get_analysis
 
             for analysis_id in [
@@ -587,7 +594,7 @@ class ResearchService:
             adopted.update(item["measurement"]["id"] for item in trial["variables"])
         missing = set(identities) - adopted
         if missing:
-            raise ConflictError("请先将所选变量采用到材料架，再进行探索、试验或分析。")
+            raise ConflictError("请先将所选变量保存到本研究，再进行探索、试验或分析。")
 
     def validate_measurements(self, record, variables):
         products = {
@@ -653,10 +660,9 @@ class ResearchService:
 
         request = AddLiterature.model_validate(request)
         if request.source_ref:
-            from grammosaic.app.evidence.references import (
+            from grammosaic.research.evidence_readings import (
                 LocatedValue,
                 saved_literature_context,
-                selected_source_observation,
             )
 
             try:
@@ -670,25 +676,18 @@ class ResearchService:
                 ref = request.source_ref
             value = selection.value
             source = value["source"]
-            release = source.get("release") or (artifact.get("resource_versions") or {}).get("literature")
+            release = source.get("release") or (artifact.get("resource_versions") or {}).get(
+                "literature"
+            )
             if source.get("kind") not in {"web", "upload"} and not source.get("title"):
                 try:
-                    metadata = material_metadata(self.config.literature_root, source["work_id"], release)
+                    metadata = material_metadata(
+                        self.config.literature_root, source["work_id"], release
+                    )
                 except (KeyError, ValueError) as error:
                     raise ConflictError("无法从该馆藏版本确认作品信息。") from error
                 value = {**value, "source": {**metadata, **source, "title": metadata["title"]}}
-            observation = selected_source_observation(artifact, ref.partition("#")[2]) or {}
-            context = value.get("context") or value.get("content")
-            hit = context.get("hit") if isinstance(context, dict) else None
-            reading = {**(value.get("reading") or {}), **observation}
-            if isinstance(hit, dict):
-                reading["location"] = {
-                    k: hit[k] for k in ("id", "page", "pages", "chapter", "section_path") if k in hit
-                }
-            return acquired_material(
-                LocatedValue(ref, {**value, "reading": reading}),
-                release=release,
-            )
+            return acquired_material(LocatedValue(ref, value), release=release)
         self.get(owner, research_id)
         try:
             value = material_metadata(self.config.literature_root, request.work_id, request.release)
@@ -705,7 +704,9 @@ class ResearchService:
         request = AddLiterature.model_validate(request)
         materials = [self.read_literature(owner, research_id, request)]
         for item in request.other_readings:
-            materials.append(self.read_literature(owner, research_id, {"source_ref": item.source_ref}))
+            materials.append(
+                self.read_literature(owner, research_id, {"source_ref": item.source_ref})
+            )
         basis = [
             self.read_literature(owner, research_id, {"source_ref": ref})["source_ref"]
             for ref in request.basis_refs
@@ -840,6 +841,8 @@ class ResearchService:
         )
 
     def save_exploration(self, owner, research_id, query, *, task_context=None):
+        if query and query.input_materials:
+            self.normalize_material_scopes(query.input_materials, ())
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             record = self.owned(session, owner, research_id)
@@ -856,9 +859,7 @@ class ResearchService:
             session.commit()
             return output(record)
 
-    def read_exploration(self, owner, research_id, query, *, full_population=False):
-        from grammosaic.research.common_samples import freeze
-        from grammosaic.research.material_description import describe_materials
+    def exploration_parameters(self, owner, research_id, query):
         from grammosaic.research.measurement_interpretations import exploration_inputs
         from grammosaic.research.objects import ResearchExplorationQuery
         from grammosaic.research.transforms import saved_products
@@ -872,6 +873,15 @@ class ResearchService:
                 research_id,
                 list(dict.fromkeys(reading.measurement.id for _, reading in inputs)),
             )
+        return request, inputs, products
+
+    def read_exploration(
+        self, owner, research_id, query, *, full_population=False, include_sample_observations=False
+    ):
+        from grammosaic.research.common_samples import freeze
+        from grammosaic.research.material_description import describe_materials
+
+        request, inputs, products = self.exploration_parameters(owner, research_id, query)
         try:
             return describe_materials(
                 self.exploration_assets(),
@@ -880,17 +890,19 @@ class ResearchService:
                 inputs,
                 products,
                 full_population=full_population,
+                include_sample_observations=include_sample_observations,
                 save_sample=lambda population, sample: freeze(self, owner, research_id, population, sample),
             )
         except FrozenAssetChangedError as error:
             raise AssetChangedError(str(error)) from error
 
-    def measurement_reading(self, owner, research_id, material_id):
+    def measurement_reading(self, owner, research_id, material_id, *, adoption_digest=None):
         from grammosaic.research.measurement_interpretations import read
-
         from grammosaic.research.publication import linked_reading
 
-        return linked_reading(self, read(self, owner, research_id, material_id))
+        return linked_reading(
+            self, read(self, owner, research_id, material_id, adoption_digest=adoption_digest)
+        )
 
     def source_measurement_reading(self, identifier):
         from grammosaic.errors import InvalidInputError
@@ -907,7 +919,6 @@ class ResearchService:
     ):
         """Read source documentation on demand, independently of research interpretation."""
         from grammosaic.data.variables.source_details import source_details
-
         from grammosaic.research.publication import linked_details
 
         result = source_details(
@@ -923,7 +934,6 @@ class ResearchService:
         self, owner, research_id, material_id, command, *, task_context=None
     ):
         from grammosaic.research.measurement_interpretations import save
-
         from grammosaic.research.publication import linked_reading
 
         result = save(self, owner, research_id, material_id, command, task_context=task_context)
@@ -1047,6 +1057,8 @@ class ResearchService:
                 values.append(material)
                 if item.get("adoption"):
                     origins[material["id"]] = item
+            if len({value["id"] for value in values}) != len(values):
+                raise ConflictError("不能同时用两个版本覆盖同一份材料。请分别另存。")
             self.validate_measurements(record, [item["measurement"] for item in values])
             publish_materials(record, values, readings=readings, origins=origins)
             current = deepcopy(current)
@@ -1086,12 +1098,12 @@ class ResearchService:
         ):
             raise StaleVersionError("助手任务已停止，不能继续修改研究。")
         if not existing_run:
-            from grammosaic.assistant.tasks.interjections import yield_if_queued
+            from grammosaic.research.task_admission import yield_if_queued
 
             # Preparation may have taken time after tool_started. Decide the
             # write against the question queue inside the actual transaction.
             yield_if_queued(session, task, during_write=True)
-        from grammosaic.assistant.tasks.turn_changes import record_turn_changes
+        from grammosaic.research.turn_changes import record_turn_changes
 
         record_turn_changes(session, task)
         return task

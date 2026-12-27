@@ -1,7 +1,15 @@
 """Identify the units behind a checked rate or contrast without relying on chart order."""
 
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import (
+    ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
+    Decimal,
+    DecimalException,
+    Inexact,
+    InvalidOperation,
+    localcontext,
+)
 from math import isclose, isfinite
 from typing import Literal
 
@@ -47,20 +55,41 @@ class ContributionChange(Model):
     limitation: str | None = None
 
 
-def checked_units(comparison, columns, rows):
-    """Check one explicitly bound member table at save or on detail read.
+def sum_weights(values):
+    """Preserve all decimal places, including when small contributions join large ones."""
+    values = list(values)
+    if not values:
+        return Decimal(0)
+    if len(values) == 1:
+        return values[0]
+    try:
+        with localcontext() as context:
+            lowest_place = min(v.as_tuple().exponent for v in values)
+            needed = max(v.adjusted() for v in values) - lowest_place + 1 + len(str(len(values)))
+            context.prec = max(context.prec, min(context.Emax, needed))
+            context.traps[Inexact] = True
+            return sum(values, Decimal(0))
+    except DecimalException as error:
+        raise InvalidInputError(
+            "Comparison weights exceed the supported exact decimal sum"
+        ) from error
+
+
+def read_members(source, kind, columns, rows, *, weighted):
+    """Read stable units and calculate each operand directly from the eligible rows.
 
     Unspecified identities stay unspecified. An identifier is never a row ordinal.
     """
-    source = comparison.member_source
-    if (source.focal is not None) != (comparison.kind != "proportion") or (
-        source.reference is not None
-    ) != (comparison.kind == "group_contrast"):
+    if kind not in {"proportion", "baseline_shift", "group_contrast"}:
+        raise InvalidInputError(f"Unknown comparison kind: {kind!r}.")
+    if (source.focal is not None) != (kind != "proportion") or (source.reference is not None) != (
+        kind == "group_contrast"
+    ):
         raise InvalidInputError(
             "Supply a focal condition for a baseline shift, both conditions for a group "
             "contrast, and no conditions for a single rate."
         )
-    if bool(source.weight_column) != bool(comparison.weighting):
+    if bool(source.weight_column) != weighted:
         raise InvalidInputError("Only a weighted comparison takes a member weight column.")
     needed = set(source.keys) | {
         term.column for term in (source.event, source.focal, source.reference) if term
@@ -124,32 +153,55 @@ def checked_units(comparison, columns, rows):
             group="focal" if focal else "reference" if reference else "other",
         )
 
-    for side in ("focal", "reference"):
+    def total(selected):
+        return sum_weights(Decimal(u.weight) for u in selected) if weighted else len(selected)
+
+    totals = {}
+    sides = ("focal",) if kind == "proportion" else ("focal", "reference")
+    for side in sides:
+        overall = kind == "baseline_shift" and side == "reference"
+        members = [u for u in units.values() if overall or u.group == side]
+        totals[side] = {
+            "numerator": total([u for u in members if u.value == source.event.value]),
+            "denominator": total(members),
+        }
+    return units, totals
+
+
+def check_total(source, side, role, total, stated, *, single_cell=False):
+    """A CSV cell can show a rounded sum. It never supplies the member estimate."""
+    if total == stated:
+        return
+    if source.weight_column and total and stated:
+        # Retain the existing allowance for floating-point summation in a script.
+        if isfinite(float(total)) and isclose(total, stated, rel_tol=1e-12, abs_tol=0):
+            return
+        # Only a single cell specifies the display precision for the entire sum.
+        # There is no per-cell allocation with which to verify rounded partial sums.
+        if single_cell and stated.as_tuple().exponent < 0:
+            with localcontext() as context:
+                context.prec = max(context.prec, len(stated.as_tuple().digits))
+                context.traps[InvalidOperation] = False
+                # CSV writers differ on exact ties. Both conventional rules round to nearest.
+                for rule in (ROUND_HALF_UP, ROUND_HALF_EVEN):
+                    if total.quantize(stated, rounding=rule) == stated:
+                        return
+    raise InvalidInputError(
+        f"{source.artifact_name} gives {total} for {side} {role}, saved total {stated}."
+    )
+
+
+def checked_units(comparison, columns, rows):
+    """Recheck a saved estimate against its bound rows before attributing a change."""
+    source = comparison.member_source
+    units, totals = read_members(
+        source, comparison.kind, columns, rows, weighted=comparison.weighting is not None
+    )
+    suffix = "_weight" if source.weight_column else "_count"
+    for side, operands in totals.items():
         group = getattr(comparison, side)
-        if group is None:
-            continue
-        members = [
-            u
-            for u in units.values()
-            if u.group == side or (comparison.kind == "baseline_shift" and side == "reference")
-        ]
-        for role in ("numerator", "denominator"):
-            selected = [
-                u for u in members if role == "denominator" or u.value == source.event.value
-            ]
-            if source.weight_column:
-                total = sum((Decimal(u.weight) for u in selected), Decimal(0))
-                stated = getattr(group, role + "_weight")
-                # Decimal source values may have been summed in floating point in the script.
-                matches = isclose(total, stated, rel_tol=1e-12, abs_tol=0)
-            else:
-                total = len(selected)
-                stated = getattr(group, role + "_count")
-                matches = total == stated
-            if not matches:
-                raise InvalidInputError(
-                    f"{source.artifact_name} gives {total} for {side} {role}, saved total {stated}."
-                )
+        for role, total in operands.items():
+            check_total(source, side, role, total, getattr(group, role + suffix))
     return units
 
 

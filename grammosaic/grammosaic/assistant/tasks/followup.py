@@ -93,12 +93,16 @@ def _sample_key(sample):
     focus = sample.get("sample_reading") or {}
     return (
         sample["sample_ref"],
-        tuple(focus.get("axes") or ()),
+        # Whole tables are views collected under "tables". Only a cell needs
+        # its axes to disambiguate the same codes in a different direction.
+        tuple(focus.get("axes") or ()) if focus.get("cell") else (),
         tuple(focus.get("cell") or ()),
         focus.get("metric"),
         focus.get("member_index"),
         focus.get("weighting", "members"),
         json.dumps(focus.get("audit"), sort_keys=True),
+        json.dumps(focus.get("estimate"), sort_keys=True),
+        json.dumps(focus.get("design"), sort_keys=True),
     )
 
 

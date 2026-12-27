@@ -15,15 +15,6 @@ def digest(value):
     ).hexdigest()
 
 
-def public(value):
-    """Keep source identities; local filesystem paths are host details."""
-    if isinstance(value, dict):
-        return {k: public(v) for k, v in value.items() if k not in {"pdf_path", "source_path"}}
-    if isinstance(value, list):
-        return [public(v) for v in value]
-    return value
-
-
 class ToolFailure(Exception):
     def __init__(self, code, message):
         self.code, self.message = code, message
@@ -60,11 +51,21 @@ class Tool:
 
     # Discovery identifies capabilities; description retains the full native call contract.
     discovery_summary: str = ""
+    # An action on a returned object is useful only if the role can expose it.
+    next_actions: tuple[tuple[str, str], ...] = ()
+
+    def instructions(self, permitted=None):
+        if not self.next_actions:
+            return self.description
+        return " ".join([
+            self.description,
+            *(text for name, text in self.next_actions if permitted is None or name in permitted),
+        ])
 
     def descriptor(self):
         return {
             "name": self.name,
-            "description": self.description,
+            "description": self.instructions(),
             "effect": self.effect,
             "input": self.input.model_json_schema(),
             "output": self.output.model_json_schema(),

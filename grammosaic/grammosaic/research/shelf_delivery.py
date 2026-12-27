@@ -75,11 +75,12 @@ def new_item(request, text, event_id):
     )
 
 
-def _current_shelf_material(payload, identity):
-    if identity not in payload["bag"]:
-        return None
+def _registered_material(payload, identity):
+    """A pin is presentation state. Delivery depends on the reusable adoption."""
     material = next((value for value in payload["materials"] if value["id"] == identity), None)
-    if material is None or any(
+    if not material or material.get("reference_only") or not material.get("adoption"):
+        return None
+    if any(
         excluded(exclusion, material) for exclusion in payload.get("exclusions", [])
     ):
         return None
@@ -87,13 +88,13 @@ def _current_shelf_material(payload, identity):
 
 
 def pending_shelf_items(payload, delegation):
-    """Requested adoptions that would fail delivery against the shelf as it stands."""
+    """Requested adoptions that have been removed, excluded, changed or never delivered."""
     for item in delegation.get("shelf_delivery", []):
         if item["withdrawn"]:
             continue
         selected = item["material"]
         if selected is None or not same_material(
-            selected, _current_shelf_material(payload, selected["id"])
+            selected, _registered_material(payload, selected["id"])
         ):
             yield item
 
@@ -105,7 +106,7 @@ def require_shelf_delivery(record, delegation):
     ]
     if missing:
         raise InvalidInputError(
-            "Requested reusable materials are missing or changed in the ordinary shelf: "
+            "Requested reusable materials are missing, excluded or changed: "
             + "; ".join(missing)
             + ". Save the requested materials and select their exact material IDs for delivery."
         )
@@ -131,7 +132,7 @@ def _select(session, record, items, change):
     item = _item(items, change)
     if item.withdrawn:
         raise InvalidInputError("The expert withdrew this shelf delivery item")
-    material = _current_shelf_material(record.payload, change.material_id)
+    material = _registered_material(record.payload, change.material_id)
     if material is not None and material["measurement"] != change.measurement.model_dump():
         raise InvalidInputError(
             "The shelf material does not carry the exact requested measurement identity"
@@ -139,7 +140,7 @@ def _select(session, record, items, change):
     reading = saved_reading(store_for(session), record.id, material) if material else None
     if reading is None:
         raise InvalidInputError(
-            "Select a saved adoption by exact material ID from the ordinary shelf"
+            "Select an available saved adoption by exact material ID in this study"
         )
     definition = reading.measurement
     if item.material_kind == "derived":

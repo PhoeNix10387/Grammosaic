@@ -27,7 +27,7 @@ import {
 vi.mock("../../shared/api/visualizations", () => ({
   visualizationsApi: { list: vi.fn() },
 }));
-vi.mock("../samples/DomainVisualization", () => ({
+vi.mock("../samples/LazyDomainVisualization", () => ({
   DomainVisualizationReading: ({
     id,
     objectKeys,
@@ -69,6 +69,8 @@ vi.mock("../../shared/api/researchActions", () => ({
 }));
 vi.mock("../code/CodeRunsPanel", () => ({
   CodeRunsPanel: ({
+    reading,
+    overview,
     selectionRequest,
     discussionRecords,
     figureFindings,
@@ -76,6 +78,8 @@ vi.mock("../code/CodeRunsPanel", () => ({
     onReference,
   }: {
     onReference?: (reference: ResearchObjectReference | null) => void;
+    reading?: { run_id: string };
+    overview?: React.ReactNode;
     selectionRequest?: { artifact_name?: string };
     discussionRecords: React.ReactNode;
     figureFindings?: React.ReactNode;
@@ -85,7 +89,9 @@ vi.mock("../code/CodeRunsPanel", () => ({
       data-testid="code-reader"
       data-active={active}
       data-request={selectionRequest?.artifact_name}
+      data-run={reading?.run_id}
     >
+      {!reading && overview}
       已保存的研究图形
       {figureFindings}
       <button
@@ -296,6 +302,40 @@ it("shows judgments citing the selected original table without presenting them a
   expect(await screen.findByRole("region", { name: "对应解读" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "图中发现" })).toBeNull();
   expect(screen.queryByRole("region", { name: "引用此文件的判断" })).toBeNull();
+});
+
+it("matches a run's automatically opened table to findings from that calculation only", async () => {
+  const file = "counts.csv";
+  const runs = ["earlier", "current"].map((id) => ({
+    id,
+    status: "succeeded",
+    artifacts: [{name: file, media_type: "text/csv", size: 64}],
+  } as CodeRun));
+  vi.mocked(codeApi.findings).mockResolvedValue([
+    ...runs.map(({id}) => ({
+      ...claim,
+      id,
+      summary: id === "earlier" ? "用旧分母计算" : "重新核对两种分母",
+      code_targets: [{kind: "code" as const, id, artifact_name: file}],
+    })),
+    {
+      ...claim,
+      id: "old-run",
+      summary: "此前计算的判断",
+      code_targets: [{kind: "code", id: "earlier"}],
+    },
+  ]);
+  const common = {...props, runs, analysisId: "inheritance"};
+  const view = render(<ResearchResults {...common} />);
+  expect((await screen.findByLabelText("对应解读")).textContent).toContain("重新核对两种分母");
+  expect(screen.queryByText("用旧分母计算")).toBeNull();
+  expect(screen.queryByText("此前计算的判断")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name: "收起表下解读"}));
+  view.rerender(<ResearchResults {...common} reading={{run_id: "earlier"}} />);
+  expect(screen.getByRole("region", {name: "对应解读"}).textContent).toContain("用旧分母计算");
+  expect(screen.getByLabelText("分析整体解读").textContent).toContain("此前计算的判断");
+  expect(screen.queryByText("重新核对两种分母")).toBeNull();
+  expect(codeApi.findings).toHaveBeenCalledTimes(1);
 });
 
 it("never displays an old run's interpretation while the newly selected run loads", async () => {
@@ -557,18 +597,19 @@ it("keeps the displayed domain view until the workspace requests a different one
     replaces: null,
   } as VisualizationSummary;
   vi.mocked(visualizationsApi.list).mockResolvedValue([original]);
-  const rendered = render(<ResearchResults {...props} />);
+  const rendered = render(<ResearchResults {...props} reading={null} />);
   expect(await screen.findByText("领域图 first")).toBeTruthy();
   vi.mocked(visualizationsApi.list).mockResolvedValue([
     original,
     { ...original, id: "second", title: "更新地图", replaces: "first" },
   ]);
-  rendered.rerender(<ResearchResults {...props} version="v2" />);
+  rendered.rerender(<ResearchResults {...props} reading={null} version="v2" />);
   await screen.findByRole("option", { name: "更新地图" });
   expect(screen.getByText("领域图 first")).toBeTruthy();
   rendered.rerender(
     <ResearchResults
       {...props}
+      reading={null}
       version="v2"
       domainPosition={{
         kind: "visualization",
@@ -584,7 +625,7 @@ it("keeps the displayed domain view until the workspace requests a different one
     target: { value: "domain:first" },
   });
   expect(await screen.findByText("领域图 first")).toBeTruthy();
-  rendered.rerender(<ResearchResults {...props} version="v3" />);
+  rendered.rerender(<ResearchResults {...props} reading={null} version="v3" />);
   await waitFor(() => expect(visualizationsApi.list).toHaveBeenCalledTimes(3));
   expect(screen.getByText("领域图 first")).toBeTruthy();
 });
@@ -602,7 +643,7 @@ it("isolates saved domain views by exact analysis membership and ignores another
   } as VisualizationSummary;
   vi.mocked(visualizationsApi.list).mockResolvedValue([first, other]);
   const rendered = render(
-    <ResearchResults {...props} analysisId="a" visualizationIds={["first"]} />,
+    <ResearchResults {...props} reading={null} analysisId="a" visualizationIds={["first"]} />,
   );
   expect(await screen.findByText("领域图 first")).toBeTruthy();
   expect(screen.queryByText("领域图 other")).toBeNull();
@@ -611,6 +652,7 @@ it("isolates saved domain views by exact analysis membership and ignores another
   rendered.rerender(
     <ResearchResults
       {...props}
+      reading={null}
       analysisId="a"
       visualizationIds={["first"]}
       domainPosition={{
@@ -625,7 +667,7 @@ it("isolates saved domain views by exact analysis membership and ignores another
   expect(screen.getByText("领域图 first")).toBeTruthy();
   expect(screen.queryByText("领域图 other")).toBeNull();
   rendered.rerender(
-    <ResearchResults {...props} analysisId="b" visualizationIds={["other"]} />,
+    <ResearchResults {...props} reading={null} analysisId="b" visualizationIds={["other"]} />,
   );
   expect(await screen.findByText("领域图 other")).toBeTruthy();
   expect(screen.queryByText("领域图 first")).toBeNull();
@@ -639,6 +681,36 @@ it("does not fall back to all domain views for an empty analysis scope", async (
   await waitFor(() => expect(visualizationsApi.list).toHaveBeenCalled());
   expect(screen.queryByRole("tab", { name: "领域视图" })).toBeNull();
   expect(codeApi.findings).not.toHaveBeenCalled();
+});
+
+it("keeps an unavailable run address while other plots and calculations are available", () => {
+  render(<ResearchResults {...props} analysisId="a" visualizationIds={["map"]} visualizations={[map]}
+    overview={<p>完整目录</p>}
+    reading={{ run_id: "missing", artifact_name: "original.csv" }}
+    runs={[run]} />);
+  expect(screen.getByTestId("code-reader").dataset.run).toBe("missing");
+  expect(screen.queryByText("领域图 map")).toBeNull();
+  expect(screen.queryByText("完整目录")).toBeNull();
+  expect(codeApi.findings).not.toHaveBeenCalled();
+  expect(memoryApi.findings).not.toHaveBeenCalled();
+});
+
+it("offers every saved domain view in the full analysis and does not pick one by its position", async () => {
+  const other = { ...map, id: "map2", title: "另一个范围" };
+  const index = { ...props, reading: null, analysisId: "a",
+    visualizationIds: ["map", "map2"], overview: <p>完整目录</p> };
+  const view = render(<ResearchResults {...index} visualizations={[map, other]} />);
+  expect(await screen.findByText("完整目录")).toBeTruthy();
+  expect(screen.queryByText(/领域图 /)).toBeNull();
+  expect(memoryApi.findings).not.toHaveBeenCalled();
+  view.rerender(<ResearchResults {...index} visualizations={[other, map]} />);
+  expect(screen.queryByText(/领域图 /)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "另一个范围" }));
+  expect(await screen.findByText("领域图 map2")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox", { name: "结果内容" }), { target: { value: "code" } });
+  expect(screen.getByText("完整目录").closest("[hidden]")).toBeNull();
+  expect(screen.getByText("领域图 map2").closest("[hidden]")).toBeTruthy();
+  expect(props.onOpen).not.toHaveBeenCalled();
 });
 
 it("switches the main reading area between figures and sample maps without re-reading an unchanged finding", async () => {

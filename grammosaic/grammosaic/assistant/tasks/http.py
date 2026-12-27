@@ -1,20 +1,21 @@
 """Owned task and selected-source HTTP routes; no client filesystem paths."""
 
-import hashlib
 import json
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from research_literature.errors import LiteratureUnavailableError
+from research_literature.reading.validation import validate_file
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
 
-from grammosaic import assistant
+from grammosaic import policy
 from grammosaic.app.research.contracts import Model
-from grammosaic.assistant.literature import catalogue_literature
 from grammosaic.assistant.tasks.store import (
-    ACTIVE,
     ReplaceUserMessage,
     StartTask,
     TaskCommand,
@@ -24,6 +25,8 @@ from grammosaic.assistant.tasks.store import (
 )
 from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.assistant.tools.contracts import ToolResult
+from grammosaic.research.publication import public_library_reading
+from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 
 
 class SourceOut(Model):
@@ -84,8 +87,10 @@ def install_routes(app, runtime, user, config):
         if values is None:
             return Response(status_code=304, headers=headers)
         response.headers.update(headers)
-        if view == "workbench" and not assistant.MULTI_AGENT_ENABLED:
-            values = [row for row in values if not row.worker or row.status not in ACTIVE]
+        if view == "workbench" and not policy.MULTI_AGENT_ENABLED:
+            values = [
+                row for row in values if not row.worker or row.status not in ACTIVE_TASK_STATES
+            ]
         return values
 
     @app.post("/api/researches/{research_id}/tasks", response_model=TaskOut, status_code=202)
@@ -219,13 +224,29 @@ def install_routes(app, runtime, user, config):
         check(current.id, research_id, release)
         try:
             with LiteratureKnowledgeBase(config.literature_root) as library:
-                values = catalogue_literature(library, query=query, priority=priority)
-                return {
-                    "release": release,
-                    "total": len(values),
-                    "offset": offset,
-                    "items": values[offset : offset + limit],
+                values = library.catalogue_page(
+                    query=query, priority=priority, offset=offset, limit=limit, prefer_p1=True
+                )
+                page = values["items"]
+                # A suppressed version and its replacement need not match the same title.
+                replacements = {
+                    item["canonical_work_id"] for item in page
+                    if item.get("status") == "suppressed" and item.get("canonical_work_id")
                 }
+                if replacements:
+                    active = {
+                        item["work_id"]: item
+                        for item in library.catalogue(work_ids=sorted(replacements))
+                        if item.get("status") == "active"
+                    }
+                    page = [
+                        {**item, "canonical_work": active[item["canonical_work_id"]]}
+                        if item.get("status") == "suppressed" and item.get("canonical_work_id") in active
+                        else item
+                        for item in page
+                    ]
+                check(current.id, research_id, release)
+                return {"release": release, **values, "items": page}
         except ValueError as exc:
             raise HTTPException(409, "文献目录校验不匹配。") from exc
 
@@ -257,9 +278,7 @@ def install_routes(app, runtime, user, config):
                 from grammosaic.assistant.tasks.source_reading import present_book
 
                 present_book(value, library, getattr(store.service, "evidence", None))
-                value["source"].pop("pdf_path", None)
-                value["source"].pop("source_path", None)
-                return {"release": release, **value}
+                return {"release": release, **public_library_reading(value)}
         except KeyError as exc:
             raise HTTPException(404, "未找到该来源位置。") from exc
         except LiteratureUnavailableError as exc:
@@ -267,7 +286,7 @@ def install_routes(app, runtime, user, config):
         except ValueError as exc:
             raise HTTPException(409, "来源版本或校验不匹配。") from exc
 
-    def source_file(research_id, document_id, release, current, *, pdf_only=False):
+    def source_file(research_id: str, document_id: str, release: str, current: CurrentUser):
         store.service.get(current.id, research_id)
         try:
             with LiteratureKnowledgeBase(config.literature_root) as library:
@@ -275,25 +294,29 @@ def install_routes(app, runtime, user, config):
                     raise HTTPException(409, "文献证据版本已变化。")
                 source = library.document_source(document_id)
                 source_format = source.get("source_format", "pdf")
-                if source_format not in {"pdf", "html"} or (pdf_only and source_format != "pdf"):
+                if source_format not in {"pdf", "html"}:
                     raise HTTPException(404, "未找到该来源文件。")
                 path = Path(source.get("source_path") or source["pdf_path"])
-                with path.open("rb") as f:
-                    digest = hashlib.file_digest(f, "sha256").hexdigest()
-                if digest != source["file_sha256"]:
-                    raise HTTPException(409, "来源文件校验不匹配。")
-                headers = {"ETag": '"' + digest + '"', "X-Content-Type-Options": "nosniff"}
-                if source_format == "html":
-                    headers["Content-Security-Policy"] = (
-                        "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
-                        "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-                    )
-                return FileResponse(
-                    path,
-                    media_type="text/html" if source_format == "html" else "application/pdf",
-                    headers=headers,
-                    content_disposition_type="inline",
-                )
+                digest = source["file_sha256"]
+                # Starlette reopens a path for each range. Pin the checked immutable
+                # inode for the request or stream to a checked, private snapshot.
+                if Path("/proc/self/fd").is_dir():
+                    expected = validate_file(path, digest)
+                    with path.open("rb") as stream:
+                        stat = os.fstat(stream.fileno())
+                        if expected[1:] != (
+                            stat.st_dev, stat.st_ino, stat.st_size,
+                                stat.st_mtime_ns, stat.st_ctime_ns
+                        ):
+                            raise HTTPException(409, "来源文件校验不匹配。")
+                        yield f"/proc/self/fd/{stream.fileno()}", source_format, digest
+                else:
+                    with tempfile.NamedTemporaryFile(delete_on_close=False) as copy:
+                        with path.open("rb") as stream:
+                            shutil.copyfileobj(stream, copy)
+                        copy.flush()
+                        validate_file(Path(copy.name), digest)
+                        yield copy.name, source_format, digest
         except KeyError as exc:
             raise HTTPException(404, "未找到该来源文件。") from exc
         except (FileNotFoundError, OSError) as exc:
@@ -301,10 +324,26 @@ def install_routes(app, runtime, user, config):
         except ValueError as exc:
             raise HTTPException(409, "来源版本或文件校验不匹配。") from exc
 
+    SourceFile = Annotated[tuple, Depends(source_file, scope="request")]
+
     @app.get("/api/researches/{research_id}/sources/{document_id}/file")
-    def original_file(research_id: str, document_id: str, release: str, current: CurrentUser):
-        return source_file(research_id, document_id, release, current)
+    def original_file(snapshot: SourceFile):
+        path, source_format, digest = snapshot
+        headers = {"ETag": '"' + digest + '"', "X-Content-Type-Options": "nosniff"}
+        if source_format == "html":
+            headers["Content-Security-Policy"] = (
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+                "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            )
+        return FileResponse(
+            path,
+            media_type="text/html" if source_format == "html" else "application/pdf",
+            headers=headers,
+            content_disposition_type="inline",
+        )
 
     @app.get("/api/researches/{research_id}/sources/{document_id}/pdf")
-    def pdf(research_id: str, document_id: str, release: str, current: CurrentUser):
-        return source_file(research_id, document_id, release, current, pdf_only=True)
+    def pdf(snapshot: SourceFile):
+        if snapshot[1] != "pdf":
+            raise HTTPException(404, "未找到该来源文件。")
+        return original_file(snapshot)

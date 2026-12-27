@@ -134,6 +134,19 @@ def test_no_implicit_build_and_invalid_selectors(tmp_path, prepared):
     ]
 
 
+def test_empty_discovery_export_retains_field_order(prepared, tmp_path):
+    selection = {"form": "discovery", "discovery_kind": "measurements"}
+    fields = [col["field"] for col in invoke(prepared, **selection)["columns"]]
+    path = tmp_path.parent / (tmp_path.name + "-empty.csv")
+    result = invoke(
+        prepared, **selection, mode="export", query="no such measurement",
+        output_path=str(path), output_format="csv",
+    )
+    assert result["ok"] and result["row_count"] == 0
+    with path.open(newline="", encoding="utf8") as stream:
+        assert list(csv.reader(stream)) == [fields]
+
+
 def test_cli_discovery_options():
     parsed = build_parser().parse_args(
         [

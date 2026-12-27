@@ -118,7 +118,7 @@ def test_visual_objects_groups_and_original_csv_order(visual):
     ]
     source = receipt["data"]["value"]["visual_selection"]["items"][0]["sources"][0]
     assert source["plotted_values"] == [["Same", "2"]]
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
     assert resolve({"E1": {"status": "ok", "data": {"value": frozen}}}, source["records_read"]["arguments"]["result_ref"])["rows"][0][-1] == "2"
     selected = frozen["visual_selection"]
     assert selected["title"] == "Synthetic records"

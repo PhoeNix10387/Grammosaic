@@ -240,7 +240,7 @@ def build_code_measurement(
     if anchor_input.fields:
         if original.object_kind not in {"language", "society"}:
             raise InvalidInputError(
-                "加入材料架须明确语言或社会对象。可将原表作为辅助输入，并另指明输出对象。"
+                "保存为研究变量须明确语言或社会对象。可将原表作为辅助输入，并另指明输出对象。"
             )
         bound = set(anchor_input.object_mapping.values())
         if declaration.coverage == "full" and keys - bound:

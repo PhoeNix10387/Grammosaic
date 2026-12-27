@@ -3,25 +3,37 @@
 from collections import defaultdict
 from uuid import uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from grammosaic.app import storage as db
-from grammosaic.research.inquiry import visible_revision
+from grammosaic.errors import ConflictError
+from grammosaic.research.comparison_links import ResearchComparison
+from grammosaic.research.inquiry import AnalysisUse, visible_revision
+from grammosaic.research.objects import RecordTarget
 
 
 def _link(item):
     if isinstance(item, str):
         return item
-    if "measurement" in item:
-        return item["measurement"]["id"], item["measurement"]["digest"]
-    return item["analysis_id"]
+    if reference := item.get("measurement") or item.get("adoption"):
+        return reference["id"], reference["digest"]
+    if "target" in item and "purpose" in item:
+        return RecordTarget.model_validate(item["target"]).location_key(), item.get("role")
+    if "label" in item:
+        return item["label"]
+    if "kind" in item:
+        # Two citations can select distinct rows, marks or files of the same run.
+        return RecordTarget.model_validate(item).location_key()
+    return AnalysisUse.model_validate(item).key()
 
 
 def _reapply(previous, edited, base):
     """Replay what a later editor changed, never the entire inherited snapshot."""
     if previous == edited:
         return base
-    if isinstance(previous, list):
+    if isinstance(previous, list) and isinstance(edited, list):
+        base = base or []
         old = {_link(i): i for i in previous}
         kept = {_link(i): i for i in base}
         result = []
@@ -29,12 +41,21 @@ def _reapply(previous, edited, base):
             key = _link(item)
             if key not in old:
                 result.append(item)
+                kept.pop(key, None)  # The editor may have independently restored it.
             elif key in kept:
                 result.append(_reapply(old[key], item, kept[key]))
+            elif item != old[key] and isinstance(item, dict) and "label" in item:
+                raise ConflictError("另一窗口已修改即将撤回的比较备选。请保留原消息，另发更正。")
         # A removed link that the later editor never saw returns with the original.
-        result.extend(i for i in base if _link(i) not in old)
+        result.extend(item for key, item in kept.items() if key not in old)
         return result
     if isinstance(previous, dict) and isinstance(edited, dict) and isinstance(base, dict):
+        if ("run_id" in edited and "artifact_name" in edited) or (
+            "kind" in edited and "id" in edited
+        ):
+            # A location is indivisible. Ordered row/mark arrays cannot be merged
+            # as a list of independent links from different revisions.
+            return edited
         result = dict(base)
         for key in previous.keys() | edited.keys():
             if key not in edited:
@@ -47,6 +68,51 @@ def _reapply(previous, edited, base):
     return edited
 
 
+def _check_comparison(content, version, retired, removed, artifacts):
+    """An exact comparison cannot silently move to another question, design or source."""
+    try:
+        comparison = ResearchComparison.model_validate(content)
+    except ValidationError as error:
+        raise ConflictError("改写会破坏另一窗口修订的比较方案。请保留原消息，另发更正。") from error
+    if (
+        comparison.question_id in removed
+        or (comparison.question_id, version) in retired
+        or comparison.record_id in removed
+        or (comparison.design and comparison.design.design_ref in removed)
+        or any(
+            source.id in removed or (source.id, source.artifact_name) in artifacts
+            or (source.member_focus and (
+                source.member_focus.run_id in removed
+                or (source.member_focus.run_id, source.member_focus.artifact_name) in artifacts
+            ))
+            for case in comparison.cases
+            for source in case.sources
+        )
+    ):
+        raise ConflictError(
+            f"比较「{comparison.name}」依赖即将撤回的问题版本、判断、方案或资料。"
+            "请保留原消息，另发更正。"
+        )
+
+
+def _replay_revision(previous, edited, base):
+    if previous is None or previous == base:
+        return edited
+    result = _reapply(previous, edited, base)
+    if edited["content"]["kind"] == "comparison":
+        # bind_comparison freezes these together. Two different questions
+        # can have the same version number, which a field diff would skip.
+        keys = ("question_id", "design")
+        if any(previous["content"].get(k) != edited["content"].get(k) for k in keys):
+            for key in keys:
+                if key in edited["content"]:
+                    result["content"][key] = edited["content"][key]
+                else:
+                    result["content"].pop(key, None)
+            result["compared_question_version"] = edited["compared_question_version"]
+    return result
+
+
 def _remove_links(content, removed, artifacts):
     if content["kind"] == "concept":
         return content
@@ -55,11 +121,26 @@ def _remove_links(content, removed, artifacts):
         if use["analysis_id"] in removed:
             continue
         table = use.get("table")
-        if table and (
-            table["run_id"] in removed or (table["run_id"], table["artifact_name"]) in artifacts
+        if table and any(
+            source["run_id"] in removed or (source["run_id"], source["artifact_name"]) in artifacts
+            for source in (table, table.get("member_focus")) if source
         ):
-            use = {**use, "table": None}
+            # Never reinterpret a withdrawn citation as a statement about the
+            # entire analysis, or collapse it into another use of that analysis.
+            continue
         uses.append(use)
+    if links := content.get("material_uses"):
+        content = {
+            **content,
+            "material_uses": [i for i in links if i["adoption"]["id"] not in removed],
+        }
+    if links := content.get("evidence_uses"):
+        content = {
+            **content,
+            "evidence_uses": [
+                link for link in links if not _lost_original(link["target"], removed, artifacts)
+            ],
+        }
     return {
         **content,
         "concept_ids": [i for i in content["concept_ids"] if i not in removed],
@@ -77,19 +158,32 @@ def _restore_revisions(session, rid, removed, artifacts):
         revisions[item.subject_id].append(item)
     removed.update(key for key, chain in revisions.items() if chain[0].id in removed)
     retired = set()
-    for key, chain in revisions.items():
+    # Resolve all question addresses before inspecting frozen comparisons of them.
+    for key, chain in sorted(
+        revisions.items(), key=lambda pair: pair[1][0].payload["content"]["kind"] == "comparison"
+    ):
         base = previous = high = None
         for item in chain:
             payload = item.payload
-            original = payload["content"]
+            original = {
+                k: payload[k] for k in ("content", "compared_question_version") if k in payload
+            }
             withdrawn = item.id in removed or key in removed
             if not withdrawn:
-                current = (
-                    _reapply(previous, original, base)
-                    if previous is not None and previous != base
-                    else original
-                )
-                base = _remove_links(current, removed, artifacts)
+                base = _replay_revision(previous, original, base)
+                content = base["content"]
+                if content["kind"] == "comparison":
+                    _check_comparison(
+                        content, base.get("compared_question_version"), retired, removed, artifacts
+                    )
+                else:
+                    base = {**base, "content": _remove_links(content, removed, artifacts)}
+            elif (
+                key in removed
+                and item.id not in removed
+                and original["content"]["kind"] == "comparison"
+            ):
+                raise ConflictError("另一窗口已修订即将撤回的比较。请保留原消息，另发更正。")
             previous = original
             if not withdrawn and original == base and high is None:
                 continue
@@ -111,10 +205,20 @@ def _restore_revisions(session, rid, removed, artifacts):
                         research_id=rid,
                         subject_id=key,
                         version=high,
-                        payload={**payload, "content": base},
+                        payload={**payload, **base},
                     )
                 )
     return retired
+
+
+def _lost_original(target, removed, artifacts):
+    if (group := target.get("member_focus")) and (
+        group["run_id"] in removed or (group["run_id"], group["artifact_name"]) in artifacts
+    ):
+        return True
+    return target["id"] in removed or (
+        target["kind"] == "code" and (target["id"], target.get("artifact_name")) in artifacts
+    )
 
 
 def restore_links(session, rid, removed, artifacts):
@@ -124,15 +228,10 @@ def restore_links(session, rid, removed, artifacts):
     def lost(target):
         if not target:
             return False
-        key = target["id"]
-        return (
-            key in removed
-            or (target["kind"] == "code" and (key, target.get("artifact_name")) in artifacts)
-            or (
-                target["kind"] == "inquiry"
-                and target.get("version")
-                and (key, int(target["version"])) in retired
-            )
+        return _lost_original(target, removed, artifacts) or (
+            target["kind"] == "inquiry"
+            and target.get("version")
+            and (target["id"], int(target["version"])) in retired
         )
 
     row = db.JudgmentChangeRow
@@ -140,6 +239,17 @@ def restore_links(session, rid, removed, artifacts):
     for item in session.scalars(select(row).where(row.research_id == rid).order_by(row.sequence)):
         payload = item.payload
         decision = payload["decision"]
+        if (
+            decision["kind"] == "knowledge"
+            and decision.get("previous_id") in removed
+            and decision.get("edition_id") not in removed
+            and decision["question_id"] not in removed
+            and item.id not in removed
+        ):
+            raise ConflictError(
+                f"「{decision['purpose']}」已有后续采用决定，改写会撤回它依据的旧版。"
+                "请保留原消息，另发更正。"
+            )
         if (
             item.id in removed
             or any(
@@ -150,6 +260,7 @@ def restore_links(session, rid, removed, artifacts):
                     "record_id",
                     "resulting_record_id",
                     "analysis_id",
+                    "edition_id",
                 )
             )
             or (decision.get("question_id"), payload.get("question_version")) in retired

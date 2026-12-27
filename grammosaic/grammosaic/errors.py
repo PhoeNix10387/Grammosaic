@@ -52,6 +52,13 @@ class ConflictError(GrammosaicError):
     status_code = 409
 
 
+class ResearchVersionChanged(ConflictError):
+    """The new question was rejected before any task or receipt was created."""
+
+    code = "research_version_changed"
+    user_message = "研究已变化，请重新发送。"
+
+
 class ResearchBusyError(ConflictError):
     code = "research_busy"
     user_message = "请先停止这项研究中仍在进行或等待答复的任务，再删除研究。"

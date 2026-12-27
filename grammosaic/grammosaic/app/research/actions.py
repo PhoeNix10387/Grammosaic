@@ -20,7 +20,6 @@ from grammosaic.app.storage import (
     ResearchRecord,
     TaskRow,
 )
-from grammosaic.assistant.tasks.store import ACTIVE
 from grammosaic.errors import ConflictError, NotFoundError, StaleVersionError
 from grammosaic.research.choices import (
     ResolveProposal,
@@ -28,6 +27,7 @@ from grammosaic.research.choices import (
     resolve_proposal,
     validate_references,
 )
+from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 from grammosaic.research.workspace import now
 
 
@@ -57,7 +57,7 @@ class ResearchActionService:
             )
         ):
             raise StaleVersionError("原助手任务已停止、失败或进入其他执行代次。")
-        from grammosaic.assistant.tasks.turn_changes import record_turn_changes
+        from grammosaic.research.turn_changes import record_turn_changes
 
         record_turn_changes(session, task)
         frozen = task.payload["input"]
@@ -377,10 +377,10 @@ class ResearchActionService:
         return row
 
     def _finish_source(self, session, source):
-        from grammosaic.assistant.tasks.session import preserve_user_request
+        from grammosaic.app.research.user_messages import preserve_user_request
 
         preserve_user_request(session, source)
-        if source.status in ACTIVE:
+        if source.status in ACTIVE_TASK_STATES:
             source.status = "stopped"
             source.generation += 1
             source.version += 1
@@ -403,6 +403,10 @@ class ResearchActionService:
         delegation=None,
         continuation_reason=None,
     ):
+        from grammosaic.assistant.tasks.surrogate_threads import (
+            reserve_reply_thread,
+            waiting_thread,
+        )
         from grammosaic.research.delegations import find, put
 
         if continuation_reason != "interpretation_review" and delegation is None and source and source.payload.get("delegation_id"):
@@ -414,6 +418,10 @@ class ResearchActionService:
         )
         background_from = predecessor if continuation_reason == "background_work" else None
         resumed = source.payload.get("resumed_after") if source else None
+        cursor = (
+            waiting_thread(session, source, owner)
+            if source and user_reply and user_message_operation_id is not None else None
+        )
         if source is not None:
             # Supersede the old turn atomically, including within a persistent
             # delegation. Cancelling its provider after commit must not let the
@@ -486,6 +494,8 @@ class ResearchActionService:
                 or ("background_delivery" if delegation else "research_action"),
             },
         )
+        if cursor:
+            reserve_reply_thread(session, cursor, row)
         return identity
 
     def reply_user(self, owner, research_id, command):
@@ -526,6 +536,8 @@ class ResearchActionService:
             resources = self.tasks.resources()
 
         def write(session):
+            from grammosaic.research import background_work
+
             question = self._load(session, owner, research_id, command.question_id, "question")
             if question.consumed_by:
                 raise ConflictError("该问题已经保存回复，请读取原回执。")
@@ -538,6 +550,9 @@ class ResearchActionService:
                     raise ConflictError("选项不属于原问题。")
             identity = str(uuid4())
             continuation = None
+            # Accepting a proposal may retire the question's turn before
+            # _continue runs. Select its work while the original grant is live.
+            runs = background_work.pending_handoff(session, task)
             if selected and selected.action == "adopt_proposal":
                 proposal = self._proposal_target(session, research_id, selected.target.proposal_id)
                 self._finish_source(session, task)
@@ -604,6 +619,8 @@ class ResearchActionService:
                     discussion_references=frozen_references,
                     user_reply=True,
                 )
+            if continuation and runs:
+                background_work.handoff(runs, session.get(TaskRow, continuation))
             value = c.ChoiceOut(
                 id=identity,
                 research_id=research_id,

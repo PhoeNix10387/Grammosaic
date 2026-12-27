@@ -40,7 +40,8 @@ def test_graph_keeps_the_conclusion_distinct_from_its_subject_and_evidence():
     (node,) = graph_findings(analyses, [entry], grouped=False)
     assert node.analysis_ids == ["subject"]
     assert node.cited_analysis_ids == ["chart", "fit"]
-    assert node.cited_files == [("other", "same.view.json")]
+    assert node.readings == entry.evidence_objects[1:]
+    assert node.readings[-1].selection_ids == ["one"]
     assert node.cited_records == ["basis", "related"]
     assert not node.title and node.statement == entry.text
     assert not list(graph_findings(analyses, [entry], grouped=True))

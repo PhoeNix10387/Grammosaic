@@ -4,6 +4,7 @@ import { request } from "../../shared/api/client";
 import type { PathTarget } from "../../shared/api/workspace";
 import type { components } from "../../shared/api/generated";
 import { ResearchMarkdown } from "./ResearchMarkdown";
+import type { MessageCommands } from "../../shared/MessageDiscussion";
 import { AssistantMessageActions } from "./AssistantMessageActions";
 import { labels, readableWorkLabel, replyDestination, type Event, type Task } from "./taskState";
 
@@ -564,13 +565,13 @@ export function stageReplies(task: Task | undefined, events: Event[]) {
 }
 
 export function StageReplies({
-  task, events, finalText, onOpenDelivery, onDiscuss,
+  task, events, finalText, onOpenDelivery, commands,
 }: {
   task: Task;
   events: Event[];
   finalText?: string | null;
   onOpenDelivery?: (target: PathTarget) => void;
-  onDiscuss?: (text: string) => void;
+  commands?: MessageCommands;
 }) {
   const final = normalize(finalText ?? "");
   const stages = stageReplies(task, events).filter(({ text, links }) => {
@@ -590,9 +591,9 @@ export function StageReplies({
         const label = stages.length === 1 ? "阶段答复" : `阶段答复 ${index + 1}`;
         const content = (
           <div className="assistant-interim-message">
-            <ResearchMarkdown text={text} task={{ research_id: task.research_id, reply_links: links }}
+            <ResearchMarkdown verbatim text={text} task={{ research_id: task.research_id, reply_links: links }}
               onOpenDelivery={onOpenDelivery} />
-            {onDiscuss && <AssistantMessageActions text={text} onDiscuss={onDiscuss} />}
+            {commands && <AssistantMessageActions text={text} commands={commands} taskId={task.id} eventId={id} />}
           </div>
         );
         return completed || index < stages.length - 1 ? (
@@ -939,13 +940,15 @@ export function assistantPhase(task: Task, events: Event[], names: ActivityNames
 export function AssistantMessages({
   events,
   finalText,
-  onDiscuss,
+  commands,
+  taskId,
   showTime = true,
 }: {
   events: Event[];
   finalText?: string | null;
   showTime?: boolean;
-  onDiscuss?: (text: string) => void;
+  taskId?: string;
+  commands?: MessageCommands;
 }) {
   const final = normalize(finalText ?? "");
   const seen = new Set<string>();
@@ -972,8 +975,9 @@ export function AssistantMessages({
                 key={`${event.id}:${index}`}
               >
                 {showTime && timestamp(event.at)}
-                <ResearchMarkdown text={text} />
-                {onDiscuss && <AssistantMessageActions text={text} onDiscuss={onDiscuss} />}
+                <ResearchMarkdown verbatim text={text} />
+                {commands && <AssistantMessageActions text={text} commands={commands} taskId={taskId}
+                  eventId={event.id} part={messages.length > 1 ? text : undefined} />}
               </div>
             );
           });

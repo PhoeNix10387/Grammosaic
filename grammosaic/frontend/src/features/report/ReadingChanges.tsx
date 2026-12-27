@@ -16,6 +16,7 @@ type Props = {
   study: Study;
   target: ChangeTarget;
   revision: string;
+  onComparisons?: (items: ReadingUpdate[] | undefined) => void;
   openChart: (chart: NonNullable<ReadingUpdate["after"]["chart"]>) => void;
   openEdition: (id: string) => void;
 };
@@ -181,7 +182,7 @@ function IndependentScope({
 
 /** Fetch the notice only for the actual reading, not every item in the project.
  * Checking details and comparing original records are deliberate reader actions. */
-export function ReadingChanges({ study, target, revision, openEdition, openChart }: Props) {
+export function ReadingChanges({ study, target, revision, openEdition, openChart, onComparisons }: Props) {
   const id = study.server.id;
   const place = JSON.stringify([id, target]);
   const [received, setReceived] = useState<{ place: string; items: ReadingUpdate[] }>();
@@ -196,6 +197,10 @@ export function ReadingChanges({ study, target, revision, openEdition, openChart
   const unseen = items.filter((item) => !reviewed.includes(item.id));
   const lead = unseen[0] ?? items[0];
   const shown = active?.id === detail?.id ? detail : undefined;
+  useEffect(() => {
+    onComparisons?.(received?.place === place ? received.items : undefined);
+    return () => onComparisons?.(undefined);
+  }, [place, received, onComparisons]);
   const file =
     row && study.server.files?.find((f) => f.id === row.file_id && f.sha256 === row.sha256);
   useEffect(() => {

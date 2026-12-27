@@ -7,7 +7,7 @@ import re
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select, text
 
-from grammosaic import assistant
+from grammosaic import policy
 from grammosaic.app.report_publication import report_body_read
 from grammosaic.app.research.user_messages import bound_user_message
 from grammosaic.app.storage import (
@@ -16,7 +16,7 @@ from grammosaic.app.storage import (
     ReportRow,
     TaskRow,
 )
-from grammosaic.assistant.tasks.store import ACTIVE, task_output
+from grammosaic.assistant.tasks.store import task_output
 from grammosaic.assistant.tasks.workers import _parent, projection
 from grammosaic.assistant.tasks.workers import start as start_worker
 from grammosaic.assistant.tools.handlers.workers import WorkerStart
@@ -25,6 +25,7 @@ from grammosaic.errors import ConflictError
 from grammosaic.research.code_inputs import value_manifest
 from grammosaic.research.delegations import find as find_delegation
 from grammosaic.research.reading import current_requirements
+from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 from grammosaic.research.workspace import now
 
 
@@ -85,10 +86,10 @@ def compact_evidence(frame):
 
 def source_evidence_directory(service, ctx, references, *, review_stage="independent", loaded=None):
     """Name actual saved facts without giving the independent reader author judgments."""
-    from grammosaic.assistant.tasks.session import saved_evidence
     from grammosaic.assistant.tools.worker_scope import review_saved_source_allowed
     from grammosaic.assistant.workflows.tool_feedback import evidence_reading
     from grammosaic.errors import NotFoundError
+    from grammosaic.research.evidence_readings import read_saved_evidence
 
     # Reuse immutable receipts only within this assembly, never across research updates.
     loaded = {} if loaded is None else loaded
@@ -96,7 +97,7 @@ def source_evidence_directory(service, ctx, references, *, review_stage="indepen
     def load(reference):
         root = reference.partition("#")[0]
         if root not in loaded:
-            loaded[root] = saved_evidence(service, ctx.owner, ctx.research_id, root)
+            loaded[root] = read_saved_evidence(service, ctx.owner, ctx.research_id, root)
         return loaded[root]
 
     directory = []
@@ -104,7 +105,7 @@ def source_evidence_directory(service, ctx, references, *, review_stage="indepen
         entry = {"reference": reference}
         try:
             artifact = load(reference)
-            from grammosaic.app.evidence.references import original_evidence_location
+            from grammosaic.research.evidence_readings import original_evidence_location
 
             original, _ = original_evidence_location(artifact, load, reference.partition("#")[0])
             tool = original["tool"]
@@ -462,7 +463,7 @@ def require_independent_report_review(session, research, saved, reader_id):
         if identity is None:
             continue
         eligible = True
-        if row.status in ACTIVE:
+        if row.status in ACTIVE_TASK_STATES:
             break
         if reader_id and not session.scalar(
             select(ArtifactRow.ref).where(
@@ -583,7 +584,7 @@ def record_stamp(research, records, record):
 
 def require_closure_covered(session, research, record, records):
     """Check coverage and actual treatment in the report's commit transaction."""
-    if not assistant.MULTI_AGENT_ENABLED:
+    if not policy.MULTI_AGENT_ENABLED:
         return []
     key = "closure:" + record.id
     values = [item.model_dump(mode="json") for item in records]
@@ -629,7 +630,7 @@ def require_closure_covered(session, research, record, records):
         )
         if succeeded and (not output.get("review_concerns") or treatment):
             continue
-        if status not in ACTIVE and treatment:
+        if status not in ACTIVE_TASK_STATES and treatment:
             warnings.append("独立审阅未完成；主助手已记录实际影响与处置：" + resolution["summary"])
             continue
         break
@@ -1119,7 +1120,7 @@ def status(tasks, nodes=None):
             not current
             and not review.get("consultation")
             and not any(key.startswith("report:") for key in covered)
-            and task["status"] not in (*ACTIVE, "succeeded")
+            and task["status"] not in (*ACTIVE_TASK_STATES, "succeeded")
             and not (
                 task.get("reviewer_initial")
                 or (task.get("result") or {}).get("worker_output")
@@ -1136,7 +1137,7 @@ def status(tasks, nodes=None):
 
 def refresh(runtime, ctx, *, request=None, research=None, saved=None, stage_baseline=None):
     """Coalesce a delivered stage's scientific changes or an explicit request."""
-    if not assistant.MULTI_AGENT_ENABLED:
+    if not policy.MULTI_AGENT_ENABLED:
         return []
     if ctx.worker_scope is not None or ctx.task_id is None:
         return []
@@ -1231,7 +1232,7 @@ def refresh(runtime, ctx, *, request=None, research=None, saved=None, stage_base
                     )
             if (
                 not retry
-                or retry["status"] in ACTIVE
+                or retry["status"] in ACTIVE_TASK_STATES
                 or (request.report_id and retry["id"] not in report_matches)
                 or (
                     retry["status"] == "succeeded"
@@ -1244,18 +1245,20 @@ def refresh(runtime, ctx, *, request=None, research=None, saved=None, stage_base
                 return status(previous, saved["nodes"])
             changed.update({key: stamp})
             changed.update(saved["nodes"])
-    if request is not None and changed and any(task["status"] in ACTIVE for task in previous):
+    if request is not None and changed and any(
+        task["status"] in ACTIVE_TASK_STATES for task in previous
+    ):
         raise ConflictError(
             "An independent review is already running; read it before requesting another"
         )
-    if changed and not any(task["status"] in ACTIVE for task in previous):
+    if changed and not any(task["status"] in ACTIVE_TASK_STATES for task in previous):
         with runtime.store.database.session() as session:
             active = session.scalar(
                 select(func.count())
                 .select_from(TaskRow)
                 .where(
                     TaskRow.research_id == ctx.research_id,
-                    TaskRow.status.in_(ACTIVE),
+                    TaskRow.status.in_(ACTIVE_TASK_STATES),
                     TaskRow.payload["worker"].as_string().is_not(None),
                 )
             )
@@ -1394,7 +1397,7 @@ def request_report(runtime, ctx, report_id):
             blockers = session.scalars(
                 select(TaskRow.id).where(
                     TaskRow.research_id == ctx.research_id,
-                    TaskRow.status.in_(ACTIVE),
+                    TaskRow.status.in_(ACTIVE_TASK_STATES),
                     TaskRow.payload["worker"].as_string().is_not(None),
                 )
             ).all()
@@ -1458,7 +1461,7 @@ def wait_for_report(report_id, worker_ids):
 
 
 def require_handled(runtime, ctx):
-    if not assistant.MULTI_AGENT_ENABLED:
+    if not policy.MULTI_AGENT_ENABLED:
         return []
     pending = refresh(runtime, ctx)
     if any(
@@ -1492,7 +1495,7 @@ def resolve(runtime, ctx, args):
         worker = row.payload.get("worker") or {}
         if not worker.get("review"):
             raise ConflictError("Task is not an independent review")
-        if row.status in ACTIVE:
+        if row.status in ACTIVE_TASK_STATES:
             raise ConflictError("Review is still running")
         output = (row.payload.get("result") or {}).get("worker_output") or {}
         concerns = output.get("review_concerns", [])

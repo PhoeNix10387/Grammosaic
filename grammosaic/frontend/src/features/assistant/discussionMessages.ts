@@ -1,48 +1,23 @@
-import type { ResearchObjectReference } from "../../shared/api/workspace";
 import type { Event, Task } from "./taskState";
 
-export function taskMessageReferences(task: Task): ResearchObjectReference[] {
-  return task.references?.length
-    ? task.references.map(({ request }) => request)
-    : task.viewing ? [task.viewing] : [];
-}
-
+/** Use the persisted event, never reconstruct a message or its attachments from the task. */
 export function userDiscussionMessage(task: Task, events: Event[], fallback: string) {
-  const message = [...events].reverse().find(({ kind, generation, data }) =>
-    kind === "message" && generation === task.generation &&
-    data.role === "user" && data.source === "user_request" &&
-    typeof data.text === "string" && Array.isArray(data.references),
+  const eventId = "user_message_event_id" in task ? task.user_message_event_id : undefined;
+  const message = [...events].reverse().find(({ id, kind, generation, data }) =>
+    kind === "message" && (eventId != null ? id === eventId : generation === task.generation) &&
+    data.role === "user" && (data.source === "user_request" || data.source === "initial_question") && typeof data.text === "string",
   );
-  return message ? {
-    text: message.data.text as string,
-    references: (message.data.references as Task["references"]).length
-      ? (message.data.references as Task["references"]).map(({ request }) => request)
-      : task.viewing ? [task.viewing] : [],
-  } : { text: fallback, references: taskMessageReferences(task) };
+  // A later task question can combine several turns. Never cite this combined
+  // display string as if it were a single original event while history loads.
+  const simple = task.generation === 1 && task.question === fallback && task.origin !== "host_continuation";
+  return { text: message ? String(message.data.text) : fallback, eventId: message?.id ?? (simple ? eventId : undefined) };
 }
 
-export function assistantDiscussionReferences(task: Task): ResearchObjectReference[] {
-  const references = taskMessageReferences(task);
-  for (const { target } of task.products ?? []) {
-    if (target.kind === "visualization") {
-      const delivered = target.visualization_reading;
-      if (delivered && !references.some((item) => JSON.stringify(item) === JSON.stringify(delivered))) {
-        references.push(delivered);
-      }
-      if (!references.some((item) =>
-        item.kind === "visualization" && item.visualization_id === target.id,
-      )) references.push({ kind: "visualization", visualization_id: target.id });
-    }
-    if (target.kind === "code" && target.artifact_name) {
-      if (!references.some((item) =>
-        item.kind === "code" && item.run_id === target.id &&
-        item.artifact_name === target.artifact_name,
-      )) references.push({
-        kind: "code",
-        run_id: target.id,
-        artifact_name: target.artifact_name,
-      });
-    }
-  }
-  return references;
+export function assistantMessageId(task: Task, events: Event[]) {
+  if ("assistant_message_event_id" in task && task.assistant_message_event_id != null)
+    return task.assistant_message_event_id;
+  return [...events].reverse().find(({ kind, generation, data }) =>
+    (kind === "result" || kind === "reply") && generation === task.generation && !data.report_review_wait &&
+    (typeof data.text === "string" && data.text || typeof data.question === "string" && data.question),
+  )?.id;
 }

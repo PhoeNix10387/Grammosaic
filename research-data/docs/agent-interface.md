@@ -14,7 +14,7 @@
 |---|---|---|
 | `data_catalog` | 发现来源适用的数据集、变量、对象、章节、Area 或树目录，具体种类见下文；query 为本地文本查询 | 简短目录、total、next_offset、详情定位方式 |
 | `data_describe` | 读取来源适用的变量、章节、对象、节点、树元数据、表结构或来源；identifier 为对象 ID 或表名 | 完整定义、编码、覆盖或来源／字段 metadata，不截断文本 |
-| `data_read` | 来源形式为 long/wide/table/coverage/ancestry/subtree/tree；关联形式及选择参数见下文 | 行数、列定义、摘要、精确查询、来源，以及按所选方式返回的数据 |
+| `data_read` | 来源形式为 long/wide/table/coverage/discovery/ancestry/subtree/tree，关联形式及选择参数见下文 | 行数、列定义、摘要、精确查询、来源，以及按所选方式返回的数据 |
 
 `data_catalog` 与 preview 默认每页 20 条，offset/limit 明确指定页。目录末页和读取末页的 next_offset、read_again 为 null。full/export 不受分页 limit 限制。
 
@@ -27,11 +27,13 @@
 
 D-PLACE 长表默认给出观察身份、原值、编码、数值、来源缺失和数值问题，以及编码标签、变量 dataset、社会集。Grambank 长表默认给出观察 ID、language_id、变量、原值、Code_ID、source_missing、原代码文字 code_value 和原代码解释 code_label。备注、出处等补充字段可通过 columns 明确取出，或使用 table 形式读取全部字段。显式选列按调用者要求执行，查询条件仍保留在回执中。
 
-宽表按 `columns` 的顺序返回行和列定义，并以同一顺序导出。覆盖统计 `form=coverage` 不提供 `_source_row`。如需已存覆盖表的行号，请使用 `form=table`、`table=variable_coverage`。
+省略 `columns` 或传 `null` 时使用默认列。显式选列须至少指定一列，每个字段名只能出现一次。原表、长表、宽表、覆盖统计、树和三类关联都按请求顺序返回行和列定义，并以同一顺序写入 JSONL 和 CSV。即使只需要计数，也请使用 `mode="overview"`，不要传 `columns=[]`。空结果仍有列定义，CSV 保留表头。发现资料 `form="discovery"` 始终按完整记录结构读取，不支持自选列。
+
+覆盖统计 `form=coverage` 不提供 `_source_row`。如需已存覆盖表的行号，请使用 `form=table`、`table=variable_coverage`。
 
 Glottolog 的 `ancestry`、`subtree` 和 EDGE 的 `tree` 可以在 `columns` 中指定 `_source_row`，回查同一快照 `nodes` 表中的原行。行号不会按请求中的路径顺序重新编号。Glottolog 祖先按从根到父节点的顺序返回，子树内的后代按节点表的顺序返回。EDGE 即使只读取一列，也保留所选末端到原树根的全部节点和共同祖先。若需追踪边，应同时读取节点标识和 `parent_id`。
 
-表级 filters 支持字段等值或列表匹配；在原字段上按来源文字匹配，None 匹配来源声明的 null。派生数值列使用其实际类型，布尔字段按来源声明匹配。通用表筛选与 long/wide 的变量、社会选择分别使用，不静默忽略不适用的参数。
+表级 `filters` 支持字段等值或列表匹配。原字段按来源文字匹配，`None` 匹配来源声明的空值。派生数值列使用实际类型，布尔字段按来源声明匹配。特殊字段 `_source_row` 仅接受从 1 开始的 SQLite 正整数或其列表。传 `true`、`"1"`、`1.0`、`null` 或在列表中混入这些值都会使整个请求失败。普通字段查询和合法行号查询可以没有匹配行。
 
 宽表保留所选对象全集及实际表示。D-PLACE 的对象是 society，Grambank 的对象是来源 languages 记录，可能属于 language、dialect 或 family 层级；长表以 observation 行计数。null_cells 表示输出列中的空值。原始表 raw 模式及 Grambank 的 raw 宽表保留原缺失标记，不能单凭 JSON null 数量判断来源缺失。
 
@@ -59,7 +61,11 @@ research-data --database dplace read --form discovery --discovery-kind codes --v
 
 WALS、Grambank 和 D-PLACE 的长表、宽表与覆盖率按来源目录核对指定的测量、语言、社会和资料集编号。混入任何未知编号时，整个请求返回 `invalid_request`，避免只读取部分对象而误判资料缺失。有效对象之间没有对应观测时，长表可以为空。直接读取原表时，`filters` 是按字段值查找，允许没有匹配行。
 
+目录与 Python 读取器也核对显式指定的身份。地理、谱系关联按完整对象目录分别核对来源、社会集和对象 ID，再取交集并应用资格条件。配对则按指定方案及语言侧或社会侧核对对象。例如 `collection_ids=["dplace-dataset-ea", "typo"]` 会报告未知社会集，`collection_ids=[]` 选中零个社会集。已知对象不满足另一项有效条件时允许返回零行。对象 ID 列表重复列出同一成员只选一次。省略成员条件才表示不限该项。
+
 `database` 接受六个来源 dplace、grambank、wals、autotyp、glottolog、edge，以及关联资源 language-references、geographic-areas、language-society，省略时沿用 D-PLACE。目录、定义、明细及导出回执都标明实际数据库；翻页和冲突恢复参数保留原数据库与对象范围。
+
+宿主提供的 `path` 或 `root` 只用于定位。打开时先核对[准备库自身的身份](design.md#预处理清单与核对)。例如为 Grambank 指定 WALS 的 `data.sqlite`，即使两者都含 `observations`，也会在读取观察前返回 `invalid_request`。命令行退出码为 1。请核对实际文件和来源选择，不能通过改目录名重新指定来源。
 
 | 需求 | D-PLACE | Grambank |
 |---|---|---|
@@ -131,6 +137,10 @@ metadata = json.loads(Path(result["artifact"]["metadata_path"]).read_text())
 ```
 
 导出仅写入消费者的目录，不回写源资料、准备库或本项目；已存在文件不被覆盖。输出失败时清理本次临时文件及尚未完成的导出。
+
+通过 `root`、`RESEARCH_DATA_ROOT` 或标准安装路径选择资料时，保护范围覆盖整套安装。单独传入非标准位置的库文件时，按库文件、原件元数据、上游目录和附件记录划定范围。关联库还保护建库时记录的来源及迁址后可定位的来源。单个附件仅保护文件本身，目录附件保护整个子树。数据文件和元数据文件都检查指定路径和解析符号链接后的路径。
+
+例如，宿主项目可以同时包含 `source/`、`prepared/` 和 `consumer/`。传入 `path="prepared/data.sqlite"` 后，可将结果写到 `consumer/`，宿主自己的 `pyproject.toml` 不会将整个项目划为来源目录。
 
 ## 序列化
 
@@ -255,9 +265,13 @@ research-data --database edge read --form tree --tree-id STATE_1 --languages 1 8
 
 此表所有调用均指定 `database="language-references"`。对象按来源 `source`、带来源前缀的 `object_ids` 及社会集 `collection_ids` 选择，目录的社会集参数沿用 `society_collection_id`。Glottocode 使用 `node_id`，数值参照使用 `reference_ids`。身份类型不互换。默认只读符合统一资格的分析对象，排除项以 `include_excluded=true` 显式查询；D-PLACE 多值语言列表不展开社会。
 
+单对象明细保留原对象字段，另列分类路径 `lineage`、原码直接命中的树叶 `edge_matches` 和采用的 `reference`。继承时核对 `inherited_from`，不能把所继承的参照当作该对象直接命中的树叶。
+
 谱系采用概览说明直接叶、方言继承、平均补枝及无树组效应。`data_describe(kind="method")` 提供完整英文方法含义：缺叶方言共享所属语言的谱系效应，缺叶语言在候选 EDGE 共同祖先处新增平均路径长度的末端枝，单候选使用等长姐妹枝。原枝和新枝均为未归一化长度，单位方差归一化由模型执行。组效应没有真实枝长。
 
 所有关联读取支持同一 `overview`／`preview`／`full`／`export` 流程。概览给行数、结构和明细读取入口，不附完整候选、树节点或所有参照。完整数据无隐式截断。图形与建模应读取完整选择或导出，不能把分页预览误作完整树。
+
+`columns` 选择每行的顶层字段。例如 `form="references"` 可以只读 `["kind", "candidate_count"]`，不适用补枝的参照在第二列返回 `null`，并计入该列的 `null_cells`。`form="phylogeny"` 可选 `record_type` 和 `record`，嵌套的节点和参照记录保持原样。
 
 `phylogeny` 的行以 `record_type` 区分 `node` 与 `reference`，具体字段在 `record` 内。节点保存 `node_id`、`parent_id`、原单位枝长，原树全局根路径不压缩；参照保存与叶的对应或无树组效应。父子关系足以恢复边，不再导出一份重复边表。`synthetic` 标记新增补枝。JSONL 保留嵌套对象；CSV 的 `record` 列为 JSON，Decimal 长度序列化为十进制文字。
 
@@ -318,7 +332,7 @@ python -m research_data.cli --database geographic-areas read --form objects --so
 | data_describe | kind=source／method；kind=profile 时 identifier 为 profile ID；kind=object／match 需 profile_id，identifier 分别为对象 ID／社会对象 ID |
 | data_read | form=profiles 支持 source／collection_ids；form=objects 需 profile_id，可用 side／object_ids；form=matches／candidates 需 profile_id，可按 language_object_ids／society_object_ids 读取 |
 
-matches 可用 state 筛选 matched、no_eligible_candidate、coordinate_unresolved、missing_glottocode 等状态。所有 form 支持 overview／preview／full／export、columns、分页与既有导出规则。空列表选择返回空记录，不回退全量。
+matches 可用 state 筛选 matched、no_eligible_candidate、coordinate_unresolved、missing_glottocode 等状态。所有 form 支持 overview／preview／full／export、columns、分页与既有导出规则。空成员列表返回空记录，空列列表会报错。
 
 对象包含原 source_id、collection_id、主码、坐标、xd_id、资格和补充语言列表。候选包含关系、距离、是否可采用、是否获选及理由；默认配对保留每个社会的决定，包括未配对象。单社会 match 详情返回决定、两端对象与该社会候选。计数分别表示社会决定数和不同获选语言数，不将多个社会当作独立语言。
 

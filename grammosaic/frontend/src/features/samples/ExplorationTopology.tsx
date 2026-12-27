@@ -13,6 +13,8 @@ import {
 type S = components["schemas"];
 /** Point selection is local viewing; filtering and adoption are explicit actions. */
 export function ExplorationTopology({
+  placeKey,
+  layoutKey = placeKey,
   topology,
   sampleOverview,
   selectedLanguage,
@@ -28,6 +30,8 @@ export function ExplorationTopology({
   onInspectLanguage,
   name = (id) => id,
 }: {
+  placeKey?: string;
+  layoutKey?: string;
   topology: S["ExplorationClassificationTopology"];
   sampleOverview?: boolean;
   coverage?: ClassificationCoverage;
@@ -78,6 +82,9 @@ export function ExplorationTopology({
   }, [selectedObjects, measurements, topology]);
   const structure = (
     <ClassificationForest
+      key={layoutKey}
+      layoutKey={layoutKey}
+      placeKey={placeKey}
       value={topology}
       sampleOverview={sampleOverview}
       languageColorSegments={languageColorSegments}

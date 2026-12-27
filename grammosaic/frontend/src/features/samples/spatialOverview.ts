@@ -136,6 +136,7 @@ export function spatialOverview(
   usableOnly = false,
   exactSites?: Set<ExplorationSampleSite>,
   scope?: MissingScope | null,
+  only?: Set<string>,
 ) {
   const { descriptive, topology } = data;
   const paired = descriptive.basis === "language_equal_paired";
@@ -335,7 +336,8 @@ export function spatialOverview(
 
   const languageColorSegments = new Map<string, ClassificationColorSegment[]>();
   for (const language of topology.languages) {
-    const links = linkSites.get(language.object_key) ?? [];
+    const links = (linkSites.get(language.object_key) ?? [])
+      .filter(site => !only || selectedSites.has(site));
     if (variableId !== null && !social) {
       const mark = measurement(byObject.get(language.object_key));
       if (!usableOnly || mark.state === "usable")
@@ -378,6 +380,11 @@ export function spatialOverview(
     const keys = new Set(population.flatMap(site => inside(site.reasons ?? {}, columns, scope) ? site.object_keys : []));
     outside = selectedObjects.some(key => !keys.has(key));
     if (!outside) referenceKeys = keys;
+  }
+  if (only) {
+    referenceKeys = only;
+    const allowed = new Set([...selectedSites].map(explorationSiteKey));
+    points = points.filter(point => !bySite.has(point.key) || allowed.has(point.key));
   }
   if (usableOnly || referenceKeys) {
     points = points.filter(point => (!usableOnly || point.state === "usable") &&

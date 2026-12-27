@@ -1,35 +1,22 @@
-"""Research-scoped chronological conversation. Scientific state stays in domain records."""
+"""Initialize turns and project the selected discussion branch for the assistant."""
 
 import json
 
-from pydantic import Field
 from sqlalchemy import JSON, and_, case, func, or_, select, true
 
-from grammosaic.app.evidence.references import read_saved_evidence as saved_evidence  # noqa: F401
-from grammosaic.app.research.contracts import Model
+from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.assistant.tasks.followup import followup_frame, ordinary_turn, study_counts
 from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.assistant.workflows.read_segment import ReadSegment
-
-
-class HistoryRead(Model):
-    after: int = Field(default=0, ge=0)
-    limit: int = Field(default=20, ge=1, le=50)
-    task_id: str | None = None
-    include_later: bool = False
-
-
-def preserve_user_request(session, task):
-    """Carry the latest real input across a handoff, never the host's message."""
-    from grammosaic.app.research.user_messages import read_user_message
-
-    current = task.payload.get("user_message_event_id")
-    if current and current != (task.payload.get("delegated_request") or {}).get("event_id"):
-        task.payload = {
-            **task.payload,
-            "delegated_request": read_user_message(session, task).model_dump(mode="json"),
-        }
+from grammosaic.research.task_history import (
+    VISIBLE,
+    event_view,
+    history_read_link,
+    original_call,
+    parent_links,
+    recommendation_wording,
+)
 
 
 def current_turn_text(session, task):
@@ -106,6 +93,86 @@ def new_turn(
     return row
 
 
+def selected_parent_turn(session, parent, event_id):
+    """Bind an owned visible utterance to its original attempt, without replaying it."""
+    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
+    from grammosaic.errors import NotFoundError
+    from grammosaic.research.history_reading import visible_discussion
+
+    kind = EventRow.payload["kind"].as_string()
+    data = EventRow.payload["data"]
+    user = and_(
+        kind == "message", data["role"].as_string() == "user",
+        data["source"].as_string().in_(USER_INPUT_SOURCES),
+    )
+    generation = session.scalar(
+        select(EventRow.generation).join(TaskRow).where(
+            EventRow.id == event_id, EventRow.task_id == parent.id,
+            TaskRow.research_id == parent.research_id, *visible_discussion(),
+            or_(
+                user, kind.in_(("progress", "model_completed")),
+                and_(
+                    kind.in_(("reply", "result")),
+                    func.coalesce(data["role"].as_string(), "assistant") == "assistant",
+                    func.coalesce(data["text"].as_string(), data["question"].as_string(), "") != "",
+                ),
+            ),
+        )
+    )
+    if generation is None:
+        raise NotFoundError("该消息不属于指定讨论的可见记录。")
+    turn = {"task_id": parent.id, "generation": generation, "event_id": event_id}
+    if generation != parent.generation:
+        events = select(EventRow.id).where(
+            EventRow.task_id == parent.id, EventRow.generation == generation,
+        ).order_by(EventRow.id.desc()).limit(1)
+        if original := session.scalar(events.where(user)):
+            turn["question_event_id"] = original
+        direction = data["direction"]["id"].as_string()
+        if inquiry := session.scalar(events.where(kind == "result").with_only_columns(direction)):
+            turn["inquiry_id"] = inquiry
+    return turn
+
+
+def _later_remarks(session, task, parent_id):
+    """Keep recent words from the same question's descendants, without their evidence."""
+    from grammosaic.app.research.user_messages import USER_INPUT_SOURCES
+    from grammosaic.research.history_reading import _visible_generation
+
+    inquiry = task.payload.get("inquiry_id")
+    if not inquiry:
+        return []
+    parent = TaskRow.payload["parent_id"].as_string()
+    related = select(TaskRow.id).where(
+        TaskRow.research_id == task.research_id,
+        TaskRow.id != task.id,
+        TaskRow.payload["inquiry_id"].as_string() == inquiry,
+        func.coalesce(TaskRow.payload["withdrawn"].as_boolean(), False).is_(False),
+    )
+    descendants = related.where(parent == parent_id).cte(recursive=True)
+    descendants = descendants.union(related.join(descendants, parent == descendants.c.id))
+    data = EventRow.payload["data"]
+    rows = session.execute(
+        select(EventRow.id, EventRow.task_id, func.substr(data["text"].as_string(), 1, 501))
+        .join(TaskRow).join(descendants, descendants.c.id == TaskRow.id)
+        .where(
+            *_visible_generation(EventRow.generation),
+            EventRow.payload["kind"].as_string() == "message",
+            data["role"].as_string() == "user",
+            data["source"].as_string().in_(USER_INPUT_SOURCES),
+        )
+        .order_by(EventRow.id.desc()).limit(4)
+    ).all()
+    return [
+        {
+            "task_id": identity, "event_id": event_id,
+            "excerpt" if len(words) > 500 else "text": words[:500],
+            "read": history_read_link(event_id, identity),
+        }
+        for event_id, identity, words in reversed(rows)
+    ]
+
+
 def initialize_turn(
     session,
     research,
@@ -127,10 +194,13 @@ def initialize_turn(
     from grammosaic.app.research.user_messages import USER_INPUT_SOURCES, record_user_message
     from grammosaic.app.storage import AttemptRow
     from grammosaic.assistant.tasks.context import backend_research
-    from grammosaic.assistant.tasks.turn_changes import record_turn_changes
     from grammosaic.research.activities import bind_message, bind_task
+    from grammosaic.research.turn_changes import record_turn_changes
     from grammosaic.research.workspace import now, output
 
+    turn = row.payload.get("parent_turn")
+    if turn and continuation_from and continuation_from["task_id"] == turn["task_id"]:
+        continuation_from = {**continuation_from, "generation": turn["generation"]}
     record_turn_changes(session, row)
     references = row.payload.get("references", [])
     # Inherited attachments describe the original discussion, not a new send.
@@ -178,15 +248,22 @@ def initialize_turn(
         references=references,
         continuation_from=continuation_from,
     )
-    if (source == "user_request" and not references
+    if (source == "user_request" and not evidence_references(references)
             and not (row.payload.get("request") or {}).get("viewing")
             and not (row.payload.get("request") or {}).get("reading_cleared")
             and row.payload.get("parent_id")):
         from grammosaic.assistant.tasks.discussion_scope import previous_subject
 
         parent = session.get(TaskRow, row.payload["parent_id"])
-        if subject := previous_subject(row, parent):
+        if subject := previous_subject(row, parent, session=session):
             context["previous_subject"] = subject
+    if turn and row.generation == 1:
+        context["parent_turn"] = turn
+    if (
+        source == "user_request" and row.payload.get("parent_id")
+        and (remarks := _later_remarks(session, row, row.payload["parent_id"]))
+    ):
+        context["later_remarks"] = remarks
     bind_message(session, research, row, context["through_event"] + 1)
     if selected_recommendation is None:
         selected_recommendation = (row.payload.get("session_context") or {}).get(
@@ -253,229 +330,6 @@ def turn_context(
     }
 
 
-def recommendation_wording(session, events):
-    """Identify a selected draft by the original send operation, including for older turns."""
-    sends = {
-        (event.task_id, event.payload["data"].get("operation_id")): event
-        for event in events if event.payload["kind"] == "message"
-        and event.payload["data"].get("source") == "user_request"
-        and event.payload["data"].get("operation_id")
-    }
-    if not sends:
-        return {}
-    selected = TaskRow.payload["session_context"]["selected_recommendation"]
-    rows = session.execute(select(
-        TaskRow.id, TaskRow.payload["request"]["operation_id"].as_string(),
-        selected["suggestion"]["message"].as_string(),
-    ).where(TaskRow.id.in_({key[0] for key in sends}), selected["index"].as_integer().is_not(None)))
-    wording = {}
-    for task_id, operation, draft in rows:
-        event = sends.get((task_id, operation))
-        if event and draft is not None:
-            wording[event.id] = ("assistant_suggestion" if event.payload["data"]["text"] == draft
-                                 else "edited_assistant_suggestion")
-    return wording
-
-
-def event_view(event, wording=None):
-    data = event.payload["data"]
-    kind = event.payload["kind"]
-    value = {
-        "event_id": event.id,
-        "task_id": event.task_id,
-        "generation": event.generation,
-        "kind": kind,
-        "at": event.payload.get("at"),
-        "historical_context_only": True,
-    }
-    if kind == "message":
-        value.update(source=data.get("source", "host_continuation"), text=data.get("text", ""))
-        if wording and event.id in wording:
-            value["wording_source"] = wording[event.id]
-    elif kind == "model_completed":
-        from grammosaic.assistant.workflows.web_citations import visible_message
-
-        output = data.get("response", {}).get("output", [])
-        messages = (
-            [
-                text
-                for item in output
-                if item.get("type") == "message" and item.get("role") == "assistant"
-                if (text := visible_message(item)).strip()
-            ]
-            if data.get("tool_narration_public", True)
-            and any(item.get("type") == "function_call" for item in output)
-            else []
-        )
-        value.update(source="assistant", text="\n\n".join(messages), messages=messages)
-    elif kind == "result":
-        value.update(source="assistant", text=data.get("text") or data.get("question") or "")
-        value["status"] = data.get("status")
-        if data.get("direction"):
-            value["direction"] = {k: data["direction"][k] for k in ("id", "version")}
-        if data.get("direction_notice"):
-            value["direction_notice"] = data["direction_notice"]
-        if data.get("next_steps"):
-            value["next_steps"] = data["next_steps"]
-        from grammosaic.assistant.workflows.contracts import PENDING_SCREENING_GAP
-
-        groups = data.get("candidate_groups", [])
-        value["candidates"] = [
-            {
-                "group": group["branch"]["concept"],
-                "correspondence": (
-                    "unreviewed"
-                    if PENDING_SCREENING_GAP in group.get("gaps", [])
-                    else ("direct" if lane == "candidates" else "adjacent")
-                ),
-                "position": position,
-                "measurement": card["measurement"],
-                "name": card["name"],
-                "evidence_refs": card["evidence_refs"],
-            }
-            for group in groups
-            for lane in ("candidates", "adjacent_candidates")
-            for position, card in enumerate(group.get(lane, []), 1)
-        ]
-    elif kind in {"tool_completed", "evidence_reused"}:
-        value.update(
-            {key: data[key] for key in ("tool", "status", "result_ref", "error") if key in data}
-        )
-    else:
-        value["data"] = data
-    return value
-
-
-VISIBLE = {"message", "result", "tool_completed", "evidence_reused", "error"}
-
-
-def visible_history_events():
-    """Match HTTP's stage-message rule without exposing native reasoning or calls."""
-    output = func.json_each(EventRow.payload, "$.data.response.output").table_valued("value")
-    parts = func.json_each(output.c.value, "$.content").table_valued("value")
-    calls = (
-        select(1)
-        .select_from(output)
-        .where(func.json_extract(output.c.value, "$.type") == "function_call")
-        .exists()
-    )
-    messages = (
-        select(1)
-        .select_from(output)
-        .join(parts, true())
-        .where(
-            func.json_extract(output.c.value, "$.type") == "message",
-            func.json_extract(output.c.value, "$.role") == "assistant",
-            func.json_extract(parts.c.value, "$.type") == "output_text",
-            func.trim(func.json_extract(parts.c.value, "$.text")) != "",
-        )
-        .exists()
-    )
-    return or_(
-        EventRow.payload["kind"].as_string().in_(VISIBLE),
-        and_(
-            EventRow.payload["kind"].as_string() == "model_completed",
-            func.coalesce(EventRow.payload["data"]["tool_narration_public"].as_boolean(), True),
-            calls,
-            messages,
-        ),
-    )
-
-
-def history_read_link(event_id, task_id):
-    return {
-        "tool": "research.history",
-        "arguments": {"task_id": task_id, "after": event_id - 1, "limit": 1},
-    }
-
-
-def original_call(session, event, *, id_only=False):
-    if event.payload["kind"] != "tool_completed":
-        return None
-    return session.scalar(
-        select(EventRow.id if id_only else EventRow)
-        .where(
-            EventRow.task_id == event.task_id,
-            EventRow.generation == event.generation,
-            EventRow.id < event.id,
-            EventRow.payload["kind"].as_string() == "tool_started",
-            EventRow.payload["data"]["tool"].as_string() == event.payload["data"]["tool"],
-        )
-        .order_by(EventRow.id.desc())
-        .limit(1)
-    )
-
-
-def read_history(service, owner, research_id, request, *, current_task_id=None):
-    from grammosaic.research.knowledge.access import assistant_history, inherit_history
-
-    with service.database.session() as session:
-        service.require_owner(session, owner, research_id)
-        query = (
-            select(EventRow)
-            .join(TaskRow)
-            .where(
-                TaskRow.research_id == research_id,
-                func.json_extract(TaskRow.payload, "$.worker").is_(None),
-                EventRow.id > request.after,
-                or_(
-                    visible_history_events(), EventRow.payload["kind"].as_string() == "tool_started"
-                ),
-            )
-        )
-        if current_task_id is not None:
-            query = query.where(assistant_history(research_id))
-            current = session.get(TaskRow, current_task_id)
-            if current is None or current.research_id != research_id:
-                from grammosaic.errors import NotFoundError
-
-                raise NotFoundError("Research turn not found")
-            boundary = current.payload["session_context"]["through_event"]
-            if not request.include_later:
-                query = query.where(EventRow.id <= boundary)
-        if request.task_id is not None:
-            task = session.get(TaskRow, request.task_id)
-            if task is None or task.research_id != research_id:
-                from grammosaic.errors import NotFoundError
-
-                raise NotFoundError("Research turn not found")
-            query = query.where(TaskRow.id == request.task_id)
-        events = []
-        for event in session.scalars(query.order_by(EventRow.id)).yield_per(request.limit + 1):
-            if event.payload["kind"] == "model_completed" and not event_view(event)["messages"]:
-                continue
-            events.append(event)
-            if len(events) == request.limit + 1:
-                break
-        page = events[: request.limit]
-        items = []
-        wording = recommendation_wording(session, page)
-        for event in page:
-            item = event_view(event, wording)
-            item["historical_context_only"] = True
-            if current_task_id is not None:
-                item["relative_to_current_turn"] = (
-                    "after_initialization" if event.id > boundary else "before_initialization"
-                )
-            if event.payload["kind"] == "result":
-                item["reply"] = event.payload["data"]
-            call = original_call(session, event)
-            if call is not None:
-                item["original_call"] = {
-                    "event_id": call.id,
-                    "at": call.payload.get("at"),
-                    **call.payload["data"],
-                }
-            items.append(item)
-        following = page[-1].id if len(events) > request.limit else None
-        private = inherit_history(session, research_id, current_task_id, page)
-        return {
-            "items": items,
-            "next_after": following,
-            **({"includes_personal_notes": True} if private else {}),
-        }
-
-
 def native_web_output(event):
     """Keep provider web protocol opaque; local function calls have their own lifecycle."""
     if event.payload["kind"] != "model_completed":
@@ -495,24 +349,9 @@ def native_web_output(event):
     ]
 
 
-def parent_links(session, research_id, predecessor, task_id):
-    """Return this turn's owned predecessor links without loading their research snapshots."""
-    parent_id = TaskRow.payload["parent_id"].as_string().label("parent_id")
-    chain = (
-        select(TaskRow.id, parent_id)
-        .where(TaskRow.id == predecessor, TaskRow.research_id == research_id)
-        .cte(recursive=True)
-    )
-    # UNION of the same id and parent also terminates a cycle.
-    chain = chain.union(
-        select(TaskRow.id, parent_id)
-        .join(chain, TaskRow.id == chain.c.parent_id)
-        .where(TaskRow.research_id == research_id, TaskRow.id != task_id)
-    )
-    return dict(session.execute(select(chain.c.id, chain.c.parent_id)).all())
-
-
-def recent_history(service, owner, research_id, task_id, *, turns=4, index_errors=False, branch_only=False):
+def recent_history(
+    service, owner, research_id, task_id, *, turns=4, index_errors=False, branch_only=False
+):
     """Keep exact dialogue and index process history by its original task and generation."""
     from grammosaic.research.knowledge.access import assistant_history, inherit_history
 
@@ -524,19 +363,27 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 TaskRow.payload["session_context"]["through_event"].as_integer(),
                 parent_id,
                 TaskRow.payload["delegated_request"]["task_id"].as_string(),
+                TaskRow.payload["request"]["reading_cleared"].as_boolean(),
+                TaskRow.payload["parent_turn"],
             ).where(TaskRow.id == task_id, TaskRow.research_id == research_id)
         ).one_or_none()
         if task is None:
             from grammosaic.errors import NotFoundError
 
             raise NotFoundError("Research turn not found")
-        boundary, predecessor, delegated_task = task
+        boundary, predecessor, delegated_task, cleared, turn = task
         before = boundary + 1
         parents = (
             parent_links(session, research_id, predecessor, task_id)
             if predecessor and predecessor != task_id else {}
         )
+        selected_attempt = true()
+        if turn:
+            selected_attempt = or_(
+                EventRow.task_id != turn["task_id"], EventRow.generation == turn["generation"]
+            )
         branch = TaskRow.id.in_({task_id, *parents}) if branch_only else true()
+        branch = and_(branch, selected_attempt)
         starts = list(
             session.scalars(
                 select(EventRow.id)
@@ -585,6 +432,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                     select(func.max(EventRow.id))
                     .where(
                         EventRow.task_id.in_(ancestors),
+                        selected_attempt,
                         EventRow.id < before,
                         EventRow.payload["kind"].as_string() == "message",
                         EventRow.payload["data"]["source"]
@@ -729,7 +577,7 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                 continue
             if relevant or native_output:
                 item = event_view(event, wording)
-                if kind == "message" and event.payload["data"].get("references"):
+                if not cleared and kind == "message" and event.payload["data"].get("references"):
                     from grammosaic.assistant.workflows.object_facts import common_sample_locator
 
                     for attached in event.payload["data"]["references"]:
@@ -796,10 +644,10 @@ def recent_history(service, owner, research_id, task_id, *, turns=4, index_error
                     tool = event.payload["data"].get("tool") or (result or {})["tool"]
                     counts = index.setdefault("tools", {})
                     counts[tool] = counts.get(tool, 0) + 1
-                    if scenario := event.payload["data"].get("pairing_scenario"):
+                    if not cleared and (scenario := event.payload["data"].get("pairing_scenario")):
                         scenarios = index.setdefault("pairing_scenarios", {})
                         scenarios.setdefault(scenario["scenario_ref"], {}).update(scenario)
-                    if sample := event.payload["data"].get("common_sample"):
+                    if not cleared and (sample := event.payload["data"].get("common_sample")):
                         samples = index.setdefault("common_samples", [])
                         if sample not in samples:
                             samples.append(sample)
@@ -880,14 +728,16 @@ _CONTEXT_UPDATE_PROTOCOL = (
     "For completed code work, arguments_read opens the saved dispatched arguments, "
     "including fields requested by that receipt's submitted_fields_from_call. "
     "A failed invocation can instead retain its submitted argument string and diagnostic. "
-    "An object_ref identifies the original saved selection for reading or citation. original_read reopens it. "
+    "An object_ref identifies the original saved selection for reading or citation. "
+    "original_read reopens it. "
     "For extended close reading, use tools(names=[], keep_readings=[...]) alongside other "
     "calls in the same decision; list the receipt handles to keep open for comparison. "
     "Use [] to release that selection. saved_evidence "
     "locates other readings and subsequent changes of scope. A record ID or read_by_id opens "
     "research.record.read(record_id=entry.id). same_task identifies the entry's source_task; "
     "same_task_authoring is shared authorship, not independent confirmation. next_steps_event "
-    "points to the original delivery's recommendations. input_from_receipt and wording_from_receipt "
+    "points to the original delivery's recommendations. "
+    "input_from_receipt and wording_from_receipt "
     "refer to the indicated input or data.value fields in the same segment. input_from_call "
     "uses the submitted arguments, with omitted_input_fields removed and input_overrides applied. "
     "submitted_fields_from_call reuses listed fields from that paired execution's arguments. "
@@ -1089,14 +939,20 @@ def _reuse_receipts(update, receipts):
             return fields
         ref, record = records[identity]
         keys = [
-            key for key in ("summary", "qualification", "limitations", "concern", "reconsider_when")
-            if key in fields and key in record and fields[key] and _same_json(fields[key], record[key])
+            key
+            for key in ("summary", "qualification", "limitations", "concern", "reconsider_when")
+            if key in fields
+            and key in record
+            and fields[key]
+            and _same_json(fields[key], record[key])
         ]
         if not keys:
             return fields
         projection = {k: v for k, v in fields.items() if k not in keys}
         projection["wording_from_receipt"] = {"ref": ref, "fields": keys}
-        if len(json.dumps(projection, ensure_ascii=False)) >= len(json.dumps(fields, ensure_ascii=False)):
+        if len(json.dumps(projection, ensure_ascii=False)) >= len(
+            json.dumps(fields, ensure_ascii=False)
+        ):
             return fields
         return projection
 
@@ -1125,7 +981,9 @@ def reference_call_input(result, call_id, submitted):
         fields["input_overrides"] = changes
     if removed:
         fields["omitted_input_fields"] = removed
-    if len(json.dumps(fields, ensure_ascii=False)) >= len(json.dumps({"input": effective}, ensure_ascii=False)):
+    if len(json.dumps(fields, ensure_ascii=False)) >= len(
+        json.dumps({"input": effective}, ensure_ascii=False)
+    ):
         return result
     return {**{key: value for key, value in result.items() if key != "input"}, **fields}
 
@@ -1408,7 +1266,9 @@ class SessionPrompt(ResearchPrompt):
             self._new_observations.clear()
             return
         scopes = frame.get("evidence_scopes", {})
-        already_indexed = {e["result_ref"] for e in (self._last_frame or {}).get("saved_evidence", [])}
+        already_indexed = {
+            e["result_ref"] for e in (self._last_frame or {}).get("saved_evidence", [])
+        }
         directory = []
         for entry in frame.get("saved_evidence", []):
             ref = entry["result_ref"]
@@ -1526,7 +1386,9 @@ class SessionPrompt(ResearchPrompt):
                 )
             self._batch_receipts.clear()
             self._last_frame = current
-            return self._read_segment.request(self._opening, list(self.outgoing_exchanges()), current)
+            return self._read_segment.request(
+                self._opening, list(self.outgoing_exchanges()), current
+            )
         self._last_frame = current
         # New turns share installed guidance before task-dependent context. Only
         # presentation order changes: every turn still reads its own fresh state.
@@ -1575,9 +1437,9 @@ class SessionPrompt(ResearchPrompt):
             and self._opening[-1]["role"] == "user"
             and self.frame.get("current_request", {}).get("source")
             in {"actual_user_message", "linked_user_choice"}
+            and (read_only or (code_compatible and (code_work or self._read_segment.code_work)))
         ):
-            if read_only or (code_compatible and (code_work or self._read_segment.code_work)):
-                self._read_segment.close(self.exchanges, start, code_work=code_work)
+            self._read_segment.close(self.exchanges, start, code_work=code_work)
 
     def extend(self, output):
         """Preserve every native output item, including opaque reasoning, in order."""
@@ -1687,7 +1549,9 @@ class SessionPrompt(ResearchPrompt):
         for event in self.exchanges:
             if event.get("type") == "function_call_output":
                 call_id = event["call_id"]
-                projected = self._seen_navigation.get(call_id) or self.readings.project(call_id, event["output"])
+                projected = self._seen_navigation.get(call_id) or self.readings.project(
+                    call_id, event["output"]
+                )
                 if projected != event["output"]:
                     yield {**event, "output": projected}
                     continue
@@ -1721,8 +1585,11 @@ class SessionPrompt(ResearchPrompt):
                 receipt["rediscover"] = [
                     "discover:" + entry["query"] for entry in result["catalogue"]["results"]
                 ]
-                choices = {entry["query"]: entry["choose"] for entry in result["catalogue"]["results"]
-                           if entry.get("choose")}
+                choices = {
+                    entry["query"]: entry["choose"]
+                    for entry in result["catalogue"]["results"]
+                    if entry.get("choose")
+                }
                 if choices:
                     receipt["choices"] = choices
                 self._new_navigation[call_id] = json.dumps(receipt, ensure_ascii=False)

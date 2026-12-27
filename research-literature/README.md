@@ -70,7 +70,7 @@ python -m research_literature.commands.verify_knowledge_base --help
 python -m research_literature.commands.import_wals --help
 ```
 
-命令可使用`--root`／`--library`，默认本项目`library`，也可设置`RESEARCH_LITERATURE_LIBRARY`。模型缓存默认使用相邻`model-assets/`的`huggingface/hub`，可用`--cache`或`RESEARCH_LITERATURE_MODEL_CACHE`覆盖，不依赖Grammosaic目录。MinerU权重在该资源目录的`mineru/`，软件环境继续由本项目维护。新解析、分块和索引写新输出，生产与选择分开。
+`manage` 依次接收操作名、馆藏目录和输出文件。`verify_knowledge_base` 和 `query_search_index` 用 `--root` 指定馆藏，省略时读取 `RESEARCH_LITERATURE_LIBRARY`，未配置时使用本项目的 `library`。导入 WALS 需要显式指定 CLDF、出版关系和新目录，见[维护命令](docs/commands.md)。模型缓存默认使用相邻的 `model-assets/huggingface/hub`，可用 `--cache` 或 `RESEARCH_LITERATURE_MODEL_CACHE` 覆盖。MinerU 权重在 `model-assets/mineru/`，软件环境由本项目维护。解析、分块和索引均写入新目录。
 
 付费后处理需显式设置`RESEARCH_LITERATURE_MODEL`、`RESEARCH_LITERATURE_API_KEY`，可另设`RESEARCH_LITERATURE_BASE_URL`。其客户端使用Responses strict schema及关闭思考配置；不读取Grammosaic密钥或模型选择。只读命令、`--help`和回归测试不调用模型。
 

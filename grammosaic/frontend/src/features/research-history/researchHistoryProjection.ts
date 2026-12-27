@@ -8,6 +8,11 @@ export type HistorySelection = {
   source?: SourceRef | null;
 };
 export const sourceKey = (source: SourceRef) => `${source.kind}:${source.id}`;
+// One discussion may save several versions of the same material.
+export const workSourceKey = (source: HistorySource) =>
+  source.details?.operation_ref
+    ? JSON.stringify([sourceKey(source.ref), source.details.operation_ref])
+    : sourceKey(source.ref);
 export function activityJudgment(activity: Activity, findings?: Record<string, string> | null) {
   if (activity.reviewed_change?.needs_review) return "依据已变化，判断待复核";
   return activity.reviewed_change?.title?.trim() || findings?.[activity.id]?.trim() || "";
@@ -21,19 +26,19 @@ export const relationLabels = {
 
 export function productNode(source: HistorySource): PathNode | undefined {
   const kind = source.ref.kind;
-  const target =
+  const target = source.target ?? (
     kind === "analysis" ||
     kind === "code" ||
     kind === "visualization" ||
     kind === "report" ||
     kind === "material"
       ? { kind, id: source.ref.id }
-          : undefined;
+          : undefined);
   if (!target) return undefined;
   return {
-    id: sourceKey(source.ref),
-    kind: "work",
-    role: kind === "report" ? "report" : "analysis",
+    id: workSourceKey(source),
+    kind: kind === "material" ? "material" : "work",
+    role: kind === "report" ? "report" : kind === "material" ? "material" : "analysis",
     title: source.title,
     summary: source.excerpt ?? "",
     status: source.status ?? "saved",

@@ -39,6 +39,13 @@ class MaterialsInput(NamedInput):
 
     kind: Literal["materials", "context", "sample"]
     material_ids: list[str] = Field(min_length=1)
+    member_list_ref: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description=(
+            "Use this saved roster of exact original records or pairs "
+            "with the requested materials."
+        ),
+    )
     society_collection_id: str | None = Field(default=None, min_length=1)
     matching_language_source: MatchingLanguageSource | None = None
 
@@ -60,11 +67,16 @@ class ObservationsInput(NamedInput):
 
 class RawFieldFilter(Model):
     column: str = Field(min_length=1)
-    values: list[str] = Field(min_length=1, description="Match one of these exact source cell values.")
+    values: list[str] = Field(
+        min_length=1, description="Match one of these exact source cell values."
+    )
 
 
 class SourceTableInput(NamedInput):
-    """JSON object. Native fields are under rows[].values. Omit table for the database's table and column directory."""
+    (
+        "JSON object. Native fields are under rows[].values. "
+        "Omit table for the database's table and column directory."
+    )
     kind: Literal["source_table"]
     source: PublicSource
     table: str | None = Field(default=None, min_length=1)
@@ -78,7 +90,9 @@ class SourceTableInput(NamedInput):
 
     @model_validator(mode="after")
     def select_table(self):
-        if self.table is None and (self.columns is not None or self.record_ids is not None or self.filters):
+        if self.table is None and (
+            self.columns is not None or self.record_ids is not None or self.filters
+        ):
             raise ValueError("A column or record selection requires a source table")
         return self
 
@@ -94,7 +108,11 @@ class CommonSampleInput(NamedInput, SampleSelection):
     @model_validator(mode="after")
     def single_population(self):
         if self.audit is not None and (
-            self.weighting not in (None, "members") or self.column_ids or self.cell or self.design
+            self.weighting not in (None, "members")
+            or self.column_ids
+            or self.cell
+            or self.design
+            or self.estimate
         ):
             raise ValueError(
                 "Audit rows are unweighted candidates. Use a separate mount for the joint table."
@@ -103,7 +121,10 @@ class CommonSampleInput(NamedInput, SampleSelection):
 
 
 class PredictionFrameInput(NamedInput):
-    """One row per original target in rows[], with target, unit_id, groups and auxiliary column IDs."""
+    (
+        "One row per original target in rows[], with target, unit_id, "
+        "groups and auxiliary column IDs."
+    )
 
     kind: Literal["prediction_frame"]
     sample_ref: str | None = None
@@ -138,7 +159,10 @@ class PredictionFrameInput(NamedInput):
 
 class PairingScenarioInput(NamedInput):
     kind: Literal["pairing_scenario"]
-    scenario_ref: str = Field(min_length=1, description="Saved pairing comparison with both member sets, observations and weights.")
+    scenario_ref: str = Field(
+        min_length=1,
+        description="Saved pairing comparison with both member sets, observations and weights.",
+    )
 
 
 class AttributesInput(NamedInput):
@@ -610,7 +634,9 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
     for item in requests:
         if item.kind == "run_input":
             if item.run_id not in previous_files:
-                fields = code.read_run_fields(service, owner, research_id, item.run_id, "resolved_files")
+                fields = code.read_run_fields(
+                    service, owner, research_id, item.run_id, "resolved_files"
+                )
                 previous_files[item.run_id] = {
                     f["name"]: ResolvedCodeFile.model_validate(f) for f in fields["resolved_files"]
                 }
@@ -678,6 +704,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 tuple(item.material_ids),
                 item.society_collection_id,
                 item.matching_language_source,
+                item.member_list_ref,
             )
             if selection not in populations:
                 with service.database.session() as session:
@@ -698,6 +725,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                         variables=item.material_ids,
                         society_collection_id=item.society_collection_id,
                         matching_language_source=item.matching_language_source,
+                        member_list_ref=item.member_list_ref,
                     )
                     inputs = exploration_inputs(session, research_id, record.payload, requested)
                     products = saved_products(session, research_id)
@@ -713,6 +741,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 "query": population.query.model_dump(mode="json"),
                 "variables": [v.model_dump(mode="json") for v in population.variables],
             }
+            if item.member_list_ref is not None:
+                provenance["member_list"] = population.member_list.model_dump(mode="json")
             if item.kind == "materials":
                 payload = _observation_payload(population)
                 rows = len(population.observations)
@@ -724,7 +754,7 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             elif item.kind == "context":
                 payload = {
                     "foundation": connections.provenance(),
-                    "objects": connections.attributes(
+                    "objects": connections.objects(
                         object_ids=list(
                             dict.fromkeys(o.object_key for o in population.observations)
                         )
@@ -763,7 +793,9 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
         elif item.kind == "pairing_scenario":
             from grammosaic.research.pairing_review import scenario_data
 
-            overview, members = scenario_data(service, owner, research_id, item.scenario_ref, "members")
+            overview, members = scenario_data(
+                service, owner, research_id, item.scenario_ref, "members"
+            )
             from grammosaic.research.pairing_scenarios import changed_links
 
             payload = {
@@ -771,7 +803,10 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 "members": members,
                 "changed_links": changed_links(members),
             }
-            provenance = {key: overview[key] for key in ("sample_ref", "scenario_ref", "matching", "read_assets_id")}
+            provenance = {
+                key: overview[key]
+                for key in ("sample_ref", "scenario_ref", "matching", "read_assets_id")
+            }
             rows = len(members)
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
@@ -802,11 +837,26 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt = "json"
         elif item.kind == "common_sample":
-            from grammosaic.research.common_samples import materialize
+            from grammosaic.research.common_samples import materialize, source_categories
             from grammosaic.research.comparison_target import resolve_selection
             item, comparison = resolve_selection(service, owner, research_id, item)
-            payload = materialize(service, owner, research_id, item.sample_ref, weighting=item.weighting)
-            provenance = {key: payload[key] for key in ("sample_ref", "unit", "weighting", "match_filter", "read_assets_id", "matching")}
+            payload = materialize(
+                service, owner, research_id, item.sample_ref, weighting=item.weighting,
+                estimate_query=item if item.estimate else None, comparison=comparison, mount=True,
+            )
+            for key, categories in source_categories(service, payload["columns"]).items():
+                payload["columns"][key]["source_categories"] = categories
+            provenance = {
+                key: payload[key]
+                for key in (
+                    "sample_ref",
+                    "unit",
+                    "weighting",
+                    "match_filter",
+                    "read_assets_id",
+                    "matching",
+                )
+            }
             if comparison:
                 payload["comparison"] = comparison
                 if comparison.get("outcome_id") and payload["unit"] == "language_society_pair":
@@ -819,6 +869,9 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                     "design": item.design.model_dump(),
                     "weighting": item.weighting,
                 }
+            if item.estimate:
+                provenance["sample_reading"]=payload["sample_reading"]
+                provenance["estimate"]=payload["estimate"]
             if item.cell or item.column_ids:
                 projection, indices, denominator = tabulate(
                     payload["columns"], payload["members"], item, expand=not item.cell
@@ -902,6 +955,8 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
                 provenance["tables"] = [table["table"] for table in payload["tables"]]
             else:
                 provenance["columns"] = payload["columns"]
+                if "record_kind" in payload:
+                    provenance["record_kind"] = payload["record_kind"]
         elif item.kind == "attributes":
             try:
                 objects = connections.attributes(object_ids=item.object_keys)
@@ -969,32 +1024,56 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
             selection = read_visual_selection(
                 service, owner, research_id, item.run_id, item.artifact_name, item.selection_ids
             )
-            tables = {}
+            tables, excluded = {}, {}
             for mark in selection.items:
                 members = [source for source in mark.sources if source.sample_members]
-                if not members:
+                if not any(s.member_role != "excluded" for s in members):
                     raise InvalidInputError(f"Mark {mark.label!r} has no declared sample members")
                 for source in members:
                     key = source.reference.run_id, source.reference.artifact_name
-                    table = tables.setdefault(key, {
-                        "run_id": key[0], "artifact_name": key[1],
+                    destination = excluded if source.member_role == "excluded" else tables
+                    table = destination.setdefault(key, {
+                        "run_id": key[0], "artifact_name": key[1], "sha256": source.sha256,
                         "columns": source.selection.columns, "rows": {},
                     })
-                    for index, values in zip(source.selection.row_indices, source.selection.rows, strict=True):
+                    for index, values in zip(
+                        source.selection.row_indices, source.selection.rows, strict=True
+                    ):
                         row = table["rows"].setdefault(index, {
                             "row_index": index, "values": values, "memberships": [],
                         })
                         membership = {"mark_id": mark.id, "group": source.member_group,
                                       "glottocode_column": source.glottocode_column}
+                        if source.society_key_column:
+                            membership["society_key_column"] = source.society_key_column
+                        if source.language_key_column:
+                            membership["language_key_column"] = source.language_key_column
                         if source.member_unit:
                             membership["member_unit"] = source.member_unit
                         if source.member_role:
                             membership["member_role"] = source.member_role
                         if membership not in row["memberships"]:
                             row["memberships"].append(membership)
-            for table in tables.values():
+            for table in (*tables.values(), *excluded.values()):
                 table["rows"] = [table["rows"][i] for i in sorted(table["rows"])]
-            payload = {"tables": list(tables.values())}
+            payload = {
+                "tables": list(tables.values()),
+                "excluded_tables": list(excluded.values()),
+                "encoding": selection.encoding,
+                "source_sha256": selection.source_sha256,
+                "marks": [
+                    mark.model_dump(mode="json", exclude={"sources", "members", "linked_rows"})
+                    | {"plot_rows": [
+                        index for src in mark.sources
+                        if (src.reference.run_id, src.reference.artifact_name) == (
+                            selection.encoding["source"]["run_id"],
+                            selection.encoding["source"]["artifact_name"],
+                        )
+                        for index in src.selection.row_indices
+                    ]}
+                    for mark in selection.items
+                ],
+            }
             data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
             fmt, rows = "json", sum(len(t["rows"]) for t in payload["tables"])
             provenance = item.model_dump(exclude={"name", "kind"})
@@ -1074,7 +1153,11 @@ def resolve_files(service, owner, research_id, requests, directory, *, append=Fa
         borrowed = item.kind == "knowledge" and provenance.get("borrowed")
         target.write_bytes(b"" if borrowed else data)
         target.chmod(0o444)
-        layout = json_layout(payload) if fmt == "json" and payload is not None else file_layout(data, fmt)
+        layout = (
+            json_layout(payload)
+            if fmt == "json" and payload is not None
+            else file_layout(data, fmt)
+        )
         if item.kind == "matching":
             layout["selection_rule"] = payload["selection_rule"]
             layout["observation_join"] = {

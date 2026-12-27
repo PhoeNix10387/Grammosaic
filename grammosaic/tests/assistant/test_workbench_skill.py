@@ -51,5 +51,20 @@ def test_workbench_knowledge_does_not_open_tools_and_tool_discovery_is_independe
 
 def test_workbench_directions_distinguish_graph_and_record_search():
     directions = SkillRegistry().load("workbench", "operations")["content"]
-    assert all(label in directions for label in ("研究图", "成果目录", "加工草稿", "研究记录", "返回研究记录"))
+    assert all(
+        label in directions
+        for label in ("研究图", "成果目录", "加工草稿", "研究记录", "返回研究记录")
+    )
     assert "研究历程" not in directions and "已有工作" not in directions
+
+
+def test_workbench_directions_locate_resources_and_distinguish_material_actions():
+    directions = SkillRegistry().load("workbench", "operations")["content"]
+    for labels in (
+        ("先进入工作台", "查找与导入", "查找变量", "上传文件", "查看文献", "研究笔记", "全部材料"),
+        ("加入研究", "不再固定", "固定所选", "不考虑这份范围材料", "不考虑整个测量", "解除排除"),
+        ("问题材料", "整理用途", "关联材料", "采用", "备选", "候选", "一起探索"),
+    ):
+        for label in labels:
+            assert label in directions
+    assert "打开材料架" not in directions and "寻找与添加变量" not in directions

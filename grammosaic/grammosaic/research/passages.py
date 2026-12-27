@@ -76,16 +76,35 @@ def search_unit(hit, path):
     )
 
 
-def source_units(artifact):
+def _context_units(context, path, within):
+    # The primary passage supplies the default line space. Open neighboring
+    # blocks only when the caller explicitly selects their part of the receipt.
+    for field in ("adjacent_blocks", "related_units", "chunks"):
+        group = path + "/" + field
+        if within == group or within.startswith(group + "/"):
+            return [
+                search_unit(unit, f"{group}/{index}")
+                for index, unit in enumerate(context.get(field) or [])
+            ]
+    return [search_unit(context["hit"], path + "/hit")] if context.get("hit") else []
+
+
+def source_units(artifact, *, within=""):
     name = artifact.get("tool")
     v = (artifact.get("data") or {}).get("value") or {}
     if not isinstance(v, dict):
         return None
     if name in SEARCHES:
-        return [
-            search_unit(item["context"]["hit"], f"/data/items/{i}/context/hit")
-            for i, item in enumerate(artifact["data"]["items"])
-        ]
+        units = []
+        for i, item in enumerate(artifact["data"]["items"]):
+            path = f"/data/items/{i}"
+            if within.startswith(path + "/hit/") and item.get("hit"):
+                units.append(search_unit(item["hit"], path + "/hit"))
+            else:
+                units.extend(_context_units(item["context"], path + "/context", within))
+        return units
+    if name == "literature.quote" and v.get("text"):
+        return [search_unit(v, "/data/value")]
     if name == "variables.source":
         units = []
         for i, item in enumerate(artifact["data"].get("items", ())):
@@ -109,14 +128,16 @@ def source_units(artifact):
             Unit(f"/data/value/passages/{i}", t, places[i] if places else {})
             for i, t in enumerate(v["passages"])
         ]
-    if name == "literature.contents" and isinstance(v.get("units"), list):
+    page = v.get("content") if name == "literature.read" else v
+    if name in {"literature.contents", "literature.read"} and isinstance(page, dict) and isinstance(page.get("units"), list):
+        path = "/data/value/content" if name == "literature.read" else "/data/value"
         return [
             Unit(
-                f"/data/value/units/{i}/text",
+                f"{path}/units/{i}/text",
                 u.get("text") or "",
                 {k: u[k] for k in ("page", "section_path", "anchor", "id") if u.get(k) is not None},
             )
-            for i, u in enumerate(v["units"])
+            for i, u in enumerate(page["units"])
         ]
     if name == "research.files" and (v.get("file") or {}).get("purpose") == "literature":
         if v.get("view") == "search":
@@ -143,20 +164,20 @@ def source_units(artifact):
     if name in {"literature.web", "literature.read"}:
         content = v.get("content") or {}
         if isinstance(content, dict):
+            if isinstance(content.get("hit"), dict):
+                return _context_units(content, "/data/value/content", within)
             if v.get("reading", {}).get("scope") in {
                 "citation_only",
                 "title_only",
                 "search_snippet",
             }:
                 return None
-            if isinstance(content.get("hit"), dict):
-                return [search_unit(content["hit"], "/data/value/content/hit")]
             if isinstance(content.get("passages"), list):
                 return [
                     Unit(f"/data/value/content/passages/{i}", t, {})
                     for i, t in enumerate(content["passages"])
                 ]
-            for field in ("text", "content"):
+            for field in ("source_text", "text", "content"):
                 if isinstance(content.get(field), str) and content[field]:
                     return [
                         Unit(
@@ -248,14 +269,14 @@ def _find(text, term, *, ignore_spacing=False):
 
 def locate(artifact, args, within=""):
     """One coordinate space per saved reading, including discontiguous PDF blocks."""
-    units = source_units(artifact)
+    base, span = split_span(within)
+    units = source_units(artifact, within=base)
     if units is None:
         raise ValueError(
             "Use saved variables.source text, a web.fetch page, literature.contents units, PDF "
             "passages or a saved original reading. evidence.result opens other receipts."
         )
     root = artifact["result_ref"]
-    base, span = split_span(within)
     if span and not any(unit.path == base for unit in units):
         raise ValueError("A text range must be within one saved text field.")
     if base:
@@ -388,9 +409,37 @@ def locate(artifact, args, within=""):
     }
 
 
+def returned_passages(receipt, pointer):
+    """Recover exactly the wording returned in one lookup, in reading order.
+
+    The model sees a list of passages. The saved page keeps parallel locations
+    and source keys. An outline or locations without wording are not a reading.
+    """
+    if receipt.get("tool") != "evidence.find_passages" or receipt.get("status") != "ok":
+        return []
+    page = (receipt.get("data") or {}).get("value") or {}
+    texts = page.get("original_text")
+    refs = page.get("matched_passages")
+    places = page.get("locations")
+    if not isinstance(texts, dict) or not refs or not places or len(refs) != len(places):
+        return []
+    if pointer not in {"", "/data", "/data/value", "/data/value/original_text"}:
+        hit = re.fullmatch(r"/data/value/passages/(0|[1-9][0-9]{0,17})(?:/text)?", pointer)
+        if not hit or (index := int(hit[1])) >= len(refs):
+            return []
+        refs, places = [refs[index]], [places[index]]
+    rows = []
+    for ref, where in zip(refs, places, strict=True):
+        text = texts.get(ref)
+        if not isinstance(text, str) or not text or "#/data/" not in ref:
+            return []
+        rows.append((ref, where, text))
+    return rows
+
+
 def span_location(artifact, path, span):
     line = 1
-    for unit in source_units(artifact) or ():
+    for unit in source_units(artifact, within=path) or ():
         if unit.path == path:
             selected_text(unit.text, span)
             rows = list(reading_lines(unit.text))

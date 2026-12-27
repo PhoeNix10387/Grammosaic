@@ -63,6 +63,10 @@
 .scientific-detail .scientific-numbers span { font-size: 1rem; }
 .scientific-detail dl { gap: 18px 28px; margin: 18px 0; }
 .scientific-detail dd { margin: 0; font-size: 1.25rem; font-weight: 600; }
+.scientific-note {
+  color: var(--color-text-secondary);
+  font-size: .92em;
+}
 .scientific-limitation {
   margin: 12px 0;
   padding: 8px 12px;

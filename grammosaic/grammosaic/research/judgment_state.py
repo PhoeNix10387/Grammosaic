@@ -5,12 +5,21 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from grammosaic.platform.contracts import Model
+from grammosaic.research.claims import ClaimBasis
 from grammosaic.research.objects import ChoiceOrigin, Operation, RecordTarget
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 JudgmentKind = Literal["hypothesis", "observation", "interpretation"]
 ScopeBasis = Literal["current", "frozen", "unspecified"]
 Reading = Literal["current", "pending", "history"]
+ResearcherInstruction = Annotated[
+    Text,
+    Field(description=(
+        "Only for the researcher's explicit decision or delegation for this particular use, "
+        "quote their exact words from the current request. Leave null for your own evaluation, "
+        "organizing, reading or a follow-up question."
+    )),
+]
 
 
 class QuestionAdoption(Model):
@@ -71,6 +80,7 @@ Decision = Annotated[
 
 class DecideJudgment(Operation):
     decision: Decision
+    instruction: ResearcherInstruction | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: Text = Field(
         description="Why this changes the interpretation, or why it can be retained."
     )
@@ -152,6 +162,7 @@ class QuestionChange(Model):
     decision: Decision | PairingChoice | KnowledgeChoice
     reason: str
     origin: ChoiceOrigin
+    instruction: str | None = Field(default=None, exclude_if=lambda v: v is None)
     created_at: str
     # Which exact versions were considered. No copy of contents, tables or prior answers.
     question_version: int | None = None
@@ -161,6 +172,10 @@ class QuestionChange(Model):
     affected: list[ChangedBasis] = Field(default_factory=list, exclude_if=lambda value: not value)
     expanded_from: list[str] = Field(default_factory=list, exclude_if=lambda value:not value)
 
+    @property
+    def by_researcher(self):
+        return self.origin.actor == "user" or self.instruction is not None
+
 
 class QuestionUse(Model):
     question_id: str
@@ -169,7 +184,7 @@ class QuestionUse(Model):
     scope_basis: ScopeBasis
     scope_limit: str | None = Field(default=None, exclude_if=lambda value: value is None)
     decision_id: str
-    researcher_confirmed: bool = Field(default=False, exclude_if=lambda value: not value)
+    researcher_confirmed: bool = False
     decision: str
     reason: str
     origin: ChoiceOrigin
@@ -189,6 +204,8 @@ class QuestionUse(Model):
 
 class QuestionAnswer(QuestionUse):
     title: str
+    finding_origin: ChoiceOrigin | None = Field(default=None, exclude_if=lambda v: v is None)
+    basis: ClaimBasis | None = Field(default=None, exclude_if=lambda v: v is None)
     judgment_kind: JudgmentKind | None = None
     evidence_scope: str | None = None
     limitations: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)

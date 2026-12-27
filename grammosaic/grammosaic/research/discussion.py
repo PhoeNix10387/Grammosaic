@@ -12,7 +12,11 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research import inquiry
 from grammosaic.research.claims import reply_findings
 from grammosaic.research.judgment_decisions import append_decision
-from grammosaic.research.judgment_state import QuestionApplication, QuestionAssessment
+from grammosaic.research.judgment_state import (
+    QuestionApplication,
+    QuestionAssessment,
+    ResearcherInstruction,
+)
 
 
 class QuestionLink(Model):
@@ -39,6 +43,7 @@ class FindingUse(Model):
         ),
     )
     reason: inquiry.Statement
+    instruction: ResearcherInstruction | None = None
     addressed: list[str] = Field(
         default_factory=list, description="Only review causes actually resolved."
     )
@@ -67,20 +72,26 @@ class DiscussionUpdate(Model):
             "explain what changed and what earlier work can still show."
         ),
     )
-    analysis: inquiry.AnalysisUse | None = Field(
+    analysis: inquiry.AnalysisUse | list[inquiry.AnalysisUse] | None = Field(
         default=None,
         description=(
-            "Optional existing analysis and its purpose here. "
-            "Link only actual work. Keep other uses."
+            "Link the existing analysis, its purpose here and the exact table rows or chart. "
+            "Use a list for distinct readings, including several uses of the same analysis. "
+            "Other links are preserved."
         ),
     )
     judgments: list[FindingUse] = Field(
         default_factory=list,
         description=(
-            "Apply to the resulting question. Reassess existing uses in question_id only. "
-            "Omit for ordinary discussion."
+            "Apply each central finding to this question using a saved ID or claim:N in this "
+            "reply. Reassess existing uses in question_id only. Linking is not endorsement."
         ),
     )
+
+    def analysis_uses(self):
+        if isinstance(self.analysis, list):
+            return self.analysis
+        return [self.analysis] if self.analysis else []
 
 
 @dataclass
@@ -90,7 +101,7 @@ class DirectionReceipt:
     notices: list[str] = field(default_factory=list)
     question_changed: bool = False
     accepted: list[int] = field(default_factory=list)
-    analysis_error: str | None = None
+    analysis_errors: dict[int, str] = field(default_factory=dict)
     finding_errors: dict[int, str] = field(default_factory=dict)
     unchanged: dict[int, str] = field(default_factory=dict)
     claims: dict[str, str] = field(default_factory=dict)
@@ -101,7 +112,7 @@ class DirectionReceipt:
 
     @property
     def repairable(self):
-        return bool(self.analysis_error or self.finding_errors)
+        return bool(self.analysis_errors or self.finding_errors)
 
     def amend(self, update: DiscussionUpdate, index: int, finding: str):
         """A repaired link cannot take the place of a later accepted use."""
@@ -207,6 +218,10 @@ def discussion_frame(session, research, task_id, entries):
             ]
         if current.content.uses:
             value["analyses"] = [u.model_dump(exclude_none=True) for u in current.content.uses]
+        if current.content.evidence_uses:
+            value["evidence_uses"] = [
+                u.model_dump(exclude_none=True) for u in current.content.evidence_uses
+            ]
         row = db.JudgmentChangeRow
         choice = session.scalar(
             select(row.payload)
@@ -224,14 +239,15 @@ def discussion_frame(session, research, task_id, entries):
                    if choice["decision"].get(k)},
                 "condition": choice["decision"]["condition"],
                 "reason": choice["reason"],
-                "by": choice["origin"]["actor"],
+                "by": "user" if choice.get("instruction") else choice["origin"]["actor"],
                 "decision_id": choice["id"],
             }
         findings = [
             {
                 "id": e.id,
                 "decision_id": u.decision_id,
-                "by": "user" if u.researcher_confirmed else u.origin.actor,
+                "by": "user" if u.researcher_confirmed else "assistant",
+                **({"proposed_by": e.origin.actor} if e.origin else {}),
                 "scope": u.scope_basis,
                 **({"scope_limit": u.scope_limit} if u.scope_limit else {}),
                 "status": u.status,
@@ -275,7 +291,10 @@ def _apply_use(session, study, origin, qid, use, seen, clarified_here, claims):
             resulting_record_id=finding,
             addressed=use.addressed,
         )
-    append_decision(session, study, decision, use.reason, origin, clarified_here=clarified_here)
+    append_decision(
+        session, study, decision, use.reason, origin,
+        clarified_here=clarified_here, instruction=use.instruction,
+    )
 
 
 def deliver(
@@ -315,19 +334,11 @@ def deliver(
         if update.action == "clarify":
             content.text = update.text
     # A bad pointer to a table must not discard the researcher's change of intent.
-    original = content.model_copy(deep=True)
-    if use := update.analysis:
-        prior = next((u for u in content.uses if u.analysis_id == use.analysis_id), None)
-        if prior:
-            use = use.model_copy(
-                update={
-                    "table": use.table or prior.table,
-                    "role": use.role if "role" in use.model_fields_set else prior.role,
-                }
-            )
-            content.uses[content.uses.index(prior)] = use
-        else:
-            content.uses.append(use)
+    original = {use.key(): use for use in content.uses}
+    proposed = update.analysis_uses()
+    # A new location or reference population adds a use. Only an exact link
+    # replaces its own explanation. Never duplicate a previous question's uses.
+    content.uses = list((original | {use.key(): use for use in proposed}).values())
 
     def save(question):
         if not new and question == old.content and update.action != "clarify":
@@ -343,19 +354,30 @@ def deliver(
                 clarification=update.clarification if update.action == "clarify" else None,
             ),
             origin,
+            service=service,
         )
         session.flush()
         return QuestionLink(id=saved["id"], version=saved["version"], text=question.text)
 
     try:
         link = save(content)
-    except (InvalidInputError, NotFoundError) as error:
-        # append_revision validates links before adding the revision to the session.
-        if content == original:
+    except (InvalidInputError, NotFoundError):
+        if not proposed:
             raise
-        link = save(original)
-        receipt.analysis_error = str(error)
-        receipt.notices.append("未关联这项分析。" + str(error))
+        # Keep the fast batched read above. Only isolate individual addresses
+        # on failure, so one bad pointer cannot erase a separate valid use.
+        accepted = dict(original)
+        for index, use in enumerate(proposed, 1):
+            try:
+                inquiry.check_analysis_links(session, study, [use], original.values(), service)
+                accepted[use.key()] = use
+            except (InvalidInputError, NotFoundError) as error:
+                receipt.analysis_errors[index] = str(error)
+                receipt.notices.append(f"未关联第 {index} 项分析用途。" + str(error))
+        if not receipt.analysis_errors:
+            raise
+        content.uses = list(accepted.values())
+        link = save(content)
     receipt.question_changed = new or link.version != old.version
     if update.judgments:
         from grammosaic.research.records import touch

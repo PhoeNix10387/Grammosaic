@@ -41,6 +41,10 @@ const summaryHeadings = new Map([
   ["language_name", "语言名称"], ["society_name", "社会名称"], ["societies", "社会"],
   ["distinct_languages", "不同语言数"], ["language_id", "语言标识"],
   ["outcome_label", "结果类别"], ["group_label", "分组名称"],
+  ["unit_key", "统计单位"], ["baseline_value", "原值"], ["alternative_value", "对照值"],
+  ["baseline_weight", "原权重"], ["alternative_weight", "对照权重"],
+  ["baseline_group", "原分组"], ["alternative_group", "对照分组"],
+  ["baseline_observation", "原观测"], ["alternative_observation", "对照观测"],
 ]);
 
 export function summaryHeading(name: string, columns?: string[]) {

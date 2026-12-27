@@ -15,6 +15,8 @@ def test_continuous_paired_difference_preserves_covariance_and_units():
         language_keys=["a", "b"],
         within_values=[[-1], [1]],
         between_values=[[-2], [2]],
+        focal_reference_scale=6.0,
+        diagnostic_scale=[1.0, 2.0],
         unidentified_parameter_directions=[],
     )
     joint = dict(w=[1, 2, 3], b=[2, 3, 4])
@@ -48,6 +50,8 @@ def test_every_direction_and_rank_deficient_contrast(kind):
         language_keys=["a", "b"],
         within_values=[[-1, 1, 0], [1, -1, 0]],
         between_values=[[0, 0, 0], [0, 0, 0]],
+        focal_reference_scale=1.0,
+        diagnostic_scale=[1.0] * 6,
         unidentified_parameter_directions=np.eye(6)[2:].tolist(),
     )
     source = dict(
@@ -79,6 +83,8 @@ def test_opposite_level_associations_remain_opposite_with_paired_layer_differenc
         language_keys=["a", "b", "c", "d"],
         within_values=[[-1], [1], [-1], [1]],
         between_values=[[-2], [-2], [2], [2]],
+        focal_reference_scale=6.0,
+        diagnostic_scale=[1.0, 2.0],
         unidentified_parameter_directions=[],
     )
     term = dict(resolved_scale=dict(original_delta=1, amount=1, original_unit="years"))
@@ -100,6 +106,8 @@ def test_focal_direction_with_full_design_confounding_and_roundoff():
         language_keys=["a", "b", "c", "d"],
         within_values=[[1e-17], [-1e-17], [0], [0]],
         between_values=[[-2], [-2], [2], [2]],
+        focal_reference_scale=4.0,
+        diagnostic_scale=[2.0, 1.0, 2.0],
         unidentified_parameter_directions=[[0, 1, 0], [0, 0, 1]],
     )
     # The alternative predictor duplicates the between-family column.

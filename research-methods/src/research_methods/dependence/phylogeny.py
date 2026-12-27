@@ -8,7 +8,7 @@ import numpy as np
 def bm_branch_basis(paths, depths, frame):
     """Exact unit-variance BM from the fixed original global root.
 
-    ``paths`` maps original leaf IDs to (node ID, depth) sequences; ``depths``
+    ``paths`` maps original leaf IDs to (local node label, depth) sequences; ``depths``
     maps leaf IDs to their original depths. ``frame`` supplies ordered mappings
     with phylogeny_reference_id and donor_glottocode. Repeated references share
     increments, including borrowed observations with the same frozen donor.
@@ -20,7 +20,10 @@ def bm_branch_basis(paths, depths, frame):
     if not paths:
         raise ValueError("Original tree has no leaves")
     stable_nodes = {}
+    node_depths = {}
+    branches = {}
     edge_lengths = {}
+    tips = set()
     root = None
     for code in sorted(paths):
         path = paths[code]
@@ -30,17 +33,35 @@ def bm_branch_basis(paths, depths, frame):
             root = path[0]
         if path[0] != root:
             raise ValueError("Original tree leaves lack one fixed global root")
-        previous = None
+        parent = None
+        seen = set()
+        branches[code] = []
         for node, depth in path:
-            stable_nodes.setdefault(node, len(stable_nodes))
+            if node is None or (isinstance(node, str) and not node.strip()) or node in seen:
+                raise ValueError("Missing or repeated node on one original tree path")
+            seen.add(node)
             if not math.isfinite(depth):
                 raise ValueError("Non-finite original tree depth")
-            if previous is not None:
-                length = depth - previous
+            # Intern each full prefix. Equal local labels in different clades
+            # have no shared increment, even when depths and branch lengths agree.
+            index = stable_nodes.setdefault((parent, node), len(stable_nodes))
+            if node_depths.setdefault(index, depth) != depth:
+                raise ValueError("Conflicting depths for a shared original tree path")
+            if parent is not None:
+                length = depth - node_depths[parent]
                 if length < 0:
                     raise ValueError("Negative original tree branch")
-                edge_lengths[node] = length
-            previous = depth
+                edge_lengths[index] = length
+                branches[code].append(index)
+            parent = index
+        if parent in tips:
+            raise ValueError("Duplicate original leaf path")
+        tips.add(parent)
+        if depths.get(code) != path[-1][1]:
+            raise ValueError("Original leaf depth disagrees with path")
+
+    if any(parent in tips for parent, _ in stable_nodes):
+        raise ValueError("An original leaf path is also an ancestor")
 
     references = {}
     for row in frame:
@@ -60,9 +81,9 @@ def bm_branch_basis(paths, depths, frame):
             if total <= 0 or not math.isfinite(total):
                 raise ValueError("Zero/non-finite original global-root to leaf length")
             weights = {}
-            for node, _ in paths[code][1:]:
+            for node in branches[code]:
                 if edge_lengths[node] > 0:
-                    weights[f"branch:{stable_nodes[node]}"] = math.sqrt(edge_lengths[node] / total)
+                    weights[f"branch:{node}"] = math.sqrt(edge_lengths[node] / total)
             contributions[reference] = weights
         else:
             if code is not None:
@@ -84,7 +105,7 @@ def bm_branch_basis(paths, depths, frame):
         latent_ids=latent_ids,
         reference_ids=reference_ids,
         root=dict(
-            stable_node=stable_nodes[root[0]],
+            stable_node=stable_nodes[None, root[0]],
             root_depth=root[1],
             full_tree_leaf_count=len(paths),
         ),
@@ -112,11 +133,17 @@ def foundation_bm_branch_basis(phylogeny, frame):
     if len(nodes) != len(phylogeny["nodes"]):
         raise ValueError("Duplicate saved phylogeny node")
     references = {}
+    parents = {node["parent_id"] for node in nodes.values()}
+    tips = set()
     for leaf in phylogeny["leaves"]:
         ref = leaf["reference_id"]
         if ref in references:
             raise ValueError("Duplicate saved phylogeny reference")
-        references[ref] = ("tree", leaf["node_id"])
+        tip = leaf["node_id"]
+        if tip not in nodes or tip in parents or tip in tips:
+            raise ValueError("Expected a distinct terminal node for each saved leaf")
+        tips.add(tip)
+        references[ref] = ("tree", tip)
     for kind in ("group", "independent"):
         for ref in phylogeny[kind + "_references"]:
             identity = ref["reference_id"]

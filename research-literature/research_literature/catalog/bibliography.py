@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from urllib.parse import unquote, urlsplit
 
 from research_literature.catalog.source_store import encoded, identity
 from research_literature.releases import catalog_path
@@ -51,6 +53,17 @@ DDL = (
 
 def _now():
     return datetime.now(UTC).isoformat()
+
+
+def doi(value):
+    """Normalize explicit identifiers and resolver URLs, never a DOI mentioned in prose."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if re.match(r"^https?://(?:dx\.)?doi\.org/", value, re.I):
+        value = unquote(urlsplit(value).path[1:])
+    value = re.sub(r"^doi:\s*", "", value, flags=re.I).lower()
+    return value if re.fullmatch(r"10\.\d{4,9}/\S+", value) else None
 
 
 @contextmanager
@@ -371,6 +384,32 @@ def rollback_batch(root, batch_id):
     return {"batch_id": batch_id, "changed": True, "works": len(snapshots)}
 
 
+def doi_conflicts(db: sqlite3.Connection) -> list[dict]:
+    """A version decision can group several records. A shared DOI cannot make that decision."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(work_selections)")}
+    canonical = (
+        dict(db.execute("SELECT work_id,canonical_work_id FROM work_selections"))
+        if "canonical_work_id" in columns
+        else {}
+    )
+    # Check both catalogue claims and the fields displayed on individual copies.
+    query = "SELECT work_id,json_extract(payload,'$.doi') FROM works"
+    if any(row[1] == "doi" for row in db.execute("PRAGMA table_info(documents)")):
+        query += " UNION ALL SELECT work_id,doi FROM documents WHERE doi IS NOT NULL"
+    groups = {}
+    for work_id, raw in db.execute(query):
+        if code := doi(raw):
+            groups.setdefault(code, set()).add(work_id)
+    conflicts = []
+    for code, group in sorted(groups.items()):
+        works = {canonical.get(key) or key for key in group}
+        if len(works) > 1:
+            conflicts.append(
+                {"doi": code, "work_ids": sorted(group), "canonical_work_ids": sorted(works)}
+            )
+    return conflicts
+
+
 def audit(root):
     """Read-only catalogue audit, also usable before the explicit schema upgrade."""
     with _connect(root) as db:
@@ -382,6 +421,8 @@ def audit(root):
             if installed
             else {}
         )
+        conflicts = doi_conflicts(db)
+        affected = {work_id for item in conflicts for work_id in item["work_ids"]}
         results = []
         for row in db.execute("SELECT * FROM works ORDER BY work_id"):
             payload = json.loads(row["payload"])
@@ -392,6 +433,8 @@ def audit(root):
                 if not payload.get(name)
             ]
             issues = []
+            if row["work_id"] in affected:
+                issues.append("doi_conflict")
             if "\ufffd" in title or any(ord(char) < 32 for char in title):
                 issues.append("damaged_title")
             if title.lower().endswith(".pdf") or title.startswith(("/", "file:")):
@@ -411,4 +454,10 @@ def audit(root):
             )
         counts = {status: sum(row["status"] == status for row in results) for status in STATUSES}
         documents = db.execute("SELECT count(*) FROM documents").fetchone()[0]
-    return {"works": len(results), "documents": documents, "statuses": counts, "records": results}
+    return {
+        "works": len(results),
+        "documents": documents,
+        "statuses": counts,
+        "doi_conflicts": conflicts,
+        "records": results,
+    }

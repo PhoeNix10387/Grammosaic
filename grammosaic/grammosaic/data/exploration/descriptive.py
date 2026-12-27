@@ -6,7 +6,7 @@ from research_methods.descriptive import weighted_contingency, weighted_distribu
 
 from grammosaic.data.exploration.coverage import grouped_coverage
 from grammosaic.data.exploration.formation import pair_coverage
-from grammosaic.data.exploration.measurement_reading import numeric_definition
+from grammosaic.data.exploration.measurement_reading import display_codes, numeric_definition
 from grammosaic.data.exploration.sampling import (
     object_source,
     reason,
@@ -32,12 +32,20 @@ def distribution(
         if measurement.value_domain.declared_scale == "ordinal"
         else "nominal"
     )
+    order = measurement.value_domain.category_order
+    if kind != "continuous":
+        rows = list(rows)
+        display_codes((v for v, _ in rows), measurement.id)
+        display_codes((c.code for c in measurement.value_domain.categories), measurement.id)
+        rows = [(str(v), w) for v, w in rows]
+        if order is not None:
+            order = list(map(str, order))
     summary = weighted_distribution(
         kind,
         rows,
         category_labels={str(c.code): c.label for c in measurement.value_domain.categories},
         display_order=[str(c.code) for c in measurement.value_domain.categories],
-        category_order=measurement.value_domain.category_order,
+        category_order=order,
     )
     return DescriptiveDistribution(
         variable_id=card.id,
@@ -74,18 +82,10 @@ def _common_language_categories(variable, points, rows, variable_id):
     )
 
 
-def describe(variables, observations, query, assets, *, sample=None):
+def original_distributions(variables, observations, selected):
+    """Count each original once per displayed column, independent of link multiplicity."""
     by_id = {variable.column_id: variable for variable in variables}
     measurements = {identity: variable.measurement for identity, variable in by_id.items()}
-
-    def is_numeric(identifier):
-        return numeric_definition(
-            measurements[identifier],
-            by_id[identifier].adopted_interpretations or [by_id[identifier].interpretation],
-        )
-
-    selected = query.column_ids or query.variables
-    required = sample_variables(query)
     rows = {v: defaultdict(list) for v in by_id}
     for observation in observations:
         rows[observation.column_id][observation.object_key].append(observation)
@@ -104,6 +104,22 @@ def describe(variables, observations, query, assets, *, sample=None):
                 interpretations=by_id[v].adopted_interpretations or [by_id[v].interpretation],
             )
         )
+    return singles, rows
+
+
+def describe(variables, observations, query, assets, *, sample=None):
+    by_id = {variable.column_id: variable for variable in variables}
+    measurements = {identity: variable.measurement for identity, variable in by_id.items()}
+
+    def is_numeric(identifier):
+        return numeric_definition(
+            measurements[identifier],
+            by_id[identifier].adopted_interpretations or [by_id[identifier].interpretation],
+        )
+
+    selected = query.column_ids or query.variables
+    required = sample_variables(query)
+    singles, rows = original_distributions(variables, observations, selected)
     sample = sample if sample is not None else select_sample(
         variables,
         observations,
@@ -138,7 +154,7 @@ def describe(variables, observations, query, assets, *, sample=None):
         if not continuous:
             pair["kind"] = "category_category"
             pair["cells"] = weighted_contingency(
-                [(p["values"][a], p["values"][b], p["weight"]) for p in points],
+                [(str(p["values"][a]), str(p["values"][b]), p["weight"]) for p in points],
                 row_order=[c.code for c in singles[0].categories],
                 column_order=[c.code for c in singles[1].categories],
             )
@@ -270,7 +286,9 @@ def attach_missing_causes(summary, observations):
         pattern_key = tuple(sorted(pattern.reasons.items()))
         counts = groups[pattern_key]
         if pattern_key in extras and sum(counts.values()) == pattern.units:
-            pattern.additional_exclusions = {col: dict(values) for col, values in extras[pattern_key].items()}
+            pattern.additional_exclusions = {
+                col: dict(values) for col, values in extras[pattern_key].items()
+            }
         if any(counts) and sum(counts.values()) == pattern.units:
             pattern.cause_groups = [
                 MissingCauseGroup(reasons=dict(signature), units=n)

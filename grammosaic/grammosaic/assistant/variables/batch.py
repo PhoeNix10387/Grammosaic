@@ -15,13 +15,13 @@ from grammosaic.assistant.variables.review import (
 )
 from grammosaic.assistant.variables.search import candidate_identity
 from grammosaic.assistant.workflows.contracts import (
-    PENDING_SCREENING_GAP,
     CandidateGroup,
     Delivery,
     DeliveryItem,
     QueryBranch,
     SearchPlan,
 )
+from grammosaic.research.task_history import PENDING_SCREENING_GAP
 
 
 class SearchQuery(Model):

@@ -206,6 +206,29 @@ def test_codex_differences_cross_tasks_and_exclude_legacy_usage(tmp_path):
     assert ledger.total("r") == read().total("r") == (46558, True)
 
 
+def test_interrupted_turn_echo_does_not_claim_zero_cost_or_close_a_gap():
+    threads = {}
+
+    def record(total, *, interrupted=False):
+        return accounting.codex_usage_delta({
+            "codex_thread_id": "r", "codex_resumed": bool(threads),
+            "codex_thread_usage": dict(zip(accounting.CODEX_FIELDS, total, strict=True)),
+            "codex_interrupted": interrupted,
+        }, threads)
+
+    last = (640626, 471663, 10511)
+    assert record(last).tokens["input_tokens"] == last[0]
+    assert record(last).tokens["input_tokens"] == 0
+    assert record(last, interrupted=True) is None
+    assert record(last) is None
+    interval = record((640726, 471730, 10526))
+    assert interval.spans_gap
+    assert interval.tokens["cache_miss_tokens"] == 33
+    assert interval.tokens["output_tokens"] == 15
+    confirmed = record((640730, 471730, 10529), interrupted=True)
+    assert not confirmed.spans_gap and confirmed.tokens["input_tokens"] == 4
+
+
 @pytest.mark.parametrize("totals", [(50, 20, 3), (150, 110, 3), (150, 20, 0), (99, 110, 3)])
 def test_codex_rejects_inconsistent_counter_differences(totals):
     threads = {}

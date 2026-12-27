@@ -16,6 +16,7 @@ from grammosaic.research.comparison_members import ContributionChange, contribut
 from grammosaic.research.inquiry_graph import GraphComparison, comparison_reading
 from grammosaic.research.member_changes import MembershipChange, compare_members
 from grammosaic.research.records import read_records
+from grammosaic.research.report_evidence import visible_report
 
 
 class MatchedComparison(Model):
@@ -31,13 +32,14 @@ class ComparisonEdition(Model):
     title: str
     statement: str
     scope: str | None
-    chart: inquiry.AnalysisFile | None
+    chart: inquiry.AnalysisReading | None
     report_id: str | None
     separate: list[GraphComparison] = Field(default_factory=list)
 
 
 class ReadingUpdate(Model):
     id: str
+    question_id: str
     question: str
     reason: str
     before: ComparisonEdition
@@ -47,14 +49,18 @@ class ReadingUpdate(Model):
 
 
 def _chart(record):
-    views = {
-        (item.id, item.artifact_name)
-        for item in record.evidence_objects
-        if item.kind == "code" and (item.artifact_name or "").endswith(".view.json")
-    }
+    views = {}
+    for item in record.evidence_objects:
+        if (item.kind != "code" or not (item.artifact_name or "").endswith(".view.json")
+                or item.pointer or item.version):
+            continue
+        ref = inquiry.AnalysisReading(
+            run_id=item.id, artifact_name=item.artifact_name,
+            selection_ids=item.selection_ids, member_focus=item.member_focus,
+        )
+        views[ref.key()] = ref
     if len(views) == 1:
-        run_id, name = views.pop()
-        return inquiry.AnalysisFile(run_id=run_id, artifact_name=name)
+        return next(iter(views.values()))
 
 
 def _edition(record, report_id):
@@ -141,13 +147,13 @@ def compare(update, before, after, members, load=None):
 
 
 def _analyses(record, question):
-    files = {(o.id, o.artifact_name) for o in record.evidence_objects if o.kind == "code"}
+    originals = [o for o in record.evidence_objects if o.kind == "code"]
     return {
         use.analysis_id
         for use in question.uses
         if use.table
         and use.role not in ("reference", "challenge", "limit")
-        and (use.table.run_id, use.table.artifact_name) in files
+        and any(o.covers(use.table.target()) for o in originals)
     }
 
 
@@ -250,6 +256,7 @@ def _updates(session, study, report_id, target):
         yield (
             ReadingUpdate(
                 id=key,
+                question_id=question.id,
                 question=question.content.text,
                 reason=scope.scope_limit or scope.reason,
                 before=_edition(old, report_id),
@@ -270,15 +277,12 @@ def reading_updates(
         raise InvalidInputError("请选择一份报告或一项已保存的分析成果。")
     with service.database.session() as session:
         study = service.owned(session, owner, rid)
-        if report_id:
-            from grammosaic.app.reports import visible_report
-
-            if not session.scalar(
-                select(ReportRow.id).where(
-                    ReportRow.research_id == rid, ReportRow.id == report_id, visible_report()
-                )
-            ):
-                raise NotFoundError("研究中找不到这份报告。")
+        if report_id and not session.scalar(
+            select(ReportRow.id).where(
+                ReportRow.research_id == rid, ReportRow.id == report_id, visible_report()
+            )
+        ):
+            raise NotFoundError("研究中找不到这份报告。")
         results = list(_updates(session, study, report_id, (run_id, artifact_name)))
     if not detail:
         return [item for item, _, _ in results]

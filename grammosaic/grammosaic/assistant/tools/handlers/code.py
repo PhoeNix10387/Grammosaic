@@ -8,7 +8,6 @@ from uuid import uuid4
 from pydantic import AliasChoices, Field, StrictInt, ValidationError
 from research_methods.blind_prediction import PredictionStudy
 
-from grammosaic.app.evidence.references import original_evidence_location, resolve
 from grammosaic.assistant.tools.types import INLINE_CODE_CHARACTERS, ToolFailure
 from grammosaic.data.sources.domain_files import PublicSource
 from grammosaic.errors import GrammosaicError, InvalidInputError
@@ -29,6 +28,7 @@ from grammosaic.research.code_inputs import (
     artifact_mount,
 )
 from grammosaic.research.code_workspace import WorkspaceReplacement
+from grammosaic.research.evidence_readings import original_evidence_location, resolve
 from grammosaic.research.objects import CodeReference
 from grammosaic.research.operation_basis import OperationBasis
 from grammosaic.research.shelf_delivery import ExistingShelfItem
@@ -827,6 +827,8 @@ class CodeTools:
             "sha256": artifact.sha256,
             "run_read": {"tool": "code.read", "arguments": {"run_id": args.run_id}},
         }
+        if artifact.view:
+            value["view_title"] = artifact.view.title
         replacement = artifact_replacements(
             self.service, ctx.owner, ctx.research_id, [args.run_id]
         ).get((args.run_id, args.name))
@@ -990,10 +992,10 @@ class CodeTools:
         }
 
     def code_save_measurement(self, ctx, args):
-        from grammosaic.research.code_measurements import save
+        from grammosaic.research.code_measurements import save_with_material
 
         task = {"task_id": ctx.task_id, "generation": ctx.task_generation} if ctx.task_id else None
-        value = save(
+        value, material = save_with_material(
             self.service,
             ctx.owner,
             ctx.research_id,
@@ -1011,11 +1013,6 @@ class CodeTools:
             for p in value["products"]
             if p["method"].get("run_id") == args.run_id
             and p["method"].get("artifact_name") == args.artifact_name
-        )
-        material = (
-            delivery["item"]["material"]
-            if delivery
-            else next(m for m in value["materials"] if m["measurement"] == product["measurement"])
         )
         return {
             "value": {

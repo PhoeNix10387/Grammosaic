@@ -6,9 +6,9 @@ from pydantic import Field
 
 from grammosaic.platform.contracts import Model
 from grammosaic.research.claims import ClaimBasis
-from grammosaic.research.judgment_state import JudgmentKind
+from grammosaic.research.judgment_state import JudgmentKind, ScopeBasis
 from grammosaic.research.memory_contracts import record_reading
-from grammosaic.research.objects import RecordTarget
+from grammosaic.research.objects import ChoiceOrigin, RecordTarget
 
 
 class GraphRate(Model):
@@ -34,6 +34,10 @@ class GraphPosition(Model):
     status: Literal["current", "pending"]
     decision: str
     reason: str
+    origin: ChoiceOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
+    scope_basis: ScopeBasis = "unspecified"
+    scope_limit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    researcher_confirmed: bool = False
 
 
 class GraphFinding(Model):
@@ -43,13 +47,14 @@ class GraphFinding(Model):
     qualification: str | None = None
     judgment_kind: JudgmentKind | None = None
     basis: ClaimBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    origin: ChoiceOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
+    evidence_scope: str | None = Field(default=None, exclude_if=lambda value: value is None)
     readings: list[RecordTarget] = Field(default_factory=list, exclude_if=lambda v: not v)
     positions: list[GraphPosition]
     # Placement (the subject) and the work actually cited are deliberately distinct.
     analysis_ids: list[str]
     cited_analysis_ids: list[str]
     cited_records: list[str]
-    cited_files: list[tuple[str, str]]
     comparisons: list[GraphComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
@@ -106,6 +111,10 @@ def graph_findings(analyses, entries, *, grouped):
                 status=use.status,
                 decision=use.decision,
                 reason=use.explanation(first_cause_only=True),
+                origin=use.origin,
+                scope_basis=use.scope_basis,
+                scope_limit=use.scope_limit,
+                researcher_confirmed=use.researcher_confirmed,
             )
             for use in entry.question_uses
             if use.status != "history"
@@ -130,9 +139,11 @@ def graph_findings(analyses, entries, *, grouped):
             qualification=entry.qualification or next(iter(entry.limitations), None),
             judgment_kind=entry.judgment_kind,
             basis=entry.basis,
+            origin=entry.origin,
+            evidence_scope=entry.evidence_scope,
             readings=[
                 target for target in entry.evidence_objects
-                if target.kind == "passage" or (
+                if target.kind in {"passage", "code"} or target.source_record or (
                     target.kind == "common_sample" and target.sample_reading
                     and target.sample_reading.axes and not target.sample_reading.cell
                     and target.sample_reading.member_index is None
@@ -141,16 +152,6 @@ def graph_findings(analyses, entries, *, grouped):
             positions=positions,
             analysis_ids=sorted(subjects or linked(entry.targets) or cited),
             cited_analysis_ids=sorted(cited),
-            cited_files=list(
-                dict.fromkeys(
-                    (t.id, t.artifact_name)
-                    for t in entry.evidence_objects
-                    if t.kind == "code"
-                    and t.artifact_name
-                    and not t.selection_ids
-                    and not t.row_indices
-                )
-            ),
             cited_records=list(
                 dict.fromkeys(
                     [

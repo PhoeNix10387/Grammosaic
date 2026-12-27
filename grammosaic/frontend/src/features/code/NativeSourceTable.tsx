@@ -28,11 +28,22 @@ type Member = BoundTable & {
 function MemberScopes({ member, change }: {member: Member; change: (value: string) => void}) {
   const scopes = member.scopes;
   if (!scopes || scopes.length < 2) return null;
-  if (scopes.every(s => s.key === "numerator" || s.key === "denominator" || s.key === "remainder"))
-    return <div className="member-subsets" role="group" aria-label="成员范围">
-      {scopes.map(s => <button type="button" key={s.key} aria-pressed={member.activeScope === s.key}
-        onClick={() => change(s.key)}>{s.label} <b>{s.rows.length}</b></button>)}
-    </div>;
+  const reasons = scopes.filter(s => s.key.startsWith("excluded:"));
+  const main = scopes.filter(s => !s.key.startsWith("excluded:"));
+  if (main.every(s => ["numerator", "denominator", "remainder", "excluded", "all"].includes(s.key)))
+    return <>
+      <div className="member-subsets" role="group" aria-label="成员范围">
+        {main.map(s => <button type="button" key={s.key} aria-pressed={member.activeScope === s.key}
+          onClick={() => change(s.key)}>{s.label} <b>{s.rows.length}</b></button>)}
+      </div>
+      {reasons.length > 0 && <label className="native-member-choice">
+        <select aria-label="未纳入原因" value={member.activeScope?.startsWith("excluded:") ? member.activeScope : ""}
+          onChange={event => change(event.target.value)}>
+          <option value="" disabled>按原因核对</option>
+          {reasons.map(s => <option key={s.key} value={s.key}>{s.label}（{s.rows.length} 条）</option>)}
+        </select>
+      </label>}
+    </>;
   return <label className="native-member-choice">成员范围
     <select value={member.activeScope} onChange={event => change(event.target.value)}>
       {scopes.map(s => <option key={s.key} value={s.key}>{s.label}（{s.rows.length} 条）</option>)}
@@ -42,7 +53,7 @@ function MemberScopes({ member, change }: {member: Member; change: (value: strin
 
 export function NativeSourceTable({
   researchId, runId: chartRun, name: chartName, rowIndices, plot, plotGroups,
-  member, related = [], fixedLabel, plotLabel, onFix, unavailable,
+  member, overlap, related = [], fixedLabel, plotLabel, onFix, unavailable,
   expanded, paired, onExpand, onReference, onExplore, children,
 }: {
   researchId: string;
@@ -58,7 +69,8 @@ export function NativeSourceTable({
   onExplore?: (sample: TableExploration, trigger: HTMLButtonElement) => void;
   children?: ReactNode;
   member?: Member;
-  related?: BoundTable[];
+  overlap?: FigureReference;
+  related?: (BoundTable & { calculation?: boolean; sourceRowsColumn?: string })[];
   onFix?: () => void;
   fixedLabel?: string;
   plotLabel?: string;
@@ -70,7 +82,7 @@ export function NativeSourceTable({
   const [localOpen, setOpen] = useState(false);
   const open = expanded ?? localOpen;
   const [choice, setChoice] = useState<{basis: string; kind: string}>();
-  const basis = JSON.stringify([researchId, chartRun, chartName, rowIndices, member?.key, related]);
+  const basis = JSON.stringify([researchId, chartRun, chartName, rowIndices, member?.key, related, overlap?.member_focus?.row_indices]);
   useLayoutEffect(() => {
     if (!open || choice?.basis !== basis) setChoice(undefined);
   }, [open, basis, choice]);
@@ -79,7 +91,7 @@ export function NativeSourceTable({
   const target = extra || kind === "plot" ? undefined : member;
   const runId = target?.runId ?? extra?.runId ?? chartRun;
   const name = target?.name ?? extra?.name ?? chartName;
-  const empty = kind === "member" && target?.rows.length === 0;
+  const empty = (kind === "member" && target?.rows.length === 0) || extra?.rows.length === 0;
   const read = useObjectRead(JSON.stringify([researchId, runId, name]),
     signal => readCodeTable(researchId, runId, name, signal),
     undefined, { enabled: open && !empty, reuseCompleted: true });
@@ -90,16 +102,17 @@ export function NativeSourceTable({
     const inside = new Set(union);
     return source.table.rows.map((_, i) => i).filter(i => !inside.has(i));
   }, [source, union]);
-  const rows = kind === "outside" ? outside : kind === "union" ? union : target?.rows ?? extra?.rows;
-  const scope = kind === "outside" ? "图中分母外" : kind === "union" ? "合并各组分母" : target?.scopeLabel;
+  const shared = overlap?.member_focus?.row_indices;
+  const rows = kind === "overlap" ? shared : kind === "outside" ? outside : kind === "union" ? union : target?.rows ?? extra?.rows;
+  const scope = kind === "overlap" ? "共同记录" : kind === "outside" ? "图中参照范围外" : kind === "union" ? "各组参照记录" : target?.scopeLabel;
   const entireGroup = kind === "member" && (!scope || target?.scopes?.length === 1);
   const valid = kind === "plot" || (!!rows?.length && (!source || rows.every(i => !!source.table.rows[i])));
-  const chartReference = kind === "member" ? target?.chartReference : undefined;
+  const chartReference = kind === "overlap" ? overlap : kind === "member" ? target?.chartReference : undefined;
   // A field can be constant within the numerator or its complement precisely
   // because it separates them. Choose columns once against the whole group.
-  const columnBasis = kind === "member" && (target?.activeScope === "numerator" || target?.activeScope === "remainder")
+  const columnBasis = chartReference?.member_focus?.reference_rows ?? (kind === "member" && (target?.activeScope === "numerator" || target?.activeScope === "remainder")
     ? target.scopes?.find(scope => scope.key === "denominator")?.rows
-    : undefined;
+    : undefined);
   const reference = valid ? chartReference ?? { kind: "code", run_id: runId, artifact_name: name,
     ...(rows ? { row_indices: rows } : {}) } as const : null;
   useLayoutEffect(() => {
@@ -123,6 +136,15 @@ export function NativeSourceTable({
       <div className="native-source-actions" ref={controls}>
         {children}
         {!open && subsets}
+        {!open && unavailable && <span className="native-code-hint">{unavailable}</span>}
+        {!open && member && rowIndices.length > 0 && <button type="button" className="text-button"
+          onClick={() => {setChoice({basis, kind:"plot"}); (onExpand ?? setOpen)(true);}}>
+          {rowIndices.length === 1 ? "绘图原表第 " + (rowIndices[0]+1) + " 行" : "绘图原表 " + rowIndices.length + " 行"}
+        </button>}
+        {!open && shared && <button type="button" className="text-button"
+          onClick={() => {setChoice({basis, kind:"overlap"}); (onExpand ?? setOpen)(true);}}>
+          查看共同记录 {shared.length} 条
+        </button>}
         <ResearchElement
           researchId={researchId}
           reference={reference}
@@ -157,17 +179,25 @@ export function NativeSourceTable({
                 <select aria-label="核对的数表" title={name} value={kind}
                   onChange={event => setChoice({basis, kind: event.target.value})}>
                   {member && <option value="member">成员名单{member.memberUnit && `（${member.memberUnit}）`}　{member.name}</option>}
-                  {total && <option value="union">合并各组分母（{union.length} 条）</option>}
-                  {!!outside?.length && <option value="outside">图中分母外（{outside.length} 条）</option>}
+                  {shared && <option value="overlap">共同记录（{shared.length} 行）</option>}
+                  {total && <option value="union">各组参照记录（{union.length} 行）</option>}
+                  {!!outside?.length && <option value="outside">图中参照范围外（{outside.length} 行）</option>}
                   <option value="plot">绘图原表　{chartName}</option>
-                  {related.map((file, i) => <option key={i} value={"related:" + i}>
-                    关联原行　{file.name}（{file.rows.length} 条）
+                  {related.map((file, i) => <option key={i} value={"related:" + i} title={file.sourceRowsColumn}>
+                    {file.calculation ? "计算原行" : "关联原行"}　{file.name}（{file.rows.length} 条）
+                    {file.sourceRowsColumn && related.some(other => other.name === file.name && other.runId === file.runId &&
+                      other.sourceRowsColumn && other.sourceRowsColumn !== file.sourceRowsColumn) && `，列 ${file.sourceRowsColumn}`}
+                    {related.some(other => other.name === file.name && other.runId !== file.runId) && `，运行 ${file.runId}`}
                   </option>)}
                 </select>
               ) : <strong title={name}>{name}</strong>}
               {onFix && <button className="text-button" type="button" onClick={onFix}
                 title="保留这组对象的依据，切换图上选区时仍可对照"><Icon name="compare" size={15}/> 固定依据</button>}
             </div>
+            {kind === "overlap" && <p>共同记录 {rows?.length} 行，当前参照 {chartReference?.member_focus?.reference_rows?.length} 行。</p>}
+            {!extra && plot && (plot.row_unit || plot.measure?.weighting || target?.memberUnit) &&
+              <p>{[target?.memberUnit ? "成员单位为" + target.memberUnit : plot.row_unit && "绘图每行代表" + plot.row_unit,
+                plot.measure?.weighting].filter(Boolean).join("，")}</p>}
             {fixedLabel && <p className="fixed-scope">固定依据　{fixedLabel}</p>}
             {kind === "member" && <div className="sample-table-scopes">
               {subsets}
@@ -175,15 +205,16 @@ export function NativeSourceTable({
                 <p>{member.scopeLabel}（{member.rows.length} 条）</p>}
               {!!outside?.length && <button type="button" className="text-button"
                 onClick={() => setChoice({basis, kind:"outside"})}>
-                图中分母外 {outside.length} 条 <Icon name="chevron-right" size={13}/>
+                图中参照范围外 {outside.length} 行 <Icon name="chevron-right" size={13}/>
               </button>}
             </div>}
-            {kind === "outside" ? <p>这些记录未计入图中任何一组的分母。可查阅原行，核对原因。</p>
-              : kind === "union" ? <p>合并本图各组的分母，同一原行只计一次。</p>
+            {kind === "outside" ? <p>这些原行不在图中已列的分母内，是否属于本次分析需核对原表。</p>
+              : kind === "union" ? <p>合并各组的参照记录，同一原表行只列一次。</p>
               : target && !target.glottocodeColumn && !target.languageKeyColumn && !empty ? <p>原表没有指定用于地图和谱系的语言标识。</p>
-              : unavailable && <p>{unavailable}</p>}
+              : extra?.calculation && !empty ? <p>这些原行用于计算所选图形，不能据此确定样本成员。</p>
+              : !extra && unavailable && <p>{unavailable}</p>}
           </div>
-          {empty ? <p>该范围有 0 条成员记录。</p> : read.error ? (
+          {empty ? <p>{extra ? "该范围有 0 条原行。" : "该范围有 0 条成员记录。"}</p> : read.error ? (
             <p role="alert">{read.error} <button type="button" onClick={read.retry}>重新读取</button></p>
           ) : !source ? <p role="status">正在读取原始数表…</p> : !valid ? (
             <p role="alert">无法核对这组记录的原行，请重新选择范围。</p>
@@ -193,7 +224,7 @@ export function NativeSourceTable({
               name={name}
               mediaType="text/csv"
               text={source.text}
-              review={{ table: source.table, chart: kind === "plot" ? plot : undefined, columnBasis }}
+              review={{ artifact: source.artifact, table: source.table, chart: kind === "plot" ? plot : undefined, columnBasis }}
               url={source.artifact.url}
               researchId={researchId}
               runId={runId}

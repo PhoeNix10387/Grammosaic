@@ -1,11 +1,11 @@
 """Hold outcome and orientation constant while changing support and aggregation."""
 
-from collections import Counter
 from typing import Literal
 
 from pydantic import Field, model_validator
 from research_methods.robustness import group_contrasts
 
+from grammosaic.data.exploration.sampling import allocate_rows
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
@@ -15,7 +15,17 @@ from .sample_validation_data import sensitivity_rows
 class StrataComparison(Model):
     by: list[Literal["family_root", "language_area", "society_area"]] = Field(min_length=1)
     minimum: int = Field(
-        default=1, ge=1, description="Minimum number of distinct observation pairs per stratum."
+        default=1,
+        ge=1,
+        strict=True,
+        description="Minimum distinct original outcome observations per side in each stratum.",
+    )
+    require_disjoint: bool = Field(
+        default=True,
+        strict=True,
+        description="Require that both sides can reach the minimum simultaneously without "
+        "sharing an outcome observation. False permits reuse across sides. Eligible strata "
+        "retain all contributing rows in either case.",
     )
     weighting: Literal["equal", "size"] = Field(
         default="equal",
@@ -44,7 +54,30 @@ def _delta(a, b):
     return b - a if a is not None and b is not None else None
 
 
-def compare_strata(query, inputs, statistic):
+def _location(record):
+    """Retain the frozen source addresses, including inputs of a recoded group."""
+    fields = ("object_key", "observation_id", "location", "measurement_id")
+    entry = {k: record[k] for k in fields if record.get(k) is not None}
+    if record.get("inputs"):
+        entry["inputs"] = [
+            {k: item[k] for k in fields if item.get(k) is not None} for item in record["inputs"]
+        ]
+    return entry
+
+
+def _exclusions(result):
+    excluded = {
+        reason: {"rows": positions, "strata": []}
+        for reason, positions in result["excluded_rows"].items()
+        if positions
+    }
+    for i, group in enumerate(result["groups"]):
+        if reason := group["exclusion_reason"]:
+            excluded.setdefault(reason, {"rows": [], "strata": []})["strata"].append(i)
+    return excluded
+
+
+def compare_strata(query, inputs, statistic, *, category, contrast, empty_string_is_category):
     by = query.within.by
     if not query.contrast:
         raise InvalidInputError("Supply the reference and comparison codes for the groups.")
@@ -52,10 +85,12 @@ def compare_strata(query, inputs, statistic):
     masses = None
     options = dict(
         strata=by,
-        contrast=(query.contrast.reference, query.contrast.comparison),
+        contrast=contrast,
         statistic=statistic,
-        category=query.category,
+        category=category,
+        empty_string_is_category=empty_string_is_category,
         minimum=query.within.minimum,
+        require_disjoint=query.within.require_disjoint,
         observation="observation",
     )
     for label, (data, target, group) in inputs.items():
@@ -79,37 +114,43 @@ def compare_strata(query, inputs, statistic):
         original = result["all"]["estimate"]
         selected = result["pooled"]["estimate"]
         weight = data.membership["weighting"]
-        if weight == "equal_language":
-            # Excluding one pairing can change a retained language's total.
-            # Compare old and reallocated mass on exactly the retained rows.
-            counts = Counter(rows[i]["language_id"] for i in supported)
-            used = set(supported)
-            adjusted = [
-                dict(row, weight=1 / counts[row["language_id"]]) if i in used else row
-                for i, row in enumerate(rows)
-            ]
+        allocated, redistributed = None, {}
+        if weight in {"equal_language", "equal_language_within_group"}:
+            # Reallocate on the retained members only, keeping the original group convention.
+            adjusted = allocate_rows(rows, weight, positions=supported)
             allocated = run(query.within.weighting, adjusted)
-        else:
-            allocated = result
-        recalculated = allocated["pooled"]["estimate"]
+            redistributed = {
+                i: member["weight"]
+                for i, member in zip(adjusted["rows"], adjusted["members"], strict=True)
+            }
         if masses is None:
             masses = {g["stratum"]: g["mass"] for g in result["groups"] if g["mass"] > 0}
         locked = run(masses, rows) if masses else None
+        exclusions = _exclusions(result)
         details[label] = {
             "observations": [
                 dict(
+                    position=i,
                     unit=r["unit_key"],
                     language=r["language_id"],
                     source=r["observation"],
                     weight=r["weight"],
+                    **({"redistributed_weight": redistributed[i]} if i in redistributed else {}),
                     arm=r["group"],
                     value=r["value"],
+                    origins={
+                        column: _location(record)
+                        for column in (target, group)
+                        if (record := data.rows[i].get("lineage", {}).get(column))
+                    },
                 )
-                for r in rows
+                for i, r in enumerate(rows)
             ],
             "strata": [dict(g, stratum=list(g["stratum"])) for g in result["groups"]],
+            "exclusions": exclusions,
             "unknown": result["unknown_rows"],
             "retained": supported,
+            "retained_sides": result["pooled"]["groups"],
             "missing_baseline_strata": [list(key) for key in locked["missing_strata"]]
             if locked
             else [],
@@ -117,8 +158,16 @@ def compare_strata(query, inputs, statistic):
         results[label] = dict(
             all_pooled=original,
             retained_pooled=selected,
-            retained_sides=result["pooled"]["groups"],
+            retained_sides=[
+                {k: v for k, v in side.items() if k not in {"rows", "event_rows"}}
+                for side in result["pooled"]["groups"]
+            ],
+            excluded_by_reason={
+                reason: {k: len(ids) for k, ids in detail.items()}
+                for reason, detail in exclusions.items()
+            },
             counts=dict(
+                frame=len(rows),
                 all=sum(g["contributing_units"] for g in result["all"]["groups"]),
                 retained=len(supported),
                 languages=len(
@@ -136,8 +185,10 @@ def compare_strata(query, inputs, statistic):
                 aggregation_at_original_weights=_delta(selected, result["estimate"]),
             ),
         )
-        if weight == "equal_language":
+        if allocated is not None:
+            recalculated = allocated["pooled"]["estimate"]
             results[label]["redistributed_path"] = dict(
+                weighting=weight,
                 retained_pooled=recalculated,
                 within_supported=allocated["estimate"],
                 reallocation=_delta(selected, recalculated),
@@ -145,6 +196,8 @@ def compare_strata(query, inputs, statistic):
             )
     return {
         **query.within.model_dump(),
+        "support_unit": "original_outcome_observation",
+        "direction": "comparison_minus_reference",
         "baseline_label": query.baseline.label,
         "fixed_strata_count": len(masses),
         "estimates": results,

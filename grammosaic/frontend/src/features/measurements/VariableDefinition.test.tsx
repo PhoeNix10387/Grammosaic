@@ -318,6 +318,39 @@ it("reads an adopted material definition independently of the current shared def
   );
 });
 
+it("distinguishes the historical material scope from the full codebook on both tabs", async () => {
+  const material = {
+    id: "m", adoption: { id: "m", digest: "origin" }, name: "最初的材料",
+    included_codes: ["NA"], scope: {
+      kind: "language", family_roots: ["A"], excluded_family_roots: ["B", "__unknown__"],
+    },
+  };
+  vi.mocked(request).mockResolvedValue({ ...reading, material, scope_labels: { A: "Family", B: "Group" } });
+  const explore = vi.fn();
+  render(<Card reference={ref} position={0} savePosition={() => {}}
+    exploreSaved={explore}
+    materialReading={{ research: "r", id: "m", digest: "origin" }} />);
+  const scope = await screen.findByText(/Family \(A\)，排除 Group \(B\)、未知分类，仅取 Missing \/p\/ \(NA\)/);
+  expect(scope.textContent).toContain("最初的材料");
+  expect(request).toHaveBeenCalledWith("/researches/r/materials/m/interpretation?adoption_digest=origin",
+    expect.objectContaining({ signal: expect.anything() }));
+  fireEvent.click(screen.getByRole("tab", { name: /编码/ }));
+  expect(screen.getByText(/排除 Group \(B\)、未知分类，仅取 Missing \/p\/ \(NA\)/)).toBeTruthy();
+  expect(screen.getByText("Phoneme absence")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "探索这个版本" }));
+  expect(explore).toHaveBeenCalledWith(material);
+});
+
+it("never presents a newer adoption under an old material link", async () => {
+  vi.mocked(request).mockResolvedValue({
+    ...reading, material: {id: "m", adoption: {id: "m", digest: "later"}},
+  });
+  render(<Card reference={ref} position={0} savePosition={() => {}}
+    materialReading={{ research: "r", id: "m", digest: "origin" }} />);
+  await screen.findByText(/无法确认当时保存的材料版本/);
+  expect(screen.queryByText("Original wording")).toBeNull();
+});
+
 it("keeps two scoped materials of the same measurement attached to their own readings", async () => {
   vi.mocked(request).mockImplementation(async (path) => ({
     ...reading,
@@ -478,4 +511,34 @@ it("keeps the definition focused while retaining source coding semantics and exp
   expect(screen.getByText("Missing /p/")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "来源编码解释" })).toBeTruthy();
   expect(screen.getByText(/Codebook/)).toBeTruthy();
+});
+
+it.each([true, false])("only combines a shared reading of every source category (same=%s)", async (same) => {
+  const categories = [{ code: "a", label: "SOV" }, { code: "b", label: "SVO" }];
+  const rule = {
+    semantic: "substantive" as const, support: "project_interpreted" as const,
+    basis: "Meaning stated by source category",
+  };
+  vi.mocked(httpAdapter.measurement).mockResolvedValue({
+    ...reading,
+    measurement: {
+      ...reading.measurement,
+      value_domain: { ...reading.measurement.value_domain, categories },
+    },
+    interpretations: [{
+      ...reading.interpretations[0], author: "deterministic-source-reader",
+      category_rules: [
+        { ...rule, code: "a" },
+        { ...rule, code: "b", basis: same ? rule.basis : "Codebook p. 42" },
+      ],
+    }],
+  });
+  render(<Card reference={ref} position={0} savePosition={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "编码（2）" }));
+  const original = within(screen.getByRole("table"));
+  expect(original.getByText("SOV")).toBeTruthy();
+  expect(original.getByText("SVO")).toBeTruthy();
+  expect(Boolean(screen.queryByText(/原表的 2 个编码/))).toBe(same);
+  expect(Boolean(screen.queryByText(/Codebook p\. 42/))).toBe(!same);
+  expect(screen.getAllByText(/依据原资料中的类别说明/)).toHaveLength(1);
 });

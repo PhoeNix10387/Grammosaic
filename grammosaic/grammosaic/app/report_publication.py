@@ -2,7 +2,7 @@
 
 from sqlalchemy import or_, select
 
-from grammosaic import assistant
+from grammosaic import policy
 from grammosaic.app.storage import ArtifactRow, ReportRow
 from grammosaic.assistant.tools.types import ToolFailure
 
@@ -47,7 +47,7 @@ def require_report_covered(session, research, report_id, *, task_context=None):
         or (previous_read and report_body_read(session, reader_id, previous_read))
     ):
         raise ToolFailure("review_pending", REPORT_BODY_REQUIRED)
-    if not assistant.MULTI_AGENT_ENABLED:
+    if not policy.MULTI_AGENT_ENABLED:
         return []
     from grammosaic.assistant.tasks.reviewers import require_independent_report_review
 

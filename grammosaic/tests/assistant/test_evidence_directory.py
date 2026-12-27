@@ -4,8 +4,8 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.workflows.tool_feedback import compact, evidence_reading
+from grammosaic.research.evidence_readings import resolve
 
 
 def receipt(ref, tool, value, **arguments):
@@ -291,7 +291,16 @@ def test_stdout_wrapper_carries_location_without_copying_process_output():
     ],
 )
 def test_known_readers_keep_distinct_reading_scopes(tool, kind):
-    assert evidence_reading(receipt("result:known", tool, {}), {})["reading_kind"] == kind
+    value = {}
+    if tool == "literature.read":
+        value = {"source": {"title": "Paper"}, "content": {"text": "The attested forms differ."}}
+    assert evidence_reading(receipt("result:known", tool, value), {})["reading_kind"] == kind
+
+
+@pytest.mark.parametrize("value", [{}, {"source": {"title": "Paper"}}])
+def test_a_reader_name_without_returned_wording_is_not_a_body_read(value):
+    result = receipt("result:known", "literature.read", value)
+    assert evidence_reading(result, {})["reading_kind"] == "source_metadata"
 
 
 def test_located_chapter_differs_from_candidate_definition_and_unknown_tool():

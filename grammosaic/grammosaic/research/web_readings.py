@@ -6,8 +6,8 @@ from sqlalchemy import func, select
 
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.platform.contracts import Model
-from grammosaic.research.bibliography import web_source
 from grammosaic.research.passages import verification_only, verification_title
+from grammosaic.research.source_locations import web_source
 
 
 class WebPosition(Model):
@@ -36,7 +36,7 @@ def saved_verification_only(session, task_id, ref, title):
 
 def web_documents(service, owner, research_id, task_id=None):
     """Only project locations. A separate owned trace retrieves the selected text."""
-    from grammosaic.assistant.tasks.session import parent_links
+    from grammosaic.research.task_history import parent_links
 
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
@@ -126,7 +126,7 @@ def _page_text(blocks):
 
 def web_excerpt(saved, pointer, *, include_page=False):
     """Project the exact selection with its immediate reading context, never a fresh download."""
-    from grammosaic.app.evidence.references import public_document_reading
+    from grammosaic.research.evidence_readings import public_document_reading
     from grammosaic.research.passages import split_span
 
     if saved.get("tool") != "web.fetch":

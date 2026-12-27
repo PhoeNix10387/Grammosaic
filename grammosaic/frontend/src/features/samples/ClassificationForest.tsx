@@ -1,4 +1,5 @@
 import { Icon } from "../../shared/Icon";
+import { useReaderControls, useReaderPlace } from "../../shared/readerPlace";
 import { navigateSpatialObjects, spatialObjectKeys } from "./spatialKeyboard";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { select } from "d3-selection";
@@ -31,6 +32,18 @@ export type ClassificationCoverage = {
   >;
 };
 export type ClassificationForestModel = ReturnType<typeof classificationForest>;
+type ForestPlace = {
+  preferredTree: boolean | null;
+  focus: string | null;
+  crownFocus: string | null;
+  expanded: string[];
+  nodeQuery: string;
+};
+type Camera = {
+  focus: string | null;
+  size: { width: number; height: number };
+  position: { x: number; y: number; k: number };
+};
 export const classificationStateLabel: Record<
   S["ClassificationLanguage"]["state"],
   string
@@ -114,6 +127,8 @@ export function classificationForest(value: ClassificationStructure) {
 
 /** A family overview with access to the original classification edges. */
 export function ClassificationForest({
+  placeKey,
+  layoutKey = placeKey,
   value,
   sampleOverview,
   model,
@@ -132,6 +147,8 @@ export function ClassificationForest({
   annotationReadout,
   onInspectLanguage,
 }: {
+  placeKey?: string;
+  layoutKey?: string;
   renderNodeAnnotation?: (nodeId: string, languageIds: string[]) => ReactNode;
   annotationControl?: ReactNode;
   annotationReadout?: ReactNode;
@@ -163,15 +180,21 @@ export function ClassificationForest({
 }) {
   const canvas = useRef<SVGSVGElement>(null);
   const drawing = useRef<SVGGElement>(null);
-  const [size, setSize] = useState({ width: 700, height: 500 });
+  // Recolouring the same population keeps its open branches and representation.
+  // Measurements may still have their own camera and search page.
+  const [saved, remember] = useReaderPlace<ForestPlace>("forest:" + layoutKey);
   const singlePath =
     value.languages.length === 1 &&
     value.languages[0].node_id !== null &&
     value.display_root_ids.length === 1 &&
     model.nodes.size > 0 &&
     [...model.children.values()].every((ids) => ids.length === 1);
-  const [preferredTree, setTree] = useState<boolean | null>(null);
+  const [preferredTree, setTree] = useState(saved?.preferredTree ?? null);
   const tree = preferredTree ?? (singlePath && !coverage && !languageColorSegments?.size && !renderNodeAnnotation);
+  const [camera, rememberCamera] = useReaderPlace<Camera>(
+    (tree ? "edges:" : "crowns:") + placeKey,
+  );
+  const [size, setSize] = useState(camera?.size ?? { width: 700, height: 500 });
   useEffect(() => {
     if (!canvas.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
@@ -201,10 +224,11 @@ export function ClassificationForest({
           model.nodes.get(b)!.name ?? b,
         ),
     );
-  const [focus, setFocus] = useState<string | null>(null);
-  const [crownFocus, setCrownFocus] = useState<string | null>(null);
+  const [focus, setFocus] = useState<string | null>(saved?.focus ?? null);
+  const [crownFocus, setCrownFocus] = useState<string | null>(saved?.crownFocus ?? null);
   const [focusRequest, setFocusRequest] = useState(0);
   const [expanded, setExpanded] = useState<Set<string>>(() => {
+    if (saved) return new Set(saved.expanded.filter(id => model.children.has(id)));
     const result = new Set<string>();
     const largest = ordered(value.display_root_ids)[0];
     // Open the first genuine fork, without automatically opening child clades.
@@ -222,7 +246,6 @@ export function ClassificationForest({
   const zoomBehavior = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(
     null,
   );
-  const [recordPage, setRecordPage] = useState(0);
   const [panel, setPanel] = useState<
     "find" | "unknown" | "source" | "records" | "coverage" | null
   >(null);
@@ -230,16 +253,32 @@ export function ClassificationForest({
     if (!visible) setPanel(null);
   }, [visible]);
   const [coverageNode, setCoverageNode] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [nodeQuery, setNodeQuery] = useState("");
+  // Keep a search and its page, but never reopen a modal on a hidden work page.
+  const list = panel === "coverage" ? coverageNode : panel === "records" ? focus : null;
+  const [{ query, page }, changeSearch] = useReaderControls(
+    "languages:" + placeKey + ":" + panel + ":" + list, { query: "", page: 0 },
+  );
+  const [nodeQuery, setNodeQuery] = useState(saved?.nodeQuery ?? "");
+  const originalBranches = useRef(expanded);
+  useEffect(() => {
+    if (!saved && preferredTree === null && !focus && !crownFocus && !nodeQuery &&
+        expanded === originalBranches.current) return;
+    if (layoutKey) remember({
+      preferredTree, focus, crownFocus, nodeQuery,
+      expanded: [...expanded].filter(id => model.children.has(id)),
+    });
+  }, [layoutKey, remember, preferredTree, focus, crownFocus, nodeQuery, expanded]);
   const view = useRef({ x: 0, y: 0, k: 1 });
+  const capture = useRef<(position: Camera["position"]) => void>(() => {});
   const setView = (
     update:
       | typeof view.current
       | ((old: typeof view.current) => typeof view.current),
+    manual = true,
   ) => {
     const next = typeof update === "function" ? update(view.current) : update;
     view.current = next;
+    if (manual) capture.current(next);
     const transform = zoomIdentity.translate(next.x, next.y).scale(next.k);
     if (canvas.current && zoomBehavior.current)
       select(canvas.current).call(zoomBehavior.current.transform, transform);
@@ -270,11 +309,14 @@ export function ClassificationForest({
           next.add(ancestor);
         return next;
       });
-    setRecordPage(0);
     setFocusRequest((request) => request + 1);
   };
+  const lastLanguage = useRef(saved && activeLanguageId &&
+    model.languages.get(activeLanguageId)?.node_id === saved.focus ? activeLanguageId : undefined);
   useEffect(() => {
-    if (!visible || !activeLanguageId) return;
+    if (!visible || lastLanguage.current === activeLanguageId) return;
+    lastLanguage.current = activeLanguageId;
+    if (!activeLanguageId) return;
     const language = model.languages.get(activeLanguageId);
     setFocus(language?.node_id ?? null);
     setCrownFocus((current) =>
@@ -293,16 +335,6 @@ export function ClassificationForest({
         next.add(id);
       return next;
     });
-    const records = model.associated.get(language?.node_id ?? "") ?? [];
-    setRecordPage(
-      Math.max(
-        0,
-        Math.floor(
-          records.findIndex((item) => item.language_id === activeLanguageId) /
-            6,
-        ),
-      ),
-    );
     setFocusRequest((request) => request + 1);
   }, [activeLanguageId, model, visible, value.languages, keepLanguageListOpen]);
   const currentFocus = focus && model.nodes.has(focus) ? focus : null;
@@ -377,27 +409,35 @@ export function ClassificationForest({
     };
   };
   const homeView = tree ? fitTree(leadingRoot) : zoomIdentity;
-  const previousFrame = useRef<{ size: typeof size; fit: typeof view.current }>(null);
+  const previousFrame = useRef<{
+    size: typeof size; fit: typeof view.current;
+    tree: boolean; focus: string | null; request: number; placeKey?: string;
+  }>(null);
   const viewFocus = tree ? currentFocus : currentCrownFocus;
-  useEffect(() => {
-    previousFrame.current = null;
-  }, [tree, viewFocus, focusRequest, model]);
+  capture.current = ({ x, y, k }) => {
+    if (placeKey) rememberCamera({ size, focus: viewFocus, position: { x, y, k } });
+  };
   useEffect(() => {
     const fit = tree ? fitTree(currentFocus ?? leadingRoot) : zoomIdentity;
     const previous = previousFrame.current;
-    previousFrame.current = { size, fit };
-    const { x, y, k } = view.current;
-    if (!previous || (x === previous.fit.x && y === previous.fit.y && k === previous.fit.k)) {
-      setView(fit);
-    } else {
-      // Branches use fixed coordinates. Crown packing is relative to the pane.
-      setView({
-        k,
-        x: tree ? x + (size.width - previous.size.width) / 2 : x * size.width / previous.size.width,
-        y: tree ? y + (size.height - previous.size.height) / 2 : y * size.height / previous.size.height,
-      });
+    previousFrame.current = { size, fit, tree, focus: viewFocus, request: focusRequest, placeKey };
+    const switching = !previous || previous.tree !== tree || previous.placeKey !== placeKey;
+    const restore = switching && camera?.focus === viewFocus ? camera : undefined;
+    const { x, y, k } = restore?.position ?? view.current;
+    if (!restore && (switching || previous.focus !== viewFocus || previous.request !== focusRequest ||
+        (x === previous.fit.x && y === previous.fit.y && k === previous.fit.k))) {
+      setView(fit, !!previous && !switching && previous.request !== focusRequest);
+      return;
     }
-  }, [tree, viewFocus, focusRequest, model, size.width, size.height]);
+    // A refresh of the same sample is not a navigation. Branch coordinates
+    // are fixed, whereas crown packing is relative to the available pane.
+    const before = restore?.size ?? previous!.size;
+    setView({
+      k,
+      x: tree ? x + (size.width - before.width) / 2 : x * size.width / before.width,
+      y: tree ? y + (size.height - before.height) / 2 : y * size.height / before.height,
+    }, false);
+  }, [placeKey, tree, viewFocus, focusRequest, size.width, size.height]);
   useEffect(() => {
     const element = canvas.current;
     if (!element || !visible) return;
@@ -423,6 +463,7 @@ export function ClassificationForest({
           y: event.transform.y,
           k: event.transform.k,
         };
+        if (event.sourceEvent) capture.current(view.current);
         // D3 owns only the camera transform. Pan/zoom must not recompute the
         // whole forest's original-unit summaries on every pointer event.
         select(drawing.current).attr("transform", event.transform.toString());
@@ -431,6 +472,7 @@ export function ClassificationForest({
     select(element).call(controller).on("dblclick.zoom", null);
     return () => {
       select(element).on(".zoom", null);
+      controller.on(".forest", null);
       zoomBehavior.current = null;
     };
   }, [visible, tree, model, size, value.language_count]);
@@ -493,8 +535,6 @@ export function ClassificationForest({
   const openCoverage = (id: string) => {
     setCoverageNode(id);
     setPanel("coverage");
-    setQuery("");
-    setRecordPage(0);
   };
   const rootIds = value.display_root_ids.filter(
     (id) => model.descendants.get(id)!.length > 0,
@@ -532,6 +572,7 @@ export function ClassificationForest({
                 .includes(query.toLowerCase()),
             )
           : (model.associated.get(currentFocus ?? "") ?? []);
+  const recordPage = Math.min(page, Math.max(0, Math.ceil(records.length / 6) - 1));
   const node = (id: string, x: number, y: number) => {
     const ids = model.descendants.get(id)!;
     const current = model.nodes.get(id)!;
@@ -643,7 +684,6 @@ export function ClassificationForest({
               }
               setFocus(id);
               setPanel("records");
-              setRecordPage(0);
             },
             "◎",
             150,
@@ -767,7 +807,6 @@ export function ClassificationForest({
                   aria-label="查找语言"
                   onClick={() => {
                     setPanel("find");
-                    setRecordPage(0);
                   }}
                 >
                   ⌕
@@ -779,7 +818,6 @@ export function ClassificationForest({
                     aria-label={`未完整映射 · ${value.unknown_language_count}`}
                     onClick={() => {
                       setPanel("unknown");
-                      setRecordPage(0);
                     }}
                   >
                     ? {value.unknown_language_count}
@@ -1006,7 +1044,7 @@ export function ClassificationForest({
         <div className="sample-forest-count">
           Glottolog · {currentCrownFocus ? name(currentCrownFocus) : `${rootIds.length} 个分类起点`}
           {value.unknown_language_count > 0 && (
-            <button type="button" onClick={() => { setPanel("unknown"); setRecordPage(0); }}>
+            <button type="button" onClick={() => setPanel("unknown")}>
               {value.unknown_language_count} 种未完整映射
             </button>
           )}
@@ -1075,8 +1113,7 @@ export function ClassificationForest({
                   <input
                     value={query}
                     onChange={(event) => {
-                      setQuery(event.target.value);
-                      setRecordPage(0);
+                      changeSearch({ query: event.target.value, page: 0 });
                     }}
                   />
                 </label>
@@ -1171,7 +1208,7 @@ export function ClassificationForest({
                   <button
                     type="button"
                     disabled={recordPage === 0}
-                    onClick={() => setRecordPage(recordPage - 1)}
+                    onClick={() => changeSearch({ page: recordPage - 1 })}
                   >
                     上一组语言
                   </button>
@@ -1183,7 +1220,7 @@ export function ClassificationForest({
                   <button
                     type="button"
                     disabled={(recordPage + 1) * 6 >= records.length}
-                    onClick={() => setRecordPage(recordPage + 1)}
+                    onClick={() => changeSearch({ page: recordPage + 1 })}
                   >
                     下一组语言
                   </button>

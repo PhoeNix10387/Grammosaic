@@ -25,11 +25,16 @@ class ConnectionQuery(Model):
     language_source: Literal["grambank", "wals"] | None = Field(
         default=None,
         description="For matching or candidates, choose a language_source and society_collection_id "
-                    "listed by profiles. Coverage derives the language source from measurement_ids.",
+                    "listed by profiles. For coverage of language and society measurements, this "
+                    "selects which language source supplies the correspondence.",
     )
     society_collection_id: str | None = Field(
-        default=None, description="D-PLACE society collection. Required for matching and candidates, "
-                                  "optional for measurement coverage.",
+        default=None,
+        min_length=1,
+        description=(
+            "D-PLACE society collection. Required for matching and candidates, "
+            "optional for measurement coverage."
+        ),
     )
     object_ids: list[str] | None = None
     source: ObjectSource | None = None
@@ -73,9 +78,12 @@ class ConnectionQuery(Model):
             raise ValueError("Use kind=objects to look up records by source")
         if self.kind == "coverage" and self.language_source and self.measurement_ids:
             language_sources = {identity.partition(":")[0] for identity in self.measurement_ids} & {"grambank", "wals"}
-            if language_sources != {self.language_source}:
-                raise ValueError("Coverage uses the languages of measurement_ids. Omit language_source "
-                                 "to evaluate those measurements, or include a measurement from the intended language source.")
+            if self.language_source not in language_sources:
+                raise ValueError("Choose a language source present in measurement_ids.")
+            if len(language_sources) > 1 and not any(
+                identity.startswith("dplace:") for identity in self.measurement_ids
+            ):
+                raise ValueError("A language-only intersection has no society matching source.")
         if self.language_source is not None and self.kind not in object_queries | {
             "profiles",
             "matching",
@@ -97,6 +105,10 @@ class ConnectionQuery(Model):
             raise ValueError("Use kind=phylogeny with explicit reference_ids")
         if self.kind == "coverage" and not self.measurement_ids:
             raise ValueError("Select the public measurement IDs whose coverage is required")
+        if self.kind == "coverage" and self.society_collection_id is not None and not any(
+            key.startswith("dplace:") for key in self.measurement_ids
+        ):
+            raise ValueError("A society collection requires a society measurement.")
         if self.measurement_ids is not None:
             if self.kind not in {"coverage", "object_features"}:
                 raise ValueError("measurement_ids apply to coverage and object_features only")
@@ -193,8 +205,13 @@ def read_connections(service, query, *, owner=None, research_id=None):
             )
             from grammosaic.data.exploration.types import ExplorationQuery
 
+            # With one language source the optional name only confirms that source.
+            # With two and a society measurement it selects an actual alignment.
+            sources = {key.partition(":")[0] for key in query.measurement_ids}
             requested = ExplorationQuery(
-                variables=query.measurement_ids, society_collection_id=query.society_collection_id
+                variables=query.measurement_ids, society_collection_id=query.society_collection_id,
+                matching_language_source=query.language_source
+                if {"grambank", "wals", "dplace"} <= sources else None,
             )
             population = read_observations(foundation, service.evidence, requested)
             sample = None
@@ -205,7 +222,19 @@ def read_connections(service, query, *, owner=None, research_id=None):
             summary = coverage_stages(population, sample)
             if sample is not None and research_id is not None:
                 from grammosaic.research.common_samples import freeze
-                summary["matched_sample"]["sample_ref"] = freeze(service, owner, research_id, population, sample)
+                ref = freeze(service, owner, research_id, population, sample, coverage_only=True)
+                if ref:
+                    joint=summary["matched_sample"]
+                    joint["sample_ref"] = ref
+                    if len(joint["column_ids"]) == 2 and all(
+                        v.distribution_kind != "continuous" for v in population.variables
+                    ):
+                        joint["table_read"] = {
+                            "sample_ref":ref,"view":"table","weighting":"members",
+                            "column_ids":joint["column_ids"],
+                        }
+                else:
+                    summary["matched_sample"]["not_frozen"] = "excluded_measurement"
             return {"kind": "coverage", "summary": summary}
         if query.kind == "profiles":
             rows = connections.profiles(
@@ -242,6 +271,10 @@ def read_connections(service, query, *, owner=None, research_id=None):
                 else None,
             )
             if query.kind == "object_features":
+                if len(rows) != 1:
+                    raise InvalidInputError(
+                        "The selected source must contain the requested object."
+                    )
                 summary = {"object": rows[0]}
                 rows, summary["feature_counts"] = _object_features(
                     foundation, rows[0], measurement_ids=query.measurement_ids
@@ -271,6 +304,8 @@ def read_connections(service, query, *, owner=None, research_id=None):
                         or _object_matches(row, "iso639_3", query.iso639_3)
                     )
                 ]
+                if len(query.object_ids or ()) == 1 and rows and not query.offset:
+                    rows = connections.with_evidence(rows)
         elif query.kind == "classification":
             if query.classification_view == "attributes":
                 node = connections.classification_attributes(query.glottocode)

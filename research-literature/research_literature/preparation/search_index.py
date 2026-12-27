@@ -11,6 +11,7 @@ import numpy as np
 
 from research_literature.reading.identity import check_block, sha256, text_hash
 from research_literature.search.index import _readonly
+from research_literature.search.postings import check_postings, probe_postings
 from research_literature.search.profile import PROFILE
 
 
@@ -207,9 +208,9 @@ def _verify_database(db: sqlite3.Connection, count: int) -> None:
         raise ValueError("Index SQLite integrity failed")
     if db.execute("SELECT count(*) FROM passages").fetchone()[0] != count:
         raise ValueError("Index passage count differs")
-    if db.execute("SELECT min(ordinal),max(ordinal) FROM passages").fetchone() != (0, count - 1):
+    bounds = db.execute("SELECT min(ordinal),max(ordinal) FROM passages").fetchone()
+    if bounds != ((0, count - 1) if count else (None, None)):
         raise ValueError("Index ordinals are not complete")
-    for table in ("fts_words", "fts_trigrams"):
-        if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != count:
-            raise ValueError(f"{table} row count differs")
-        db.execute(f"INSERT INTO {table}({table}) VALUES ('integrity-check')")
+    fields = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='structures'").fetchone())
+    check_postings(db, fields=fields)
+    probe_postings(db, fields=fields)

@@ -102,6 +102,16 @@ it("centers the bar initially and treats a short pointer gesture as a click in e
   expect(position()).toEqual({ x: 496, y: 50 });
 });
 
+it("moves from the visible header slot on the first arrow key, then from the floating position", () => {
+  render(<header className="study-bar"><div className="study-work-status">{fixture()}</div></header>);
+  const bar = handle().parentElement!;
+  vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(90, 12, 400, 44));
+  fireEvent.keyDown(handle(), { key: "ArrowDown" });
+  expect(position()).toEqual({ x: 290, y: 50 });
+  fireEvent.keyDown(handle(), { key: "ArrowRight" });
+  expect(position()).toEqual({ x: 306, y: 50 });
+});
+
 it("drags from the bar and the circle while keeping controls independent", () => {
   const onStop = vi.fn();
   const view = render(fixture(onStop));

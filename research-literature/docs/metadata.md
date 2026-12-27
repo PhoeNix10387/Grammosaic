@@ -8,6 +8,10 @@
 
 [bibliography.py](../research_literature/catalog/bibliography.py) 提供 `audit`、`apply_batch`、`rollback_batch`。proposal 包含 `work_id`、`fields`、`evidence`、`status`、`issues`，可用 `expected_fields` 核对准备时事实。`verified` 和 `partial` 可修改有依据字段；pending/not_found/conflict/failed 用空 fields 记录未解决状态。缺失 DOI、年份、摘要或关键词不补造。
 
+审计结果的 `doi_conflicts` 列出同一 DOI 对应多部作品的情况。审计读取作品和原件条目中的 DOI，将标识和解析网址统一为小写标识，再按目录已明确登记的 `canonical_work_id` 区分作品。未登记的条目沿用各自的 `work_id`。每组给出全部原始条目 `work_ids` 和对应作品 `canonical_work_ids`，相关条目的 `issues` 增加 `doi_conflict`。审计保留上次审校状态，包括 `verified`，也不会按 DOI 合并条目。
+
+目录与读件会在有冲突的 DOI 旁保留 `doi_conflict: true`，单独查询其中一部作品也可看到。遇到冲突，先核对各份原件的题名、署名、年份、出版物和页码，再查出版方对正刊、会议版或补充件的说明。对照摘要是否属于该作品，分别记录核对依据，无法确认的关系继续待核。事务预演结果中的 `doi_conflicts` 列出拟议变更生效后仍需核对的全部冲突，含本批新引入的冲突。
+
 字段使用 `published_date`、`bibliographic_url` 等 source-facing 名称；authors/editors 的角色分开。`source_abstract` 保留提供方文字和来源／权利，`author_keywords` 与 `provider_subjects` 不混用，provider subjects 不自动成为项目分类。
 
 公共证据保留 URL、fetched_at 和理由；可逐字段或共享。物理 PDF 证据使用 document_id、sha256、一基 physical pages、checked_at 和理由，核对真实文件及印刷事实。事务验证身份，不打开 PDF 证明其内容。分类时发现的标题只是核查线索，书评、补充材料、选集与不同版次不因标题相近而合并。

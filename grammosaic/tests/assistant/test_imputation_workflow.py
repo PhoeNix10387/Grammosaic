@@ -146,8 +146,14 @@ def test_native_scalars_keep_numeric_values_and_typed_event(monkeypatch, kind, e
         predictors=["x"],
         columns={"x": {"kind": "nominal"}, "y": {"kind": kind, "unit": "original_society_record"}},
         rows=rows,
-        summary={"validation_links": {"linked_languages": 0, "source_works": 0}},
-        details={"units": [{"unit_id": r["unit_id"]} for r in rows]},
+        summary={
+            "validation_links": {"linked_languages": 0, "source_works": 0},
+            "source_missing_markers": [],
+        },
+        details={
+            "units": [{"unit_id": r["unit_id"]} for r in rows],
+            "source_observed_codes": [v for v in targets if v is not None],
+        },
     )
     monkeypatch.setattr(module, "read_imputation_population", lambda *args, **kw: pop)
     result = module.imputation(

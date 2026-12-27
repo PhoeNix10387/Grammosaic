@@ -1,8 +1,11 @@
 """Research-scoped readings of measurements, shared by HTTP and assistant tools."""
 
+from dataclasses import dataclass
+
 from pydantic import Field
 from sqlalchemy import text
 
+from grammosaic.data.exploration.types import ListMember, ResolvedPairing
 from grammosaic.data.measurements.models import (
     Adoption,
     CategoryInterpretation,
@@ -21,8 +24,10 @@ from grammosaic.data.measurements.store import (
 )
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.publication import PublicationLink
+from grammosaic.research.material_scope import classification_labels
+from grammosaic.research.objects import Material
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
+from grammosaic.research.publication import PublicationLink
 
 
 class SourceMeasurementReading(Model):
@@ -38,6 +43,76 @@ class SourceMeasurementReading(Model):
 class MeasurementReading(SourceMeasurementReading):
     material_id: str
     adopted: bool
+    scope_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    material: Material | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Exact material for an explicitly requested adoption digest.",
+    )
+
+
+class MaterialReadingSummary(Model):
+    """A catalogue row. The cited version opens the full original reading."""
+
+    material: Material
+    scope_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    interpretation: str
+    basis: str | None = None
+    source_declaration: bool
+    included_labels: list[str | None] = Field(
+        default_factory=list, description="Source labels in the same order as the included codes."
+    )
+
+
+def _label_scopes(service, readings):
+    requested = {}
+    for row in readings:
+        scope = row.material.scope
+        if scope.kind == "language":
+            for code in (scope.family_roots or []) + scope.excluded_family_roots:
+                requested.setdefault(code, []).append(row)
+    for code, label in classification_labels(service, set(requested)).items():
+        for row in requested[code]:
+            row.scope_labels[code] = label
+
+
+def reading_summaries(service, owner, research_id, references: list[ContentReference]):
+    """Resolve visible adoptions together without returning definitions or observations."""
+    with service.database.session() as session:
+        record = service.owned(session, owner, research_id)
+        items = {item["id"]: item for item in record.payload["materials"]}
+        store = store_for(session)
+        rows = []
+        for reference in references:
+            if reference.id not in items:
+                raise InvalidInputError("这份材料没有登记在当前研究中。")
+            material, version = _resolve_version(store, research_id, items[reference.id], reference)
+            readings = [store.interpretation(ref) for ref in version.interpretations]
+            labels = {}
+            if material.included_codes:
+                domain = store.definition(version.measurement).value_domain
+                labels = {code_key(item.code): item.label for item in domain.categories}
+            local = [
+                value for value in readings
+                if value.id != f"{version.measurement.id}:default-interpretation"
+            ]
+            derived = len(local) == 1 and local[0].author == "explicit-measurement-derivation"
+            rows.append(
+                MaterialReadingSummary(
+                    material=material,
+                    source_declaration=bool(readings) and not local,
+                    included_labels=[
+                        labels.get(code_key(value)) for value in material.included_codes or ()
+                    ],
+                    interpretation=(
+                        "按保存的加工规则判读" if derived
+                        else "\n".join(value.statement for value in local)
+                    ),
+                    basis=None if derived else "\n".join(value.basis for value in local) or None,
+                )
+            )
+    _label_scopes(service, rows)
+    return rows
 
 
 class SaveMeasurementInterpretation(Model):
@@ -88,21 +163,49 @@ def _reading(material_id, definition, readings, adopted):
     )
 
 
-def saved_reading(store, research_id, material):
+def saved_adoption(store, research_id, material):
     reference = material.get("adoption")
-    if reference:
-        try:
-            adoption = store.adoption_content(
-                research_id, ContentReference.model_validate(reference)
-            )
-        except KeyError as error:
-            raise InvalidInputError(
-                "This material adoption is not saved in this research"
-            ) from error
-    else:
+    if not reference:
         return None
+    try:
+        adoption = store.adoption_content(research_id, ContentReference.model_validate(reference))
+    except KeyError as error:
+        raise InvalidInputError("请使用本研究中已保存的材料版本。") from error
     if adoption.measurement.id != material["measurement"]["id"]:
         raise ConflictError("Saved interpretation refers to a different material measurement")
+    return adoption
+
+
+def _resolve_version(store, study, material, reference):
+    if reference.id != material["id"]:
+        raise InvalidInputError("所选版本不属于这份材料。")
+    version = saved_adoption(store, study, {**material, "adoption": reference})
+    retained = Material(
+        id=material["id"],
+        name=material["name"],
+        measurement=material["measurement"],
+        reference_only=material.get("reference_only", False),
+        adoption=reference,
+        scope=version.scope,
+        included_codes=version.included_codes,
+    )
+    return retained, version
+
+
+def read_version(store, study, material, reference: ContentReference) -> Material:
+    """Restore this adoption's scientific selection, keeping the current display name."""
+    retained, _ = _resolve_version(store, study, material, reference)
+    return retained
+
+
+def saved_reading(store, research_id, material):
+    adoption = saved_adoption(store, research_id, material)
+    if adoption is None:
+        return None
+    return _adopted_reading(store, material, adoption)
+
+
+def _adopted_reading(store, material, adoption):
     return _reading(
         material["id"],
         store.definition(adoption.measurement),
@@ -183,11 +286,21 @@ def adopted_context(service, research_id, materials):
     return result
 
 
-def read(service, owner, research_id, material_id):
+def read(service, owner, research_id, material_id, *, adoption_digest=None):
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
         material = material_in(record.payload, material_id)
         store = store_for(session)
+        if adoption_digest is not None:
+            try:
+                reference = ContentReference(id=material_id, digest=adoption_digest)
+            except ValueError as error:
+                raise InvalidInputError("请提供完整的材料采用版本摘要。") from error
+            retained, version = _resolve_version(store, research_id, material, reference)
+            reading = _adopted_reading(store, material, version)
+            reading.material = retained
+            _label_scopes(service, [reading])
+            return reading
         saved = saved_reading(store, research_id, material)
         if saved is None:
             raise InvalidInputError(
@@ -317,38 +430,58 @@ def save(service, owner, research_id, material_id, command, *, task_context=None
     return _reading(material_id, current.measurement, readings, True)
 
 
+@dataclass(frozen=True)
+class ExplorationInputs:
+    columns: list[tuple[dict, MeasurementReading]]
+    pairing: ResolvedPairing | None
+    member_list: tuple[str, str, list[ListMember]] | None = None
+
+    def __iter__(self):
+        return iter(self.columns)
+
+
 def exploration_inputs(session, research_id, payload, request):
     """Resolve independent material adoptions before any scientific read or join."""
+    from grammosaic.research.pairing_tables import resolve_table
+
+    source = request.pairing_from
+    pairing = resolve_table(session, research_id, source) if source else None
+    fixed = None
+    if ref := request.member_list_ref:
+        from grammosaic.research.member_lists import get_list
+
+        saved = get_list(session, research_id, ref)
+        fixed = (ref, saved.summary.display_title, saved.members)
+    return ExplorationInputs(_columns(session, research_id, payload, request), pairing, fixed)
+
+
+def _columns(session, research_id, payload, request):
+    from grammosaic.research.materials import require_available, working_copies
+
     store = store_for(session)
     identities = list(dict.fromkeys([*request.variables, *(request.sample_variables or [])]))
-    copies = {}
+    for field in (request.variables, request.sample_variables or []):
+        if len(field) != len(set(field)):
+            raise InvalidInputError("Select each material once per description")
     if request.input_materials is not None:
-        from grammosaic.research.materials import execution_materials
-
         supplied = {item.id: item for item in request.input_materials}
         if not set(identities) <= supplied.keys():
             raise InvalidInputError(
                 f"Missing working material IDs {sorted(set(identities) - supplied.keys())}; "
                 f"available working material IDs: {list(supplied)}. "
-                "For current shelf materials, omit input_materials and use their material IDs."
+                "For current registered materials, omit input_materials and use their material IDs."
             )
-        from types import SimpleNamespace
-
-        copies = {
-            item["id"]: item
-            for item in execution_materials(
-                session,
-                SimpleNamespace(id=research_id, payload=payload),
-                identities,
-                [supplied[identity] for identity in identities],
-            )
-        }
+        copies = working_copies(
+            store, research_id, payload, identities, [supplied[key] for key in identities]
+        )
+        return [
+            (_preview(material, adoption), _adopted_reading(store, material, adoption))
+            for material, adoption in copies
+        ]
+    materials = [material_in(payload, identity) for identity in identities]
+    require_available(payload, materials)
     selected = []
-    for field in (request.variables, request.sample_variables or []):
-        if len(field) != len(set(field)):
-            raise InvalidInputError("Select each material once per description")
-    for identity in identities:
-        material = copies.get(identity) or material_in(payload, identity)
+    for material in materials:
         saved = saved_reading(store, research_id, material)
         if saved is None:
             raise InvalidInputError(
@@ -358,6 +491,16 @@ def exploration_inputs(session, research_id, payload, request):
             )
         selected.append((material, saved))
     return selected
+
+
+def _preview(material, adoption):
+    """Distinguish temporary selections from the adoption they started from."""
+    changes = []
+    if material["scope"] != adoption.scope:
+        changes.append("scope")
+    if code_key(material.get("included_codes")) != code_key(adoption.included_codes):
+        changes.append("included_codes")
+    return {**material, "working_copy_changes": changes} if changes else material
 
 
 def exploration_readings(session, research_id, payload, request):
@@ -464,6 +607,8 @@ def adopt_materials(record, values, *, readings=None, origins=None):
     """Save each material's actual reading, including edits and explicit working copies."""
     from sqlalchemy.orm import object_session
 
+    from grammosaic.research.materials import validate_categories
+
     store = store_for(object_session(record))
     for material in values:
         origin = (origins or {}).get(material["id"])
@@ -474,6 +619,7 @@ def adopt_materials(record, values, *, readings=None, origins=None):
             raise InvalidInputError("Material adoption requires its actual measurement reading")
         if selected.measurement.object_kind != material["scope"]["kind"]:
             raise InvalidInputError("Material scope must match the measurement object kind")
+        validate_categories(selected.measurement, material.get("included_codes"))
         store.save_definition(selected.measurement)
         refs = [store.save_interpretation(value) for value in selected.interpretations]
         base = origin or material

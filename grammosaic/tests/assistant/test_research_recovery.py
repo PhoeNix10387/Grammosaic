@@ -486,3 +486,130 @@ def test_restart_between_completion_and_edit_does_not_activate_old_work(study):
     assert [task.id for task in lab.store.summaries(lab.owner, lab.rid)] == [new["id"]]
     with lab.store.database.session() as session:
         assert session.get(db.CodeRunRow, run.id) is None
+
+
+def comparison(q):
+    return dict(
+        kind="comparison",
+        name="分组敏感性",
+        question_id=q["id"],
+        reason="核对稳健性",
+        target="语言比例",
+        baseline=dict(label="总体"),
+        alternatives=[dict(label="另一分组", changes={"groups": "按语系分层"})],
+    )
+
+
+def test_rewrite_replays_independent_comparison_edits_on_the_original_version(study):
+    lab = study
+    q = save(lab.a, lab.root, {"kind": "question", "text": "是否同类？"})
+    initial = save(lab.a, lab.root, comparison(q))
+    other = save(lab.a, lab.root, comparison(q))
+    context = running(lab, "暂时调整方案")
+    draft = inquiry.save(
+        lab.store.service,
+        lab.owner,
+        lab.rid,
+        inquiry.SaveInquiry(
+            **op(
+                subject_id=initial["id"],
+                expected_version=1,
+                content={
+                    **comparison(q),
+                    "name": "临时名称",
+                    "alternatives": [
+                        *comparison(q)["alternatives"],
+                        {"label": "临时备选"},
+                    ],
+                },
+            )
+        ),
+        task_context=context,
+    )
+    later = save(
+        lab.a,
+        lab.root,
+        {
+            **draft["content"],
+            "alternatives": [
+                {**draft["content"]["alternatives"][0], "limitation": "只有一个语系可比较"},
+                draft["content"]["alternatives"][1],
+                {"label": "独立备选", "changes": {"weights": "各地区等权"}},
+            ],
+        },
+        draft,
+    )
+    replace(lab)
+    with lab.store.database.session() as session:
+        items = {i.id: i for i in inquiry.current_items(session, lab.rid)}
+        assert items[other["id"]].model_dump(mode="json") == other
+        current = items[initial["id"]]
+        assert current.version > later["version"] and current.compared_question_version == 1
+        assert current.content.name == initial["content"]["name"]
+        assert [c.label for c in current.content.alternatives] == ["另一分组", "独立备选"]
+        assert current.content.alternatives[0].limitation == "只有一个语系可比较"
+
+
+def test_rewrite_keeps_the_version_of_the_researchers_new_comparison_question(study):
+    lab = study
+    first, second, third = [
+        save(lab.a, lab.root, {"kind": "question", "text": text})
+        for text in ("语序是否相近？", "是否同源？", "是否相邻？")
+    ]
+    for question in (second, third):
+        save(lab.a, lab.root, {**question["content"], "text": "限定地区后再比较"}, question)
+    initial = save(lab.a, lab.root, comparison(first))
+    context = running(lab, "临时切换比较对象")
+    draft = inquiry.save(
+        lab.store.service, lab.owner, lab.rid,
+        inquiry.SaveInquiry(
+            **op(subject_id=initial["id"], expected_version=1, content=comparison(second))
+        ),
+        task_context=context,
+    )
+    saved = save(lab.a, lab.root, comparison(third), draft)
+    assert saved["compared_question_version"] == draft["compared_question_version"] == 2
+    replace(lab)
+    with lab.store.database.session() as session:
+        items = {i.id: i for i in inquiry.current_items(session, lab.rid)}
+        assert items[initial["id"]].model_dump(mode="json") == saved
+
+
+@pytest.mark.parametrize("dependency", ["question_version", "baseline", "alternative"])
+def test_rewrite_cannot_orphan_an_independently_saved_comparison(study, dependency):
+    from grammosaic.research import code
+
+    lab = study
+    q = save(lab.a, lab.root, {"kind": "question", "text": "是否同类？"})
+    context = running(lab, "核对分组")
+    plan = comparison(q)
+    if dependency == "question_version":
+        revise(lab, q, "限定语系后是否同类？", context)
+    else:
+        run = code.execute(
+            lab.store.service,
+            lab.owner,
+            lab.rid,
+            code.CodeCommand(
+                **op(
+                    title="对照数据",
+                    language="python",
+                    code="open('outputs/data.csv', 'w').write('key,n\\na,1\\nb,2\\n')",
+                )
+            ),
+            task_context=context,
+        )
+        assert run.status == "succeeded", run.error
+        case = plan["baseline"] if dependency == "baseline" else plan["alternatives"][0]
+        case["sources"] = [dict(kind="code", id=run.id, artifact_name="data.csv", row_indices=[1])]
+    saved = save(lab.a, lab.root, plan)
+    response = lab.a.post(lab.root + "/messages/replace", json=edit(lab).model_dump(mode="json"))
+    assert response.status_code == 409 and plan["name"] in response.text, response.text
+    assert lab.store.get(lab.owner, lab.rid, context["task_id"])["status"] == "running"
+    with lab.store.database.session() as session:
+        items = {i.id: i for i in inquiry.current_items(session, lab.rid)}
+        assert items[saved["id"]].model_dump(mode="json") == saved
+        if dependency == "question_version":
+            assert items[q["id"]].version == 2
+        else:
+            assert session.get(db.CodeRunRow, run.id)

@@ -343,7 +343,7 @@ def test_saved_predictive_receipt_retains_exact_request_without_current_data_sub
     case, monkeypatch
 ):
     runtime, ctx, _ = case
-    from grammosaic.assistant.tasks import session as saved_session
+    from grammosaic.research import evidence_readings
 
     args = {"run_id": "original-fit", "name": "predictive.csv"}
     receipt = {
@@ -352,7 +352,7 @@ def test_saved_predictive_receipt_retains_exact_request_without_current_data_sub
         "status": "ok",
         "data": {"value": {"status": "running"}},
     }
-    monkeypatch.setattr(saved_session, "saved_evidence", lambda *a: receipt)
+    monkeypatch.setattr(evidence_readings, "read_saved_evidence", lambda *a: receipt)
     item = reviewers.source_evidence_directory(runtime.store.service, ctx, ["receipt"])[0]
     assert item["reading_identity"] == "immutable_saved_receipt"
     assert item["availability"] == "available_in_informed_review"

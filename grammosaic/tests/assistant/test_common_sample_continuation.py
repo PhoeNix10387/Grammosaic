@@ -151,6 +151,16 @@ def test_object_focus_distinguishes_equal_counts_recovers_cells_and_excludes_sib
     )
     both = supplied(history)
     assert len(both) == 2 and both[1]["tables"] == [table, weighted]
+    axes = [["a","b"],["b","a"]]
+    views = [
+        {**sample, "tables": [dict(table, axes=order)], "sample_reading": {"axes": order}}
+        for order in axes
+    ]
+    merged,=supplied(turn("two",1,[sample,*views]))
+    assert [t["axes"] for t in merged["tables"]]==axes
+    readings=[dict(sample_ref="sample.old",sample_reading={"estimate":{"part":side}})
+              for side in ("reference","comparison")]
+    assert supplied(turn("compare",1,readings))==readings
     history += turn("text", 4, [])
     assert supplied(history) == both
     assert supplied(history, [{"kind": "literature", "work_id": "paper"}]) == []

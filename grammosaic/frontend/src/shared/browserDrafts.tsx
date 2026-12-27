@@ -28,9 +28,10 @@ export class BrowserDrafts {
   readonly owner: string;
   private readonly prefix: string;
   private readonly tab: string;
+  private readonly logoutAtOpen: string | null = null;
   private state: Status = "enabled";
   private listeners = new Set<() => void>();
-  private blockWrites = false;
+  private session = new AbortController();
   private recent = new Map<string, string>();
   private deleted = new Set<string>();
   private onDeleted?: (research: string) => void;
@@ -47,6 +48,7 @@ export class BrowserDrafts {
         "navigate";
     let tab = !duplicate && sessionValue(session);
     try {
+      this.logoutAtOpen = localStorage.getItem(this.prefix + "logout");
       const last = localStorage.getItem(this.prefix + "last");
       if (!tab && last && !duplicate) tab = last;
       if (localStorage.getItem(this.prefix + "disabled")) this.state = "off";
@@ -59,6 +61,8 @@ export class BrowserDrafts {
   }
 
   status = () => this.state;
+  get untilLogout() { return this.session.signal; }
+  get signedOut() { return this.session.signal.aborted; }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -74,11 +78,17 @@ export class BrowserDrafts {
     return this.prefix + "page:" + this.tab + ":" + JSON.stringify([slot, research]);
   }
 
+  // A flush on pagehide can run before another tab's storage event arrives.
+  private sameLogin() {
+    return localStorage.getItem(this.prefix + "logout") === this.logoutAtOpen;
+  }
+
   connect(expire?: () => void, onDeleted?: (research: string) => void) {
     this.onDeleted = onDeleted;
     const leave = () => {
-      if (this.state !== "enabled" || this.blockWrites) return;
+      if (this.state !== "enabled" || this.signedOut) return;
       try {
+        if (!this.sameLogin()) return;
         if (this.keys().some((key) => key.startsWith(this.prefix + "page:" + this.tab + ":")))
           localStorage.setItem(this.prefix + "last", this.tab);
       } catch {
@@ -90,8 +100,10 @@ export class BrowserDrafts {
         this.removeResearch(event.newValue, false);
       if (event.key === this.prefix + "disabled") this.change(event.newValue ? "off" : "enabled");
       if (event.key === this.prefix + "clear" || !event.key) this.recent.clear();
-      if (event.key === this.prefix + "logout") {
-        this.blockWrites = true;
+      if (event.key === this.prefix + "logout" && event.newValue !== this.logoutAtOpen) {
+        sessionValue("research:" + this.owner, null);
+        this.recent.clear();
+        this.session.abort();
         expire?.();
       }
     };
@@ -105,9 +117,10 @@ export class BrowserDrafts {
   }
 
   read<T>(slot: Slot, research = ""): T | undefined {
-    if (this.blockWrites || this.state !== "enabled" || this.wasDeleted(research)) return;
+    if (this.signedOut || this.state !== "enabled" || this.wasDeleted(research)) return;
     const key = this.key(slot, research);
     try {
+      if (!this.sameLogin()) return;
       const bytes = localStorage.getItem(key);
       const value = bytes ? JSON.parse(bytes) : undefined;
       if (bytes && value && typeof value === "object") {
@@ -120,11 +133,12 @@ export class BrowserDrafts {
   }
 
   write(slot: Slot, research: string, value: object | undefined) {
-    if (this.blockWrites || this.state !== "enabled" || this.wasDeleted(research)) return;
+    if (this.signedOut || this.state !== "enabled" || this.wasDeleted(research)) return;
     if (slot === "creating" && value && "id" in value &&
         typeof value.id === "string" && this.wasDeleted(value.id)) return;
     const key = this.key(slot, research);
     try {
+      if (!this.sameLogin()) return;
       if (!value) {
         localStorage.removeItem(key);
         this.recent.delete(key);
@@ -132,14 +146,27 @@ export class BrowserDrafts {
       }
       const bytes = JSON.stringify(value, (_, item) => (item instanceof Blob ? undefined : item));
       if (this.recent.get(key) === bytes) return;
-      localStorage.setItem(key, bytes);
+      try {
+        localStorage.setItem(key, bytes);
+      } catch (error) {
+        // A long list of reading positions must never crowd out a message,
+        // an in-flight delivery, or a pending decision.
+        if (slot === "reader") throw error;
+        const reader = this.key("reader", research);
+        if (!localStorage.getItem(reader)) throw error;
+        localStorage.removeItem(reader);
+        this.recent.delete(reader);
+        localStorage.setItem(key, bytes);
+      }
       this.recent.set(key, bytes);
     } catch {
+      this.recent.delete(key);
       try {
         localStorage.removeItem(key);
       } catch {
         /* Access may have been revoked. */
       }
+      if (slot === "reader") return false;
       this.change("unavailable");
     }
   }
@@ -241,14 +268,21 @@ export class BrowserDrafts {
     }
   }
   logout() {
-    this.blockWrites = true;
-    this.clear();
+    this.session.abort();
     sessionValue("research:" + this.owner, null);
     try {
       localStorage.setItem(this.prefix + "logout", operationId());
     } catch {
-      this.change("unavailable");
+      // Free space for the notification even when the first write hit quota.
+      this.clear();
+      try {
+        localStorage.setItem(this.prefix + "logout", operationId());
+      } catch {
+        this.change("unavailable");
+      }
+      return;
     }
+    this.clear();
   }
 }
 export const DraftContext = createContext<BrowserDrafts | undefined>(undefined);
@@ -292,10 +326,10 @@ export function DraftSettings({ compact = false }: { compact?: boolean }) {
             <Modal title="本机草稿" className="browser-drafts-dialog" close={() => setOpen(false)}>
               <div className="draft-notice">
                 <p>
-                  未发送的问题、回答和引用只保存在这个浏览器的当前账户下。文件内容不会另存。退出账户将清除本机副本。
+                  本机保存未发送的文字和引用，还会记住各窗口的工作页、阅读路径和最近关闭的页面。退出账户会清除这些副本。
                 </p>
                 <p>
-                  关闭保存或清除副本后，当前输入仍在。下一次编辑时，只有开启了本机保存才会重新记录。
+                  清除副本不会删除研究中的材料和加工草稿。关闭本机保存后，当前输入仍在，离开后无法从本机恢复。
                 </p>
                 <div>
                   <button

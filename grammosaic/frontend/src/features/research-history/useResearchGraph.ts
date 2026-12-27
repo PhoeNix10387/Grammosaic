@@ -20,15 +20,25 @@ type Focus = {
   analysis?: string;
   judgment?: boolean;
   visit: number;
+  restored?: GraphReader;
 };
 
+export type GraphLocation = { question?: string; explicit: boolean; reader: GraphReader };
+function atLocation(research: string, visit: number, location?: GraphLocation): Focus {
+  return {
+    research, visit, restored: location?.reader,
+    selected: location?.explicit ? location.question : undefined,
+    anchor: location?.question,
+  };
+}
+
 /** A suggested path can guide reading. Only an explicit choice can direct an ordinary follow-up. */
-export function useResearchGraph(research: string, latest?: string, reading = false) {
-  const [focus, setFocus] = useState<Focus>({ research, visit: 0 });
+export function useResearchGraph(research: string, latest?: string, reading = false, initial?: GraphLocation) {
+  const [focus, setFocus] = useState<Focus>(() => atLocation(research, 0, initial));
   if (focus.research !== research) setFocus({ research, visit: 0 });
   const reader = useMemo<GraphReader>(
     () =>
-      focus.directory
+      focus.restored ?? (focus.directory
         ? { directory: focus.directory }
         : focus.reveal
           ? { graph: { reveal: focus.reveal } }
@@ -39,7 +49,7 @@ export function useResearchGraph(research: string, latest?: string, reading = fa
                   returnPort: focus.analysis,
                 },
               }
-            : focus.judgment ? { graph: { locateJudgment: true } } : {},
+            : focus.judgment ? { graph: { locateJudgment: true } } : {}),
     [research, focus.visit],
   );
   // Freeze the initial suggestion. A new direction can be on another page.
@@ -48,6 +58,7 @@ export function useResearchGraph(research: string, latest?: string, reading = fa
   const questionId = focus.selected ?? focus.anchor ?? latest;
   return {
     reader,
+    restore: (location: GraphLocation) => setFocus(old => atLocation(research, old.visit + 1, location)),
     key: research + ":" + focus.visit,
     focus: {
       questionId,

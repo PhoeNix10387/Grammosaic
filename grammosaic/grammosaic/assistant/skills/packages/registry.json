@@ -3,7 +3,7 @@
   "skills": [
     {
       "id": "research",
-      "version": "1.2.8",
+      "version": "1.2.11",
       "summary": "Advance bounded requests and explicit investigations using domain knowledge, empirical evidence and expert guidance",
       "files": [
         "SKILL.md",
@@ -19,11 +19,11 @@
         "worker": "Perform a bounded independent reading or return its findings",
         "delegation": "Deliver an explicitly delegated study, retain requested materials, and decide whether the scientific investigation can stop"
       },
-      "sha256": "87d322a8f81acdf792249bacb236055c781c8c825ec0c19ff5fd02754fb33ccd"
+      "sha256": "07ba4c76ed76eed9cc182faf1eefab10f89ba62c4c934925664960b4f3160ea6"
     },
     {
       "id": "materials",
-      "version": "1.0.39",
+      "version": "1.0.49",
       "summary": "Connect constructs to interpretable materials, samples, scopes and derived measurements",
       "files": [
         "SKILL.md",
@@ -38,6 +38,7 @@
         "missingness.md",
         "sample-validation.md",
         "validation.md",
+        "auxiliary-prediction.md",
         "imputation.md",
         "method_references.json"
       ],
@@ -53,7 +54,8 @@
         "missingness": "missingness.md",
         "sample-validation": "sample-validation.md",
         "validation": "validation.md",
-        "imputation": "imputation.md"
+        "imputation": "imputation.md",
+        "auxiliary-prediction": "auxiliary-prediction.md"
       },
       "part_summaries": {
         "entry": "Material and measurement responsibilities; distinguish recommendation, adoption and exploration",
@@ -66,15 +68,16 @@
         "uploads": "Read uploaded tables and ZIP members with their original rows, keys, missing values and identity",
         "pairing": "Audit society assignments, verify candidate evidence, compare a hypothesis or researcher correction and trace the affected work",
         "missingness": "Trace missing combinations and group losses, bound conclusions, compare single or joint source checks, and revise after adoption",
-        "sample-validation": "Compare sample choices, design repeated family or area samples, and evaluate held-out predictions",
+        "sample-validation": "Compare sample choices, within-group support, repeated designs and paired language bootstrap intervals",
         "validation": "Test auxiliary predictions or adaptive selection in isolated code.execute folds with shared endpoint and support audits",
-        "imputation": "Check auxiliary support. Validate and pool imputation scenarios for society observations only"
+        "imputation": "Bound missing society outcomes, assess support and compare completion scenarios including wholly missing groups",
+        "auxiliary-prediction": "Compare auxiliary gains on shared outer folds with bibliography isolation and record-level fallback"
       },
-      "sha256": "006f72ae684095d507ce04271bedffd1fdbdf461c9223430602070004f2b0c01"
+      "sha256": "49ef3e6c9d2713eb47794c8f58c9f4536167574072775ad25bea06e21614edb7"
     },
     {
       "id": "analysis",
-      "version": "1.3.7",
+      "version": "1.3.13",
       "summary": "Define the comparison and choose methods for the data. Run, check and interpret calculations in Python or R",
       "files": [
         "SKILL.md",
@@ -103,17 +106,17 @@
         "computation": "Code inputs, work ownership, sandbox scope, missing packages and actual failures",
         "methods": "Open-code regression, dependent observations, sample support, auxiliary coverage and multiple-imputation sensitivity",
         "design": "Specify the estimand, contribution model, observation units, grouping and support",
-        "regression": "Align a binary, continuous or ordered response with the same predictor, family, lineage and spatial components",
+        "regression": "Fit language regressions, audit geography and Brownian tree references, and check spatial mesh resolution",
         "interpretation": "Read saved estimates, joint contrasts and their support in the original population",
         "diagnostics": "Choose predictive checks and holdout targets; read saved checks when relevant",
         "inclusion": "Assess sample selection, observable coverage differences and saved inclusion analyses",
         "review": "Review applicable baseline checks, consequential sensitivity and alternative explanations against the supported conclusion"
       },
-      "sha256": "4bef7da22bf0d6efb69e6b9f1435161dbb83f0d68078f8c623eb5c0a6baf1269"
+      "sha256": "020555d3bbc32bb444ebd8d3004cfb4e978128a21b119c12d61ce3af0693f38c"
     },
     {
       "id": "workbench",
-      "version": "1.1.41",
+      "version": "1.1.47",
       "summary": "Make research visible, follow precise user selections and expert corrections, and share judgments and actual connections",
       "files": [
         "SKILL.md",
@@ -135,11 +138,11 @@
         "operations": "Explain current interface entry points and operation effects when directions are needed",
         "history": "Organize nested research questions, supported transitions, expert corrections and synthesis for readable retrospective and ongoing work"
       },
-      "sha256": "eaaded9cb69c43951a5ec49b1b4721fae05c8257e3f1a9ca612f6d9e022f32ee"
+      "sha256": "125100dd229a69ed43767084e32635d202370a582063a83d708f9acced8f3168"
     },
     {
       "id": "reporting",
-      "version": "1.4.8",
+      "version": "1.4.11",
       "summary": "Explain substantive findings and uncertainty, correct interpretations and deliver evidence-based research narratives",
       "files": [
         "SKILL.md",
@@ -152,11 +155,11 @@
         "entry": "General interpretation, uncertainty, shared findings and final numerical-result delivery",
         "report": "Write a standalone report for a typologist new to the study: read definitions and sample context, explain comparisons, and connect original figures to supported findings"
       },
-      "sha256": "15ec5257d05095771225c88d1283e0cb6e002aaea293908d2a50cfd8a2e31673"
+      "sha256": "556ec89d82438a15ecef0f11805bfcee398a8470ba56505ac405e53de9f0ed10"
     },
     {
       "id": "literature",
-      "version": "1.5.4",
+      "version": "1.5.6",
       "summary": "Resolve consequential knowledge gaps using saved readings, the installed library or the web",
       "files": [
         "SKILL.md"
@@ -165,7 +168,7 @@
       "part_summaries": {
         "entry": "Identify what reading can change, choose relevant sources, check applicability and retain useful attributed judgments"
       },
-      "sha256": "a8aefd0e53bb12d616cc39e2f0897958be94a52043815b5b13552f1e8206a413"
+      "sha256": "9891afbe20ef860f987bc9343cc3def2151c935bc0b515e83164acdeef9e442c"
     }
   ]
 }

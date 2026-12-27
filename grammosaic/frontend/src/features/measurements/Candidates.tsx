@@ -1,6 +1,6 @@
 import { sourceLabel } from "../../shared/literature";
 import { ActionHint } from "../../shared/ActionHint";
-import { bagMaterials, databaseName } from "../../shared/materials";
+import { databaseName, sourceMaterialState, type MaterialReadingSummary } from "../../shared/materials";
 import {
   Fragment,
   useEffect,
@@ -20,7 +20,7 @@ import type { Study } from "../../shared/study";
 import { Card, type DefinitionSource } from "./VariableDefinition";
 import { MarkdownReading } from "../../shared/MarkdownReading";
 import { Icon } from "../../shared/Icon";
-import { VariableLookup } from "./VariableLookup";
+import { VariableLookup, variableStatus } from "./VariableLookup";
 
 type Measurement = { id: string; sha256: string };
 const measurementKey = (value: Measurement) =>
@@ -109,6 +109,7 @@ export function Candidates({
   requestedGroup,
   tasks = [],
   cards = [],
+  readings,
   openCard,
   openSource,
   sourcePreview,
@@ -125,6 +126,7 @@ export function Candidates({
   requestedGroup?: { id: string };
   tasks?: Task[];
   cards?: CardRef[];
+  readings?: ReadonlyMap<string, MaterialReadingSummary>;
   openCard?: (card: CardRef) => void;
   openSource?: (source: DefinitionSource) => void;
   sourcePreview?: ReactNode;
@@ -217,9 +219,6 @@ export function Candidates({
   const readingPositions = useRef(new Map<string, number>());
   const appliedGroup = useRef<typeof requestedGroup>(undefined);
   const [readingRequest, setReadingRequest] = useState(0);
-  const excluded = study.server.exclusions
-    .filter((item) => item.kind === "measurement")
-    .map((item) => item.id);
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
     draftRef.current = draft;
@@ -329,48 +328,26 @@ export function Candidates({
   }, [listIdentity, readingRequest, draft?.task_id]);
   useEffect(() => {
     // A successful write can finish before its refreshed study is rendered.
-    // Once acknowledged, the shared bag remains authoritative for later removals.
-    const unacknowledged = added.filter(
-      (measurement) =>
-        !bagMaterials(study.server).some(
-          (item) =>
-            item.measurement.id === measurement.id &&
-            item.measurement.sha256 === measurement.sha256,
-        ),
-    );
+    const unacknowledged = added.filter(item => !sourceMaterialState(study.server, item, readings));
     if (unacknowledged.length !== added.length) setAdded(unacknowledged);
-  }, [bagMaterials(study.server), added]);
-  const bag = [
-    ...new Map(
-      [
-        ...bagMaterials(study.server).map((item) => item.measurement),
-        ...added,
-      ].map((measurement) => [measurement.id, measurement]),
-    ).values(),
-  ];
-  const inBag = (candidate: Candidate) =>
-    bag.some(
-      (measurement) =>
-        measurement.id === candidate.measurement.id &&
-        measurement.sha256 === candidate.measurement.sha256,
-    );
+  }, [study.server.materials, study.server.exclusions, readings, added]);
+  const stateFor = (measurement: Measurement) =>
+    sourceMaterialState(study.server, measurement, readings) ??
+    (added.some(item => measurementKey(item) === measurementKey(measurement)) ? "pinned" : undefined);
   const pending = selected
-    .filter((id) => !excluded.includes(id))
     .map((id) => candidates.get(id)?.measurement)
-    .filter(
-      (measurement): measurement is Measurement =>
-        !!measurement &&
-        !bag.some(
-          (item) =>
-            item.id === measurement.id && item.sha256 === measurement.sha256,
-        ),
-    );
+    .filter((item): item is Measurement => !!item && !stateFor(item));
   const toggle = (id: string) => {
     const next = selected.includes(id)
       ? selected.filter((value) => value !== id)
       : [...selected, id];
     setSelected(next);
     patch({ selected: next });
+  };
+  const addSelected = async (submitted: Measurement[]) => {
+    if (!save) return;
+    await save(submitted);
+    setAdded(values => [...values, ...submitted]);
   };
   const submit = async () => {
     if (!save || !pending.length || busy) return;
@@ -379,14 +356,7 @@ export function Candidates({
     const submitted = pending;
     const submittedTask = draftRef.current?.task_id;
     try {
-      await save([
-        ...new Map(
-          [...bag, ...submitted].map((measurement) => [
-            measurement.id,
-            measurement,
-          ]),
-        ).values(),
-      ]);
+      await addSelected(submitted);
       if (draftRef.current?.task_id === submittedTask) {
         const submittedIds = new Set(submitted.map((value) => value.id));
         const next = (draftRef.current?.selected ?? selected).filter(
@@ -395,14 +365,6 @@ export function Candidates({
         setSelected(next);
         patch({ selected: next });
       }
-      setAdded((values) => [
-        ...new Map(
-          [...values, ...submitted].map((measurement) => [
-            measurement.id,
-            measurement,
-          ]),
-        ).values(),
-      ]);
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -578,9 +540,8 @@ export function Candidates({
           research={study.server.id}
           active={browsing}
           cards={cards}
-          bag={bag}
-          excluded={excluded}
-          save={save}
+          stateFor={stateFor}
+          save={addSelected}
           openCard={openCard}
         />
       )}
@@ -740,8 +701,8 @@ export function Candidates({
                   : group?.branch.concept || "候选变量"}
               </strong>
               <span>{unique.length} 项</span>
-              {shown.some(c => !excluded.includes(c.measurement.id) && !inBag(c)) &&
-                <ActionHint name="候选测量">点名称查看定义，勾选后可加入材料架。</ActionHint>}
+              {shown.some(c => !stateFor(c.measurement)) &&
+                <ActionHint name="候选测量">点名称查看定义，勾选后可加入研究。</ActionHint>}
             </div>
             <div
               className="candidate-list"
@@ -767,6 +728,7 @@ export function Candidates({
                 </p>
               )}
               {shown.map((candidate, index) => {
+                const state = stateFor(candidate.measurement);
                 const definition = candidateExcerpt(candidate);
                 const definitionId = `${excerptId}-${index}`;
                 const adjacent =
@@ -789,15 +751,8 @@ export function Candidates({
                       <input
                         type="checkbox"
                         aria-label={`选择 ${candidate.name}`}
-                        checked={
-                          !excluded.includes(candidate.measurement.id) &&
-                          (selected.includes(candidate.measurement.id) ||
-                            inBag(candidate))
-                        }
-                        disabled={
-                          excluded.includes(candidate.measurement.id) ||
-                          inBag(candidate)
-                        }
+                        checked={state ? state !== "excluded" : selected.includes(candidate.measurement.id)}
+                        disabled={!!state}
                         onChange={() => toggle(candidate.measurement.id)}
                       />
                       <button
@@ -847,16 +802,16 @@ export function Candidates({
                             {candidate.measurement.id.split(":").pop()}
                           </code>
                           <span>{definitionLabel(candidate)}</span>
-                          {inBag(candidate) && (
-                            <span className="candidate-saved">
-                              已加入材料架
+                          {state && state !== "excluded" && (
+                            <span className="candidate-saved" title={variableStatus[state].hint}>
+                              {variableStatus[state].label}
                             </span>
                           )}
                         </small>
                       </button>
-                      {excluded.includes(candidate.measurement.id) && (
+                      {state === "excluded" && (
                         <small className="candidate-excluded">
-                          已排除。可在材料架的「架外材料」中解除排除。
+                          已排除。{variableStatus.excluded.hint}
                         </small>
                       )}
                     </article>
@@ -1108,7 +1063,7 @@ export function Candidates({
             disabled={!save || !pending.length || !!busy}
             onClick={() => void submit()}
           >
-            {busy === "save" ? "正在加入…" : `加入材料架（${pending.length}）`}
+            {busy === "save" ? "正在加入…" : `加入研究（${pending.length}）`}
           </button>
         </footer>
       </div>

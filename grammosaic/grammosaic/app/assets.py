@@ -58,7 +58,7 @@ class DataAssets:
     def warmup(self, *, retry=False):
         """Verify installed foundation files without producing or rebuilding data."""
         with self._lock:
-            if retry or self._activation is None:
+            if self._activation is None or (retry and self._activation.done()):
                 self._activation = self._pool.submit(self.foundation_status)
             return self._activation
 

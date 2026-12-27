@@ -1,16 +1,16 @@
-"""Independent outer masks with source purging and inner-only donor selection."""
+"""Reproduce the three-target comparison using the public auxiliary operators."""
 
+import argparse
 import json
-import sys
 from collections import Counter
 from pathlib import Path
-from statistics import mean
 
-from research_methods.holdouts import Holdout, split_records
-from research_methods.imputation import donor_distribution, fit_donor_model
+from research_methods.auxiliary_prediction import compare_auxiliary_predictions, score_auxiliary
+from research_methods.holdouts import Holdout
 from research_methods.method_references import method_references
 
-from .social_background import FIXED, LANGUAGE, SOCIAL, TARGETS, public_inputs
+from .conditional_prediction import check_forecasts, check_masks
+from .social_background import FIXED, LANGUAGE, TARGETS, freeze, public_inputs
 
 SPLITS = (
     Holdout(name="within", blocks=["language"], within=["family"]),
@@ -18,141 +18,85 @@ SPLITS = (
     Holdout(name="area", blocks=["area", "language"]),
 )
 SEEDS = (918071, 918093, 918117)
+SCOPES = {"ea": "target", "all": "all"}
 
 
-def predictions(train, requests, inner, seed):
-    """The computation receives no true outcomes at test, nor original test IDs."""
-    models = {}
-    recipes = {}
-    for name, extra in (("fixed", ()), ("social", SOCIAL), ("combined", (*SOCIAL, *LANGUAGE))):
-        model = fit_donor_model(
-            train,
-            target_kind="binary",
-            predictor_kinds=dict.fromkeys([FIXED, *extra], "categorical"),
+def compare(rows, candidates, *, target, design, isolation, seeds=SEEDS):
+    """Compare candidates on identical outer masks and check the resulting forecasts."""
+    design = design.model_copy(update={"purge_links": ["publications"]})
+    inputs = list(public_inputs(rows, target, isolation=isolation))
+    recorded = {}
+    for arm in ("combined", "social"):
+        nominations = {
+            k: v for k, v in candidates.items() if arm == "combined" or k not in LANGUAGE
+        }
+        result = compare_auxiliary_predictions(
+            inputs,
+            target=target,
+            event=target + "-1",
+            nominations=nominations,
             required_predictors=[FIXED],
-            selection="training_ranked" if extra else "prespecified",
-            selection_design=inner if extra else None,
-            selection_seed=seed,
+            outer=design.model_copy(update={"folds": 5}),
+            inner=design.model_copy(update={"folds": 3}),
+            seeds=seeds,
+            isolation=isolation,
         )
-        models[name] = model
-        recipes[name] = model.selection
-        assert model.observed_training_ids == {r["unit_id"] for r in train}
-    global_rate = mean(r["target"] for r in train) if train else None
-
-    def forecast(row):
-        assert set(row) == {"unit_id", "predictors"}
-        values = {"global": global_rate}
-        for key, m in models.items():
-            reading = donor_distribution(m, row)
-            values[key] = (
-                mean(d["value"] for d in reading["donors"])
-                if reading["status"] == "supported"
-                else None
-            )
-            values[key + "_reason"] = reading["reason"]
-        return values
-
-    return [forecast(r) for r in requests], recipes
+        result["training_prevalence"] = check_forecasts(rows, result)
+        recorded[arm] = result
+    check_masks(recorded["combined"], recorded["social"])
+    return recorded
 
 
-def masked(rows, spec, seed):
-    outer = spec.model_copy(update=dict(purge_links=["publications"], folds=5))
-    inner = outer.model_copy(update=dict(folds=3))
-    split = split_records(rows, unit="unit_id", target="target", design=outer, seed=seed)
-    details = []
-    cases = []
-    for j, part in enumerate(split.partitions):
-        training = [rows[i] for i in part.train]
-        hidden = [rows[i] for i in part.test]
-        assert not ({r["language"] for r in training} & {r["language"] for r in hidden})
-        references = set().union(*(r["publications"] for r in training))
-        assert not any(references.intersection(r["publications"]) for r in hidden)
-        for name in spec.blocks:
-            assert not ({r[name] for r in training} & {r[name] for r in hidden})
-        for name in spec.within:
-            assert {r[name] for r in training} >= {r[name] for r in hidden}
-        test = [
-            dict(unit_id=f"blind-{k}", predictors=r["predictors"]) for k, r in enumerate(hidden)
-        ]
-        forecasts, recipe = predictions(training, test, inner, seed + j)
-        details.append(dict(train=part.train, test=part.test, purged=part.purged, recipe=recipe))
-        for i, prediction in zip(part.test, forecasts, strict=True):
-            cases.append(
-                {
-                    "row": i,
-                    "fold": j,
-                    "unit": rows[i]["unit_id"],
-                    "y": rows[i]["target"],
-                    **prediction,
-                }
-            )
-    assert len(rows) == len(cases) + len(split.ineligible)
-    assert len({r["row"] for r in cases}) == len(cases)
+def summary(result):
+    folds = result["folds"]
+    scores = [s for f in folds for s in f["selection"]["candidate_scores"]]
     return dict(
-        spec=outer.model_dump(), seed=seed, folds=details, withheld=split.ineligible, cases=cases
+        overall=result["summary"],
+        by_seed={
+            seed: score_auxiliary(r for r in result["cases"] if r["seed"] == seed)
+            for seed in result["design"]["seeds"]
+        },
+        training_prevalence=result["training_prevalence"],
+        excluded=dict(Counter(r["reason"] for r in result["withheld"])),
+        outer_folds=len(folds),
+        folds_with_overlap=sum(bool(f["shared_works"]) for f in folds),
+        held_with_overlap=sum(len(f["shared_works"]) for f in folds),
+        selected=dict(Counter(f["selection"]["added"] or "none" for f in folds)),
+        inner_candidates=len(scores),
+        full_support=sum(s["strict_eligible"] for s in scores),
+        better_on_supported=sum(
+            s["paired_loss"] is not None and s["paired_loss"] < s["paired_baseline"] for s in scores
+        ),
     )
 
 
-def summary(trials):
-    rows = [r for trial in trials for r in trial["cases"]]
-
-    def calculate(name):
-        valid = [r for r in rows if r[name] is not None]
-        paired = [r for r in valid if r["fixed"] is not None]
-
-        def loss(r, key):
-            return (r[key] - r["y"]) ** 2
-
-        return dict(
-            supported=len(valid),
-            held_out=len(rows),
-            distinct=len({r["row"] for r in valid}),
-            missing=dict(Counter(r[name + "_reason"] for r in rows if r[name] is None)),
-            brier=mean(loss(r, name) for r in valid) if valid else None,
-            bias=mean(r[name] - r["y"] for r in valid) if valid else None,
-            paired=len(paired),
-            paired_change=mean(loss(r, name) - loss(r, "fixed") for r in paired)
-            if paired
-            else None,
-            selected=(
-                dict(
-                    Counter(
-                        "+".join(f["recipe"][name]["selected_predictors"])
-                        for p in trials
-                        for f in p["folds"]
-                    )
-                )
-                if name != "global"
-                else {}
-            ),
-        )
-
-    return {key: calculate(key) for key in ("global", "fixed", "social", "combined")}
-
-
-def run(root):
-    data = json.loads((root / "background.json").read_text())
-    targetdir = root / "masked"
-    targetdir.mkdir(exist_ok=True)
+def run(root, output, *, reference=None):
+    dest = output / "masked"
+    dest.mkdir(parents=True, exist_ok=False)
+    rows, candidates = freeze(root, output, reference=reference)
     results = {}
     for target in TARGETS:
-        rows = list(public_inputs(data, target))
-        for design in SPLITS:
-            key = f"{target}-{design.name}"
-            trials = [masked(rows, design, seed) for seed in SEEDS]
-            results[key] = dict(
-                total=summary(trials),
-                seeds=[summary([t]) for t in trials],
-                unavailable=dict(Counter(v for t in trials for v in t["withheld"].values())),
-            )
-            (targetdir / f"{key}.json").write_text(json.dumps(trials, allow_nan=False))
-            print(key, results[key]["total"]["combined"], flush=True)
-    (targetdir / "summary.json").write_text(json.dumps(results, indent=2, allow_nan=False))
+        for scope, isolation in SCOPES.items():
+            for design in SPLITS:
+                arms = compare(rows, candidates, target=target, design=design, isolation=isolation)
+                key = f"{target}-{design.name}-{scope}"
+                results[key] = {arm: summary(record) for arm, record in arms.items()}
+                for arm, record in arms.items():
+                    path = dest / f"{key}-{arm}.json"
+                    path.write_text(json.dumps(record, allow_nan=False))
+                total = results[key]["combined"]["overall"]
+                print(key, total["scored"], total["paired_change"], flush=True)
+    (dest / "summary.json").write_text(json.dumps(results, indent=2, allow_nan=False))
     refs = method_references(
         "blocked-validation", "prediction-leakage", "nested-selection", "probability-score"
     )
-    (targetdir / "methods.json").write_text(json.dumps(refs, indent=2))
+    (dest / "methods.json").write_text(json.dumps(refs, indent=2))
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="Prepared research-data root with CLDF inputs")
+    parser.add_argument("output", type=Path, help="Fresh isolated output directory")
+    parser.add_argument("--reference", type=Path, help="Optional earlier frame.csv to verify")
+    args = parser.parse_args()
+    run(args.root, args.output, reference=args.reference)

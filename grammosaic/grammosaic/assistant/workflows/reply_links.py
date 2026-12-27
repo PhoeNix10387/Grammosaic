@@ -1,17 +1,17 @@
 """Bind issued aliases to their originals at delivery, before the thread advances."""
 
-from functools import cache
 import re
+from functools import cache
 
 from markdown_it import MarkdownIt
 from sqlalchemy import select
 
-from grammosaic.app.evidence.references import citation_location, resolve
 from grammosaic.app.storage import CommonSampleRow, PairingScenarioRow, SampleDesignRow
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.errors import NotFoundError
 from grammosaic.research.cited_objects import cited_objects
 from grammosaic.research.delivery import reply_citations
+from grammosaic.research.evidence_readings import citation_location, resolve
 from grammosaic.research.path import PathTarget
 
 _PARSER = MarkdownIt()

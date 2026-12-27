@@ -113,3 +113,61 @@ def test_directory_view_passes_source_offsets_and_hides_internal_paths(source_cl
         client.get("/api/researches/owned/sources/book?release=release&view=invalid").status_code
         == 422
     )
+
+
+def test_replacement_is_resolved_independently_of_query_and_page(source_client, monkeypatch):
+    client, _, _ = source_client
+    active = {"work_id": "edition", "status": "active", "classification": {}, "metadata": {"title": "New"}}
+    earlier = {
+        "work_id": "old", "status": "suppressed", "classification": {}, "metadata": {"title": "Old"},
+        "canonical_work_id": "edition",
+    }
+
+    def catalogue_page(self, **kwargs):
+        assert kwargs == dict(query="Old", priority=None, offset=0, limit=1, prefer_p1=True)
+        return {"items": [earlier], "offset": 0, "total": 1}
+
+    monkeypatch.setattr(
+        http.LiteratureKnowledgeBase, "catalogue_page", catalogue_page, raising=False
+    )
+
+    def catalogue(self, **kwargs):
+        assert kwargs == {"work_ids": ["edition"]}
+        return [active]
+
+    monkeypatch.setattr(http.LiteratureKnowledgeBase, "catalogue", catalogue, raising=False)
+    response = client.get(
+        "/api/researches/owned/literature/catalogue?release=release&query=Old&limit=1"
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1 and body["items"] == [{**earlier, "canonical_work": active}]
+    assert "canonical_work" not in earlier
+
+
+def test_range_reuses_validation_and_rejects_replaced_original(source_client, monkeypatch):
+    from research_literature.reading import identity
+
+    client, state, root = source_client
+    path = root / "paper.pdf"
+    content = b"%PDF-original"
+    path.write_bytes(content)
+    state.update(pdf_path=str(path), file_sha256=hashlib.sha256(content).hexdigest())
+    calls = []
+    validate = http.validate_file
+
+    def counted(path, expected):
+        def digest(path):
+            calls.append(path)
+            return identity.sha256(path)
+        return validate(path, expected, digest)
+
+    monkeypatch.setattr(http, "validate_file", counted)
+    url = "/api/researches/owned/sources/book/file?release=release"
+    for i in (0, 3):
+        r = client.get(url, headers={"Range": f"bytes={i}-{i+2}"})
+        assert r.status_code == 206 and r.content == content[i:i+3]
+    if http.Path("/proc/self/fd").is_dir():
+        assert len(calls) == 1
+    path.write_bytes(b"%PDF-modified")
+    assert client.get(url, headers={"Range": "bytes=0-2"}).status_code == 409

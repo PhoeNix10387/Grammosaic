@@ -4,10 +4,11 @@ import math
 
 import numpy as np
 
+from ...centering import fit_center
 from ...contributions import Contributions
 from .family_decomposition import (
     decompose_design,
-    observed_design_null_space,
+    design_diagnostics,
     orthogonal_to_null_space,
 )
 from .terms import (
@@ -257,16 +258,19 @@ def _assemble(
                                 )
                             )
         else:
-            values = np.asarray([kept["values"][term.variable_id] for kept in included])
+            values = np.asarray([kept["values"][term.variable_id] for kept in included], float)
             if included:
-                mean = float(weights @ values / weights.sum())
-                variance = float(weights @ ((values - mean) ** 2) / weights.sum())
+                fitted = fit_center(values, weights)
                 if isinstance(term.scale, WeightedSD):
-                    center, scale = mean, math.sqrt(variance)
+                    center, scale = fitted.mean, fitted.sd
+                    origin, offset = fitted.origin, fitted.offset
                 else:
                     center, scale = term.scale.reference, term.scale.amount
+                    origin, offset = center, 0.0
                 info["resolved_scale"] = dict(
                     reference=center,
+                    origin=origin,
+                    offset=offset,
                     amount=scale,
                     original_unit=term.unit,
                     scope="final_common_contributions",
@@ -294,12 +298,12 @@ def _assemble(
                     method="language_weighted_empirical_distribution",
                     unit=term.unit,
                     scope="final_common_contributions",
-                    mean=mean,
-                    sd=math.sqrt(variance),
+                    mean=fitted.mean,
+                    sd=fitted.sd,
                     points=points,
                     posterior_available=False,
                 )
-                if variance == 0 or scale == 0:
+                if fitted.sd == 0:
                     issues.append(
                         ConstructionIssue(
                             code="zero_variance",
@@ -320,7 +324,9 @@ def _assemble(
                 else:
                     name = "beta:" + term.variable_id
                     info["parameter"] = name
-                    parameter(name, (values - center) / scale, term.prior.center, term.prior.sd)
+                    parameter(
+                        name, ((values - origin) - offset) / scale, term.prior.center, term.prior.sd
+                    )
                     contrasts.append(
                         dict(
                             variable_id=term.variable_id,
@@ -375,10 +381,23 @@ def _assemble(
         language_keys = list(axis.units)
         language_matrix = axis.project(matrix)
         effective = language_matrix @ coordinate_transform
-        # A common shift in eta can be absorbed by all ordered thresholds. Test the
-        # language contrasts on the constrained design, leaving the fitted X intact.
-        observed = effective - effective[:1] if free_threshold_location else effective
-        null_space = observed_design_null_space(observed)
+        source_range = np.ptp(matrix, axis=0)
+        if decomposition_metadata is not None:
+            # A zero between-family contrast may have a floating residue. Judge
+            # both components against the same input scale as their focal ranks.
+            for layer in ("within_parameters", "between_parameters"):
+                for parameter_name in decomposition_metadata[layer]:
+                    source_range[columns.index(parameter_name)] = decomposition_metadata[
+                        "focal_reference_scale"
+                    ]
+        null_space, diagnostics = design_diagnostics(
+            language_matrix,
+            coordinate_transform,
+            source_range,
+            category_columns,
+            include_intercept=include_intercept,
+            free_threshold_location=free_threshold_location,
+        )
         rank = effective.shape[1] - len(null_space)
         if decomposition_metadata is not None:
             decomposition_metadata["full_fixed_design_rank"] = rank
@@ -390,13 +409,12 @@ def _assemble(
                 if rank < effective.shape[1]
                 else None
             )
-            decomposition_metadata["unidentified_parameter_directions"] = (
-                null_space @ coordinate_transform.T
-            ).tolist()
+            decomposition_metadata["unidentified_parameter_directions"] = null_space.tolist()
+            decomposition_metadata.update(diagnostics)
         for contrast in contrasts:
             c = np.asarray([contrast["parameter_weights"].get(name, 0.0) for name in columns])
             contrast["identified_by_fixed_design"] = orthogonal_to_null_space(
-                coordinate_transform.T @ c, null_space
+                c, null_space, scales=diagnostics["diagnostic_scale"]
             )
             contrast["prior_sd"] = float(math.sqrt(c @ covariance @ c))
             contrast["conditioning"] = "other_predictors_and_dependence_effects_held_fixed"
@@ -430,6 +448,7 @@ def _assemble(
             latent_dependence_checked=False,
             free_global_intercept=include_intercept,
             fitted=False,
+            **diagnostics,
         )
     return dict(
         issues=issues,

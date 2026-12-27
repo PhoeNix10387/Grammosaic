@@ -1,13 +1,17 @@
 import type { Location } from "../features/evidence/EvidenceReader";
+import { codeLocator, type CodeLocator } from "../features/evidence/codeLocator";
 import type { FindingOriginal } from "../features/research-history/ResearchHistoryView";
 import type { ReadingPosition } from "../features/sources/evidenceNavigation";
 import type { PathNode, PathTarget } from "../shared/api/workspace";
+
+export { codeLocator, type CodeLocator };
 
 export type WorkspaceSource = {
   release: string;
   document_id: string;
   identity?: string | null;
   page?: number;
+  offset?: number;
 };
 
 export type WorkspaceDestination =
@@ -16,10 +20,13 @@ export type WorkspaceDestination =
   | { kind: "common_sample"; id: string; scenario_ref?: string; design_ref?: string; sample_reading?: Location["sample_reading"] }
   | { kind: "task"; id: string; questionId?: string }
   | { kind: "source"; source: WorkspaceSource }
-  | { kind: "analysis" | "report" | "material"; id: string };
+  | { kind: "material"; id: string; version?: string }
+  | { kind: "analysis" | "report"; id: string };
 
 export function pathDestination(target: PathTarget): WorkspaceDestination {
   switch (target.kind) {
+    case "material":
+      return { kind: "material", id: target.id, ...(target.version && {version: target.version}) };
     case "script_revision":
       return {kind: "evidence", target: {
         kind: target.kind, id: target.id,
@@ -33,7 +40,16 @@ export function pathDestination(target: PathTarget): WorkspaceDestination {
     case "common_sample":
       return {kind: target.kind, id: target.id, ...(target.scenario_ref && {scenario_ref: target.scenario_ref}), ...(target.design_ref && {design_ref: target.design_ref}), ...(target.sample_reading && { sample_reading: target.sample_reading })};
     case "code":
-      return codeDestination(target.id, target.artifact_name, target.selection_ids, target.row_indices);
+      if (target.column || target.pointer || target.version)
+        return {
+          kind: "evidence",
+          target: {
+            kind: "code", id: target.id, artifact_name: target.artifact_name,
+            column: target.column, pointer: target.pointer, version: target.version,
+            ...codeLocator(target),
+          },
+        };
+      return codeDestination(target);
     case "visualization":
       return {
         kind: "reading",
@@ -61,23 +77,17 @@ export function originalDestination(original: FindingOriginal): WorkspaceDestina
   if (original.kind === "visualization") return pathDestination({
     kind: original.kind, id: original.id, visualization_reading: original.reading,
   });
-  return codeDestination(original.id, original.artifact_name, original.selection_ids, original.row_indices);
+  return codeDestination(original);
 }
 
-function codeDestination(
-  runId: string,
-  artifactName: string | null = null,
-  selectionIds?: string[] | null,
-  rowIndices?: number[] | null,
-): WorkspaceDestination {
+function codeDestination(target: CodeLocator & { id: string; artifact_name?: string | null }): WorkspaceDestination {
   return {
     kind: "reading",
     position: {
       kind: "code",
-      run_id: runId,
-      artifact_name: artifactName,
-      ...(selectionIds !== undefined ? { selection_ids: selectionIds } : {}),
-      ...(rowIndices?.length ? { row_indices: rowIndices } : {}),
+      run_id: target.id,
+      artifact_name: target.artifact_name ?? null,
+      ...codeLocator(target),
       scroll: 0,
     },
   };

@@ -392,7 +392,7 @@ it("imports a ZIP once, explains skipped files and distinguishes repeated names"
   expect(await screen.findByText(/图片.jpeg（不支持的格式）/)).toBeTruthy();
   expect(
     screen
-      .getByRole("button", { name: /资料.ZIP 已导入 2 份/ })
+      .getByRole("button", { name: /^资料\.ZIP ?已导入 2 份$/ })
       .getAttribute("aria-expanded"),
   ).toBe("false");
   expect(screen.queryByText("田野记录.csv")).toBeNull();

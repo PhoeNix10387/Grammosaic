@@ -85,6 +85,37 @@ def test_progress_duplicates_do_not_commit_or_hide_new_states(tools):
     assert kinds == ["model_progress"] * 4 + ["model_started", "model_progress"]
 
 
+def test_journal_costs_include_small_writes_without_interleaving_side_questions(
+    tools, monkeypatch, caplog,
+):
+    from grammosaic.assistant.tasks.store import observe_journal
+
+    ctx = begin(tools)
+    store = TaskStore(tools.service, tools.config)
+    first, second = str(uuid4()), str(uuid4())
+    with store.database.session() as session:
+        for key in (first, second):
+            session.add(TaskRow(
+                id=key, research_id=ctx.research_id, kind="assistant",
+                status="running", version=1, generation=1, payload={},
+            ))
+        session.commit()
+    times = iter([0, .1, .3, .7, 1, 1.1, 2, 2.1, 2.3, 2.7, 3, 3.1, 3.3, 3.7])
+    monkeypatch.setattr("grammosaic.assistant.tasks.store.monotonic", lambda: next(times))
+    with caplog.at_level("INFO"), observe_journal(first, 1):
+        assert store.write(first, 1, "progress", {"text": "locating"})
+        assert store.write(first, 1, "progress", {"text": "locating"})
+        with observe_journal(second, 1):
+            assert store.write(second, 1, "progress", {"text": "private"})
+        assert store.write(first, 1, "progress", {"text": "reading"})
+    logs = [r for r in caplog.records if "Assistant journal" in r.getMessage()]
+    assert [r.levelname for r in logs] == ["INFO", "WARNING"]
+    assert f"{second} generation=1 writes=1" in logs[0].message
+    assert f"{first} generation=1 writes=2" in logs[1].message
+    assert "wait_seconds=0.200 hold_seconds=1.200 commit_seconds=0.800" in logs[1].message
+    assert "private" not in logs[0].message
+
+
 def test_ongoing_output_advances_last_confirmation_without_repeated_commits(tools, monkeypatch):
     from datetime import UTC, datetime, timedelta
 

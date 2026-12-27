@@ -16,7 +16,7 @@ from grammosaic.research.memory_contracts import (
     record_reading,
     study_wide_guidance,
 )
-from grammosaic.research.objects import RecordTarget
+from grammosaic.research.objects import ChartMemberFocus, RecordTarget
 from grammosaic.research.records import read_record_relations, revision
 
 
@@ -212,7 +212,10 @@ def directory(entries, *, include_superseded_content=False, question_id=None):
             # Keep the selected condition and interpretation discoverable without
             # repeating every correction, row index and passage in a directory.
             item["question_uses"] = [
-                {key: use[key] for key in ("question_id", "question", "status", "scope_basis", "decision_id")}
+                {key: use[key] for key in (
+                    "question_id", "question", "status", "scope_basis", "decision_id",
+                    "scope_limit", "researcher_confirmed",
+                ) if key in use}
                 for use in uses
             ]
         if uses or value.get("fact_checks"):
@@ -285,6 +288,15 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
         }.get(kind)
         identity = request.get(field) if field else None
         if kind == "code" and request.get("selection_ids"):
+            focus = request.get("member_focus")
+            if focus:
+                focus = ChartMemberFocus.model_validate(focus)
+            scope = focus.scope_rows() if focus else None
+            if scope:
+                targets.append(RecordTarget(
+                    kind="code", id=focus.run_id, artifact_name=focus.artifact_name,
+                    row_indices=scope,
+                ))
             selected = reference.get("visual_selection")
             if selected is None:
                 selected = next((
@@ -295,8 +307,17 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
             for mark in (selected or {}).get("items", []):
                 for binding in mark.get("sources", []):
                     origin = binding.get("reference", binding)
+                    # The mark can cover more records than the subgroup under discussion.
+                    if scope is not None and (
+                        origin.get("run_id"), origin.get("artifact_name")
+                    ) == (focus.run_id, focus.artifact_name):
+                        continue
                     if origin.get("run_id") and origin.get("artifact_name"):
-                        targets.append(RecordTarget(kind="code", id=origin["run_id"], artifact_name=origin["artifact_name"], row_indices=origin.get("row_indices")))
+                        targets.append(RecordTarget(
+                            kind="code", id=origin["run_id"],
+                            artifact_name=origin["artifact_name"],
+                            row_indices=origin.get("row_indices"),
+                        ))
         if kind == "activity":
             value = reference.get("value", {})
             record_ids.update(value.get("record_ids", []))
@@ -358,6 +379,7 @@ def discussion_targets(references, *, object_readings=(), requested_reads=()):
                     artifact_name=request.get("artifact_name") if kind == "code" else None,
                     row_indices=request.get("row_indices") if kind == "code" else None,
                     selection_ids=request.get("selection_ids") if kind == "code" else None,
+                    member_focus=request.get("member_focus") if kind == "code" else None,
                     sample_reading=request.get("sample_reading")
                     if kind == "common_sample"
                     else None,
@@ -457,7 +479,7 @@ def current_memory(
         )
         task_ids = set()
         if task_found:
-            from grammosaic.assistant.tasks.session import parent_links
+            from grammosaic.research.task_history import parent_links
 
             task_ids.add(task_id)
             if predecessor and predecessor != task_id:
@@ -505,8 +527,13 @@ def current_memory(
                     or (entry.origin and entry.origin.actor == "user")
                     or entry.status == "needs_review"
                     or (entry.concern and entry.concern.status == "open")
-                    or any(t.id in scope.identities for t in entry.targets)
-                    or any(e.id in scope.identities for e in entry.evidence_objects)
+                    # Original observations share a sample ID. Only an exact address
+                    # in select_entries below can bring a sibling row into this reading.
+                    or any(t.id in scope.identities and not t.source_record for t in entry.targets)
+                    or any(
+                        e.id in scope.identities and not e.source_record
+                        for e in entry.evidence_objects
+                    )
                 )
             )
         # Current activity records can span several original turns. Their science

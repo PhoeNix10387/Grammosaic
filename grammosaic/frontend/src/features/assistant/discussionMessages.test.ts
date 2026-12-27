@@ -1,25 +1,16 @@
 import { expect, it } from "vitest";
-import { assistantDiscussionReferences, userDiscussionMessage } from "./discussionMessages";
+import { assistantMessageId, userDiscussionMessage } from "./discussionMessages";
 import type { Event, Task } from "./taskState";
 
-it("attaches the delivered map selection with its exact objects and reading", () => {
-  const reading = {
-    kind: "visualization",
-    visualization_id: "map",
-    reading: "map",
-    object_keys: ["language:a", "language:b"],
-  };
-  const task = {
-    references: [],
-    products: [{
-      label: "地图选区",
-      target: { kind: "visualization", id: "map", visualization_reading: reading },
-    }],
-  } as unknown as Task;
-  expect(assistantDiscussionReferences(task)).toEqual([reading]);
+it("uses the original reply id even when its products or generation have changed", () => {
+  const task = { generation: 3, products: [{ label: "地图" }] } as unknown as Task;
+  const saved = { generation: 2, kind: "result", id: 12, data: { text: "答复" }, at: "" } as Event;
+  expect(assistantMessageId(task, [saved])).toBeUndefined();
+  expect(assistantMessageId({ ...task, assistant_message_event_id: 19 } as Task, [saved])).toBe(19);
+  expect(assistantMessageId(task, [saved, { ...saved, id: 23, generation: 3 }])).toBe(23);
 });
 
-it("uses the saved user wording and references from the matching generation", () => {
+it("uses the saved user wording and identity from the matching generation", () => {
   const chart = {
     kind: "code",
     run_id: "original",
@@ -42,6 +33,6 @@ it("uses the saved user wording and references from the matching generation", ()
     },
   ];
   expect(userDiscussionMessage(task, events, "拼接后的任务问题")).toEqual({
-    text: "原始补充\n含换行", references: [chart],
+    text: "原始补充\n含换行", eventId: 5,
   });
 });

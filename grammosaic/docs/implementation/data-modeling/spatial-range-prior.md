@@ -11,7 +11,7 @@ Shcherbakova等（2023）*Societies of strangers do not speak less complex langu
 这不是给本项目SPDE名义范围设置相同先验。2024勘误修正距离计算，采用大圆距离，
 不能把早期经纬度参数直接当km或移植为rho。
 见[论文](https://doi.org/10.1126/sciadv.adf7704)、
-[作者配置](https://github.com/OlenaShcherbakova/Sociodemographic_factors_complexity/blob/main/set_up_inla.R)、
+[作者配置](https://github.com/OlenaShcherbakova/Sociodemographic_factors_complexity/blob/3abede874ed1ad57751ca01f7e0094a7df159675/set_up_inla.R#L4-L6)、
 [勘误](https://doi.org/10.1126/sciadv.adn6113)。
 局部／区域是可比较的研究假设，不证明全部语言测量有相同相关距离。
 

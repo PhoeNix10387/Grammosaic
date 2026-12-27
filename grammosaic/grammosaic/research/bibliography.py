@@ -1,54 +1,24 @@
 """Work identity, acquired copies and exact readings in a single research shelf."""
 
-import hashlib
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+
+from research_literature.catalog.bibliography import doi
 
 from grammosaic.errors import ConflictError
 from grammosaic.research.objects import BibliographicFields, LiteratureMaterial, LiteratureReading
+from grammosaic.research.source_locations import source_identity, web_source
 
 _FIELDS = tuple(BibliographicFields.model_fields)
-
-
-def _identity(kind, *parts):
-    return kind + ":" + hashlib.sha256("\0".join(parts).encode()).hexdigest()
-
-
-def doi(value):
-    """Only recognize an explicit DOI or resolver address, never prose mentioning a DOI."""
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if re.match(r"^https?://(?:dx\.)?doi\.org/", value, re.I):
-        value = unquote(urlsplit(value).path[1:])
-    value = re.sub(r"^doi:\s*", "", value, flags=re.I).lower()
-    return value if re.fullmatch(r"10\.\d{4,9}/\S+", value) else None
-
-
-def web_source(url, title):
-    """A URL identifies an acquired source. A fragment can select a place inside it."""
-    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
-        return None
-    try:
-        address = urlsplit(url)
-        if (
-            address.scheme not in {"https", "http"}
-            or not address.hostname
-            or address.username is not None
-            or address.password is not None
-        ):
-            return None
-        _ = address.port  # Validate malformed ports before publishing a link.
-    except ValueError:
-        return None
-    return {
-        "kind": "web",
-        "authors": [],
-        "source_id": _identity("web", url.partition("#")[0]),
-        "title": title or url,
-        "url": url,
-        **({"doi": doi(url)} if doi(url) else {}),
-    }
+_LIBRARY_DETAILS = (
+    "file_sha256",
+    "reading_id",
+    "doi_conflict",
+    "file_available",
+    "readable",
+    "keyword_searchable",
+    "semantic_searchable",
+)
 
 
 def selection_key(reference):
@@ -59,16 +29,23 @@ def selection_key(reference):
         "/data",
         "/data/value",
         "/data/value/text",
+        "/data/value/source_text",
         "/data/value/passage",
         "/data/value/passage/text",
         "/data/value/content/snippet",
         "/data/value/content/summary",
-    }:
+    } or re.fullmatch(r"/data/value/content(?:/hit)?(?:/(?:source_)?text)?", path):
         return root
     path = re.sub(
-        r"^(/data/(?:value/)?items/\d+)(?:/text|/context(?:/hit(?:/text)?)?)$", r"\1", path
+        r"^(/data/(?:value/)?items/\d+)(?:/context)?(?:/hit)?(?:/(?:source_)?text)?$",
+        r"\1",
+        path,
     )
-    path = re.sub(r"^(/data/value/units/\d+)/text$", r"\1", path)
+    path = re.sub(
+        r"(/(?:units|adjacent_blocks|related_units|chunks)/\d+)/(?:source_)?text$",
+        r"\1",
+        path,
+    )
     return root + "#" + path
 
 
@@ -77,7 +54,10 @@ def upload_position(source, location):
     if not source or not location or not location.get("passage_id"):
         return None
     if source.get("upload_id") and source.get("sha256"):
-        return _identity("upload", source["upload_id"], source["sha256"]), location["passage_id"]
+        return (
+            source_identity("upload", source["upload_id"], source["sha256"]),
+            location["passage_id"],
+        )
     if source.get("origin") == "upload" and source.get("source_id"):
         return source["source_id"], location["passage_id"]
     return None
@@ -103,11 +83,14 @@ def selected_work(works, ref, *, source=None, location=None):
 
 
 def source_fields(source):
-    return {
+    fields = {
         k: source[k]
         for k in _FIELDS
         if source.get(k) not in (None, [], "") and not isinstance(source[k], dict)
     }
+    if source.get("readings") and _doi_conflict(source):
+        fields["doi_conflict"] = True
+    return fields
 
 
 def chapter_fields(chapter, year=None):
@@ -117,6 +100,15 @@ def chapter_fields(chapter, year=None):
     if not fields.get("year") and year:
         fields["year"] = year
     return fields
+
+
+def _library_receipt(source, fields, key):
+    # Keep the work selected at acquisition even if the shelf later links it to another copy.
+    return {
+        **fields,
+        "work_id": key,
+        **{k: source[k] for k in _LIBRARY_DETAILS if source.get(k) is not None},
+    }
 
 
 def acquired_material(selection, *, release=None):
@@ -142,23 +134,34 @@ def acquired_material(selection, *, release=None):
         separate = (
             urlsplit(url).path.lower().endswith(".pdf") or "#" in url or "#/" in selection_key(ref)
         )
-        key = _identity("work", selection_key(ref) if separate else source_id)
+        key = source_identity("work", selection_key(ref) if separate else source_id)
     elif origin == "upload":
-        source_id = _identity("upload", source["upload_id"], source["sha256"])
+        source_id = source_identity("upload", source["upload_id"], source["sha256"])
         position = upload_position(source, location)
         key = (
-            _identity("reading", *position)
+            source_identity("reading", *position)
             if position
-            else _identity("reading", selection_key(ref))
+            else source_identity("reading", selection_key(ref))
         )
     else:
         library_id = source["work_id"]
-        source_id = _identity("library", release or "", source.get("document_id") or library_id)
-        key = library_id
+        source_id = source_identity(
+            "library", release or "", source.get("document_id") or library_id
+        )
+        key = source.get("canonical_work_id") or library_id
         if isinstance(chapter, dict) and (chapter.get("id") or chapter.get("url")):
-            key = _identity("chapter", source_id, str(chapter.get("id") or chapter["url"]))
+            # A reading manifest survives index replacement. Without it, keep releases separate.
+            key = source_identity(
+                "chapter",
+                key,
+                source.get("document_id") or "",
+                source.get("file_sha256") or source.get("sha256") or "",
+                source.get("reading_id") or source_id,
+                str(chapter.get("id") or chapter["url"]),
+            )
             fields = chapter_fields(chapter, source.get("year"))
             url = chapter.get("url") or url
+        fields = _library_receipt(source, fields, key)
     item = LiteratureReading(
         source_id=source_id,
         source_ref=ref,
@@ -192,22 +195,38 @@ def acquired_material(selection, *, release=None):
 
 
 def catalogue_material(item):
+    key = item.get("canonical_work_id") or item["work_id"]
     reading = LiteratureReading(
-        source_id=_identity("library", item["release"], item.get("document_id") or item["work_id"]),
+        source_id=source_identity(
+            "library", item["release"], item.get("document_id") or item["work_id"]
+        ),
         origin="library",
         release=item["release"],
         document_id=item.get("document_id"),
         library_work_id=item["work_id"],
-        received=source_fields(item),
+        received=_library_receipt(item, source_fields(item), key),
         scope="catalogue",
     )
-    return LiteratureMaterial(**item, readings=[reading]).model_dump(mode="json")
+    material = {k: v for k, v in item.items() if k in LiteratureMaterial.model_fields}
+    material.update(work_id=key, readings=[reading])
+    return LiteratureMaterial.model_validate(material).model_dump(mode="json")
 
 
-def _known_doi(item):
-    # An automatic upload match identifies the file, not an individual contribution.
-    if item.get("origin") == "upload" and not any(
-        "doi" in rev["fields"] for rev in item.get("revisions", [])
+def _doi_conflict(item):
+    if not item.get("doi") or any("doi" in rev["fields"] for rev in item.get("revisions", [])):
+        return False
+    return bool(item.get("doi_conflict")) or any(
+        r.get("received", {}).get("doi_conflict")
+        and doi(r["received"].get("doi")) == doi(item["doi"])
+        for r in item.get("readings", [])
+    )
+
+
+def known_doi(item):
+    """Use an explicit correction over a disputed claim or an upload's container DOI."""
+    if _doi_conflict(item) or (
+        (item.get("origin") or item.get("kind")) == "upload"
+        and not any("doi" in rev["fields"] for rev in item.get("revisions", []))
     ):
         return None
     return doi(item.get("doi"))
@@ -224,32 +243,66 @@ def _correction(request):
     return patch
 
 
+def _saved_reading(works, item):
+    current = item["readings"][0]
+    if ref := item.get("source_ref"):
+        return selected_work(works, ref, source=current, location=current.get("location"))
+    # Catalogue entries have a versioned source identity in place of a task receipt.
+    for work in works:
+        for reading in work["readings"]:
+            if (
+                not reading.get("source_ref")
+                and reading["source_id"] == current["source_id"]
+                and reading["library_work_id"] == current["library_work_id"]
+            ):
+                return work, reading
+    return None
+
+
+def _doi_match(works, materials, declared):
+    matches = [work for work in works if known_doi(work) == declared]
+    if len(matches) != 1:
+        return None
+    target = matches[0]
+    # A web copy may already be linked to a catalogue work. Do not let it join
+    # independent works (including chapters of one volume) through a shared DOI.
+    if any(r["origin"] == "library" for r in target["readings"]) and any(
+        item["origin"] == "library" for item in materials
+    ):
+        return None
+    return target
+
+
 def _associate(works, materials, request, patch):
     primary = materials[0]
-    selected = []
-    for item in materials:
-        current = item["readings"][0]
-        selected.append(
-            selected_work(
-                works, item.get("source_ref"), source=current, location=current.get("location")
-            )
-        )
+    selected = [_saved_reading(works, item) for item in materials]
     by_id = {w["work_id"]: w for w in works}
+    # A retained work may have been explicitly linked to another copy. Its later
+    # readings keep that association and any corrected DOI on the shelf.
+    acquired = {
+        r["received"]["work_id"]: work
+        for work in works
+        for r in work["readings"]
+        if r["received"].get("work_id")
+    }
     target = None
     if request.same_work_as:
         match = selected_work(works, request.same_work_as)
         target = match[0] if match else by_id.get(request.same_work_as)
         if not target:
             raise ConflictError("要关联的作品不在本研究的文献架上。")
-    declared = patch.get("doi") if "doi" in patch else _known_doi(primary)
-    if not target and patch.get("doi"):
-        target = next((w for w in works if _known_doi(w) == declared), None)
     if not target:
         target = next((hit[0] for hit in selected if hit), None) or by_id.get(primary["work_id"])
+    if not target:
+        target = acquired.get(primary["work_id"])
+    declared = patch.get("doi") if "doi" in patch else known_doi(primary)
     if not target and declared:
-        target = next((w for w in works if _known_doi(w) == declared), None)
-    candidates = [hit[0] if hit else item for item, hit in zip(materials, selected, strict=True)]
-    identities = {code for w in [*candidates, target] if w and (code := _known_doi(w))}
+        target = _doi_match(works, materials, declared)
+    candidates = [
+        hit[0] if hit else acquired.get(item["work_id"], item)
+        for item, hit in zip(materials, selected, strict=True)
+    ]
+    identities = {code for w in [*candidates, target] if w and (code := known_doi(w))}
     if len(identities) > 1 and "doi" not in patch:
         raise ConflictError("两份来源的 DOI 不同，请核对作品或给出更正依据。")
     entry = dict(target or primary)
@@ -321,16 +374,17 @@ def retain(works, materials, request, basis):
             if key not in revised_fields:
                 patch.setdefault(key, [] if key == "authors" else None)
     changes = {k: v for k, v in patch.items() if entry.get(k) != v}
-    if patch.get("doi") and not _known_doi(entry):
+    if patch.get("doi") and not known_doi({**entry, "readings": readings}):
         changes["doi"] = patch["doi"]
     revised = changes or positions or len(readings) > len(entry.get("readings", []))
     if revised and (patch or positions or request.same_work_as or request.other_readings):
         refs = list(
             dict.fromkeys([m["source_ref"] for m in materials if m.get("source_ref")] + basis)
         )
-        if not refs and request.same_work_as and not patch and entry.get("source_ref"):
-            refs = [entry["source_ref"]]
-        if not refs:
+        if not refs and request.same_work_as and not patch:
+            # Two catalogue versions can be explicitly associated without a task.
+            refs = [entry["source_ref"]] if entry.get("source_ref") else []
+        elif not refs:
             raise ConflictError("修订书目需要本研究保存的来源，请提供阅读位置或依据。")
         entry["revisions"] = [
             *entry.get("revisions", []),
@@ -355,7 +409,7 @@ def attribution(works, ref, *, source=None, location=None):
     work, reading = match
     locator = {k: v for k, v in (reading.get("locator") or {}).items() if v}
     fields = source_fields(work)
-    if not _known_doi(work):
+    if not known_doi(work):
         fields.pop("doi", None)
     return {
         "work_id": work["work_id"],
@@ -398,7 +452,10 @@ def withdraw_readings(works, retired):
             "readings": [{**r, "locator": locations.get(r.get("source_ref"))} for r in readings],
         }
         if removed(work.get("source_ref")):
-            restored.update(file_sha256=None, readable=bool(primary.get("document_id")))
+            restored.update(
+                file_sha256=fields.get("file_sha256"),
+                readable=fields.get("readable", bool(primary.get("document_id"))),
+            )
         survivors.append(LiteratureMaterial.model_validate(restored).model_dump(mode="json"))
     return survivors
 
@@ -410,6 +467,8 @@ def work_summary(work):
     summary = {
         k: v for k, v in work.items() if k not in {"readings", "revisions"} and v is not None
     }
+    if _doi_conflict(work):
+        summary["doi_conflict"] = True
     summary["readings"] = [
         {
             key: value

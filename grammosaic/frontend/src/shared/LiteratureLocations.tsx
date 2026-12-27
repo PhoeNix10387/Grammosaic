@@ -1,11 +1,17 @@
 import type { LiteratureMaterial } from "./api/workspace";
 import { TraceButton } from "../features/evidence/EvidenceReader";
-import { readingUrl, webReadingLabel } from "./literature";
+import {
+  libraryLinks,
+  libraryReadingLabel,
+  type LibraryTarget,
+  readingUrl,
+  webReadingLabel,
+} from "./literature";
 import { writeResearchElementsDrag } from "./ResearchElement";
 import "./LiteratureLocations.css";
 
 type Reading = NonNullable<LiteratureMaterial["readings"]>[number];
-type OpenSource = (source: { document_id: string; release: string; identity?: string }) => void;
+type OpenSource = (source: LibraryTarget) => void;
 
 export { readingUrl } from "./literature";
 
@@ -16,17 +22,19 @@ function position(entry: Reading) {
       ? webReadingLabel(entry.scope)
       : entry.origin === "upload"
         ? "上传文献"
-        : entry.document_id
-          ? "馆藏文献"
-          : "仅书目信息，未提供可读全文";
+        : libraryReadingLabel(entry.scope, entry.location);
   const page = location?.page_start ?? location?.page;
   const pages = Array.isArray(location?.pages)
     ? location.pages.join("、")
     : page;
+  const chapter = location?.chapter;
+  const publication = location?.publication;
   return [
     label,
-    location?.chapter && typeof location.chapter === "object" && "title" in location.chapter
-      ? String(location.chapter.title) : pages && `文件第 ${pages} 页`,
+    chapter && typeof chapter === "object" && "title" in chapter
+      ? String(chapter.title) : pages && `文件第 ${pages} 页`,
+    publication && typeof publication === "object" && "variable_ids" in publication &&
+      Array.isArray(publication.variable_ids) && publication.variable_ids.join("、"),
     locator?.page_label && `印刷页 ${locator.page_label}`,
     locator?.section &&
       (/^[0-9.]+$/.test(locator.section)
@@ -45,16 +53,22 @@ export function LiteratureLocations({
   readings,
   openSource,
   researchId,
+  readable,
 }: {
   readings: Reading[];
   openSource?: OpenSource;
   researchId?: string;
+  readable?: boolean;
 }) {
   return (
     <ul className="literature-locations" aria-label="来源和阅读位置">
-      {readings.map((entry) => {
+      {readings.map((entry, index) => {
         const url = readingUrl(entry);
-        const { document_id, release, source_ref } = entry;
+        const { source_ref } = entry;
+        const links = entry.origin === "library" ? libraryLinks(researchId, {
+          ...entry,
+          readable: index === 0 && readable != null ? readable : entry.scope !== "catalogue",
+        }, entry) : undefined;
         const [id, pointer] = source_ref?.split("#", 2) ?? [];
         return (
           <li
@@ -67,7 +81,13 @@ export function LiteratureLocations({
                 ]);
             }}
           >
-            <span>{position(entry)}</span>
+            <span>
+              {position(entry)}
+              {entry.document_id && links && <small>{links.availability}</small>}
+              {links?.conflict && (
+                <small>馆藏中另有作品登记了相同 DOI，请核对原件。</small>
+              )}
+            </span>
             {researchId &&
               entry.origin === "web" &&
               (entry.scope === "page_read" || entry.scope === "abstract_only") &&
@@ -87,18 +107,17 @@ export function LiteratureLocations({
                     : "打开原件"}
               </a>
             )}
-            {entry.origin === "library" &&
-              openSource &&
-              document_id &&
-              release && (
+            {links?.original && (
+              <a href={links.original} target="_blank" rel="noreferrer" draggable={false}>
+                {links.fileLabel}
+              </a>
+            )}
+            {links?.text && openSource && (
                 <button
                   type="button"
-                  onClick={() => openSource({
-                    document_id, release,
-                    ...(typeof entry.location?.id === "string" && { identity: entry.location.id }),
-                  })}
+                  onClick={() => openSource(links.text!)}
                 >
-                  阅读全文
+                  {links.text.identity ? "回到原文位置" : "阅读转录"}
                 </button>
               )}
           </li>

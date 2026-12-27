@@ -4,7 +4,7 @@
 
 [LiteratureKnowledgeBase](../research_literature/search/knowledge_base.py) 打开时核对选中清单与目录，不打开检索索引或载入向量。目录、全文和搜索按实际使用分别读取所选组件，缺少生产目录或向量文件时仍能读取已安装的原文。`selected_release()` 核对组件清单，`verify_index()` 核对索引，`commands.verify_knowledge_base` 从原件到索引作完整核验。默认安装root是`library`，安装与资源参数见[项目入口](../README.md)。
 
-目录按当前资产返回 `file_available`、`readable`、`keyword_searchable`、`semantic_searchable`，分别表示所选原文件、可读全文、含可检索文本的词汇索引及向量文件是否安装。它们不是GPU就绪或检索质量的保证，也不采用旧`pending_parse`／`hybrid_indexed`字段。执行读取时仍核对相应内容。`status`继续表示作品的active／suppressed／bibliographic_only选择状态。收藏的`readable`复用同一全文判断，并保存当次采用值。
+目录和收藏入口 `material_metadata()` 按当前资产返回 `file_available`、`readable`、`keyword_searchable`、`semantic_searchable`，分别表示所选原文件、可读转录、含可检索文本的词汇索引及向量文件是否安装。即使缺少转录或索引，已安装的原件仍可打开。读取时还会核对相应内容。GPU 就绪状态和检索质量需单独验证。目录 `status` 保留作品的 active／suppressed／bibliographic_only 选择状态，`canonical_work_id` 保留已确认的版本归属。
 
 命中段落与全文读取携带所选文档的书目信息，包括目录中已记录的期刊或出版物名称（`venue`）。`document_id` 属于文献库的选中文档，找不到时返回 `LiteratureDocumentNotFound`。
 
@@ -20,8 +20,9 @@ with LiteratureKnowledgeBase(Path("library")) as library:
         categories=["social-environmental-context", "cross-domain-relationships"],
     )
     if hits:
-        print(hits[0]["source"]["title"], hits[0]["hit"]["pages"])
-        print(hits[0]["context"]["hit"]["source_text"])
+        item = hits[0]
+        print(item["source"]["title"], item["hit"].get("navigation"))
+        print(item["hit"]["text"])
 ```
 
 ## 检索与阅读
@@ -47,14 +48,31 @@ with LiteratureKnowledgeBase(Path("library")) as library:
         print(scope["variable_ids"])  # 该位置适用的测量
         print([m["variable_id"] for m in scope["measurements"]])  # 该章的测量
         print(passage["content"]["hit"]["text"])
-        chapter = library.contents(doc, chapter_id=link["chapter_id"], limit=5)
+        page = library.contents(doc, offset=link["offset"], limit=1)
 ```
 
 81A 的编码表适用于 81A，第 81 章还定义 81B。由原文反查时，`source.publication.measurements` 描述该章的全部测量，`variable_ids` 描述当前读件的适用范围。编码依据引用章节作者，实际观测引用数据库版本。研究中的解释另行保存。
 
+同一位置的直接阅读、短引、检索和分页使用相同的归属。优先查原单元的 `id`、短引的 `unit_id` 或单一来源块的原单元，再查所在小节。例如第 90 章的共享小节同时涉及 90B 至 90G，其中 90B 的编码表及表内短引都只适用于 90B。章首和章级说明保留章级范围。
+
+分页的 `source` 指整书或指定章。每个原单元及邻文的 `publication` 单独保留数据库、版本、范围和适用变量。整章测量列表在章内只传一次，整书分页时按章存入 `chapter_measurements`。保存后可以离线还原所选单元的来源。
+
+```python
+from research_literature.reading.chunks import unit_source
+
+if link:
+    unit = page["units"][0]
+    source = unit_source(page["source"], unit, chapter_measurements=page.get("chapter_measurements"))
+    assert source == passage["source"]
+```
+
 ### 显式范围与通用检索
 
 目录和全文检索读取[分类与分级](classification-standard.md)。`catalogue` 以作品为单位返回书目信息，`matched_chapters` 列出与查询匹配的具体章节。`lexical` 和 `hybrid` 共用精确定位、结构匹配、检索范围及聚合逻辑。
+
+需要浏览结果时，调用 `catalogue_page(query, offset=0, limit=20, prefer_p1=True)`，用返回的 `total` 与 `offset` 继续翻页。指定该偏好时，先列章节命中，再优先列出 P1，组内依作品标识排序。相同版本和筛选条件在进程中复用有序作品标识，逐页检查原件和读件是否安装。题名、作者、摘要、关键词、DOI、出版信息和书目网址按字段值匹配，JSON 键名和内部审核说明不参加。只需馆藏分布时用 `holdings()`，完整批量数据仍可用 `catalogue()`。
+
+独立输入 `WALS第81章`、`https://wals.info/chapter/81#2` 都定位到第 81 章。输入 `https://wals.info/feature/81B#2/18.0/149.0` 会定位到 81B，地图视野和链接片段不提供额外的原文分节依据。未知的 WALS 编号返回空结果。标题和 DOI 命中便于导航，引用原话应另选正文单元。
 
 | 查询或参数 | 行为 |
 |---|---|
@@ -65,7 +83,31 @@ with LiteratureKnowledgeBase(Path("library")) as library:
 | `group_by="passage"` | 默认逐条返回原单元或正文块。按 `unit_id` 读单元，按 `chunk_id` 读正文块 |
 | `group_by="work"` 或 `"chapter"` | 保留每部作品或每章排名最高的入口。没有章号的资料按作品归组。展开时限定其范围并改用逐条检索 |
 
+在已打开的馆藏上，可用同一字典接收 `lexical` 或 `hybrid` 的执行记录。每次调用会重置该字典。助手在检索工具的 `retrieval` 中返回同样的记录。
+
+```python
+trace = {}
+hits = library.lexical("WALS第81章", limit=1, trace=trace)
+print(trace["status"], trace["channels"])
+```
+
+`channels` 只列实际查过的通道，包括地址定位（`address`）、字面匹配（`literal`）、结构字段（`fields`）、词法（`lexical`）和语义（`semantic`）。判断空列表的含义时请看 `trace["status"]`。缺少所需资产、内容损坏或编码器不可用时会另行报错。
+
+| 状态 | 含义 |
+|---|---|
+| `matches` | 返回至少一个候选，可能只是目录或标题定位 |
+| `no_matches` | 已查过相应通道，本次条件下没有结果 |
+| `not_run` | 没有运行检索。例如作品筛选后范围为空，或请求条数为零 |
+| `empty_library` | 所选版本明确标为新建空馆藏 |
+| `no_selected_text` | 筛选命中作品，但这些作品均未选入读件。可回目录查看原件是否可用 |
+
+作者姓名片段和表题可能与语言学概念重名，混合检索会继续查语义。精确题名、完整作者或明确书目命中可免去编码，回执标明 `semantic_skipped`。若同名词是研究概念，可对 `hybrid` 传入 `force_semantic=True`，同时保留题名和正文候选。独立地址仍限于对应章或测量。中文长句作为连续短语可能没有词法结果，可用空格分隔概念词，或在语义检索可用时尝试混合查询。字面模式始终按原样查找。
+
 正文索引只包含 `prose-only-v4` 认定的叙述性文字。表格、例句、公式等上下文单元保留原件，可经标题或邻近位置回读，无需把表格内容塞进每个相邻正文块。结构命中返回 `ranking.match`、原单元及其出处，不伪造正文排名、向量得分或页码。
+
+题名、作者、DOI 等书目命中的 `hit.text` 显示所匹配的字段，`hit.unit_id` 指向可打开的位置。`context.hit` 保留该处实际单元。整书命中的 `source` 保留书名和编者。即使打开位置为前言，前言作者也只属于该章。选中前言的正文时再按该单元归章。
+
+`reading.chunks.navigation_kind(unit)` 识别导航用途，既可检查精简的 `hit`，也可检查 `context.hit`、原单元和引文。`navigation` 为 `work`、`chapter`、`heading`、`marginal` 时分别表示作品入口、章节入口、标题或目录、页边文字。这些位置可收藏并回到原件。引用正文或表格时应明确选择相应单元，不能把附带的邻文算作主命中的原话。候选标题以分节决定为准。缺少锚点时，只在候选标题与当前标题路径末项完全相同时按标题处理。
 
 混合检索用倒数排名融合词法与语义结果。排序时每路正文的第 `r` 名贡献 `61/(60+r)`。独立的精确结构匹配权重为 4，作者匹配为 3。部分标题的贡献按排名衰减，完整短语命中与一般片段的系数分别为 1.04 和 0.88。排序权重只用于发现资料，不度量科学支持强度。
 
@@ -114,6 +156,8 @@ hits = library.rerank(query, hits, reranker.score, instruction=PROFILE["instruct
 
 默认附带的 context 预算为 700 估算单位，较大对象留 deferred ID。`context(id, adjacent=True)` 还可读同节邻近正文，附加预算 1400。完整对象通过源单元 ID 读取，不自动变成整章。解析标签可能误把未编号例子等归为 prose；没有相关正文的 context-only 对象可能需要直接浏览。
 
+`adjacent_blocks` 中每项按 `direction` 标出 `previous` 或 `next`。原单元邻接按存储顺序取同章前后各一项。正文块邻接可以越过图表和注释，止于本节和本章边界。显示时以返回的方向排列，`previous_id` 和 `next_id` 仍指紧邻的原始块。选择邻文或 `related_units` 中的对象时，使用该项自己的位置和适用范围。
+
 ## 引文与助手视图
 
 [ChunkReader](../research_literature/reading/chunks.py) 按原源单元、start/end offset 与 text hash 验证 quote。合成连接与原叶片段分开，跨过未读对象的 prose 不能伪装连续引文。box 是 block 定位，不保证逐字高亮；定位与解析限制随来源保留。
@@ -141,7 +185,7 @@ HTML单元和检索块的`chapter`保留作者、标题、章节引用、原网�
 语义检索的执行进程需具备可读取的编码模型和明确分配的计算设备。缺少这些资源时，编码器报告 `SemanticRetrievalUnavailable`；已安装的关键词检索和按位置读原文仍可用。该状态只说明一次能力不可用，不能据此认定资料未收录。
 
 
-保存引文依赖出版物、原件摘要、文档和具体读件身份。只有已登记且内容核对一致的阅读集合才允许跨版本回读。检索排序和候选列表绑定执行时的确切版本，不随原文地址复用。更换来源文件、阅读表示或文档身份需要重新核对。
+保存引文依赖出版物、原件摘要、文档和具体读件身份。已选读件的 `source.reading_id` 与测量入口的 `reading_id` 共同标识同一阅读表示。短引中的 `text_sha256` 是核对时使用的完整原单元摘要，`start` 和 `end` 限定所引区间。只有已登记且内容核对一致的阅读集合才允许跨版本回读。检索排序和候选列表绑定执行时的确切版本，不随原文地址复用。更换来源文件、阅读表示或文档身份需要重新核对。
 
 ### 观测所引书目
 

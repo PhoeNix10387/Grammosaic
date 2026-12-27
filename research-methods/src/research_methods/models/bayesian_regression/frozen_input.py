@@ -109,6 +109,40 @@ def freeze_language_outcome(declaration, outcomes, language_keys):
     )
 
 
+def _likelihood_settings(outcome, hyper):
+    """Resolve fixed internal coordinates before assessing location identifiability."""
+    if hyper is None or hyper == {}:
+        return None, False
+    if not isinstance(hyper, dict):
+        raise ValueError("Supply named likelihood hyperparameters")
+    if isinstance(outcome, GaussianIdentity):
+        if len(hyper) != 1 or not set(hyper) <= {"prec", "theta1", "log precision"}:
+            raise ValueError("Specify Gaussian log precision once as prec, theta1 or log precision")
+        hyper = {"prec": next(iter(hyper.values()))}
+    elif isinstance(outcome, OrdinalLogit):
+        names = {f"theta{i}" for i in range(1, len(outcome.levels))}
+        if not set(hyper) <= names:
+            raise ValueError("Ordinal coordinates must match the declared cutpoints")
+    else:
+        raise ValueError("Bernoulli logit has no likelihood hyperparameters")
+    fixed = set()
+    for name, spec in hyper.items():
+        if not isinstance(spec, dict) or not isinstance(spec.get("fixed", False), bool):
+            raise ValueError("Supply a hyperparameter mapping with a boolean fixed flag")
+        if spec.get("fixed"):
+            value = spec.get("initial")
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError("Declare a finite fixed initial value on the internal scale")
+            fixed.add(name)
+    if isinstance(outcome, OrdinalLogit) and fixed and fixed != names:
+        raise ValueError("INLA POM requires all cutpoints fixed or all free")
+    return hyper, bool(fixed)
+
+
 def freeze_regression_input(
     path,
     *,
@@ -134,6 +168,7 @@ def freeze_regression_input(
     points. Supply eligible predictor contributions. Missing outcomes leave before X scaling.
     """
     outcome = TypeAdapter(Outcome).validate_python(outcome)
+    likelihood_hyper, fixed = _likelihood_settings(outcome, likelihood_hyper)
     rows = sorted(
         rows,
         key=lambda r: (
@@ -153,7 +188,7 @@ def freeze_regression_input(
         decomposition=decomposition,
         family_roots=family_roots,
         include_intercept=not isinstance(outcome, OrdinalLogit),
-        free_threshold_location=isinstance(outcome, OrdinalLogit),
+        free_threshold_location=isinstance(outcome, OrdinalLogit) and not fixed,
     )
     if result["issues"]:
         raise ValueError("; ".join(i.message for i in result["issues"]))
@@ -203,7 +238,11 @@ def freeze_regression_input(
         settings = SpatialSettings.model_validate(spatial)
         points = [coordinates[k if settings.point_role == "society" else k[0]] for k in keys]
         for lat, lon in points:
-            if not math.isfinite(lat) or abs(lat) > 90 or not math.isfinite(lon):
+            numeric = all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+                for x in (lat, lon)
+            )
+            if not numeric or abs(lat) > 90:
                 raise ValueError("Invalid latitude or longitude in degrees")
         result["spatial"] = dict(settings=settings.model_dump(), points=points)
     # Publish the entire snapshot atomically without replacing an earlier freeze.

@@ -5,11 +5,14 @@ import shutil
 import numpy as np
 import pytest
 
+from research_literature.catalog.concordance import Concordance
 from research_literature.commands.empty_library import initialize
 from research_literature.commands.import_wals import build_book
 from research_literature.preparation.append_assets import append_book
+from research_literature.reading.chunks import navigation_kind, unit_source
 from research_literature.reading.identity import sha256
 from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+from tests.fixtures.book_embeddings import embedded_book
 from tests.test_wals_import import csv_file, fixture_cldf
 
 
@@ -78,19 +81,23 @@ def source(tmp_path):
     return cldf, refs
 
 
-@pytest.fixture
-def published(tmp_path):
+@pytest.fixture(scope="module")
+def published_root(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("published")
     cldf, refs = source(tmp_path)
     original, imported, output = (tmp_path / k for k in ("empty", "worker", "out"))
     initialize(original)
-    info = build_book(cldf, imported, expected_chapters=2, publication=refs)
-    v = np.zeros((info["counts"]["prose_blocks"], 2560), dtype=np.float32)
-    v[:, 0] = 1
-    np.save(tmp_path / "in.npy", v)
-    append_book(original, imported, tmp_path / "in.npy", output, "unit-test")
+    build_book(cldf, imported, expected_chapters=2, publication=refs)
+    embeddings = embedded_book(imported, tmp_path / "embeddings")
+    append_book(original, imported, embeddings, output, "unit-test")
     shutil.rmtree(imported)
     shutil.rmtree(cldf)
-    with LiteratureKnowledgeBase(output) as library:
+    return output
+
+
+@pytest.fixture
+def published(published_root):
+    with LiteratureKnowledgeBase(published_root) as library:
         yield library
 
 
@@ -111,6 +118,100 @@ def test_native_links_use_source_scope_and_version(published):
     assert library.measurement_source("wals", "1A", section_id="1.0")["scope"] == "chapter"
     assert library.measurement_source("other", "1A") is None
     assert library.measurement_source("wals", "9A") is None
+
+
+def test_source_scope_follows_exact_unit_on_page_quote_search_and_reopen(published):
+    link = published.measurement_source("wals", "1A")
+    did, uid = link["document_id"], link["unit_id"]
+    direct = published.read(did, uid, kind="units")
+    unit, source = direct["content"], direct["source"]
+    assert link["reading_id"] == source["reading_id"]
+    assert source["publication"]["variable_ids"] == ["1A"]
+    assert unit["publication"] == {
+        "database": "wals",
+        "version": "edition-a",
+        "scope": "measurement",
+        "variable_ids": ["1A"],
+    }
+    quote = published.quote(did, uid, 2, 7, unit["text_sha256"])
+    assert quote["source"] == source and quote["publication"] == unit["publication"]
+    assert quote["unit_id"] == uid and quote["text"] == unit["text"][2:7]
+    assert published.concordance.related(did, quote) == source["publication"]
+    page = published.contents(did, chapter_id="1")
+    assert page["source"]["publication"]["variable_ids"] == []
+    selected = next(row for row in page["units"] if row["id"] == uid)
+    assert selected == unit
+    assert unit_source(page["source"], selected) == source
+    assert "chapter_measurements" not in page
+    whole = published.contents(did)
+    assert set(whole["chapter_measurements"]) == {"1", "s4"}
+    assert "chapter" not in whole["source"]
+    for row in whole["units"]:
+        assert "measurements" not in row["publication"]
+        expected = published.read(did, row["id"], kind="units")
+        assert row == expected["content"]
+        resolved = unit_source(
+            whole["source"], row, chapter_measurements=whole["chapter_measurements"]
+        )
+        assert resolved == expected["source"]
+    result = published.lexical("WALS 1A")[0]
+    assert result["source"] == source
+    assert result["context"] == published.reading_context(did, uid)["content"]
+    assert result["context"]["hit"] == unit
+    assert navigation_kind(result["hit"]) is None and result["hit"]["kind"] == "table"
+    assert result["hit"]["publication"] == unit["publication"]
+    for neighbor in result["context"]["adjacent_blocks"]:
+        assert (
+            unit_source(source, neighbor)
+            == published.read(did, neighbor["id"], kind="units")["source"]
+        )
+    prose = published.lexical("IPA /tʃ/", literal=True)[0]
+    related = next(row for row in prose["context"]["related_units"] if row["id"] == uid)
+    assert unit_source(prose["source"], related) == source
+    assert prose["source"]["publication"]["scope"] == "chapter"
+
+
+def test_individual_maps_in_a_shared_section_keep_their_own_scope():
+    variables = [f"90{letter}" for letter in "BCDEFG"]
+    chapter = {
+        "source": "wals",
+        "version": "fixture",
+        "sections": [
+            dict(unit_id="title", section_key="shared", scope="group", variable_ids=variables),
+            *(dict(unit_id=v, scope="measurement", variable_ids=[v]) for v in variables),
+        ],
+    }
+    group = Concordance.scope(chapter, {"id": "paragraph", "section": "shared"})
+    assert group["scope"] == "group" and group["variable_ids"] == variables
+    for key in ("90B", "90C"):
+        for identity in ({"id": key}, {"unit_id": key}, {"spans": [{"unit_id": key}]}):
+            location = {**identity, "section": "shared"}
+            scope = Concordance.scope(chapter, location)
+            assert scope["scope"] == "measurement" and scope["variable_ids"] == [key]
+
+
+def test_book_and_opening_chapter_share_an_address_but_not_an_attribution(published):
+    title = "The World Atlas of Language Structures Online"
+    book = published.lexical(title)[0]
+    chapter = published.lexical("WALS chapter 1")[0]
+    opening = book["context"]["hit"]
+    assert book["hit"]["unit_id"] == opening["id"] == chapter["hit"]["unit_id"]
+    assert book["hit"]["text"] == title == book["source"]["title"]
+    assert opening["text"] == "Consonant Inventories"
+    assert book["hit"]["navigation"] == opening["navigation"] == "work"
+    assert "chapter" not in book["source"] and "publication" not in book["source"]
+    assert unit_source(chapter["source"], opening) == book["source"]
+    assert chapter["source"]["chapter"]["id"] == "1"
+    assert chapter["hit"]["navigation"] == chapter["context"]["hit"]["navigation"] == "chapter"
+    did = book["source"]["document_id"]
+    assert published.reading_context(did, opening["id"])["source"] == chapter["source"]
+    assert published.read(did, opening["id"], kind="units")["content"]["navigation"] == "chapter"
+    heading = published.lexical("WALS 1B")[0]
+    assert heading["hit"]["navigation"] == heading["context"]["hit"]["navigation"] == "heading"
+    section = heading["context"]["hit"]
+    quote = published.quote(did, section["id"], 0, 3, section["text_sha256"])
+    assert quote["navigation"] == "heading"
+    assert quote["source"] == heading["source"]
 
 
 def test_chapter_paging_and_adjacent_content_do_not_cross_authors(published):
@@ -243,3 +344,59 @@ def test_literal_form_finds_numbered_examples_outside_prose(published):
     assert not published.lexical("-mis", literal=True)
     assert not published.lexical("-miş", literal=True, work_ids=[])
     assert not published.lexical("-miş", literal=True, chapter_id="s4")
+
+
+@pytest.mark.parametrize(
+    "query, kind, key",
+    [
+        ("WALS第81章", "chapter", "81"),
+        ("WALS81章", "chapter", "81"),
+        ("WALS第 ８１ 章", "chapter", "81"),
+        ("https://www.wals.info/chapter/81#2", "chapter", "81"),
+        ("https://wals.info/feature/81B#2/18.0/149.0", "measurement", "81B"),
+    ],
+)
+def test_standalone_wals_addresses_ignore_only_the_fragment(query, kind, key):
+    from research_literature.search.structure import source_address
+
+    assert source_address(query) == (kind, "wals", key)
+    for other in (
+        query + " 是什么意思？",
+        "https://elsewhere.info/feature/81B#2",
+        "https://wals.info/chapter/81B#2",
+        "https://wals.info/feature/81#2",
+    ):
+        assert source_address(other) is None
+
+
+def test_addresses_and_ambiguous_lookups_expose_the_channels_used(published):
+    trace = {}
+    calls = []
+
+    def encoder():
+        calls.append(1)
+        return np.eye(1, 2560)[0]
+
+    for query in ("WALS第1章", "https://wals.info/feature/1A#2/18.0/149.0"):
+        assert published.hybrid(query, encoder, trace=trace, force_semantic=True)
+        assert trace == {"channels": ["address"], "status": "matches"}
+    assert not published.hybrid("WALS 999Z", encoder, trace=trace)
+    assert trace == {"channels": ["address"], "status": "no_matches"}
+    assert published.hybrid("Consonant Inventories", encoder, trace=trace)
+    assert trace["semantic_skipped"] == "bibliographic_match"
+    assert not calls
+    assert published.hybrid("Consonant Inventories", encoder, trace=trace, force_semantic=True)
+    assert trace == {"channels": ["fields", "lexical", "semantic"], "status": "matches"}
+    assert published.hybrid("Maddieson", encoder, trace=trace)
+    assert trace["channels"] == ["fields", "lexical", "semantic"]
+    assert len(calls) == 2
+    assert not published.lexical("WALS第1章", literal=True, trace=trace)
+    assert trace == {"channels": ["literal"], "status": "no_matches"}
+    assert not published.hybrid("test", encoder, trace=trace, work_ids=[])
+    assert trace == {"channels": [], "status": "not_run"}
+
+
+def test_cached_chapter_matches_are_independent_of_page_mutations(published):
+    page = published.catalogue_page("WALS第1章")
+    page["items"][0]["matched_chapters"].clear()
+    assert published.catalogue_page("WALS第1章")["items"][0]["matched_chapters"]

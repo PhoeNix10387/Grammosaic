@@ -1,32 +1,46 @@
 """Index lookups shared by the geographic and phylogenetic association stores."""
 
+from ..selection import identifiers
 
-def require_objects(connection, object_ids):
-    """Check identity independently of source, collection and eligibility filters."""
-    if not object_ids:
-        return
-    selected = set(object_ids)
-    markers = ",".join("?" for _ in selected)
-    known = connection.execute(
-        f"SELECT object_id FROM objects WHERE object_id IN ({markers})", tuple(selected)
-    )
-    if missing := selected.difference(row[0] for row in known):
-        raise KeyError(f"Unknown namespaced object IDs: {sorted(missing)}")
+
+def _selection(connection, table, field, values, description):
+    """Validate the full list before yielding any row or applying other filters."""
+    selected = identifiers(values)
+    if not selected:
+        return "0", []
+    condition = field + " IN (" + ",".join("?" for _ in selected) + ")"
+    known = connection.execute(f"SELECT DISTINCT {field} FROM {table} WHERE {condition}", selected)
+    if missing := set(selected).difference(row[0] for row in known):
+        raise KeyError(f"Unknown {description}: {sorted(missing)}")
+    return condition, selected
+
+
+def object_records(connection, source, object_ids, collection_ids, *, eligible_only=False):
+    """Check each identity against the complete object catalog before intersection."""
+    conditions = ["eligible=1"] if eligible_only else []
+    parameters = []
+    for field, values, description in (
+        ("source", source, "sources"),
+        ("object_id", object_ids, "namespaced object IDs"),
+        ("collection_id", collection_ids, "society collections"),
+    ):
+        if values is not None:
+            condition, ids = _selection(connection, "objects", field, values, description)
+            conditions.append(condition)
+            parameters.extend(ids)
+    where = " AND ".join(conditions) or "1"
+    sql = f"SELECT data FROM objects WHERE {where} ORDER BY rowid"
+    for (data,) in connection.execute(sql, parameters):
+        yield data
 
 
 def reference_records(connection, reference_ids, description):
     """Yield selected JSON records in the store's canonical reference order."""
-    pending = set()
-    parameters = ()
-    query = "SELECT reference_id,data FROM refs"
+    condition, parameters = "1", ()
     if reference_ids is not None:
-        pending = {reference_ids} if isinstance(reference_ids, str) else set(reference_ids)
-        if not pending:
-            return
-        parameters = tuple(pending)
-        query += " WHERE reference_id IN (" + ",".join("?" for _ in parameters) + ")"
-    for ref_id, data in connection.execute(query + " ORDER BY reference_id", parameters):
-        pending.discard(ref_id)
+        condition, parameters = _selection(
+            connection, "refs", "reference_id", reference_ids, description
+        )
+    sql = f"SELECT data FROM refs WHERE {condition} ORDER BY reference_id"
+    for (data,) in connection.execute(sql, parameters):
         yield data
-    if pending:
-        raise KeyError(f"Unknown {description}: {sorted(pending)}")

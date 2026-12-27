@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from math import exp, isfinite
+from math import exp, fsum, isfinite
 from statistics import mean, variance
 
 import numpy as np
@@ -12,9 +12,18 @@ from scipy.optimize import root
 from scipy.special import expit
 from scipy.stats import t
 
-from .completion import Scenario
+from .centering import fit_center
+from .completion import Population, Scenario, typed_identity
 from .dependence.inference import ClusterDesign
-from .measurement_values import _category, _finite, valid_cluster_label
+from .identification import RangeResult
+from .imputation import _group_sums, _one_way_variance
+from .measurement_values import (
+    _category,
+    _check_key_collisions,
+    _cluster_key,
+    _finite,
+    valid_cluster_label,
+)
 from .method_references import method_references
 from .missing import pool_scalar_estimates
 from .sampling import frame_records
@@ -110,7 +119,7 @@ def _standard(values):
     weights /= weights.max()
     if not np.all(weights > 0):
         raise ValueError("Contribution weights exceed numerical precision")
-    return weights / weights.sum()
+    return weights / fsum(weights)
 
 
 def _groups(rows, difference, strata, standard):
@@ -125,16 +134,33 @@ def _groups(rows, difference, strata, standard):
         levels.setdefault(key, defaultdict(list))[_category(side)].append(i)
     if not levels:
         raise ValueError("No contributing observations")
+    if strata and standard:
+        # Python mappings cannot represent separate masses for e.g. True and 1.
+        _check_key_collisions([*(r[strata] for r in rows), *standard], "Strata")
     if strata and (not standard or set(levels) != set(standard)):
         raise ValueError("Use a fixed positive standard for every stratum with support")
     mix = _standard([_positive(standard[g]) for g in levels]) if strata else [1.0]
     return levels, mix
 
 
+def _cell_clusters(rows, at, cluster):
+    """Count each declared dependence margin among actual contributors."""
+    if cluster is None:
+        return ()
+    columns = cluster if isinstance(cluster, tuple) else (cluster,)
+    try:
+        return tuple(len({_cluster_key(rows[j].get(c)) for j in at}) for c in columns)
+    except ValueError:
+        # The variance calculation reports missing labels without losing the point.
+        return ()
+
+
 def _quantity(y, w, rows, design):
     difference = design["difference"]
     levels, mix = _groups(rows, difference, design["strata"], design["standard"])
-    estimates = []
+    magnitudes = np.abs(y)
+    origin = float(y[magnitudes == magnitudes.min()].min())
+    estimates = [] if difference else [origin]
     cells = []
     influence = np.zeros(len(y))
     for (key, sides), portion in zip(levels.items(), mix, strict=True):
@@ -143,9 +169,9 @@ def _quantity(y, w, rows, design):
             if not at:
                 raise ValueError("Interpreting this difference requires both sides in each stratum")
             rel = _standard(w[at])
-            value = float(rel @ y[at])
-            estimates.append(sign * portion * value)
-            influence[at] = sign * portion * rel * (y[at] - value)
+            center = fit_center(y[at], w[at])
+            estimates.append(sign * portion * ((center.origin - origin) + center.offset))
+            influence[at] = sign * portion * rel * center.center(y[at])
             cells.append(
                 dict(
                     stratum=key,
@@ -154,14 +180,16 @@ def _quantity(y, w, rows, design):
                     sign=sign,
                     contributions=len(at),
                     units=len({rows[j]["unit_id"] for j in at}),
-                    numerator=float(y[at].sum()),
+                    numerator=fsum(y[at]),
                     denominator=len(at),
-                    weighted_numerator=float(w[at] @ y[at]),
-                    weighted_denominator=float(w[at].sum()),
-                    estimate=value,
+                    weighted_numerator=fsum(w[at] * y[at]),
+                    weighted_denominator=fsum(w[at]),
+                    estimate=center.mean,
                 )
             )
-    return float(sum(estimates)), influence, cells
+            if difference or design["strata"]:
+                cells[-1]["cluster_counts"] = _cell_clusters(rows, at, design["cluster"])
+    return fsum(estimates), influence, cells
 
 
 def _contrast_design(rows, terms, contrast):
@@ -189,6 +217,7 @@ def _contrast_design(rows, terms, contrast):
 def _coefficient(y, w, rows, design):
     x, c = _contrast_design(rows, design["terms"], design["contrast"])
     weights = _standard(w) * len(y)
+    offset = 0.0
     if design["link"] == "logit":
         if _separation(x, y):
             raise ValueError("Logistic separation prevents a finite estimate")
@@ -211,13 +240,16 @@ def _coefficient(y, w, rows, design):
         residual = np.where(y == 1, expit(-eta), -expit(eta))
         h = expit(eta) * expit(-eta)
     else:
+        center = fit_center(y, weights)
+        y = center.center(y)
+        offset = float(design["contrast"].get("intercept", 0)) * center.mean
         sqrt_w = np.sqrt(weights)
         beta = np.linalg.lstsq(x * sqrt_w[:, None], y * sqrt_w, rcond=None)[0]
         residual = y - x @ beta
         h = 1.0
     bread = x.T @ ((weights * h)[:, None] * x)
     score = (x @ np.linalg.solve(bread, c)) * weights * residual
-    return float(c @ beta), score, []
+    return float(c @ beta + offset), score, []
 
 
 def _separation(x, y):
@@ -247,8 +279,9 @@ def _two_way(members, indices, score, columns, totals, adjusted):
         k = row["unit_id"]
         if k not in totals:
             continue
-        pair = tuple(row.get(c) for c in columns)
-        if not valid_cluster_label(pair):
+        try:
+            pair = tuple(_cluster_key(row.get(c)) for c in columns)
+        except ValueError:
             return None, None, "missing_cluster", ()
         sets = values.setdefault(k, (set(), set()))
         for group, label in zip(sets, pair, strict=True):
@@ -271,19 +304,17 @@ def _two_way(members, indices, score, columns, totals, adjusted):
 def _variance(scenario, members, indices, score, cluster):
     # First aggregate repeated contributions of one original. With estimated
     # response rates include the linearization term for all members of each cell.
-    total = defaultdict(float)
-    for i, s in zip(indices, score, strict=True):
-        total[members[i]["unit_id"]] += s
+    total = _group_sums(score, (members[i]["unit_id"] for i in indices))
     if scenario.cells:
-        sums = defaultdict(float)
+        sums = _group_sums(total.values(), (scenario.cells[k] for k in total))
         sizes = defaultdict(int)
-        for k, v in total.items():
-            sums[scenario.cells[k]] += v
+        for k in total:
             sizes[scenario.cells[k]] += 1
         for k, g in scenario.cells.items():
             if sizes[g]:
                 response = float(k in total)
-                total[k] -= (response - scenario.chances[k]) * sums[g] / sizes[g]
+                correction = (response - scenario.chances[k]) * sums[g] / sizes[g]
+                total[k] = total.get(k, 0.0) - correction
     if isinstance(cluster, tuple):
         return _two_way(members, indices, score, cluster, total, bool(scenario.cells))
     if cluster is not None:
@@ -292,23 +323,20 @@ def _variance(scenario, members, indices, score, cluster):
             k = row["unit_id"]
             if k not in total:
                 continue
-            label = row.get(cluster)
-            if not valid_cluster_label(label) or labels.setdefault(k, label) != label:
+            try:
+                label = _cluster_key(row.get(cluster))
+            except ValueError:
                 return None, None, "missing_or_crossed_cluster", ()
-        scores = defaultdict(float)
-        for k, value in total.items():
-            scores[labels[k]] += value
+            if labels.setdefault(k, label) != label:
+                return None, None, "missing_or_crossed_cluster", ()
+        scores = _group_sums(total.values(), (labels[k] for k in total))
     else:
         scores = total
     n = len(scores)
     counts = (n,) if cluster is not None else ()
     if n < 2:
         return None, None, "insufficient_groups", counts
-    # Summing within saturated cells can leave only roundoff. Compare to the
-    # unaggregated score scale, so a change of measurement units is immaterial.
-    if sum(map(abs, scores.values())) <= 32 * np.finfo(float).eps * np.abs(score).sum():
-        return None, n - 1, "invalid_sampling_variance", counts
-    u = float(n / (n - 1) * sum(v * v for v in scores.values()))
+    u = _one_way_variance(scores.values(), score)
     if not isfinite(u) or u <= 0:
         return None, n - 1, "invalid_sampling_variance", counts
     return u, n - 1, None, counts
@@ -355,6 +383,61 @@ def _summary(fits, estimand, mass):
     }
 
 
+def _procedure(scenario, design, estimand, mass, expanded, procedure_id):
+    """Identify the procedure across samples, excluding realized support, draws and seeds."""
+    if procedure_id is None and (scenario.method == "external" or design["custom"]):
+        # Neither imported draws nor a generic callback identify an algorithm.
+        # Descriptive simulation statistics remain available without attribution.
+        return None
+    p = scenario.population
+    keys = {
+        "multilevel": ("group", "strata", "correlation", "mean_prior", "log_odds", "imputations"),
+        "group_donor": ("group", "strata", "match_size", "imputations"),
+        "weighted": ("estimated_by",),
+        "donor": (
+            "predictors",
+            "donor_group",
+            "requested",
+            "selection_mode",
+            "required_predictors",
+            "selection_design",
+            "shift",
+            "log_odds",
+        ),
+        "conditional": (
+            "predictors",
+            "groups",
+            "squares",
+            "interactions",
+            "prior_sd",
+            "normal_prior",
+            "support",
+            "allow_prior_extrapolation",
+            "requested",
+            "shift",
+            "log_odds",
+        ),
+    }
+    keys["multilevel_shift"] = keys["multilevel"]
+    settings = {k: scenario.details.get(k) for k in keys.get(scenario.method, ())}
+    if procedure_id is not None:
+        settings["procedure_id"] = procedure_id
+    if scenario.method == "external":
+        settings["imputations"] = len(scenario.repetitions)
+    if "event" in scenario.details:
+        settings["event"] = _category(scenario.details["event"])
+    return dict(
+        method=scenario.method,
+        settings=settings,
+        kind=p.kind,
+        levels=list(map(_category, p.levels)),
+        design=design,
+        estimand=estimand,
+        mass=mass,
+        expanded=expanded,
+    )
+
+
 def analyze(
     scenario: Scenario,
     *,
@@ -374,6 +457,7 @@ def analyze(
     allow_partial=False,
     mass=0.95,
     fit=None,
+    procedure_id=None,
 ):
     """Analyze repeated completions on a common scale, then transform the pooled contrast.
 
@@ -381,8 +465,12 @@ def analyze(
     cluster is an independent grouping column or two crossed columns (a, b).
     contrast maps numeric terms to coefficient multipliers. fit(rows) receives
     analysis_value and analysis_weight and returns Estimate for the entire set.
+    For scenario-specific calibration of imported draws or custom fits, identify
+    the entire algorithm and its settings with a reproducible procedure_id.
     """
     frame = scenario.population
+    if procedure_id is not None and (not isinstance(procedure_id, str) or not procedure_id.strip()):
+        raise ValueError("Use a nonempty procedure identifier")
     if isinstance(cluster, (list, tuple)):
         cluster = tuple(cluster)
         if (
@@ -517,6 +605,14 @@ def analyze(
                     u, df, problem, groups = _variance(
                         scenario, all_rows, indices, full_score, cluster
                     )
+                    # A sandwich over all rows can be positive solely because
+                    # another arm or stratum varies. It cannot learn the sampling
+                    # variability of a mean based on a single independent unit.
+                    if problem in (None, "invalid_sampling_variance") and any(
+                        cell["units"] < 2 or any(n < 2 for n in cell.get("cluster_counts", ()))
+                        for cell in counts
+                    ):
+                        u, df, problem = None, None, "insufficient_cell_support"
                     result = Estimate(point, u, df, counts, problem, groups)
                 if outside:
                     result = replace(result, inapplicable_keys=outside)
@@ -532,6 +628,9 @@ def analyze(
             except (ValueError, ArithmeticError, RuntimeError, np.linalg.LinAlgError) as exc:
                 sets.append(str(exc) or type(exc).__name__)
     summary = _summary(sets, estimand, mass)
+    summary["procedure"] = _procedure(
+        scenario, design, estimand, mass, members is not None, procedure_id
+    )
     summary["restricted_support"] = bool(scenario.unsupported and allow_partial)
     if incomplete:
         summary["status"] = "unsupported"
@@ -551,6 +650,32 @@ def analyze(
         tuple(sets),
         summary,
         method_references(*refs),
+    )
+
+
+@dataclass(kw_only=True)
+class CompletionRange(RangeResult):
+    """Keep the generating population and fixed contribution design with the bound."""
+
+    population: Population = field(repr=False)
+    basis: dict = field(repr=False)
+
+
+def bound_basis(analysis):
+    design = analysis.design
+    fields = {design[k] for k in ("weight", "strata") if design[k]}
+    if design["difference"]:
+        fields.add(design["difference"][0])
+    return typed_identity(
+        dict(
+            design={
+                k: design[k] for k in ("event_codes", "difference", "strata", "standard", "weight")
+            },
+            members={
+                r["member_id"]: (r["unit_id"], {k: r.get(k) for k in fields})
+                for r in analysis.members
+            },
+        )
     )
 
 
@@ -613,6 +738,7 @@ def attainable(analysis: Analysis, *, assumptions, limits=None):
             constant += c * int(analysis.is_event(value))
         else:
             constant += c * Fraction(value)
-    return linear_bounds(
+    bounds = linear_bounds(
         terms, target=analysis.estimand, assumptions=assumptions, constant=constant
     )
+    return CompletionRange(**vars(bounds), population=frame, basis=bound_basis(analysis))

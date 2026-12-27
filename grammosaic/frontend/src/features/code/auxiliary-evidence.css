@@ -1,0 +1,24 @@
+.aux-evidence { container-type: inline-size; overflow-wrap: anywhere; }
+.aux-evidence :is(h3, h4, p) { margin: .65em 0; }
+.aux-evidence :is(small, .aux-work) { color: var(--color-text-secondary); }
+.aux-evidence :is(input, select) { max-width: 100%; padding: .45em; font: inherit; color: inherit; background: var(--color-surface); border: 1px solid var(--color-border); }
+.aux-browser { display: grid; grid-template-columns: minmax(12rem, 36%) minmax(0, 1fr); gap: 1.25rem; margin-top: 1rem; }
+.aux-browser :is(input, select) { display: block; width: 100%; }
+.aux-browser select { margin-top: .4rem; padding: 0; height: auto; }
+.aux-browser option { padding: .45em .6em; }
+.aux-browser h4 { margin-top: 0; }
+.aux-evidence section { border-top: 1px solid var(--color-border); padding-top: .6rem; margin-top: .75rem; }
+.aux-evidence summary { color: var(--color-primary); cursor: pointer; font-size: var(--text-control); }
+.aux-facts { display: flex; flex-wrap: wrap; gap: .25em 1.5em; font-variant-numeric: tabular-nums; }
+.aux-selection { margin-block: .65rem .9rem; }
+.aux-selection[open] { padding: .6rem .85rem; background: var(--color-surface); }
+.aux-work { display: inline-block; margin-right: .85rem; font-size: var(--text-control); }
+.aux-groups { display: flex; flex-wrap: wrap; gap: .5em; }
+.aux-groups button[aria-pressed="true"] { color: var(--color-primary); border-color: currentColor; }
+.aux-evidence table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.aux-evidence :is(th, td) { text-align: right; padding: .35em; border-bottom: 1px solid var(--color-border); }
+.aux-evidence :is(th, td):first-child { text-align: left; }
+@container (max-width: 580px) {
+  .aux-browser { grid-template-columns: minmax(0, 1fr); }
+  .aux-browser select { max-height: 8rem; }
+}

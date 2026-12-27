@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..access import association_root, open_database
 from ..source_catalog import OBJECT_SOURCES, PUBLIC_SOURCES
-from .selection import reference_records
+from .selection import object_records, reference_records
 
 FORMAT = "language-references-v1"
 GRAMBANK_EXCLUSIONS = frozenset(("cent2060", "east2449", "ocea1241", "poly1242"))
@@ -361,6 +361,8 @@ class LanguageReferencesReader:
                 k: json.loads(v)
                 for k, v in self.connection.execute("SELECT key,value FROM metadata")
             }
+            if self.metadata.get("format") != FORMAT:
+                raise ValueError("Unsupported language reference format")
             # A relocated installation resolves dependencies from its selected root.
             # A standalone association file keeps the source recorded at preparation.
             base = root if root is not None else association_root(self.path, "language-references")
@@ -368,8 +370,6 @@ class LanguageReferencesReader:
                 Path(base) / "databases/edge/prepared/data.sqlite"
                 if base is not None else Path(self.metadata["inputs"]["edge"]["path"])
             )
-            if self.metadata.get("format") != FORMAT:
-                raise ValueError("Unsupported language reference format")
         except Exception:
             self.close()
             raise
@@ -384,24 +384,9 @@ class LanguageReferencesReader:
         self.close()
 
     def objects(self, source=None, object_ids=None, collection_ids=None, include_excluded=False):
-        conditions, params = [], []
-        if not include_excluded:
-            conditions.append("eligible=1")
-        for field, values in [
-            ("source", source),
-            ("object_id", object_ids),
-            ("collection_id", collection_ids),
-        ]:
-            if values is not None:
-                values = [values] if isinstance(values, str) else list(values)
-                conditions.append(field + " IN (" + ",".join("?" for _ in values) + ")")
-                params.extend(values)
-        sql = (
-            "SELECT data FROM objects"
-            + (" WHERE " + " AND ".join(conditions) if conditions else "")
-            + " ORDER BY rowid"
-        )
-        for (data,) in self.connection.execute(sql, params):
+        for data in object_records(
+            self.connection, source, object_ids, collection_ids, eligible_only=not include_excluded
+        ):
             yield json.loads(data)
 
     def references(self, reference_ids=None):
@@ -450,6 +435,20 @@ class LanguageReferencesReader:
             tree_id=self.metadata["tree_id"],
         )
 
+    def evidence(self, object_id, *, include_excluded=True):
+        """Separate the recorded classification and original leaves from analysis references."""
+        obj = next(self.objects(object_ids=[object_id], include_excluded=include_excluded), None)
+        if obj is None:
+            raise KeyError(f"Excluded object: {object_id}; use include_excluded=true to audit")
+        code = obj["glottocode"]
+        classified = obj["glottolog_level"] is not None
+        return {
+            "object": obj,
+            "lineage": self.lineage(code) if classified else [],
+            "edge_matches": self.edge_matches(code) if classified else [],
+            "reference": next(self.references([obj["reference_id"]])) if obj["reference_id"] else None,
+        }
+
     def lineage(self, glottocode):
         row = self.connection.execute(
             "SELECT data FROM languoids WHERE glottocode=?", (glottocode,)
@@ -467,6 +466,7 @@ class LanguageReferencesReader:
         ]
 
     def edge_matches(self, glottocode):
+        self.lineage(glottocode)
         return [
             json.loads(r[0])
             for r in self.connection.execute(

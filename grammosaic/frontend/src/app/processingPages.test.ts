@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { draft, material } from "../test/materials";
-import { processingReference, resumeMaterialIds } from "./processingPages";
+import { processingReference, resumeMaterialIds, productInputs } from "./processingPages";
 
 it("discusses the exact output on reopening a completed page and its inputs when editing the scope", () => {
   const source = material({ id: "wals:81A", sha256: "source" });
@@ -9,7 +9,7 @@ it("discusses the exact output on reopening a completed page and its inputs when
     id: "saved",
     title: "语序",
     mode: "transform" as const,
-    open: true,
+    revision: 1,
     material_ids: [source.id],
     draft: { input_materials: [source], output_material_id: output.id },
   };
@@ -40,7 +40,7 @@ it("freezes the pending scope against exact ordered source materials", () => {
     mode: "scope" as const,
     material_ids: [second.id, first.id],
     draft: { scopes: { language: proposedScope } },
-    open: true,
+    revision: 1,
   };
   const saved = [first, second];
   expect(processingReference(page, saved)).toMatchObject({
@@ -109,7 +109,7 @@ it("keeps the adoption captured when scope editing began", () => {
     title: "范围",
     mode: "scope" as const,
     material_ids: [original.id],
-    open: true,
+    revision: 1,
     draft: { input_materials: [original], scopes: { language: scope } },
   };
   expect(processingReference(page, [current])).toMatchObject({
@@ -168,4 +168,16 @@ it("resumes only matching category selections regardless of set order", () => {
       [{ ...first, included_codes: null }],
     ),
   ).toThrow();
+});
+
+it("reopens the adoption used by a saved measurement after its source material was narrowed", () => {
+  const saved = material({id: "wals:81A", sha256: "word-order"});
+  const input = {...saved, adoption:{id: saved.id, digest: "world"}, name: "优势语序"};
+  const current = {...input, adoption:{id:saved.id, digest:"local"}, scope:{
+    kind:"language" as const, family_roots:["indo1319"]
+  }};
+  const other = {...input,id:"another",adoption:{id:"another",digest:"world"}};
+  expect(productInputs([input], [other, current])).toEqual([input]);
+  expect(() => productInputs([input], [other])).toThrow(/原材料/);
+  expect(() => productInputs([input], [{...current,measurement:{...current.measurement,sha256:"different"}}])).toThrow(/原材料/);
 });

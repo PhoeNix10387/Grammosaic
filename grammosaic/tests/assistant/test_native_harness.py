@@ -456,7 +456,7 @@ def test_reloading_skill_reuses_content_and_permissions():
 
 
 def test_write_index_keeps_readback_and_failed_arguments():
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     d = driver()
     d.ctx.results.clear()

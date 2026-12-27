@@ -17,7 +17,7 @@ interface Design {
   uses: (Support & {
     label: string;
     relative_to_joint:
-      | { comparison: "different_unit_or_anchor" }
+      | { comparison: "different_unit_or_anchor" | "ambiguous_projection" }
       | {
           comparison: "same_unit";
           retained: number;
@@ -140,7 +140,9 @@ export function SampleDesignPanel({
                           )}
                         </>
                       ) : (
-                        "计数单位或配对依据不同，不能直接相减"
+                        r.comparison === "ambiguous_projection"
+                          ? "同一原始对象无法唯一对应，未计算保留数"
+                          : "计数单位或配对依据不同，不能直接相减"
                       )}
                     </td>
                   </tr>

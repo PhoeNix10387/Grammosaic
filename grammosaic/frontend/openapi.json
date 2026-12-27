@@ -2304,6 +2304,55 @@
         }
       }
     },
+    "/api/researches/{identity}/processing-drafts": {
+      "put": {
+        "summary": "Processing Draft",
+        "operationId": "processing_draft_api_researches__identity__processing_drafts_put",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Identity"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveProcessingDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessingDraftOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{identity}/revisions": {
       "get": {
         "summary": "Revisions",
@@ -3347,6 +3396,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SampleDistribution"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/code-runs/{run_id}/export/{name}": {
+      "get": {
+        "summary": "Export Table",
+        "operationId": "export_table_api_researches__research_id__code_runs__run_id__export__name__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -4939,6 +5046,17 @@
               "default": false,
               "title": "Include Page"
             }
+          },
+          {
+            "name": "member_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Member Offset"
+            }
           }
         ],
         "requestBody": {
@@ -5775,6 +5893,22 @@
                 }
               ],
               "title": "Query"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Question Id"
             }
           },
           {
@@ -8047,6 +8181,84 @@
         }
       }
     },
+    "/api/researches/{research_id}/materials/tables": {
+      "get": {
+        "summary": "Saved Tables",
+        "operationId": "saved_tables_api_researches__research_id__materials_tables_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableDirectory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/materials/uses": {
+      "get": {
+        "summary": "Saved Sample Uses",
+        "operationId": "saved_sample_uses_api_researches__research_id__materials_uses_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleLinks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/samples/form": {
       "post": {
         "summary": "Sample Form",
@@ -8431,6 +8643,347 @@
         }
       }
     },
+    "/api/researches/{research_id}/exploration/selection": {
+      "post": {
+        "summary": "Selected Sites",
+        "operationId": "selected_sites_api_researches__research_id__exploration_selection_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadSelectedSites"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelectionComparison"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/member-lists": {
+      "get": {
+        "summary": "Member Directory",
+        "operationId": "member_directory_api_researches__research_id__member_lists_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemberListSummary"
+                  },
+                  "title": "Response Member Directory Api Researches  Research Id  Member Lists Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Keep Members",
+        "operationId": "keep_members_api_researches__research_id__member_lists_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepMemberList"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberListPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/member-lists/rule-fields": {
+      "get": {
+        "summary": "Rule Fields",
+        "operationId": "rule_fields_api_researches__research_id__member_lists_rule_fields_get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "sample_ref",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sample Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleFields"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/member-lists/{ref}": {
+      "get": {
+        "summary": "Member List",
+        "operationId": "member_list_api_researches__research_id__member_lists__ref__get",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberListPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/member-lists/reapply": {
+      "post": {
+        "summary": "Reapply Rule",
+        "operationId": "reapply_rule_api_researches__research_id__member_lists_reapply_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReapplyMemberList"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberListPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/researches/{research_id}/materials/readings": {
+      "post": {
+        "summary": "Material Readings",
+        "operationId": "material_readings_api_researches__research_id__materials_readings_post",
+        "parameters": [
+          {
+            "name": "research_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Research Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ContentReference"
+                },
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MaterialReadingSummary"
+                  },
+                  "title": "Response Material Readings Api Researches  Research Id  Materials Readings Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/researches/{research_id}/materials/{material_id}/interpretation": {
       "get": {
         "summary": "Measurement Reading",
@@ -8452,6 +9005,23 @@
             "schema": {
               "type": "string",
               "title": "Material Id"
+            }
+          },
+          {
+            "name": "adoption_digest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Adoption Digest"
             }
           }
         ],
@@ -8907,6 +9477,19 @@
                 "type": "null"
               }
             ]
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt",
+            "description": "Selected words of the cited message. Omit for the whole message."
           }
         },
         "additionalProperties": false,
@@ -9398,6 +9981,70 @@
         ],
         "title": "AnalysisFile"
       },
+      "AnalysisReading": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          },
+          "selection_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Ids"
+          },
+          "member_focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartMemberFocus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name"
+        ],
+        "title": "AnalysisReading",
+        "description": "A particular table, chart, or selection within the analysis."
+      },
       "AnalysisUse": {
         "properties": {
           "analysis_id": {
@@ -9432,12 +10079,13 @@
           "table": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AnalysisFile"
+                "$ref": "#/components/schemas/AnalysisReading"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "Original table or chart for this purpose. Preserve the original zero-based CSV record indices or mark IDs and member reference set, if applicable."
           }
         },
         "additionalProperties": false,
@@ -10201,7 +10849,19 @@
               }
             ],
             "title": "Source Rows Column",
-            "description": "Column in the output CSV. Required for an outputs/ source, optional for a mount. Each cell holds the contributing row index or JSON array of indices in the source CSV or uploaded TSV, zero-based without the header. Use [] for a known empty contribution. Omit the entire outputs/ link if correspondence is unknown."
+            "description": "Column in the output CSV. Required for an outputs/ source, optional for a mount. Each cell holds the contributing row index or JSON array of indices in the source CSV or uploaded TSV, zero-based without the header. For a common_sample JSON mount use zero-based positions in the mounted members array, after any restriction. Never substitute parent_index, source_positions or native ordinals. Audit rows are a different population. Use [] for a known empty contribution. Omit the entire outputs/ link if correspondence is unknown."
+          },
+          "rowwise": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rowwise",
+            "description": "With source_rows_column, set true only if each output record reads one fixed source record independently of population size. Omit for aggregates, even one-member groups, or if unsure."
           },
           "pairing_side": {
             "anyOf": [
@@ -10985,7 +11645,7 @@
               }
             ],
             "title": "Decimals",
-            "description": "Display precision only."
+            "description": "Display decimal places in the stored unit. Use 3 for 0.934, 1 for 93.4%."
           },
           "focal": {
             "anyOf": [
@@ -11164,7 +11824,8 @@
               "numerator",
               "remainder",
               "denominator",
-              "records"
+              "records",
+              "excluded"
             ],
             "title": "Role"
           },
@@ -11195,7 +11856,99 @@
           "role"
         ],
         "title": "ChartMemberFocus",
-        "description": "One specific subset of the saved members of the selected marks."
+        "description": "The selected records and their precise reference set in a chart's source."
+      },
+      "ChartMemberLink": {
+        "properties": {
+          "society_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key Column",
+            "description": "Original namespaced society key for a paired record, if declared."
+          },
+          "language_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Key Column",
+            "description": "Column with original namespaced language keys, such as wals:<language_id> or grambank:<language_id>."
+          },
+          "member_unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Member Unit",
+            "description": "What each linked member record represents."
+          },
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column",
+            "description": "Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present."
+          },
+          "member_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Group",
+            "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
+          },
+          "member_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "numerator",
+                  "denominator",
+                  "excluded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Role",
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+          },
+          "source_rows_column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Rows Column",
+            "description": "A verified source_rows_column on this plot CSV, identifying the exact members of each mark in ONE saved CSV. Do not copy the indices."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "member_unit",
+          "source_rows_column"
+        ],
+        "title": "ChartMemberLink"
       },
       "ChartMembersInput": {
         "properties": {
@@ -11239,6 +11992,42 @@
         ],
         "title": "ChartMembersInput",
         "description": "Union of declared member rows per original table, with mark and group membership retained."
+      },
+      "ChartRecordLink": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name"
+          },
+          "source_rows_column": {
+            "type": "string",
+            "title": "Source Rows Column"
+          },
+          "row_indices": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "title": "Row Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "source_rows_column",
+          "row_indices"
+        ],
+        "title": "ChartRecordLink",
+        "description": "Coordinates only. A calculation input need not represent a participant."
       },
       "ChartSource": {
         "properties": {
@@ -11953,7 +12742,7 @@
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/UnresolvedRowLink"
                 },
                 "type": "array"
               },
@@ -11962,6 +12751,18 @@
               }
             ],
             "title": "Unresolved Row Links"
+          },
+          "session_link_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Link Count"
           },
           "origin": {
             "type": "string",
@@ -12811,6 +13612,48 @@
         ],
         "title": "CodeMethod"
       },
+      "CodeOutputLink": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "output": {
+            "type": "string",
+            "title": "Output"
+          },
+          "source_rows_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Rows Column"
+          },
+          "rowwise": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rowwise"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "output"
+        ],
+        "title": "CodeOutputLink",
+        "description": "A declared input bound to a published file. Row selections stay in the execution."
+      },
       "CodePosition": {
         "properties": {
           "run_id": {
@@ -13587,6 +14430,13 @@
             "type": "array",
             "title": "Artifacts"
           },
+          "output_links": {
+            "items": {
+              "$ref": "#/components/schemas/CodeOutputLink"
+            },
+            "type": "array",
+            "title": "Output Links"
+          },
           "case_results": {
             "anyOf": [
               {
@@ -14015,7 +14865,7 @@
             },
             "type": "array",
             "title": "Labels",
-            "description": "Short meanings of raw codes for charts and reports. Preserve the original codes."
+            "description": "Short meanings of raw codes for charts and reports. An explicit label for the empty string makes it an observed category in that column. Otherwise blank cells are undetermined. Use a distinct code for unknowns in the same column."
           },
           "links": {
             "items": {
@@ -14324,13 +15174,25 @@
             ],
             "description": "Pass the design from the returned selection to retain its comparison."
           },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimatePosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Compare two groups on frozen members. View contributions without rounding."
+          },
           "weighting": {
             "anyOf": [
               {
                 "type": "string",
                 "enum": [
                   "members",
-                  "equal_language"
+                  "equal_language",
+                  "equal_language_within_group"
                 ]
               },
               {
@@ -14355,7 +15217,7 @@
               }
             ],
             "title": "Column Ids",
-            "description": "Row then column IDs of the categorical table. Optional for two columns."
+            "description": "Row then column IDs. Pass the ordered IDs of the source view to reproduce it. For two columns, omission uses canonical order."
           },
           "cell": {
             "anyOf": [
@@ -14446,13 +15308,25 @@
             ],
             "description": "Pass the design from the returned selection to retain its comparison."
           },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimatePosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Compare two groups on frozen members. View contributions without rounding."
+          },
           "weighting": {
             "anyOf": [
               {
                 "type": "string",
                 "enum": [
                   "members",
-                  "equal_language"
+                  "equal_language",
+                  "equal_language_within_group"
                 ]
               },
               {
@@ -14477,7 +15351,7 @@
               }
             ],
             "title": "Column Ids",
-            "description": "Row then column IDs of the categorical table. Optional for two columns."
+            "description": "Row then column IDs. Pass the ordered IDs of the source view to reproduce it. For two columns, omission uses canonical order."
           },
           "cell": {
             "anyOf": [
@@ -14703,6 +15577,20 @@
             "type": "object",
             "title": "Selection"
           },
+          "counterfactual": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterfactual"
+          },
           "matching": {
             "anyOf": [
               {
@@ -14741,9 +15629,20 @@
             "type": "string",
             "enum": [
               "members",
-              "equal_language"
+              "equal_language",
+              "equal_language_within_group"
             ],
             "title": "Weighting"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "columns": {
             "additionalProperties": {
@@ -14894,7 +15793,48 @@
                 "type": "null"
               }
             ],
-            "title": "Levels"
+            "title": "Levels",
+            "description": "Original codes and labels for the requested column, including unavailable codes and declared categories with no observations. Group codes must be nonempty."
+          },
+          "unavailable_codes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Codes",
+            "description": "For levels, codes that cannot define an event or group and the reason for each under the frozen interpretation, selection and code format."
+          },
+          "unavailable_roles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "observed_empty_code",
+                    "observed_whitespace_code"
+                  ]
+                },
+                "propertyNames": {
+                  "enum": [
+                    "event",
+                    "group"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Roles",
+            "description": "For levels, comparison roles unavailable for the entire column because of codes observed in the parent sample. This is a comparison method constraint."
           },
           "members": {
             "anyOf": [
@@ -15010,6 +15950,17 @@
             "minLength": 1,
             "title": "Right",
             "description": "Second exact edition id, possibly the same table with other fields."
+          },
+          "key_alignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyAlignment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for record comparisons across independent key spaces."
           },
           "fields": {
             "anyOf": [
@@ -15317,7 +16268,7 @@
           "chart": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AnalysisFile"
+                "$ref": "#/components/schemas/AnalysisReading"
               },
               {
                 "type": "null"
@@ -15780,6 +16731,27 @@
       },
       "ComparisonSource": {
         "properties": {
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a frozen observation, id is the sample reference. Preserve the original column, object key, observation ID and ordinal."
+          },
+          "member_focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartMemberFocus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sample_reading": {
             "anyOf": [
               {
@@ -16049,12 +17021,13 @@
               }
             ],
             "title": "Language Source",
-            "description": "For matching or candidates, choose a language_source and society_collection_id listed by profiles. Coverage derives the language source from measurement_ids."
+            "description": "For matching or candidates, choose a language_source and society_collection_id listed by profiles. For coverage of language and society measurements, this selects which language source supplies the correspondence."
           },
           "society_collection_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -16286,15 +17259,25 @@
           },
           "event": {
             "type": "string",
-            "minLength": 1,
             "title": "Event",
-            "description": "Shared event code. Keep other observed outcomes in the denominator."
+            "description": "Shared event code. An empty string requires an explicit outcome label in both editions. Keep other observed outcomes in the denominator."
           },
           "left": {
             "$ref": "#/components/schemas/Frame"
           },
           "right": {
             "$ref": "#/components/schemas/Frame"
+          },
+          "key_alignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyAlignment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Without a shared key space or a justified alignment, read each side separately."
           },
           "changed_conditions": {
             "items": {
@@ -16554,6 +17537,33 @@
           "id"
         ],
         "title": "CopyReading"
+      },
+      "Counterfactual": {
+        "properties": {
+          "material_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Material Ids",
+            "description": "Excluded material IDs to test."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Reason",
+            "description": "Why test this alternative?"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "material_ids",
+          "reason"
+        ],
+        "title": "Counterfactual"
       },
       "CoverageCell": {
         "properties": {
@@ -17159,6 +18169,19 @@
                 "withdraw": "#/components/schemas/QuestionAssessment"
               }
             }
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "description": "Only for the researcher's explicit decision or delegation for this particular use, quote their exact words from the current request. Leave null for your own evaluation, organizing, reading or a follow-up question."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
           },
           "reason": {
             "type": "string",
@@ -18390,6 +19413,147 @@
         "title": "DesignUse",
         "description": "One named comparison in an immutable sample design."
       },
+      "DirectOriginal": {
+        "properties": {
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a frozen observation, id is the sample reference. Preserve the original column, object key, observation ID and ordinal."
+          },
+          "member_focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartMemberFocus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "pointer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^/"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pointer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "common_sample",
+              "upload",
+              "observation",
+              "passage",
+              "knowledge",
+              "measurement",
+              "input",
+              "code"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "artifact_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Name"
+          },
+          "selection_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Ids",
+            "description": "Optional exact mark IDs in this original native chart, from code.artifact(mark_query)."
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "DirectOriginal"
+      },
       "DiscardResearchTrial": {
         "properties": {
           "operation_id": {
@@ -18678,6 +19842,277 @@
         ],
         "title": "EditableUserMessage"
       },
+      "EmptyMemberLink": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name"
+          },
+          "society_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key Column",
+            "description": "Original namespaced society key for a paired record, if declared."
+          },
+          "language_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Key Column",
+            "description": "Column with original namespaced language keys, such as wals:<language_id> or grambank:<language_id>."
+          },
+          "member_unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Member Unit",
+            "description": "What each linked member record represents."
+          },
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column",
+            "description": "Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present."
+          },
+          "member_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Group",
+            "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
+          },
+          "member_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "numerator",
+                  "denominator",
+                  "excluded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Role",
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+          },
+          "source_rows_column": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Source Rows Column",
+            "description": "A verified source_rows_column on this plot CSV, identifying the exact members of each mark in ONE saved CSV. Do not copy the indices."
+          },
+          "records": {
+            "type": "integer",
+            "const": 0,
+            "title": "Records",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "artifact_name",
+          "member_unit",
+          "source_rows_column"
+        ],
+        "title": "EmptyMemberLink",
+        "description": "A declared membership set with no records. Never an unfiltered file reference."
+      },
+      "EstimatePosition": {
+        "properties": {
+          "outcome_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Outcome Id",
+            "description": "Exact frozen outcome column."
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category",
+            "description": "Original event code. Omit for a continuous mean."
+          },
+          "contrast": {
+            "$ref": "#/components/schemas/GroupContrast"
+          },
+          "retain_parent_weights": {
+            "type": "boolean",
+            "title": "Retain Parent Weights",
+            "description": "For exact matches only, retain each weight assigned on the full parent.",
+            "default": false
+          },
+          "part": {
+            "type": "string",
+            "enum": [
+              "compared",
+              "reference",
+              "comparison",
+              "reference_event",
+              "comparison_event",
+              "other_group",
+              "removed",
+              "reweighted"
+            ],
+            "title": "Part",
+            "description": "Full denominators by side, events only, other categories, or effects of restriction.",
+            "default": "compared"
+          },
+          "parent_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Index",
+            "description": "A contributor's zero-based parent_index on the unfiltered frozen table."
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search",
+            "description": "Find a contributing language or society by key or name without recalculating."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "outcome_id",
+          "contrast"
+        ],
+        "title": "EstimatePosition",
+        "description": "Select a quantity, then optionally inspect a side or a contribution."
+      },
+      "EstimateSide": {
+        "properties": {
+          "side": {
+            "type": "string",
+            "enum": [
+              "reference",
+              "comparison"
+            ],
+            "title": "Side"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "languages": {
+            "type": "integer",
+            "title": "Languages"
+          },
+          "event_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Rows"
+          },
+          "weighted_numerator": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighted Numerator"
+          },
+          "weight_denominator": {
+            "type": "number",
+            "title": "Weight Denominator"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "side",
+          "code",
+          "label",
+          "estimate",
+          "rows",
+          "languages",
+          "event_rows",
+          "weighted_numerator",
+          "weight_denominator"
+        ],
+        "title": "EstimateSide"
+      },
       "EvidenceLink": {
         "properties": {
           "role": {
@@ -18782,6 +20217,16 @@
             },
             "type": "array",
             "title": "Corrections"
+          },
+          "member_page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -20199,6 +21644,56 @@
       },
       "ExplorationReference": {
         "properties": {
+          "matrix_base": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "joint",
+                  "row",
+                  "column"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Base",
+            "description": "Denominator in original pair order, before display transposition."
+          },
+          "selection_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "selected",
+                  "compare"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Mode",
+            "description": "Omit to highlight members without changing the statistical population."
+          },
+          "site_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Indices",
+            "description": "Positions in this exact frozen list of sample sites. Never a page or a source ID."
+          },
           "missing_scope": {
             "anyOf": [
               {
@@ -20306,6 +21801,16 @@
             "title": "Version",
             "default": "source-exploration-v1"
           },
+          "member_list": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberListReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "read_assets_id": {
             "type": "string",
             "title": "Read Assets Id"
@@ -20384,6 +21889,16 @@
       },
       "ExplorationSelection": {
         "properties": {
+          "statistics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "coverage": {
             "anyOf": [
               {
@@ -20588,6 +22103,18 @@
                 "type": "null"
               }
             ]
+          },
+          "working_copy_changes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "scope",
+                "included_codes"
+              ]
+            },
+            "type": "array",
+            "title": "Working Copy Changes",
+            "description": "Temporary changes relative to adoption. The column's scope and included_codes are the effective selection for this read."
           },
           "scope": {
             "anyOf": [
@@ -21105,6 +22632,12 @@
             "title": "Limit",
             "default": 20
           },
+          "tables_only": {
+            "type": "boolean",
+            "title": "Tables Only",
+            "description": "Only editions with an actual row table.",
+            "default": false
+          },
           "source": {
             "anyOf": [
               {
@@ -21422,6 +22955,27 @@
             ],
             "title": "Basis"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChoiceOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Scope"
+          },
           "readings": {
             "items": {
               "$ref": "#/components/schemas/RecordTarget"
@@ -21457,23 +23011,6 @@
             "type": "array",
             "title": "Cited Records"
           },
-          "cited_files": {
-            "items": {
-              "prefixItems": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "string"
-                }
-              ],
-              "type": "array",
-              "maxItems": 2,
-              "minItems": 2
-            },
-            "type": "array",
-            "title": "Cited Files"
-          },
           "comparisons": {
             "items": {
               "$ref": "#/components/schemas/GraphComparison"
@@ -21491,8 +23028,7 @@
           "positions",
           "analysis_ids",
           "cited_analysis_ids",
-          "cited_records",
-          "cited_files"
+          "cited_records"
         ],
         "title": "GraphFinding"
       },
@@ -21517,6 +23053,42 @@
           "reason": {
             "type": "string",
             "title": "Reason"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChoiceOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope_basis": {
+            "type": "string",
+            "enum": [
+              "current",
+              "frozen",
+              "unspecified"
+            ],
+            "title": "Scope Basis",
+            "default": "unspecified"
+          },
+          "scope_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Limit"
+          },
+          "researcher_confirmed": {
+            "type": "boolean",
+            "title": "Researcher Confirmed",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -21568,11 +23140,13 @@
           "reference": {
             "type": "string",
             "minLength": 1,
+            "pattern": "\\S",
             "title": "Reference"
           },
           "comparison": {
             "type": "string",
             "minLength": 1,
+            "pattern": "\\S",
             "title": "Comparison",
             "description": "Subtract the reference from this group."
           }
@@ -21702,6 +23276,24 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HistoryOriginal": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/PathTarget"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "title"
+        ],
+        "title": "HistoryOriginal"
       },
       "HistoryOverview": {
         "properties": {
@@ -21884,6 +23476,41 @@
               }
             ],
             "title": "Excerpt"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PathTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "work_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Label"
+          },
+          "current_uses": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryUse"
+            },
+            "type": "array",
+            "title": "Current Uses"
+          },
+          "base_materials": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryOriginal"
+            },
+            "type": "array",
+            "title": "Base Materials"
           }
         },
         "additionalProperties": false,
@@ -22083,6 +23710,69 @@
           "total"
         ],
         "title": "HistoryTurns"
+      },
+      "HistoryUse": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PathTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "purpose"
+        ],
+        "title": "HistoryUse",
+        "description": "A present-day use, distinct from what happened at the time of a save."
       },
       "Holdout": {
         "properties": {
@@ -22950,6 +24640,100 @@
         "title": "JudgmentTransition",
         "description": "Addresses on either side of a decision, never copies of the underlying evidence."
       },
+      "KeepMemberList": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExplorationReference"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CodeReference"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "code": "#/components/schemas/CodeReference",
+                    "exploration": "#/components/schemas/ExplorationReference"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "alongside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "KeepMemberList"
+      },
+      "KeyAlignment": {
+        "properties": {
+          "basis": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Basis",
+            "description": "Explain why these keys identify the same units at the intended level, including source, variety, community and time where relevant. Equal codes alone are insufficient."
+          },
+          "pairs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/KeyPair"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairs",
+            "description": "Exhaustive one-to-one links for this trial. Other keys stay separate, even if equal. Omit only to declare exact key equality in column order across both editions."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "basis"
+        ],
+        "title": "KeyAlignment",
+        "description": "A trial correspondence for these two editions, independent of language assignment."
+      },
       "KeyComparison": {
         "properties": {
           "member_source": {
@@ -22961,7 +24745,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional saved unit table for checking membership, contributions and revisions."
+            "description": "Calculate from these eligible units when supplied. Saved summary cells are checked against the original counts or weights and retained for inspection."
           },
           "kind": {
             "type": "string",
@@ -23021,6 +24805,34 @@
           "focal"
         ],
         "title": "KeyComparison"
+      },
+      "KeyPair": {
+        "properties": {
+          "left": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Left"
+          },
+          "right": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Right"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left",
+          "right"
+        ],
+        "title": "KeyPair",
+        "description": "Two exact saved keys in their respective column orders. Preserve leading zeros."
       },
       "Kind": {
         "type": "string",
@@ -23272,6 +25084,19 @@
               }
             ],
             "title": "Glottocode Column"
+          },
+          "language_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Key Column",
+            "description": "Explicit namespaced object key. The within-group key need not be one."
           }
         },
         "additionalProperties": false,
@@ -23324,6 +25149,30 @@
         "type": "object",
         "title": "LanguageMaterialScope"
       },
+      "LanguageShares": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "comparison": {
+            "type": "string",
+            "title": "Comparison"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "reference",
+          "comparison"
+        ],
+        "title": "LanguageShares"
+      },
       "LaterSavedReport": {
         "properties": {
           "id": {
@@ -23348,6 +25197,41 @@
         ],
         "title": "LaterSavedReport",
         "description": "A later published report that is separate from the mandate's delivery."
+      },
+      "ListMember": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "language_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Language Keys"
+          },
+          "society_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "language_keys",
+          "society_key"
+        ],
+        "title": "ListMember",
+        "description": "All endpoint keys on one observation or link. A Glottocode is not an endpoint."
       },
       "LiteratureMaterial": {
         "properties": {
@@ -23847,7 +25731,8 @@
               "unresolved_correspondence",
               "single"
             ],
-            "title": "Connection"
+            "title": "Connection",
+            "description": "single means a one-column sample. For multiple columns, matching the same language or society counts as connected, even if some values are unavailable."
           },
           "unavailable": {
             "items": {
@@ -24050,6 +25935,11 @@
             "type": "string",
             "minLength": 1,
             "title": "Id"
+          },
+          "reference_only": {
+            "type": "boolean",
+            "title": "Reference Only",
+            "description": "Retained with a discussion. Explicitly save it before using it for delivery."
           }
         },
         "additionalProperties": false,
@@ -24259,6 +26149,17 @@
               }
             ]
           },
+          "saved_scope_sides": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "language",
+                "society"
+              ]
+            },
+            "type": "array",
+            "title": "Saved Scope Sides"
+          },
           "reductionId": {
             "anyOf": [
               {
@@ -24269,11 +26170,82 @@
               }
             ],
             "title": "Reductionid"
+          },
+          "selected_components": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Selected Components"
+          },
+          "component_material_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Component Material Ids"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "MaterialProcessingDraft"
+      },
+      "MaterialReadingSummary": {
+        "properties": {
+          "material": {
+            "$ref": "#/components/schemas/Material"
+          },
+          "scope_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Scope Labels"
+          },
+          "interpretation": {
+            "type": "string",
+            "title": "Interpretation"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "source_declaration": {
+            "type": "boolean",
+            "title": "Source Declaration"
+          },
+          "included_labels": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Included Labels",
+            "description": "Source labels in the same order as the included codes."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "material",
+          "interpretation",
+          "source_declaration"
+        ],
+        "title": "MaterialReadingSummary",
+        "description": "A catalogue row. The cited version opens the full original reading."
       },
       "MaterialReference": {
         "properties": {
@@ -24287,6 +26259,18 @@
             "type": "string",
             "minLength": 1,
             "title": "Material Id"
+          },
+          "adoption_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adoption Digest"
           },
           "concept": {
             "anyOf": [
@@ -24306,6 +26290,47 @@
           "material_id"
         ],
         "title": "MaterialReference"
+      },
+      "MaterialRunInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "adoption": {
+            "$ref": "#/components/schemas/ContentReference"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/SampleOutput"
+            },
+            "type": "array",
+            "title": "Outputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "adoption",
+          "title"
+        ],
+        "title": "MaterialRunInput",
+        "description": "One exact material version in a mount, possibly through a named intermediate."
       },
       "MaterialScopeNode": {
         "properties": {
@@ -24451,6 +26476,19 @@
             "type": "array",
             "minItems": 1,
             "title": "Material Ids"
+          },
+          "member_list_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member List Ref",
+            "description": "Use this saved roster of exact original records or pairs with the requested materials."
           },
           "society_collection_id": {
             "anyOf": [
@@ -24691,6 +26729,24 @@
           "adopted": {
             "type": "boolean",
             "title": "Adopted"
+          },
+          "scope_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Scope Labels"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Material"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact material for an explicitly requested adoption digest."
           }
         },
         "additionalProperties": false,
@@ -24741,6 +26797,221 @@
           "scope"
         ],
         "title": "MeasurementUse"
+      },
+      "MemberListPage": {
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/MemberListSummary"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/ListMember"
+            },
+            "type": "array",
+            "title": "Members"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExplorationReference"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CodeReference"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "code": "#/components/schemas/CodeReference",
+                    "exploration": "#/components/schemas/ExplorationReference"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "alongside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "added": {
+            "items": {
+              "$ref": "#/components/schemas/ListMember"
+            },
+            "type": "array",
+            "title": "Added"
+          },
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/ListMember"
+            },
+            "type": "array",
+            "title": "Removed"
+          },
+          "rule_columns": {
+            "items": {
+              "$ref": "#/components/schemas/RuleColumn"
+            },
+            "type": "array",
+            "title": "Rule Columns"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "members",
+          "source",
+          "alongside",
+          "added",
+          "removed"
+        ],
+        "title": "MemberListPage"
+      },
+      "MemberListReading": {
+        "properties": {
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "matched": {
+            "type": "integer",
+            "title": "Matched"
+          },
+          "unmatched": {
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedMember"
+            },
+            "type": "array",
+            "title": "Unmatched"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ref",
+          "title",
+          "count",
+          "matched",
+          "unmatched"
+        ],
+        "title": "MemberListReading"
+      },
+      "MemberListSummary": {
+        "properties": {
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "parent_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Ref"
+          },
+          "edition": {
+            "type": "integer",
+            "title": "Edition"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "added_count": {
+            "type": "integer",
+            "title": "Added Count"
+          },
+          "removed_count": {
+            "type": "integer",
+            "title": "Removed Count"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ref",
+          "title",
+          "count",
+          "parent_ref",
+          "edition",
+          "created_at",
+          "added_count",
+          "removed_count",
+          "rule"
+        ],
+        "title": "MemberListSummary"
+      },
+      "MemberPage": {
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "offset",
+          "total"
+        ],
+        "title": "MemberPage"
       },
       "MembershipChange": {
         "properties": {
@@ -26115,6 +28386,47 @@
         "title": "OriginLink",
         "description": "Keep the actual foreign keys, including repeated origins, in selected columns."
       },
+      "OriginalRunInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "target": {
+            "$ref": "#/components/schemas/RecordTarget"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/SampleOutput"
+            },
+            "type": "array",
+            "title": "Outputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "target"
+        ],
+        "title": "OriginalRunInput",
+        "description": "One uploaded original or study coding edition reachable from this mount."
+      },
       "OtherReading": {
         "properties": {
           "source_ref": {
@@ -26425,6 +28737,35 @@
         ],
         "title": "PairingChoice",
         "description": "A researcher's disposition of a specific frozen scenario, local to a question."
+      },
+      "PairingReference": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref",
+            "description": "A frozen, unfiltered paired sample in this study. Carries all society decisions, including those without usable values."
+          },
+          "scenario_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Ref",
+            "description": "Optional saved alternative for that very sample. Omitting it keeps the table unchanged."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref"
+        ],
+        "title": "PairingReference",
+        "description": "Reuse decisions before observing any measurement availability."
       },
       "PairingReview": {
         "properties": {
@@ -26929,6 +29270,27 @@
       },
       "PathTarget": {
         "properties": {
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a frozen observation, id is the sample reference. Preserve the original column, object key, observation ID and ordinal."
+          },
+          "member_focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartMemberFocus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sample_reading": {
             "anyOf": [
               {
@@ -27522,6 +29884,29 @@
         ],
         "title": "ProcessingCategoryGroup"
       },
+      "ProcessingDraftOut": {
+        "properties": {
+          "research_id": {
+            "type": "string",
+            "title": "Research Id"
+          },
+          "page": {
+            "$ref": "#/components/schemas/ProcessingPage"
+          },
+          "discarded": {
+            "type": "boolean",
+            "title": "Discarded"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "research_id",
+          "page",
+          "discarded"
+        ],
+        "title": "ProcessingDraftOut"
+      },
       "ProcessingLayoutDraft": {
         "properties": {
           "groups": {
@@ -27557,7 +29942,14 @@
         "properties": {
           "id": {
             "type": "string",
+            "minLength": 1,
             "title": "Id"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision",
+            "default": 0
           },
           "title": {
             "type": "string",
@@ -27582,11 +29974,6 @@
           },
           "draft": {
             "$ref": "#/components/schemas/MaterialProcessingDraft"
-          },
-          "open": {
-            "type": "boolean",
-            "title": "Open",
-            "default": true
           },
           "source_trial_id": {
             "anyOf": [
@@ -28054,6 +30441,10 @@
             "type": "string",
             "title": "File Sha256"
           },
+          "reading_id": {
+            "type": "string",
+            "title": "Reading Id"
+          },
           "chapter": {
             "additionalProperties": true,
             "type": "object",
@@ -28099,6 +30490,7 @@
           "document_id",
           "unit_id",
           "file_sha256",
+          "reading_id",
           "chapter",
           "scope",
           "kind",
@@ -28478,6 +30870,34 @@
             "type": "string",
             "title": "Title"
           },
+          "finding_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChoiceOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "source",
+                  "program_fact",
+                  "researcher_decision",
+                  "inference",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
           "judgment_kind": {
             "anyOf": [
               {
@@ -28719,6 +31139,17 @@
           "origin": {
             "$ref": "#/components/schemas/ChoiceOrigin"
           },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
+          },
           "created_at": {
             "type": "string",
             "title": "Created At"
@@ -28785,6 +31216,56 @@
         ],
         "title": "QuestionChange"
       },
+      "QuestionEvidence": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/DirectOriginal"
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Purpose"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "support",
+                  "check",
+                  "limit",
+                  "reference",
+                  "challenge",
+                  "subject"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "purpose"
+        ],
+        "title": "QuestionEvidence"
+      },
       "QuestionFindings": {
         "properties": {
           "research_id": {
@@ -28849,6 +31330,48 @@
           "text"
         ],
         "title": "QuestionLink"
+      },
+      "QuestionMaterial": {
+        "properties": {
+          "adoption": {
+            "$ref": "#/components/schemas/ContentReference",
+            "description": "Exact adoption from a registered material. Its id is the material ID."
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Purpose"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "adopted",
+              "alternative",
+              "candidate"
+            ],
+            "title": "Role",
+            "default": "adopted"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adoption",
+          "purpose"
+        ],
+        "title": "QuestionMaterial"
       },
       "QuestionOut": {
         "properties": {
@@ -29118,6 +31641,89 @@
           "values"
         ],
         "title": "RawFieldFilter"
+      },
+      "ReadSelectedSites": {
+        "properties": {
+          "matrix_base": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "joint",
+                  "row",
+                  "column"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Base",
+            "description": "Denominator in original pair order, before display transposition."
+          },
+          "selection_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "selected",
+                  "compare"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Mode",
+            "description": "Omit to highlight members without changing the statistical population."
+          },
+          "site_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Indices",
+            "description": "Positions in this exact frozen list of sample sites. Never a page or a source ID."
+          },
+          "query": {
+            "$ref": "#/components/schemas/ResearchExplorationQuery"
+          },
+          "common_sample_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common Sample Ref"
+          },
+          "object_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Object Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query",
+          "object_keys"
+        ],
+        "title": "ReadSelectedSites"
       },
       "ReaderState": {
         "properties": {
@@ -29566,6 +32172,10 @@
             "type": "string",
             "title": "Id"
           },
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
           "question": {
             "type": "string",
             "title": "Question"
@@ -29603,12 +32213,34 @@
         "type": "object",
         "required": [
           "id",
+          "question_id",
           "question",
           "reason",
           "before",
           "after"
         ],
         "title": "ReadingUpdate"
+      },
+      "ReapplyMemberList": {
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Ref"
+          },
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ref",
+          "sample_ref"
+        ],
+        "title": "ReapplyMemberList"
       },
       "Recipe": {
         "properties": {
@@ -29685,6 +32317,27 @@
       },
       "RecordTarget": {
         "properties": {
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a frozen observation, id is the sample reference. Preserve the original column, object key, observation ID and ordinal."
+          },
+          "member_focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartMemberFocus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sample_reading": {
             "anyOf": [
               {
@@ -30994,6 +33647,16 @@
             "type": "array",
             "title": "Final Review Limitations"
           },
+          "evidence_updates": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ReviewCause"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Evidence Updates"
+          },
           "judgment_citations": {
             "items": {
               "$ref": "#/components/schemas/ReportCitation"
@@ -31007,16 +33670,6 @@
             },
             "type": "object",
             "title": "Judgment Updates"
-          },
-          "evidence_updates": {
-            "additionalProperties": {
-              "items": {
-                "$ref": "#/components/schemas/ReviewCause"
-              },
-              "type": "array"
-            },
-            "type": "object",
-            "title": "Evidence Updates"
           },
           "narrative": {
             "anyOf": [
@@ -32094,7 +34747,30 @@
               }
             ],
             "title": "Input Materials",
-            "description": "Only supply exact working copies to preview changed adoptions; omit for shelf materials."
+            "description": "Omit to read saved materials. To preview a different scope or selection, retain each saved material's id, measurement and adoption in its working copy. This field cannot register new materials."
+          },
+          "pairing_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "member_list_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member List Ref",
+            "description": "Pinned list of original records or pairs. Never copy candidate indices to a new frame."
           },
           "society_collection_id": {
             "anyOf": [
@@ -32696,6 +35372,13 @@
           "view": {
             "$ref": "#/components/schemas/ViewState"
           },
+          "processing_drafts": {
+            "items": {
+              "$ref": "#/components/schemas/ProcessingPage"
+            },
+            "type": "array",
+            "title": "Processing Drafts"
+          },
           "updated_at": {
             "type": "string",
             "title": "Updated At"
@@ -32854,6 +35537,36 @@
             },
             "type": "array",
             "title": "Uses"
+          },
+          "evidence_uses": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/QuestionEvidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Uses",
+            "description": "Direct evidence outside an analysis. Omit to retain; [] to unlink all."
+          },
+          "material_uses": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/QuestionMaterial"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material Uses",
+            "description": "One adopted version per material in this question. Pass [] to unlink all."
           }
         },
         "additionalProperties": false,
@@ -33293,7 +36006,7 @@
           },
           "selections": {
             "items": {
-              "$ref": "#/components/schemas/ViewObject"
+              "$ref": "#/components/schemas/ViewObject-Output"
             },
             "type": "array",
             "title": "Selections"
@@ -33313,6 +36026,26 @@
             "type": "array",
             "title": "Comparison Refs",
             "description": "Reuse a comparison already computed for an exact saved finding."
+          },
+          "empty_members": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/EmptyMemberLink"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Empty Members"
+          },
+          "linked_rows": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ChartRecordLink"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Linked Rows"
           },
           "columns": {
             "items": {
@@ -33494,7 +36227,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional saved unit table for checking membership, contributions and revisions."
+            "description": "Calculate from these eligible units when supplied. Saved summary cells are checked against the original counts or weights and retained for inspection."
           },
           "kind": {
             "type": "string",
@@ -33584,6 +36317,53 @@
         ],
         "title": "ResolvedKeyComparison"
       },
+      "ResolvedPairing": {
+        "properties": {
+          "origin": {
+            "$ref": "#/components/schemas/PairingReference"
+          },
+          "language_source": {
+            "type": "string",
+            "enum": [
+              "grambank",
+              "wals"
+            ],
+            "title": "Language Source"
+          },
+          "society_collection_id": {
+            "type": "string",
+            "title": "Society Collection Id"
+          },
+          "profile_id": {
+            "type": "string",
+            "title": "Profile Id"
+          },
+          "read_assets_id": {
+            "type": "string",
+            "title": "Read Assets Id"
+          },
+          "decisions": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Decisions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "origin",
+          "language_source",
+          "society_collection_id",
+          "profile_id",
+          "read_assets_id",
+          "decisions"
+        ],
+        "title": "ResolvedPairing",
+        "description": "Research-owned input, never parsed from a client-supplied list of matches."
+      },
       "ResolvedWeightCell": {
         "properties": {
           "run_id": {
@@ -33612,7 +36392,7 @@
           "value": {
             "type": "string",
             "title": "Value",
-            "description": "Original CSV text used in the weight sum."
+            "description": "Original CSV text, including any display rounding."
           }
         },
         "additionalProperties": false,
@@ -33674,6 +36454,61 @@
           "rate"
         ],
         "title": "ResolvedWeightedComparisonGroup"
+      },
+      "RestrictionEffect": {
+        "properties": {
+          "full": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full"
+          },
+          "retained": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained"
+          },
+          "redistributed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redistributed"
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed"
+          },
+          "reweighted": {
+            "type": "integer",
+            "title": "Reweighted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "full",
+          "retained",
+          "redistributed",
+          "removed",
+          "reweighted"
+        ],
+        "title": "RestrictionEffect"
       },
       "ResultSource": {
         "properties": {
@@ -34137,6 +36972,61 @@
         ],
         "title": "RevisionOut"
       },
+      "RuleColumn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "levels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Levels"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "levels"
+        ],
+        "title": "RuleColumn"
+      },
+      "RuleFields": {
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/RuleColumn"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "groups": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "columns",
+          "groups"
+        ],
+        "title": "RuleFields"
+      },
       "RunProgress": {
         "properties": {
           "phase": {
@@ -34209,6 +37099,41 @@
         ],
         "title": "RunProgress"
       },
+      "SampleAnalysis": {
+        "properties": {
+          "analysis_id": {
+            "type": "string",
+            "title": "Analysis Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "attached_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Attached Refs"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/SampleQuestionUse"
+            },
+            "type": "array",
+            "title": "Questions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_id",
+          "title",
+          "attached_refs",
+          "questions"
+        ],
+        "title": "SampleAnalysis"
+      },
       "SampleCell": {
         "properties": {
           "row": {
@@ -34273,6 +37198,54 @@
           "members"
         ],
         "title": "SampleCell"
+      },
+      "SampleCitation": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "sample_ref": {
+            "type": "string",
+            "title": "Sample Ref"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "target",
+              "evidence"
+            ],
+            "title": "Role"
+          },
+          "target_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_id",
+          "title",
+          "status",
+          "sample_ref",
+          "role"
+        ],
+        "title": "SampleCitation"
       },
       "SampleColumn": {
         "properties": {
@@ -34371,6 +37344,29 @@
               }
             ],
             "title": "Included Codes"
+          },
+          "empty_string_is_category": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty String Is Category",
+            "description": "True if the declared empty code is an adopted outcome category."
+          },
+          "working_copy_changes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "scope",
+                "included_codes"
+              ]
+            },
+            "type": "array",
+            "title": "Working Copy Changes"
           }
         },
         "additionalProperties": false,
@@ -34603,6 +37599,17 @@
             "title": "Weighting",
             "description": "Optional explicit allocation. For language comparisons, the default divides one vote across each language's retained pairs."
           },
+          "counterfactual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Counterfactual"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Explicit separate what-if analysis only. Does not lift any exclusion."
+          },
           "matching_language_source": {
             "anyOf": [
               {
@@ -34618,10 +37625,21 @@
             ],
             "title": "Matching Language Source"
           },
+          "pairing_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "society_collection_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -34657,6 +37675,66 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SampleDesign"
+      },
+      "SampleDesignUse": {
+        "properties": {
+          "design_ref": {
+            "type": "string",
+            "title": "Design Ref"
+          },
+          "joint_ref": {
+            "type": "string",
+            "title": "Joint Ref"
+          },
+          "use": {
+            "type": "string",
+            "title": "Use"
+          },
+          "sample_ref": {
+            "type": "string",
+            "title": "Sample Ref"
+          },
+          "weighting": {
+            "type": "string",
+            "enum": [
+              "members",
+              "equal_language"
+            ],
+            "title": "Weighting"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "question_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "design_ref",
+          "joint_ref",
+          "use",
+          "sample_ref",
+          "weighting"
+        ],
+        "title": "SampleDesignUse"
       },
       "SampleDistribution": {
         "properties": {
@@ -34733,6 +37811,129 @@
           "topology"
         ],
         "title": "SampleDistribution"
+      },
+      "SampleEstimate": {
+        "properties": {
+          "statistic": {
+            "type": "string",
+            "enum": [
+              "mean",
+              "proportion"
+            ],
+            "title": "Statistic"
+          },
+          "event_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Label"
+          },
+          "direction": {
+            "type": "string",
+            "const": "comparison_minus_reference",
+            "title": "Direction"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/EstimateSide"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "allocation_rows": {
+            "type": "integer",
+            "title": "Allocation Rows"
+          },
+          "compared_rows": {
+            "type": "integer",
+            "title": "Compared Rows"
+          },
+          "language_count": {
+            "type": "integer",
+            "title": "Language Count"
+          },
+          "shared_languages": {
+            "type": "integer",
+            "title": "Shared Languages"
+          },
+          "shared_observations": {
+            "type": "integer",
+            "title": "Shared Observations"
+          },
+          "other_group": {
+            "type": "integer",
+            "title": "Other Group"
+          },
+          "selected_rows": {
+            "type": "integer",
+            "title": "Selected Rows"
+          },
+          "selected_language": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LanguageShares"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restriction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestrictionEffect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "method_references": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Method References"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "statistic",
+          "event_label",
+          "direction",
+          "estimate",
+          "groups",
+          "allocation_rows",
+          "compared_rows",
+          "language_count",
+          "shared_languages",
+          "shared_observations",
+          "other_group",
+          "selected_rows",
+          "restriction",
+          "method_references"
+        ],
+        "title": "SampleEstimate"
       },
       "SampleFormationStage": {
         "properties": {
@@ -34842,6 +38043,163 @@
         ],
         "title": "SampleFormationStages"
       },
+      "SampleInput": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "title": "Sample Ref"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "members",
+                  "equal_language",
+                  "equal_language_within_group"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting"
+          },
+          "sample_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scenario_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Ref"
+          },
+          "population": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "joint",
+                  "eligible"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Population"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisFile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selected_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Rows"
+          },
+          "pointer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pointer"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/SampleOutput"
+            },
+            "type": "array",
+            "title": "Outputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref",
+          "kind",
+          "name"
+        ],
+        "title": "SampleInput"
+      },
+      "SampleLinks": {
+        "properties": {
+          "analyses": {
+            "items": {
+              "$ref": "#/components/schemas/SampleAnalysis"
+            },
+            "type": "array",
+            "title": "Analyses"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/SampleRun"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/SampleCitation"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "reuse": {
+            "items": {
+              "$ref": "#/components/schemas/SampleReuse"
+            },
+            "type": "array",
+            "title": "Reuse"
+          },
+          "designs": {
+            "items": {
+              "$ref": "#/components/schemas/SampleDesignUse"
+            },
+            "type": "array",
+            "title": "Designs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SampleLinks"
+      },
       "SampleMatchingBinding": {
         "properties": {
           "language_source": {
@@ -34872,6 +38230,49 @@
               "frozen"
             ],
             "title": "Selection"
+          },
+          "table_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Ref"
+          },
+          "reused_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retained_decisions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained Decisions"
+          },
+          "outside_table": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outside Table"
           }
         },
         "additionalProperties": false,
@@ -35002,6 +38403,104 @@
         ],
         "title": "SampleMemberIdentity"
       },
+      "SampleOutput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source_rows_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Rows Column"
+          },
+          "pairing_side": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "baseline",
+                  "scenario",
+                  "both"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairing Side"
+          },
+          "selected_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "SampleOutput",
+        "description": "One published output for which this input was explicitly specified."
+      },
+      "SampleQuestionUse": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "text",
+          "purpose"
+        ],
+        "title": "SampleQuestionUse"
+      },
       "SampleReading": {
         "properties": {
           "design": {
@@ -35028,10 +38527,21 @@
             "type": "string",
             "enum": [
               "members",
-              "equal_language"
+              "equal_language",
+              "equal_language_within_group"
             ],
             "title": "Weighting",
             "default": "members"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstimatePosition"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "axes": {
             "anyOf": [
@@ -35102,6 +38612,124 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SampleReading"
+      },
+      "SampleReuse": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "title": "Sample Ref"
+          },
+          "from_ref": {
+            "type": "string",
+            "title": "From Ref"
+          },
+          "scenario_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref",
+          "from_ref"
+        ],
+        "title": "SampleReuse"
+      },
+      "SampleRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "stopped",
+              "timed_out"
+            ],
+            "title": "Status"
+          },
+          "sample_selection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Selection"
+          },
+          "weighting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/SampleInput"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "materials": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialRunInput"
+            },
+            "type": "array",
+            "title": "Materials"
+          },
+          "originals": {
+            "items": {
+              "$ref": "#/components/schemas/OriginalRunInput"
+            },
+            "type": "array",
+            "title": "Originals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "title",
+          "analysis_id",
+          "status",
+          "inputs"
+        ],
+        "title": "SampleRun"
       },
       "SampleSupport": {
         "properties": {
@@ -35284,15 +38912,14 @@
           "category": {
             "anyOf": [
               {
-                "type": "string",
-                "minLength": 1
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Category",
-            "description": "Exact outcome code for a proportion."
+            "description": "Exact outcome code for a proportion. Empty only for an adopted category."
           },
           "contrast": {
             "anyOf": [
@@ -35459,7 +39086,7 @@
           },
           "selections": {
             "items": {
-              "$ref": "#/components/schemas/ViewObject"
+              "$ref": "#/components/schemas/ViewObject-Input"
             },
             "type": "array",
             "title": "Selections"
@@ -35675,6 +39302,31 @@
           "basis"
         ],
         "title": "SaveMeasurementInterpretation"
+      },
+      "SaveProcessingDraft": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 8,
+            "title": "Operation Id"
+          },
+          "page": {
+            "$ref": "#/components/schemas/ProcessingPage"
+          },
+          "discard": {
+            "type": "boolean",
+            "title": "Discard",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "page"
+        ],
+        "title": "SaveProcessingDraft"
       },
       "SaveReadings": {
         "properties": {
@@ -36147,6 +39799,45 @@
         ],
         "title": "SaveView"
       },
+      "SavedColumn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "measurement_id": {
+            "type": "string",
+            "title": "Measurement Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Material"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "measurement_id",
+          "name",
+          "unit"
+        ],
+        "title": "SavedColumn"
+      },
       "SavedReductionOut": {
         "properties": {
           "reduction": {
@@ -36159,6 +39850,113 @@
           "reduction"
         ],
         "title": "SavedReductionOut"
+      },
+      "SavedSample": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "title": "Sample Ref"
+          },
+          "member_list_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member List Ref"
+          },
+          "member_list_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member List Title"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/SavedColumn"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "original_language",
+              "original_society",
+              "language_society_pair"
+            ],
+            "title": "Unit"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "language_count": {
+            "type": "integer",
+            "title": "Language Count"
+          },
+          "society_count": {
+            "type": "integer",
+            "title": "Society Count"
+          },
+          "exact_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Count"
+          },
+          "exact_language_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Language Count"
+          },
+          "matching": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SampleMatchingBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counterfactual": {
+            "type": "boolean",
+            "title": "Counterfactual",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref",
+          "columns",
+          "unit",
+          "count",
+          "language_count",
+          "society_count",
+          "matching"
+        ],
+        "title": "SavedSample"
       },
       "SavedTransformOut": {
         "properties": {
@@ -37013,6 +40811,183 @@
         ],
         "title": "SelectedCodeRun"
       },
+      "SelectionComparison": {
+        "properties": {
+          "selected": {
+            "$ref": "#/components/schemas/DescriptiveSummary"
+          },
+          "remainder": {
+            "$ref": "#/components/schemas/DescriptiveSummary"
+          },
+          "selected_objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Objects"
+          },
+          "remainder_objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Remainder Objects"
+          },
+          "shared_objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Shared Objects"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected",
+          "remainder",
+          "selected_objects",
+          "remainder_objects",
+          "shared_objects"
+        ],
+        "title": "SelectionComparison"
+      },
+      "SelectionMatrix": {
+        "properties": {
+          "column_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Column Ids"
+          },
+          "total_weight": {
+            "type": "number",
+            "title": "Total Weight"
+          },
+          "row_totals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Row Totals"
+          },
+          "column_totals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Column Totals"
+          },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/DescriptiveCell"
+            },
+            "type": "array",
+            "title": "Cells"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column_ids",
+          "total_weight",
+          "row_totals",
+          "column_totals",
+          "cells"
+        ],
+        "title": "SelectionMatrix"
+      },
+      "SelectionRule": {
+        "properties": {
+          "sample_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sample Ref"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/AuditPosition"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sample_ref",
+          "audit"
+        ],
+        "title": "SelectionRule"
+      },
+      "SelectionScope": {
+        "properties": {
+          "matrix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionMatrix"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidate_units": {
+            "type": "integer",
+            "title": "Candidate Units"
+          },
+          "common_units": {
+            "type": "integer",
+            "title": "Common Units"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/DescriptiveDistribution"
+            },
+            "type": "array",
+            "title": "Variables"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "candidate_units",
+          "common_units",
+          "variables"
+        ],
+        "title": "SelectionScope"
+      },
+      "SelectionStatistics": {
+        "properties": {
+          "full": {
+            "$ref": "#/components/schemas/SelectionScope"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/SelectionScope"
+          },
+          "remainder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shared_objects": {
+            "type": "integer",
+            "title": "Shared Objects"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "full",
+          "selected",
+          "shared_objects"
+        ],
+        "title": "SelectionStatistics"
+      },
       "ShelfDeliveryItem": {
         "properties": {
           "label": {
@@ -37689,6 +41664,52 @@
         ],
         "title": "SourcePosition"
       },
+      "SourceRecord": {
+        "properties": {
+          "column_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Column Id"
+          },
+          "object_key": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Object Key"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id"
+          },
+          "ordinal": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ordinal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column_id",
+          "object_key"
+        ],
+        "title": "SourceRecord",
+        "description": "A source row before pairing or filtering, addressed within a frozen sample."
+      },
       "SourceReference": {
         "properties": {
           "result_ref": {
@@ -38164,6 +42185,20 @@
             ],
             "title": "Parent Id"
           },
+          "parent_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Message Event Id",
+            "description": "Visible message selecting a specific turn of the parent discussion."
+          },
           "activity_id": {
             "anyOf": [
               {
@@ -38429,6 +42464,20 @@
           "source_count"
         ],
         "title": "Summary"
+      },
+      "TableDirectory": {
+        "properties": {
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/SavedSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TableDirectory"
       },
       "TableInfo": {
         "properties": {
@@ -40077,6 +44126,28 @@
             "title": "Origin",
             "default": "user"
           },
+          "user_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Message Event Id"
+          },
+          "assistant_message_event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assistant Message Event Id"
+          },
           "references": {
             "items": {
               "$ref": "#/components/schemas/TaskReferenceSummary"
@@ -41448,6 +45519,63 @@
         ],
         "title": "TrialSnapshot"
       },
+      "TurnLink": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/PathTarget"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "purpose": {
+            "type": "string",
+            "title": "Purpose"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id"
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed"
+          },
+          "current_uses": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryUse"
+            },
+            "type": "array",
+            "title": "Current Uses"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "title",
+          "purpose"
+        ],
+        "title": "TurnLink",
+        "description": "A particular original as cited in this revision, including removed links."
+      },
       "TurnNote": {
         "properties": {
           "id": {
@@ -41458,6 +45586,10 @@
             "type": "string",
             "enum": [
               "question",
+              "organization",
+              "concept",
+              "comparison",
+              "sample_design",
               "clarify",
               "adopt",
               "apply",
@@ -41627,6 +45759,23 @@
               }
             ],
             "title": "Previous Id"
+          },
+          "edition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/TurnLink"
+            },
+            "type": "array",
+            "title": "Links"
           },
           "scopes": {
             "items": {
@@ -41851,6 +46000,71 @@
           "group"
         ],
         "title": "UnitReading"
+      },
+      "UnmatchedMember": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "language_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Language Keys"
+          },
+          "society_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "different_source",
+              "outside_scope",
+              "changed_pair",
+              "ambiguous"
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "language_keys",
+          "society_key",
+          "reason"
+        ],
+        "title": "UnmatchedMember"
+      },
+      "UnresolvedRowLink": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source_rows_column": {
+            "type": "string",
+            "title": "Source Rows Column"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "source_rows_column"
+        ],
+        "title": "UnresolvedRowLink",
+        "description": "One unverified position column on the containing output artifact."
       },
       "UploadInput": {
         "properties": {
@@ -42709,6 +46923,14 @@
             "minLength": 1,
             "title": "Y"
           },
+          "member_links": {
+            "items": {
+              "$ref": "#/components/schemas/ChartMemberLink"
+            },
+            "type": "array",
+            "title": "Member Links",
+            "description": "Reuse verified row links as members only when those records are the subjects represented. Otherwise the linked records remain calculation evidence."
+          },
           "measure": {
             "anyOf": [
               {
@@ -42950,7 +47172,7 @@
         ],
         "title": "ViewMembers"
       },
-      "ViewObject": {
+      "ViewObject-Input": {
         "properties": {
           "id": {
             "type": "string",
@@ -42969,7 +47191,7 @@
           },
           "sources": {
             "items": {
-              "$ref": "#/components/schemas/ViewSource"
+              "$ref": "#/components/schemas/ViewSource-Input"
             },
             "type": "array",
             "minItems": 1,
@@ -42993,8 +47215,64 @@
         ],
         "title": "ViewObject"
       },
-      "ViewSource": {
+      "ViewObject-Output": {
         "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Label"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ViewSource-Output"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Sources"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/ViewMembers"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "unit",
+          "sources"
+        ],
+        "title": "ViewObject"
+      },
+      "ViewSource-Input": {
+        "properties": {
+          "society_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key Column",
+            "description": "Original namespaced society key for a paired record, if declared."
+          },
           "language_key_column": {
             "anyOf": [
               {
@@ -43053,7 +47331,8 @@
                 "type": "string",
                 "enum": [
                   "numerator",
-                  "denominator"
+                  "denominator",
+                  "excluded"
                 ]
               },
               {
@@ -43061,7 +47340,7 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups."
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
           },
           "sample_members": {
             "type": "boolean",
@@ -43092,6 +47371,142 @@
             "type": "array",
             "minItems": 1,
             "title": "Row Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "artifact_name",
+          "row_indices"
+        ],
+        "title": "ViewSource"
+      },
+      "ViewSource-Output": {
+        "properties": {
+          "society_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key Column",
+            "description": "Original namespaced society key for a paired record, if declared."
+          },
+          "language_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language Key Column",
+            "description": "Column with original namespaced language keys, such as wals:<language_id> or grambank:<language_id>."
+          },
+          "member_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Unit",
+            "description": "What one source row represents. Describing it does not make it a sample member."
+          },
+          "glottocode_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glottocode Column",
+            "description": "Optional CSV column containing member Glottocodes. A column named glottocode is recognized automatically when present."
+          },
+          "member_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Group",
+            "description": "Optional label for this subset of sample_members, e.g. the outcome category within a denominator."
+          },
+          "member_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "numerator",
+                  "denominator",
+                  "excluded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Role",
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
+          },
+          "sample_members": {
+            "type": "boolean",
+            "title": "Sample Members",
+            "description": "True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "artifact_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Artifact Name"
+          },
+          "row_indices": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Row Indices"
+          },
+          "derived_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Derived From",
+            "description": "Set by the resolver only. Never persist these indices in an authored chart.",
+            "readOnly": true
           }
         },
         "additionalProperties": false,
@@ -43199,12 +47614,12 @@
             ],
             "title": "Active Exploration Id"
           },
-          "processing_pages": {
+          "open_processing_ids": {
             "items": {
-              "$ref": "#/components/schemas/ProcessingPage"
+              "type": "string"
             },
             "type": "array",
-            "title": "Processing Pages"
+            "title": "Open Processing Ids"
           },
           "active_processing_id": {
             "anyOf": [
@@ -43299,6 +47714,18 @@
             ],
             "title": "Card Material Id"
           },
+          "card_adoption_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Adoption Digest"
+          },
           "inspector": {
             "type": "string",
             "enum": [
@@ -43383,6 +47810,20 @@
             "type": "array",
             "title": "Sources"
           },
+          "linked_rows": {
+            "items": {
+              "$ref": "#/components/schemas/ChartRecordLink"
+            },
+            "type": "array",
+            "title": "Linked Rows"
+          },
+          "empty_members": {
+            "items": {
+              "$ref": "#/components/schemas/EmptyMemberLink"
+            },
+            "type": "array",
+            "title": "Empty Members"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/ViewMembers"
@@ -43403,6 +47844,19 @@
       },
       "VisualSourceSnapshot": {
         "properties": {
+          "society_key_column": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Society Key Column",
+            "description": "Original namespaced society key for a paired record, if declared."
+          },
           "language_key_column": {
             "anyOf": [
               {
@@ -43461,7 +47915,8 @@
                 "type": "string",
                 "enum": [
                   "numerator",
-                  "denominator"
+                  "denominator",
+                  "excluded"
                 ]
               },
               {
@@ -43469,12 +47924,23 @@
               }
             ],
             "title": "Member Role",
-            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Omit for other groups."
+            "description": "For a proportion, the exact contributing numerator records or the complete denominator records, including the numerator. Use excluded for omitted records and member_group for their exclusion reason. Omit for other groups."
           },
           "sample_members": {
             "type": "boolean",
             "title": "Sample Members",
             "description": "True when these exact CSV records identify the subjects represented by this mark. A language key enables geographic and family exploration."
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
           },
           "reference": {
             "$ref": "#/components/schemas/CodeReference"
@@ -43693,6 +48159,16 @@
             "title": "Version",
             "default": "source-exploration-v1"
           },
+          "member_list": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberListReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "read_assets_id": {
             "type": "string",
             "title": "Read Assets Id"
@@ -43771,6 +48247,56 @@
       },
       "VisualizationPosition": {
         "properties": {
+          "matrix_base": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "joint",
+                  "row",
+                  "column"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Base",
+            "description": "Denominator in original pair order, before display transposition."
+          },
+          "selection_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "selected",
+                  "compare"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Mode",
+            "description": "Omit to highlight members without changing the statistical population."
+          },
+          "site_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Indices",
+            "description": "Positions in this exact frozen list of sample sites. Never a page or a source ID."
+          },
           "missing_scope": {
             "anyOf": [
               {
@@ -43889,6 +48415,56 @@
       },
       "VisualizationReference": {
         "properties": {
+          "matrix_base": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "joint",
+                  "row",
+                  "column"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Base",
+            "description": "Denominator in original pair order, before display transposition."
+          },
+          "selection_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "selected",
+                  "compare"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Mode",
+            "description": "Omit to highlight members without changing the statistical population."
+          },
+          "site_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Indices",
+            "description": "Positions in this exact frozen list of sample sites. Never a page or a source ID."
+          },
           "missing_scope": {
             "anyOf": [
               {
@@ -44294,6 +48870,27 @@
       },
       "WorkTarget": {
         "properties": {
+          "source_record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a frozen observation, id is the sample reference. Preserve the original column, object key, observation ID and ordinal."
+          },
+          "member_focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartMemberFocus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sample_reading": {
             "anyOf": [
               {

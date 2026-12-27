@@ -1,3 +1,5 @@
+import type { ColumnMembers } from "./explorationMembers";
+import { selectedExplorationSites } from "./explorationMap";
 import { sampleReason } from "./sampleReasons";
 import { explorationColumnId } from "./explorationColumns";
 import { Fragment, useId, useMemo, useState } from "react";
@@ -114,6 +116,10 @@ export function MissingPatternView({
   patternContext,
   selectedPattern,
   selectedObjects,
+  members,
+  linkedSites,
+  scoped,
+  onObjectSelection,
   selectedCoverage,
   onCoverageSelection,
 }: {
@@ -126,6 +132,10 @@ export function MissingPatternView({
   patternContext?: PatternContext;
   selectedPattern?: Record<string, string> | null;
   selectedObjects?: string[];
+  scoped?: boolean;
+  linkedSites?: Summary["sample_sites"];
+  members?: Map<string, ColumnMembers>;
+  onObjectSelection?: (keys: string[]) => void;
   selectedCoverage?: GroupCoverageSelection | null;
   onCoverageSelection?: (
     keys: string[],
@@ -145,6 +155,13 @@ export function MissingPatternView({
   const links = value.pair_coverage;
   const compare = !paired && !single && value.candidate_units > 0 &&
     value.sample_sites?.length === value.candidate_units && patternContext;
+  const selection = new Set(selectedObjects);
+  const linked = new Map<string, number>();
+  if (selection.size && value.sample_sites?.length === value.candidate_units)
+    for (const site of linkedSites ?? selectedExplorationSites(value.sample_sites, selectedObjects ?? [])) {
+      const key = patternKey(site.reasons ?? {});
+      linked.set(key, (linked.get(key) ?? 0) + 1);
+    }
   const populations = useMemo(() => patternPopulations(value), [value]);
   const sourcePopulation = (reasons: Record<string, string>) => {
     const sources = populations?.get(patternKey(reasons));
@@ -382,7 +399,7 @@ export function MissingPatternView({
             {paired && (
               <div className="missing-paired-support">
                 <h3>{count(value.language_count)} 种语言，{count(value.society_count)} 个社会</h3>
-                <p>每种语言等权。同一种语言对应多个社会时，平分这份权重。</p>
+                <p>{scoped ? "每对保留它在完整样本中的权重。" : "每种语言等权。同一种语言对应多个社会时，平分这份权重。"}</p>
                 {links && <p>实际配对涉及 {count(links.paired_languages)} 种语言。另有 {count(links.unpaired_languages)} 种语言、{count(links.unpaired_societies)} 个社会未配对。</p>}
               </div>
             )}
@@ -478,6 +495,7 @@ export function MissingPatternView({
               <tbody>
                 {visible.map((index) => {
                   const row = rows[index];
+                  const overlap = linked.get(patternKey(row.reasons));
                   const select = () => {
                     setSelected(row.reasons);
                     if (index === 0) onCommonSelection?.();
@@ -536,6 +554,7 @@ export function MissingPatternView({
                         <td className="missing-frequency">
                           <div className="missing-frequency-content">
                             <strong>{count(row.units)}</strong>
+                            {!!overlap && <small className="distribution-highlight">高亮 {overlap}</small>}
                             {paired && sameUnit && <span className="missing-frequency-unit">{rowUnit(row.reasons)}</span>}
                             {index !== 0 && (!paired || !sameUnit || (!!links && !row.reasons.__link__)) && (
                               <FrequencyBar
@@ -569,6 +588,15 @@ export function MissingPatternView({
         <>
           {value.variables.slice(op * 4, op * 4 + 4).map((item) => {
             const total = item.valid_units + item.excluded_units;
+            const column = members?.get(explorationColumnId(item));
+            const mark = (label: string, keys?: Iterable<string>) => {
+              if (!keys || !onObjectSelection) return label;
+              const objects = [...keys];
+              const highlighted = objects.filter(key => selection.has(key)).length;
+              return objects.length ? <button className="text-button" onClick={() => onObjectSelection(objects)}>
+                {label}{!!highlighted && <span className="distribution-highlight">高亮 {highlighted}</span>}
+              </button> : label;
+            };
             return (
               <div
                 className="description-completeness"
@@ -587,15 +615,15 @@ export function MissingPatternView({
                   />
                 </div>
                 <span>
-                  有效 {item.valid_units} / {total}{" "}
+                  {mark(`有效 ${item.valid_units}`, column?.valid)} / {total}{" "}
                   {recordUnit(explorationColumnId(item))}
                 </span>
                 <div className="description-original-reasons">
-                  <strong>排除 {item.excluded_units}</strong>
+                  <strong>{mark(`排除 ${item.excluded_units}`, column?.excluded)}</strong>
                   {Object.entries(item.exclusion_reasons ?? {}).map(
                     ([reason, n]) => (
                       <span key={reason}>
-                        {sampleReason(reason)} {n}
+                        {mark(`${sampleReason(reason)} ${n}`, column?.reasons.get(reason)?.length === n ? column.reasons.get(reason) : undefined)}
                       </span>
                     ),
                   )}

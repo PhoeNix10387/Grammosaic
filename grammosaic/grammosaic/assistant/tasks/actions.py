@@ -132,8 +132,8 @@ def recover_actions(tools, ctx, row):
 
 def register_reference(ctx, reference):
     """Address a captured attachment or a passive selection without changing its role."""
-    from grammosaic.app.evidence.references import snapshot_location
     from grammosaic.assistant.tools.contracts import ToolResult
+    from grammosaic.research.evidence_readings import snapshot_location
 
     data = {"value": reference}
     ref = "result:" + digest([ctx.research_id, data])

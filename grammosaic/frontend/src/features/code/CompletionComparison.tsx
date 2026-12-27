@@ -82,7 +82,12 @@ export function CompletionComparison({
   const position = (n: number) =>
     (span > 0 ? 4 + (92 * (n - start)) / span : 50) + "%";
   const hasRange = items.some((i) => i.kind === "identification");
-  const original = items.find((i) => i.kind === "society_completion");
+  const estimates = items.filter(i => i.kind === "society_completion");
+  const threshold = estimates[0]?.values.threshold;
+  const marker = finite(threshold) && threshold >= start && threshold <= end &&
+    estimates.every(i => i.values.threshold === threshold) ? threshold : undefined;
+  const original = active?.kind === "society_completion" && finite(active.values.eligible)
+    ? active : items.find((i) => i.kind === "society_completion");
   const { eligible, observed, missing, excluded } = original?.values ?? {};
   return (
     <div className="completion-comparison">
@@ -116,7 +121,7 @@ export function CompletionComparison({
         <p className="completion-explainer">
           {withIntervals
             ? "抽样区间还考虑样本变化带来的误差，可能超出固定名录的取值范围。"
-            : "固定这份名录，只改变缺值的取值。灰线表示在给定假设下可能达到的范围。"}
+            : "固定这份名录，只改变缺值的取值。斜纹表示在给定假设下可能达到的范围。"}
         </p>
       )}
       <div className="completion-key">
@@ -130,6 +135,7 @@ export function CompletionComparison({
             缺口允许的范围
           </span>
         )}
+        {marker != null && <span><i className="is-threshold"/>界值 {display(marker)}</span>}
         {items[0]?.unit && <span>{items[0].unit}</span>}
       </div>
       {values.length > 0 && span > 0 && (
@@ -181,6 +187,7 @@ export function CompletionComparison({
                       }}
                     />
                   )}
+                  {marker != null && <i className="completion-threshold" style={{left: position(marker)}}/>}
                   {finite(point) && (
                     <i
                       className="completion-point"
@@ -208,9 +215,11 @@ export function CompletionComparison({
                           observed +
                           " 个，权重合计 " +
                           formatNumber(item.values.observed_weight_sum)
-                        : finite(observed) && finite(eligible)
-                          ? "已记录 " + observed + " / " + eligible
-                          : ""}
+                        : finite(item.values.possible_min) && finite(item.values.numerator)
+                          ? "只用实测记录"
+                          : finite(observed) && finite(eligible)
+                            ? "已记录 " + observed + " / " + eligible
+                            : ""}
                 {!range && interval && withIntervals && (
                   <span>
                     {finite(mass) ? formatNumber(mass * 100) + "% " : ""}

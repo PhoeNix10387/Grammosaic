@@ -1,8 +1,9 @@
 from typing import Literal
 
 from pydantic import Field
+from pydantic.json_schema import SkipJsonSchema
 
-from grammosaic.app.research.contracts.views import ViewState
+from grammosaic.app.research.contracts.views import ProcessingPage, ViewState
 from grammosaic.data.measurements.models import AdoptedReadingReference
 from grammosaic.platform.contracts import Model
 from grammosaic.research.analyses import ResearchAnalysis
@@ -88,6 +89,11 @@ class ResearchOut(Model):
     version: int
     view_version: int
     view: ViewState
+    # Only opening the workspace reads the draft table. An omitted field is
+    # distinct from an authoritative empty list, including on a late receipt.
+    processing_drafts: list[ProcessingPage] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None, exclude_if=lambda value: value is None
+    )
     updated_at: str
 
 

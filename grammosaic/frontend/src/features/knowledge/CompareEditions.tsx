@@ -9,10 +9,14 @@ import {
   type Edition,
   type Target,
 } from "./editions";
-import { ContrastFigure, type Comparison } from "./ContrastFigure";
+import { ContrastFigure, recordLabel, type Comparison } from "./ContrastFigure";
 
 type Props = { research: string; select: (target: Target) => void };
-type RecordSide = { target?: Target; values: Record<string, string> };
+type RecordSide = {
+  key?: string[];
+  target?: Target;
+  values: Record<string, string>;
+};
 type Definition = { field: string; meaning: string; undetermined: string[] };
 type Side = Summary & {
   statement: string;
@@ -35,6 +39,8 @@ export type Paired = {
   left: Side;
   right: Side;
   alignment: string;
+  identity?: Comparison["identity"];
+  key_alignment?: S["KeyAlignment"] | null;
   unit_labels_equal: boolean;
   sources: {
     overlap: {
@@ -103,14 +109,17 @@ export function PairView({
                 {i ? "后者" : "前者"}　{s.title}
               </b>
               <small>
-                第 {s.revision} 版　
+                第 {s.revision} 版 ·{" "}
                 {s.collection === "study" ? "本研究" : "个人笔记"}
               </small>
               <p>{s.statement}</p>
               {s.scope && <p>{s.scope}</p>}
               {s.table && (
                 <small>
-                  按{s.table.unit}计，记录键为 {s.table.key.join("、")}
+                  按{s.table.unit}计，记录键为{" "}
+                  {s.table.key
+                    .map((k) => k + "（" + s.table!.fields[k] + "）")
+                    .join("、")}
                 </small>
               )}
               {sources[i ? "right" : "left"].map(({ scope: c }, idx) => (
@@ -151,6 +160,9 @@ export function PairView({
       {data.alignment === "unresolved_key_dimensions" && (
         <p>两表记录键的组成不同，需先确定对应关系。</p>
       )}
+      {data.identity?.status === "unresolved" && (
+        <p>{data.identity.reason}仍可分别试算比例。</p>
+      )}
       {counts && (
         <>
           {same ? (
@@ -160,12 +172,14 @@ export function PairView({
           ) : (
             <>
               <strong>
-                按键值对应 {counts.common} 条，前者独有 {counts.left_only}{" "}
-                条，后者独有 {counts.right_only} 条
+                共同记录 {counts.common} 条，仅前者 {counts.left_only}{" "}
+                条，仅后者 {counts.right_only} 条
               </strong>
               <small>
                 {!data.unit_labels_equal && "两表的分析单位标注不同。"}
-                先按所列记录键依次匹配。相同的键或数值不能确定两边含义相同。
+                {data.identity?.reason ?? "先按所列记录键依次匹配。"}
+                {data.key_alignment?.basis ??
+                  "相同的键或数值不能确定两边含义相同。"}
               </small>
             </>
           )}
@@ -236,8 +250,8 @@ export function PairView({
               </thead>
               <tbody>
                 {data.records.map((r) => (
-                  <tr key={JSON.stringify(r.key)}>
-                    <th>{r.key.join(" / ")}</th>
+                  <tr key={JSON.stringify([!!r.left, r.key])}>
+                    <th>{recordLabel(r.key, r.right?.key)}</th>
                     <td>{show(r.left)}</td>
                     <td>{show(r.right)}</td>
                   </tr>
@@ -255,7 +269,7 @@ function Trial({
   research,
   select,
   data,
-}: Props & { data: Pick<Paired, "left" | "right"> }) {
+}: Props & { data: Pick<Paired, "left" | "right" | "key_alignment"> }) {
   const options = useRef<HTMLDetailsElement>(null);
   const [group, split] = useState(false);
   const [args, change] = useState<string | null>(null);
@@ -289,6 +303,7 @@ function Trial({
       JSON.stringify({
         event: get("event"),
         question: get("question"),
+        key_alignment: data.key_alignment,
         left: frame(data.left, "a"),
         right: frame(data.right, "b"),
       }),
@@ -300,7 +315,7 @@ function Trial({
       <details ref={options}>
         <summary>{args ? "调整试算条件" : "试算两种读法下的比例"}</summary>
         <small>
-          仅用于同一分析单位和同一结果定义。不同列名可以分别选取，事件编码需一致。试算不改变采用。
+          请核对两边的事件含义和编码。尚未确认记录对应时分别计算各表比例。试算不改变采用。
         </small>
         <form
           className="knowledge-entry"
@@ -395,6 +410,7 @@ function Compare({
   select,
 }: Props & { entry: Edition; right: Summary }) {
   const [fields, align] = useState<Conditions>();
+  const [basis, declare] = useState<string>();
   const [view, choose] = useState<View>("summary");
   const [offset, go] = useState(0);
   const [draftFields, update] = useState<{ left: string; right: string }[]>([]);
@@ -404,6 +420,7 @@ function Compare({
     offset,
     view,
     fields,
+    key_alignment: basis ? { basis } : undefined,
   });
   const same = entry.id === right.id;
   const pair = useObjectRead(
@@ -422,6 +439,48 @@ function Compare({
     <>
       <ReadFeedback label="核对两版" {...pair} />
       {v && <PairView data={v} select={select} />}
+      {basis ? (
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => {
+            go(0);
+            choose("summary");
+            declare(undefined);
+          }}
+        >
+          取消本次对应
+        </button>
+      ) : (
+        v?.identity?.status === "unresolved" &&
+        v.unit_labels_equal &&
+        v.left.table?.key.length === v.right.table?.key.length && (
+          <details>
+            <summary>说明两表可按相同键值对应的依据</summary>
+            <form
+              className="knowledge-entry"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const text = String(
+                  new FormData(e.currentTarget).get("basis") ?? "",
+                ).trim();
+                if (text) declare(text);
+              }}
+            >
+              <label>
+                为什么两表的编号代表同一对象
+                <input
+                  name="basis"
+                  required
+                  pattern=".*\S.*"
+                  placeholder="请核对来源、观察范围和时期"
+                />
+              </label>
+              <button type="submit">本次按相同键值核对</button>
+            </form>
+          </details>
+        )
+      )}
       {sides && (same || v?.membership) && (
         <>
           <details>
@@ -539,10 +598,10 @@ function Compare({
               )}
             </div>
           )}
-          {(same || v?.unit_labels_equal) && (
-            <Trial {...{ research, select }} data={sides} />
-          )}
         </>
+      )}
+      {sides?.left.table && sides.right.table && (
+        <Trial {...{ research, select }} data={sides} />
       )}
     </>
   );

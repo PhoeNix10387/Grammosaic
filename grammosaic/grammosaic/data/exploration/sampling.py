@@ -6,11 +6,11 @@ for every requested variable. It performs no descriptive statistics or new match
 
 from collections import Counter, defaultdict
 from math import fsum
-from types import SimpleNamespace
 
 from research_methods.alignment import original_language_groups
+from research_methods.contributions import allocate_contributions
 
-from grammosaic.data.exploration.types import SampleMatchingBinding
+from grammosaic.data.exploration.pairing import decision_table, link_endpoints
 from grammosaic.errors import InvalidInputError, SocietyCollectionRequiredError
 
 UNRESOLVED_REASONS = {
@@ -109,7 +109,8 @@ def coverage_stages(population, sample=None):
         if len(joint["language_columns"]) > 1:
             sources = {
                 object_source(v, population.observations)
-                for v in population.variables if v.column_id in joint["language_columns"]
+                for v in population.variables
+                if v.column_id in joint["language_columns"]
             }
             if len(sources) > 1:
                 joint["language_alignment"] = {
@@ -140,18 +141,45 @@ def coverage_stages(population, sample=None):
     }
 
 
+def allocate_rows(rows, weighting, positions=None):
+    """One convention across exploration, frozen inputs, sensitivity and the code workspace."""
+    if weighting not in {"members", "equal_language", "equal_language_within_group"}:
+        raise InvalidInputError("Choose a weighting rule for the comparison.")
+    if weighting != "members" and any(not r.get("language_id") for r in rows):
+        raise InvalidInputError("Equal language weights require language identities.")
+    within = ("group",) if weighting == "equal_language_within_group" else ()
+    try:
+        return allocate_contributions(
+            rows, unit="unit_key" if weighting=="members" else "language_id",
+            within=within, positions=positions,
+        )
+    except (KeyError, ValueError) as error:
+        raise InvalidInputError(str(error)) from error
+
+
+def member_frame(members):
+    return [
+        {
+            "unit_key": tuple(key for key in (row["language_key"],row.get("society_key")) if key),
+            "language_id": row["language_key"],
+        }
+        for row in members
+    ]
+
+
 def contribution_weights(members, weighting):
-    """Assign weight on *these* contributions, including after an exact-match restriction."""
+    """Each row is trivially one vote unless a language share was requested."""
     if weighting == "members":
         return [1.0] * len(members)
-    counts = Counter(row["language_key"] for row in members)
-    if weighting != "equal_language" or None in counts:
-        raise InvalidInputError("Equal language weights require language identities.")
-    return [1 / counts[row["language_key"]] for row in members]
+    return [r["weight"] for r in allocate_rows(member_frame(members),weighting)["members"]]
 
 
 def select_population_sample(assets, population, observations, required):
     """Apply the original query's matching settings to a complete population."""
+    if (fixed := getattr(population, "restricted_sample", None)) is not None:
+        if list(required) != fixed["sample_column_ids"] or observations is not population.observations:
+            raise InvalidInputError("换列时请从原名单重新对应，不能沿用前一份表中的位置。")
+        return fixed
     return select_sample(
         population.variables,
         observations,
@@ -159,6 +187,7 @@ def select_population_sample(assets, population, observations, required):
         assets,
         society_collection_id=population.query.society_collection_id,
         matching_language_source=population.query.matching_language_source,
+        pairing=population.paired_input,
     )
 
 
@@ -199,6 +228,7 @@ def select_sample(
     *,
     society_collection_id=None,
     matching_language_source=None,
+    pairing=None,
 ):
     """Return JSON-ready candidates, complete members, reasons and counting weights.
 
@@ -224,7 +254,11 @@ def select_sample(
     }
     languages = [v for v in required if by_id[v].unit == "original_language_record"]
     societies = [v for v in required if by_id[v].unit == "original_society_record"]
-    if matching_language_source is not None and not (languages and societies):
+    if society_collection_id is not None and not societies:
+        raise InvalidInputError("A society collection requires a selected society measurement.")
+    if (matching_language_source is not None or pairing is not None) and not (
+        languages and societies
+    ):
         raise InvalidInputError("A matching language source requires a language–society sample")
     basis = (
         "language_equal_paired"
@@ -345,83 +379,22 @@ def select_sample(
             language_source,
             society_collection_id,
         )
-        saved = assets.connections.decisions(language_source, collection)
-        qualifications = {
-            row["society_object_id"]: row.get("qualification") for row in saved["matches"]
-        }
-        profile_id = saved["profile"]["profile_id"]
+        binding, decisions, assigned = decision_table(
+            assets, language_source, collection, society_groups, matching_language_source, pairing
+        )
+        qualifications = {key: row["qualification"] for key, row in decisions.items()}
         fixed_matches = {
-            row["society_object_id"]: {
-                "state": row["state"],
-                "selected_candidate_id": row.get("selected_candidate_id"),
-                "qualification": row.get("qualification"),
-            }
-            for row in saved["matches"]
+            society: {k: v for k, v in row.items() if k != "language_key"}
+            for society, row in decisions.items()
         }
-        population = SimpleNamespace(id=profile_id)
-        matching = SimpleNamespace(
-            id=profile_id,
-            societies=[
-                SimpleNamespace(
-                    society_object_key=row["society_object_id"],
-                    language_object_key=row["language_object_id"],
-                    state=row["state"],
-                )
-                for row in saved["matches"]
-            ],
+        candidates.extend(
+            link_endpoints(lang_groups, society_groups, matching_columns, decisions, assigned)
         )
-        binding = SampleMatchingBinding(
-            language_source=language_source,
-            society_collection_id=collection,
-            population_id=population.id,
-            matching_id=matching.id,
-            selection="explicit" if matching_language_source is not None else "default",
-        )
-        assignments = {m.society_object_key: m for m in matching.societies}
-        assigned_languages = {
-            m.language_object_key for m in matching.societies if m.language_object_key is not None
-        }
-        matching_keys = {
-            identity: {key for v in matching_columns for key, _ in group.get(v, [])}
-            for identity, group in lang_groups.items()
-        }
-        language_lookup = {}
-        for identity, group in lang_groups.items():
-            for key in matching_keys[identity]:
-                language_lookup[key] = (identity, group)
-        linked_languages = set()
-        for society_key, group in society_groups.items():
-            assignment = assignments.get(society_key)
-            if assignment is None:
-                raise InvalidInputError("Society has no decision in the installed matching")
-            language_key = assignment.language_object_key
-            identity, language_group = language_lookup.get(language_key, (None, {}))
-            link_reason = None
-            if language_key is None:
-                link_reason = assignment.state
-            elif not language_group:
-                link_reason = "fixed_language_outside_scope"
-            candidates.append((language_key, society_key, {**language_group, **group}, link_reason))
-            if identity is not None:
-                linked_languages.add(identity)
-        for identity, group in lang_groups.items():
-            if identity not in linked_languages:
-                source_keys = matching_keys[identity]
-                link_reason = (
-                    "matching_language_record_unavailable"
-                    if not source_keys
-                    else "fixed_society_outside_scope"
-                    if assigned_languages.intersection(source_keys)
-                    else "no_fixed_pair"
-                )
-                language_key = next(iter(source_keys)) if len(source_keys) == 1 else identity
-                candidates.append((language_key, None, group, link_reason))
     else:
         for identity, group in (lang_groups if languages else society_groups).items():
             candidates.append(
                 (identity if languages else None, identity if societies else None, group, None)
             )
-    patterns = Counter()
     points = []
     sample_sites = []
     inspected = []
@@ -525,9 +498,7 @@ def select_sample(
                 },
             )
         )
-        if reasons:
-            patterns[tuple(sorted(reasons.items()))] += 1
-        else:
+        if not reasons:
             points.append(
                 dict(
                     language_key=language_key,
@@ -538,8 +509,32 @@ def select_sample(
                     weight=1.0,
                 )
             )
+    unit = (
+        "fixed_link_or_unlinked_original"
+        if languages and societies
+        else "original_language"
+        if languages
+        else "original_society"
+    )
+    return dict(
+        sample_variables=[by_id[v].variable_id for v in required],
+        sample_column_ids=required,
+        basis=basis,
+        matching=binding.model_dump(mode="json") if binding is not None else None,
+        candidate_unit=unit,
+        missing_pattern_unit=unit,
+        **summarize_sites(
+            sample_sites,
+            [{k: v for k, v in c.items() if k != "site_index"} for c in inspected],
+            points, basis, qualifications,
+        ),
+    )
+
+
+def summarize_sites(sample_sites, candidates, points, basis, qualifications, *, allocate=True):
+    """Use the same frame accounting for new samples and temporary views."""
     counts = Counter(p["language_key"] for p in points)
-    if basis == "language_equal_paired":
+    if allocate and basis == "language_equal_paired":
         for point, weight in zip(
             points, contribution_weights(points, "equal_language"), strict=True
         ):
@@ -555,23 +550,11 @@ def select_sample(
             if site["common_usable"] is True:
                 site["weight"] = 1 / counts[language]
     total_weight = fsum(p["weight"] for p in points)
-    unit = (
-        "fixed_link_or_unlinked_original"
-        if languages and societies
-        else "original_language"
-        if languages
-        else "original_society"
-    )
+    patterns = Counter(tuple(sorted(r["reasons"].items())) for r in sample_sites if r["reasons"])
     return dict(
-        sample_variables=[by_id[v].variable_id for v in required],
-        sample_column_ids=required,
-        basis=basis,
-        matching=binding.model_dump(mode="json") if binding is not None else None,
-        candidate_unit=unit,
-        missing_pattern_unit=unit,
         candidates=[
-            {**sample_sites[c["site_index"]], **{k: v for k, v in c.items() if k != "site_index"}}
-            for c in inspected
+            {**site, **candidate}
+            for candidate, site in zip(candidates, sample_sites, strict=True)
         ],
         members=points,
         **(

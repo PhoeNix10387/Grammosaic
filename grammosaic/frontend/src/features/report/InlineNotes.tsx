@@ -4,6 +4,7 @@ import { request } from "../../shared/api/client";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { CitedMessage, CitedRows, type Excerpt } from "../evidence/SourceReadings";
 import { originalAt } from "./reportOriginals";
+import { codePart } from "../evidence/codeLocator";
 
 type Slot={call:HTMLAnchorElement; note:HTMLElement; holder:HTMLElement};
 type Props={
@@ -45,10 +46,13 @@ function targets({call,note}:Slot,addresses:string[]){
     if(figureLinks.has(link)) name=figureLinks.get(link)!;
     else if(selected?.kind==="code"){
       if(!file) name="运行记录";
-      else if(selected.row_indices?.length) name=file+"（"+selected.row_indices.length+" 行）";
+      else if(selected.row_indices?.length) name=file+"（"+
+        (selected.row_indices.length===1 ? codePart(selected) : selected.row_indices.length+" 行")+"）";
     }else if(part?.kind==="record"){
       name=part.pointer?.startsWith("/key_comparisons/") ? "比较依据" : "原判断";
     }
+    if (selected?.kind === "code" && selected.member_focus && Array.isArray(selected.member_focus.row_indices))
+      name += "　" + codePart(selected);
     return [{link,index,source,name,unresolved:!selected,label}];
   });
   return items;

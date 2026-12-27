@@ -138,6 +138,34 @@ def test_provenance_does_not_need_target_values_and_can_follow_indirect_recoding
     assert len(bad) == 10
 
 
+def test_unresolved_ancestors_block_all_descendants_in_either_nomination_order():
+    def field(*sources):
+        return Auxiliary(
+            kind="numeric", rationale="Previous survey", available="at_prediction",
+            relation="distinct", sources=list(sources),
+        )
+
+    candidates = {
+        "a": field("b"), "b": field("a"), "c": field("a"), "d": field("x", "c"),
+        "e": field("unlisted"), "f": field("e"), "self": field("self"),
+        "x": field(), "l": field("x"), "r": field("x"), "joint": field("l", "r"),
+    }
+    for names in (candidates, dict(reversed(candidates.items()))):
+        allowed, excluded = eligible_auxiliaries(names, "y")
+        assert set(allowed) == {"x", "l", "r", "joint"}
+        assert excluded == {
+            "a": ["circular_lineage"], "b": ["circular_lineage"],
+            "self": ["circular_lineage"], "c": ["unresolved_upstream"],
+            "d": ["unresolved_upstream"], "e": ["unresolved_source"],
+            "f": ["unresolved_upstream"],
+        }
+
+
+def test_nonfinite_labels_cannot_enter_a_training_partition():
+    with pytest.raises(ValueError):
+        split([dict(rows()[0], y=float("nan")), *rows()[1:]], blocks=["area"])
+
+
 def test_distances_report_what_an_observed_only_auxiliary_cannot_do():
     f = [
         dict(id=i, y=i if i < 3 else None, x=x, z=z, only=y)

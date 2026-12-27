@@ -1,13 +1,17 @@
 """WALS tools preserve chapter scope, source object identity and export data."""
 
 import json
+import sqlite3
 
 import pytest
-from test_wals import make_source
-
+from research_data.access import GrambankReader, open_database
 from research_data.cli import main
+from research_data.discovery import DiscoveryReader
 from research_data.preprocessing.wals import prepare
+from research_data.snapshot import prepared_digest
+from research_data.source_catalog import SOURCE_FORMATS, pinned_sources
 from research_data.tools import call_tool
+from test_wals import make_source
 
 
 @pytest.fixture
@@ -23,6 +27,59 @@ def invoke(path, name, **args):
     assert result["ok"], result
     assert result["source"]["database"] == "wals"
     return result
+
+
+def test_source_identity_is_checked_before_reading_shared_tables(database, tmp_path, capsys):
+    # The host can select a path independently of the source name, including a
+    # standalone file with no manifest or one in a mislabelled installation.
+    path = tmp_path / "databases/grambank/prepared/data.sqlite"
+    path.parent.mkdir(parents=True)
+    database.rename(path)
+    coverage = invoke(path, "data_read", form="coverage", variable_ids=["39A"], mode="full")
+    assert coverage["rows"][0]["object_count"] == 3
+    with pytest.raises(ValueError, match="grambank.*wals"):
+        open_database("grambank", root=tmp_path)
+    with pytest.raises(ValueError, match="grambank.*wals"):
+        GrambankReader(path)
+    with pytest.raises(ValueError, match="grambank.*wals"):
+        DiscoveryReader("grambank", path=path)
+    result = call_tool("data_read", {
+        "database": "dplace", "form": "table", "table": "observations", "raw": True,
+    }, path=path)
+    assert not result["ok"] and "wals" in result["error"]["message"]
+    assert main([
+        "--database", "grambank", "--path", str(path), "read",
+        "--form", "coverage", "--variables", "39A", "--mode", "full",
+    ]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["error"]["code"] == "invalid_request"
+    assert "wals" in result["error"]["message"] and str(path) in result["error"]["message"]
+
+
+def test_format_and_locked_source_cannot_contradict_each_other(database):
+    def update(key, value):
+        with sqlite3.connect(database) as db:
+            db.execute("DELETE FROM metadata WHERE key=?", (key,))
+            if value is not None:
+                db.execute("INSERT INTO metadata VALUES (?,?)", (key, json.dumps(value)))
+
+    update("format", None)
+    with pytest.raises(ValueError, match="Unidentified"):
+        open_database("wals", path=database)
+    lock = pinned_sources()["wals"]
+    update("source", {"provenance": lock, "snapshot_commit": lock["commit"]})
+    with open_database("wals", path=database) as reader:
+        assert reader.database == "wals"
+    digest = prepared_digest(database)
+    update("format", SOURCE_FORMATS["wals"])
+    assert prepared_digest(database) == digest
+    update("format", SOURCE_FORMATS["grambank"])
+    with pytest.raises(ValueError, match="conflicts"):
+        open_database("grambank", path=database)
+    update("format", SOURCE_FORMATS["wals"])
+    update("source", {"provenance": {**lock, "commit": "wrong"}})
+    with pytest.raises(ValueError, match="archive and revision"):
+        open_database("wals", path=database)
 
 
 def test_catalog_and_complete_chapter(database):
@@ -92,6 +149,42 @@ def test_long_export_does_not_silently_drop_unknown_languages(database, tmp_path
         mode="full",
     )
     assert empty["row_count"] == 0 and empty["rows"] == []
+
+
+def test_raw_language_directory_declares_its_mixed_units_even_under_projection(database):
+    query = {
+        "form": "table", "table": "languages", "columns": ["language_id"],
+        "raw": True, "mode": "full",
+    }
+    directory = invoke(database, "data_read", **query)
+    assert directory["summary"]["count_unit"] == "table_row"
+    kind = directory["summary"]["record_kind"]
+    assert kind["column"] == "record_kind"
+    assert "family-" in kind["derived_from"]
+    assert len(directory["rows"]) == 6
+    assert all(list(row) == ["language_id"] for row in directory["rows"])
+    languages = invoke(database, "data_read", filters={"record_kind": "language"}, **query)
+    assert [row["language_id"] for row in languages["rows"]] == ["eng", "abc", "fio"]
+    assert languages["summary"]["record_kind"] == kind
+    assert "record_kind" not in invoke(
+        database, "data_read", form="table", table="observations", mode="full"
+    )["summary"]
+
+
+def test_source_row_requires_one_based_integers_even_in_a_list(database):
+    query = {"database": "wals", "form": "table", "table": "languages", "raw": True}
+    with open_database("wals", path=database) as reader:
+        for bad in (True, False, 0, -1, None, "1", 1.0, 2**63, [1, True], [1, "2"]):
+            filters = {"_source_row": bad}
+            with pytest.raises(ValueError, match="_source_row"):
+                list(reader.table("languages", filters=filters))
+            failed = call_tool("data_read", {**query, "filters": filters}, path=database)
+            assert failed["error"]["code"] == "invalid_request"
+        with pytest.raises(KeyError, match="typo"):
+            list(reader.languages(language_ids=["eng", "typo"]))
+        assert list(reader.table("languages", filters={"_source_row": []})) == []
+        rows = reader.table("languages", columns=["_source_row"], filters={"_source_row": [2, 1]})
+        assert list(rows) == [{"_source_row": 1}, {"_source_row": 2}]
 
 
 def test_cli_chapter(database, capsys):

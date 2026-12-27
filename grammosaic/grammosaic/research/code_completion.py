@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+from pathlib import Path
 
 from sqlalchemy import delete, select, text
 
@@ -83,14 +84,20 @@ def consume(session, run_id):
 
 
 def _register(service, run_id, proof, *, live):
-    from grammosaic.research.code import _output, _publish, _root
+    from grammosaic.research.code import _output, _publish, _root, discard_unpublished_files
 
     with service.database.session() as session:
         row = session.get(CodeRunRow, run_id)
-        if row is None or row.payload["status"] not in {"running", "queued"}:
+        if row is None or row.payload["status"] not in {"running", "queued", "stopped"}:
             consume(session, run_id)
             session.commit()
             return True
+        stopped = row.payload["status"] == "stopped"
+        saved = session.get(CodeExitRow, run_id)
+        if saved is not None:
+            proof = saved.payload
+        elif not live:
+            return False
         record = session.get(ResearchRecord, row.research_id)
         if (
             record is None
@@ -98,19 +105,41 @@ def _register(service, run_id, proof, *, live):
             or row.research_id != proof["research_id"]
             or row.operation_id != proof["operation_id"]
             or row.payload.get("task_context") != proof["task_context"]
+            or proof["status"] not in {"succeeded", "failed", "timed_out"}
             or (row.payload["status"] == "queued" and proof["status"] != "failed")
         ):
             return False
         run = _output(record, row.payload)
-        saved = session.get(CodeExitRow, run_id)
-        if saved is not None:
-            proof = saved.payload
+        if (
+            run.id != run_id
+            or run.research_id != row.research_id
+            or run.operation_id != row.operation_id
+            or run_id in {"", ".", ".."}
+            or Path(run_id).name != run_id
+        ):
+            return False
+        if stopped and (
+            not run.started_at or run.artifacts or run.recovery_files or run.timing.registered_at
+        ):
+            return False
     run.finished_at = proof["at"]
     run.timing = type(run.timing).model_validate(proof["timing"])
     run.status = proof["status"]
     run.exit_code = proof["exit_code"]
     run.error = proof["error"]
-    if collect(_root(service, run.research_id, run_id), run) != proof["outputs"]:
+    matched = collect(_root(service, run.research_id, run_id), run) == proof["outputs"]
+    if stopped:
+        # A stop can commit between sealing and registration. Only the sealed
+        # execution (or its live observer) can identify files for disposal.
+        if matched:
+            discard_unpublished_files(service, run.research_id, run_id)
+            return True
+        log.warning("Keeping unverified files for stopped execution %s", run_id)
+        with service.database.session() as session:
+            consume(session, run_id)
+            session.commit()
+        return True
+    if not matched:
         if not live:
             return False
         run.status = "failed"

@@ -9,13 +9,15 @@ from research_methods.auxiliary_support import profile_support
 from grammosaic.data.observation_units import LANGUAGE, SOCIETY
 from grammosaic.errors import InvalidInputError
 
-from .imputation_population import read_imputation_population
+from .common_samples import formation_rows, source_categories
+from .imputation_population import read_imputation_population, source_domain
 from .sample_validation_data import (
     masking_rows,
     read_sample_validation_data,
     resolve_column,
     source_work_keys,
 )
+from .source_review import work_trace
 
 
 def _only(keys):
@@ -56,7 +58,16 @@ def _measurements(data, target, predictors):
     return {
         k: {
             key: data.columns[k].get(key)
-            for key in ("name", "measurement_id", "unit", "kind", "definition", "categories")
+            for key in (
+                "name",
+                "measurement_id",
+                "unit",
+                "kind",
+                "definition",
+                "categories",
+                "included_codes",
+                "unavailable_codes",
+            )
         }
         for k in [target, *predictors]
     }
@@ -94,6 +105,63 @@ def _holdout_links(service, owner, study, pop, rows, current, trials):
         observation["holdout_links"] = {f: sorted(ids) for f, ids in common[k].items()}
 
 
+def _origins(records):
+    for record in records:
+        if record:
+            yield {
+                k: record[k]
+                for k in (
+                    "kind",
+                    "measurement_id",
+                    "measurement_ref",
+                    "roles",
+                    "source",
+                    "uploaded_file",
+                    "object_key",
+                    "observation_id",
+                    "location",
+                    "execution_ref",
+                )
+                if record.get(k) is not None
+            }
+            yield from _origins(record.get("inputs", ()))
+
+
+def _joint_domain(service, study, data, target):
+    """Look beyond the intersection to recover typed codes and missing declarations."""
+    ledger = dict(sample_ref=data.sample_ref, formation=data.membership["baseline_formation"])
+    return source_domain(
+        formation_rows(service, study, ledger, "source_records", target)
+        if ledger["formation"]
+        else ()
+    )
+
+
+def _source_entry(records):
+    """Keep partial evidence visible without certifying complete isolation."""
+    records = tuple(records)
+    trace = work_trace(records)
+    origins = list(_origins(records))
+    return dict(
+        status=trace.status,
+        works=trace.names(),
+        origins=origins,
+        observations=sorted(
+            {r["observation_id"] for r in origins if r.get("observation_id") is not None}
+        ),
+    )
+
+
+def _eligible_sources(unit, target):
+    sources = {target: _source_entry(unit["records"])}
+    for column, info in unit["auxiliary"].items():
+        if info["status"] == "usable":
+            sources[column] = _source_entry(
+                r for e in info["endpoints"] if e["status"] == "usable" for r in e["records"]
+            )
+    return sources
+
+
 def prediction_frame(service, owner, study, request):
     """A workbench file. Its expanded provenance stays on the host during masked runs."""
     sample_ref = request.sample_ref
@@ -117,7 +185,10 @@ def prediction_frame(service, owner, study, request):
             _holdout_links(service, owner, study, pop, rows, request.scenario_ref, trials)
         data, target, predictors = pop, pop.target, pop.predictors
         audit = dict(
-            summary=pop.summary,
+            summary=dict(pop.summary, source_observed_codes=pop.details["source_observed_codes"]),
+            measurement_sources={
+                u["unit_id"]: _eligible_sources(u, target) for u in pop.details["units"]
+            },
             exclusions=[
                 {
                     k: x.get(k)
@@ -173,7 +244,18 @@ def prediction_frame(service, owner, study, request):
                 )
             )
         audit = dict(
-            summary={"complete_sample_members": len(data.rows), "original_units": len(original)}
+            measurement_sources={
+                obs["unit_id"]: {
+                    col: _source_entry(r["lineage"][col] for r in keys[obs["unit_id"]])
+                    for col in [target, *predictors]
+                }
+                for obs in original
+            },
+            summary=dict(
+                complete_sample_members=len(data.rows),
+                original_units=len(original),
+                **_joint_domain(service, study, data, target),
+            ),
         )
     provenance = dict(
         sample_ref=sample_ref,
@@ -193,9 +275,10 @@ def prediction_frame(service, owner, study, request):
             key: sum(r["target"] is not None and bool(r["holdout_links"][key]) for r in rows)
             for key in ("linked_languages", "source_works")
         }
-    return dict(
-        **provenance, rows=rows, measurements=_measurements(data, target, predictors), audit=audit
-    ), provenance
+    measurements = _measurements(data, target, predictors)
+    for key, categories in source_categories(service, measurements).items():
+        measurements[key]["source_categories"] = categories
+    return dict(**provenance, rows=rows, measurements=measurements, audit=audit), provenance
 
 
 def observation_endpoints(data, target):

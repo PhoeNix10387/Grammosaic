@@ -51,15 +51,18 @@ def test_audit_join_reports_user_rows_without_collapsing_duplicates_or_filling_w
 
 
 def test_equal_names_and_duplicate_observations_never_resolve_identity():
-    l = dict(object_key="source:1", glottocode="a")
-    r = dict(object_key="source:2", glottocode="a")
-    assert language_identity_edges([l, l], [r])[0]["identity_state"] == "matched"
-    assert language_identity_edges([l, r], [])[0]["identity_state"] == "ambiguous"
-    assert len(language_identity_edges([dict(l, glottocode=None)], [dict(r, glottocode=None)])) == 2
+    left = dict(object_key="source:1", glottocode="a")
+    right = dict(object_key="source:2", glottocode="a")
+    assert language_identity_edges([left, left], [right])[0]["identity_state"] == "matched"
+    assert language_identity_edges([left, right], [])[0]["identity_state"] == "ambiguous"
+    assert (
+        len(language_identity_edges([dict(left, glottocode=None)], [dict(right, glottocode=None)]))
+        == 2
+    )
     with pytest.raises(ValueError, match="both"):
-        language_identity_edges([l], [l])
+        language_identity_edges([left], [left])
     with pytest.raises(ValueError, match="conflicting"):
-        language_identity_edges([l, dict(l, glottocode="b")], [])
+        language_identity_edges([left, dict(left, glottocode="b")], [])
 
 
 @pytest.mark.parametrize("bad", [False, float("nan"), float("inf"), "1"])
@@ -68,3 +71,13 @@ def test_weight_is_an_actual_number_or_unavailable(bad):
         audit_join(
             [{"language_object_key": "l", "society_object_key": "s", "w": bad}], weight_key="w"
         )
+
+
+def test_blank_codes_cannot_link_and_blank_keys_cannot_identify():
+    left = dict(object_key="a", glottocode=" \t")
+    right = dict(object_key="b", glottocode=" \t")
+    edges = language_identity_edges([left], [right])
+    assert len(edges) == 2
+    assert all(e["identity_state"] == "missing_glottocode" for e in edges)
+    with pytest.raises(ValueError, match="nonempty"):
+        language_identity_edges([dict(object_key="  ", glottocode=None)], [])

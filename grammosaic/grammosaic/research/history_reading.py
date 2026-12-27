@@ -12,21 +12,17 @@ from grammosaic.errors import InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.activities import (
     Activity,
-    HistorySource,
     _discussion_events,
     _overview,
     judgment_activity_sources,
 )
 from grammosaic.research.common_samples import sample_summaries
+from grammosaic.research.history_work import HistoryReadingSource, saved_sources
 from grammosaic.research.inquiry import InquiryOverview
 from grammosaic.research.inquiry import overview as inquiry_overview
 from grammosaic.research.memory_contracts import JudgmentKind, record_reading
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_record_relations
-
-
-class HistoryReadingSource(HistorySource):
-    excerpt: str | None = None
 
 
 class HistoryReading(Model):
@@ -161,8 +157,14 @@ def _question_findings(session, record, sources, files, entries):
                 }
             )
             title = (
-                obj.sample_reading.title(original.title) if obj.sample_reading else original.title
+                obj.sample_reading.title(
+                    original.title, exact=obj.id.endswith("/exact_glottocode")
+                ) if obj.sample_reading else original.title
             )
+            if obj.member_focus:
+                title += f"（{obj.member_focus.title()}）"
+            elif obj.row_indices and len(obj.row_indices) == 1:
+                title += f"（第 {obj.row_indices[0] + 1} 条记录）"
             link = original.model_copy(update={"target": target, "title": title})
             if link not in evidence:
                 evidence.append(link)
@@ -216,6 +218,54 @@ def _question_findings(session, record, sources, files, entries):
         }
         or None,
     ), list(tables.values())
+
+
+def _reply_originals(session, research_id, sources):
+    """Only links delivered in a visible answer, never a list of retrieval hits."""
+    from grammosaic.research.delivery import reply_citations
+
+    task = s.TaskRow.payload
+    result = task["result"]
+    rows = session.execute(
+        select(s.TaskRow.id, result["text"].as_string(), result["inline_links"], result["sources"])
+        .where(
+            s.TaskRow.research_id == research_id,
+            s.TaskRow.status == "succeeded",
+            *_visible_generation(s.TaskRow.generation),
+            func.json_type(task, "$.result.inline_links") == "object",
+        )
+        .order_by(task["created_at"].as_string(), s.TaskRow.id)
+    )
+    seen = set()
+    for task_id, text, links, references in rows:
+        if not links or not any(link["kind"] == "evidence" for link in links.values()):
+            continue
+        task_source = sources.get(("task", task_id))
+        ids = task_source.activity_ids if task_source else []
+        if task_source and task_source.primary_activity_id:
+            ids = [task_source.primary_activity_id]
+        titles = {
+            ref["result_ref"]: (ref.get("chapter") or {}).get("title") or ref.get("title")
+            for ref in references or ()
+        }
+        for href, label in reply_citations(text or ""):
+            raw = links.get(href)
+            if not raw or raw["kind"] != "evidence":
+                continue
+            target = PathTarget.model_validate(raw)
+            location = target.location
+            if not location or location.kind not in {
+                "knowledge", "measurement", "observation", "passage", "upload",
+            }:
+                continue
+            key = location.location_key(), tuple(ids)
+            if key in seen:
+                continue
+            seen.add(key)
+            exact = location.id + "#" + (location.pointer or "")
+            title = titles.get(exact) or titles.get(location.id)
+            name = "　".join(dict.fromkeys(x for x in (title, label) if x))
+            yield ActivityWorkItem(title=name or "答复引用的原件", target=target, activity_ids=ids)
 
 
 def activity_work(service, owner, research_id):
@@ -319,6 +369,7 @@ def activity_work(service, owner, research_id):
                 )
         path, tables = _question_findings(session, record, sources, files, entries)
         items.extend(tables)
+        items.extend(_reply_originals(session, research_id, sources))
         titles = {}
         for finding in path.findings:
             if len(finding.activity_ids) == 1:
@@ -378,7 +429,7 @@ def _message_projection():
 def _text(row):
     if row.kind != "model_completed":
         return row.text
-    from grammosaic.assistant.workflows.web_citations import visible_message
+    from grammosaic.research.web_citations import visible_message
 
     messages = {}
     for part in json.loads(row.parts):
@@ -470,15 +521,18 @@ def history_filter(query, after, before, offset, limit):
     return needle, lower, upper
 
 
-def visible_discussion():
+def _visible_generation(generation):
     task = s.TaskRow.payload
     withdrawn = task["withdrawn_from_generation"].as_integer()
     return (
         func.json_extract(task, "$.worker").is_(None),
         func.coalesce(task["withdrawn"].as_boolean(), False).is_(False),
-        withdrawn.is_(None) | (s.EventRow.generation < withdrawn),
-        _discussion_events(),
+        withdrawn.is_(None) | (generation < withdrawn),
     )
+
+
+def visible_discussion():
+    return (*_visible_generation(s.EventRow.generation), _discussion_events())
 
 
 def discussion_messages(session, research_id, *, with_delivery=False):
@@ -554,7 +608,8 @@ def read(
             record_text[entry.id] = entry.summary or entry.text
             record_details[entry.id] = {"record_type": "expert_guidance", "has_concern": False}
         selected = []
-        for source in overview.sources:
+        sources, _ = saved_sources(session, record, overview.sources)
+        for source in sources:
             kind = source.ref.kind
             if kind in {"task", "operation", "revision"}:
                 continue
@@ -585,7 +640,8 @@ def read(
             if upper is not None and (stamp is None or stamp >= upper):
                 continue
             value = HistoryReadingSource(
-                **source.model_dump(), excerpt=_excerpt(text or source.title, needle)
+                **source.model_dump(exclude={"excerpt"}),
+                excerpt=_excerpt(text or source.title, needle),
             )
             if kind == "message":
                 value.read = f"/api/researches/{research_id}/history/messages/{source.ref.id}"

@@ -11,9 +11,9 @@ from tests.fixtures.assistant.tools import tools as tools
 
 
 def test_connection_reading_keeps_queried_scope_and_exact_original_selection():
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.object_facts import scientific_facts
     from grammosaic.research.data_connections import ConnectionQuery
+    from grammosaic.research.evidence_readings import resolve
 
     def observation(**query):
         args = ConnectionQuery.model_validate(query).model_dump(mode="json")

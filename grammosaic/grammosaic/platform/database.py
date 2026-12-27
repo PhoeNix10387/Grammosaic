@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,24 @@ class SQLiteFile:
     path: Path
     url: URL
     read_only: bool
+
+
+def sqlite_sidecars(path: Path) -> list[str]:
+    return [
+        suffix for suffix in ("-wal", "-shm", "-journal") if os.path.lexists(str(path) + suffix)
+    ]
+
+
+def checked_sidecars(path: Path) -> list[str]:
+    """Inspect before opening. Even mode=ro can create a missing WAL next to an old SHM."""
+    extra = sqlite_sidecars(path)
+    if any(Path(str(path) + suffix).is_symlink() for suffix in extra):
+        raise ValueError("Unexpected SQLite sidecar link")
+    if ("-shm" in extra) != ("-wal" in extra):
+        raise ValueError("Incomplete SQLite WAL files. Recover the stopped database first.")
+    if extra and not path.is_file():
+        raise ValueError("Missing SQLite database for existing sidecars")
+    return extra
 
 
 def _sqlite_file(url: URL, dialect) -> SQLiteFile | None:
@@ -78,6 +97,8 @@ class Database:
             return None
 
         target = _sqlite_file(engine.url, engine.dialect)
+        if target:
+            checked_sidecars(target.path)
         if target and not target.url.database.startswith("file:"):
             target.path.parent.mkdir(parents=True, exist_ok=True)
 

@@ -106,7 +106,7 @@ it("lets the user save and drag a cited paper without sending another message or
   expect(
     screen.getAllByRole("button", { name: "保存到文献材料" }),
   ).toHaveLength(1);
-  const wholeWork = literature.getByRole("button", { name: "Paper on languages Mei Li，2024" });
+  const wholeWork = literature.getByRole("button", { name: /^Paper on languages ?Mei Li，2024$/ });
   fireEvent.click(wholeWork);
   expect(openSource).toHaveBeenCalledExactlyOnceWith({ document_id: "d", release: "release" });
   expect(literature.getByRole("button", { name: "第 4 页" })).toBeTruthy();

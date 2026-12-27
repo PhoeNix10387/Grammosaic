@@ -131,6 +131,14 @@
   font-weight: 500;
 }
 .directory-row > span { min-width: 0; }
+.processing-draft-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.processing-draft-row .text-button { color: #73514a; font-size: 13px; }
+.processing-draft-row .directory-row { min-width: 0; overflow-wrap: anywhere; }
 .directory-row small {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -165,6 +173,9 @@
 .directory-files .directory-row strong { font-size: 15px; font-weight: 400; }
 .directory-files .directory-row > span { flex: 1; }
 .directory-files .directory-row > svg:first-child { color: #617d74; }
+.directory-purpose .directory-row { width: 100%; }
+.directory-purpose .directory-row strong { line-height: 1.55; text-wrap: pretty; }
+.directory-purpose .directory-row small { white-space: normal; overflow-wrap: anywhere; }
 .directory-content .history-question-path { padding: 24px 0; }
 .directory-content .history-finding-path h4 button { display: inline-flex; gap: 8px; align-items: center; }
 .directory-content .history-finding-path h4 button svg { color: #186a62; flex: none; }

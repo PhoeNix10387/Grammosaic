@@ -6,13 +6,15 @@ import { FindingOriginals, MessageExcerpt, OriginalContent } from "./HistoryOrig
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
 import type { HistoryViewProps } from "./ResearchHistoryView";
 import { activityWork, workKey } from "./activityWork";
-import { destinations } from "./turnReading";
+import { destinations, researcher } from "./turnReading";
+import { MessageDiscussion } from "../../shared/MessageDiscussion";
 import { capturePosition, restorePosition } from "./readingPosition";
 import {
   isDiscussion,
   readableDate,
   relationLabels,
   sourceKey,
+  workSourceKey,
   type HistoryReading,
   type HistorySource,
   type SourceRef,
@@ -50,6 +52,8 @@ const attention: Record<string, string> = {
   stopped: "已停止",
 };
 const objects = new Set<SourceRef["kind"]>([
+  "material",
+  "file",
   "analysis",
   "visualization",
   "report",
@@ -69,6 +73,7 @@ export function ActivityReader({
   selection,
   onSelect,
   onDiscuss,
+  onContinue,
   onOpen,
   onOpenFinding,
   onOpenSource,
@@ -112,7 +117,7 @@ export function ActivityReader({
       const rows =
         offset == null
           ? next.sources
-          : [...new Map([...sources, ...next.sources].map((s) => [sourceKey(s.ref), s])).values()];
+          : [...new Map([...sources, ...next.sources].map((s) => [workSourceKey(s), s])).values()];
       count.current = rows.length;
       setPage({ ...next, sources: rows });
     } catch (e) {
@@ -311,11 +316,14 @@ export function ActivityReader({
         <section className="activity-original" ref={original} aria-label="原内容阅读" tabIndex={-1}>
           <header>
             <h3>{summary ? sourceTitle(summary) : (sourceLabels[selected.kind] ?? "原内容")}</h3>
-            {onDiscuss && (
+            {selected.kind === "message" ? (
+              <MessageDiscussion commands={{ onQuote: onDiscuss, onContinue }}
+                eventId={selected.id} taskId={summary?.task_id} researcher={summary && researcher(summary)} />
+            ) : onDiscuss && (
               <button
                 onClick={() => discuss(selected)}
-                aria-label="从这条原内容继续讨论"
-                title="从这条原内容继续讨论"
+                aria-label="引用这条记录"
+                title="引用这条记录"
               >
                 <Icon name="reply" size={16} />
               </button>

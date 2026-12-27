@@ -1,10 +1,17 @@
+import { codePart } from "./codeLocator";
+import { CurrentQuestion, QuestionLink } from "../research-history/QuestionLink";
+import { ParallelWindow } from "./ParallelWindow";
 import { chapterLabel, PublicationTable, type Chapter, type PublishedTable } from "../sources/PublicationReading";
 import { samplingDesignText } from "../../shared/samplingArtifacts";
+import { sourceNumber } from "../../shared/materials";
+import { sampleReason } from "../samples/sampleReasons";
 import {
   RecordIdentity,
   type FormationRecord,
 } from "../samples/CommonSampleFormation";
-import { denominators, sampleTitle } from "../samples/sampleReadings";
+import { QuestionAdoptions } from "../measurements/AdoptionDetails";
+import { EstimateFigure } from "../samples/EstimateFigure";
+import { contributionWeight, denominators, locatedSampleTitle } from "../samples/sampleReadings";
 import { WebExcerpt } from "./WebExcerpt";
 import { EditionText, LocateReadings, PersonalDetail, type Edition } from "../knowledge/Readings";
 import {useEditionChanges} from "../knowledge/editions";
@@ -15,7 +22,7 @@ import {
   MaskedPrediction,
   type ValidationSummary,
 } from "../samples/MaskedPrediction";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { components } from "../../shared/api/generated";
 import { request } from "../../shared/api/client";
 import { codeApi } from "../../shared/api/code";
@@ -76,7 +83,8 @@ const direct: Partial<Record<Location["kind"], string>> = {
 
 export function describe(item: Location, omitLabel?: string) {
   const part = item.row_indices?.length
-    ? `${item.row_indices.length} 行${item.column ? "，" + item.column + " 列" : ""}`
+    ? (item.kind === "code" && item.row_indices.length === 1 ? codePart(item) : `${item.row_indices.length} 行`) +
+      (item.column ? "，" + item.column + " 列" : "")
     : "";
   const sample =
     item.sample_reading?.weighting === "equal_language"
@@ -84,10 +92,9 @@ export function describe(item: Location, omitLabel?: string) {
       : item.sample_reading?.weighting === "members"
         ? "每个成员等权"
         : "";
-  if (item.selection_ids?.length)
-    return "图中选区（" + item.selection_ids.length + " 项）";
-  if (item.kind === "common_sample" && item.sample_reading?.cell)
-    return sampleTitle(item.sample_reading);
+  if (item.selection_ids?.length) return codePart(item);
+  if (item.kind === "common_sample")
+    return locatedSampleTitle(item.id, item.sample_reading);
   const label = item.artifact_name || names[item.kind];
   return [label !== omitLabel && label, part, sample]
     .filter(Boolean)
@@ -138,8 +145,8 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
     if (!viewport || !focus) return;
     const cell = focus.getBoundingClientRect();
     if (compare) {
-      // Side-by-side records wrap and share the dialog's scrollbar.
-      const body = viewport.closest<HTMLElement>(".modal-body");
+      // When two originals are open, each reader owns its scroll position.
+      const body = viewport.closest<HTMLElement>(".pinned-content, .paired-originals .paired-current, .modal-body");
       if (!body) return;
       const bounds = body.getBoundingClientRect();
       if (cell.top < bounds.top || cell.bottom > bounds.bottom) {
@@ -215,12 +222,67 @@ function OriginalRows({ table, target }: { table: S["CodeTableSelection"]; targe
   );
 }
 
-function EvidenceBody({ value, research }: { value: Trace; research: string }) {
+type PassagePart = {
+  target: Location;
+  page: number | null;
+  section: string | null;
+  start: number;
+  end: number;
+  text: string;
+};
+
+type PassagePosition = { index: number; top: number };
+
+function SelectedPassages({ parts, position, inspect }: {
+  parts: PassagePart[];
+  position?: PassagePosition;
+  inspect: (target: Location, caption: string, position: PassagePosition) => void;
+}) {
+  const selected = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!position || !selected.current) return;
+    const body = selected.current.closest<HTMLElement>(".modal-body");
+    if (body) body.scrollTop = position.top;
+    selected.current.focus({preventScroll: true});
+  }, [position]);
+  return (
+    <div className="passage-selection">
+      <p className="evidence-note">行号按当时读取的文本计算。点击行号可查看该处原文。</p>
+      {parts.map((part, i) => {
+        const previous = parts[i - 1];
+        const heading = part.page != null ? `第 ${part.page} 页` : part.section;
+        const lines = part.start === part.end ? part.start : `${part.start}–${part.end}`;
+        return (
+          <div key={i}>
+            {heading && (part.page !== previous?.page || (part.page == null && part.section !== previous?.section))
+              && <strong>{heading}</strong>}
+            <div className="passage-part">
+              <button type="button" ref={position?.index === i ? selected : undefined}
+                onClick={event => inspect(
+                  part.target, [heading, `第 ${lines} 行`].filter(Boolean).join("　"),
+                  {index: i, top: event.currentTarget.closest(".modal-body")?.scrollTop ?? 0},
+                )}
+                aria-label={`查看第 ${lines} 行原文`}>{lines}</button>
+              <p lang="und">{part.text.trim() ? part.text : "原文此处为空行"}</p>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function EvidenceBody({ value, research, inspect }: {
+  value: Trace; research: string; inspect: (target: Location) => void;
+}) {
   const original = value.original ?? {};
   const table = original.table as S["CodeTableSelection"] | undefined;
   const text = typeof original.text === "string" ? original.text : undefined;
   const result = original.scientific_result as ScientificReading | undefined;
   const detail = original.value ?? original.preview ?? original.content;
+  if (value.target.kind === "passage" && text != null && !text.trim()) {
+    return <p className="evidence-note">原文此处为空行</p>;
+  }
   if (original.web_excerpt && Array.isArray(detail)) {
     return <WebExcerpt key={JSON.stringify(value.target)} research={research} target={value.target} original={original} />;
   }
@@ -232,12 +294,15 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
   const labels = original.cell_labels as string[] | undefined;
   const reading = value.target.sample_reading;
   const metric = reading?.metric;
+  const estimate = original.estimate as S["SampleEstimate"] | undefined;
+  const position = reading?.estimate;
+  const ordinal = position?.parent_index ?? reading?.member_index;
   const sources = original.source_records as
     | Record<string, FormationRecord>
     | undefined;
   const columns = original.column_names as Record<string, string> | undefined;
   const member =
-    reading?.member_index != null
+    ordinal != null
       ? (original.members as S["CommonSampleView"]["members"])?.[0]
       : undefined;
   const choices = original.choices as
@@ -297,6 +362,8 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
         value.target.kind !== "task" && <p className="evidence-text">{text}</p>
       )}
       {design && <p className="evidence-text">{design}</p>}
+      {value.target.kind === "inquiry" && Array.isArray(original.material_uses) &&
+        <QuestionAdoptions research={research} uses={original.material_uses as S["QuestionMaterial"][]} />}
       {original.kind === "comparison" && value.target.kind === "inquiry" && (
         <>
           <p className="evidence-text">{String(original.reason)}</p>
@@ -316,7 +383,39 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
           {quantities.map((line) => <p key={line}>{line}</p>)}
         </details>
       )}
-      {original.count != null && (
+      {estimate && position && reading && (
+        <section className="sample-estimate">
+          <p>
+            {columns?.[position.outcome_id] ?? position.outcome_id}
+            {estimate.statistic === "proportion" && <>　{estimate.event_label ?? position.category}</>}
+          </p>
+          <p>
+            {value.target.id.endsWith("/exact_glottocode") ? "仅精确匹配" : "全表"}共 {String(original.count)} 条记录，
+            两组实际比较 {estimate.compared_rows} 条
+            {original.unit === "language_society_pair" && <>，涉及 {estimate.language_count} 种语言
+              {!!estimate.shared_languages && <>，其中 {estimate.shared_languages} 种跨组</>}</>}。
+            {position.retain_parent_weights
+              ? "沿用收窄样本前分配的份额。"
+              : reading.weighting === "equal_language_within_group"
+                ? "先分组，每种语言在各自所属的组里占一份。"
+                : reading.weighting === "equal_language"
+                  ? "先将每种语言的一份分给它的所有配对，再分组汇总。"
+                  : "每条记录各占一份。"}
+          </p>
+          <EstimateFigure result={estimate} noun={original.unit === "language_society_pair" ? "对" : "条"}
+            part={position.part} weights={reading.weighting !== "members"}
+            inspect={part => inspect({
+              ...value.target, sample_reading: { ...reading, estimate: {
+                ...position, part, parent_index: undefined, search: undefined,
+              } },
+            })}/>
+          {estimate.selected_language && (
+            <p>{estimate.selected_language.name} 在比较组占 {estimate.selected_language.comparison} 份，
+              在参照组占 {estimate.selected_language.reference} 份。</p>
+          )}
+        </section>
+      )}
+      {!estimate && original.count != null && (
         <p>
           共 {String(original.count)} 条记录
           {original.language_count != null && (
@@ -331,10 +430,10 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
             : "每条记录各占一份。"}
         </p>
       )}
-      {member && reading?.member_index != null && (
+      {member && ordinal != null && (
         <section className="evidence-note" aria-label="所选成员">
           <strong>
-            样本第 {reading.member_index + 1} 条{"　"}
+            {position ? "原表" : "样本"}第 {ordinal + 1} 条{"　"}
             {[
               member.language_name || member.language_key,
               member.society_name || member.society_key,
@@ -343,7 +442,18 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
               .join(" × ")}
           </strong>
           {typeof member.weight === "number" && (
-            <p>权重　{formatNumber(member.weight)}</p>
+            <p>
+              {position?.part === "removed" ? "已退出当前样本，原权重" : "权重"}{"　"}
+              {contributionWeight(member.weight, member.share_denominator)}
+              {typeof member.original_weight === "number" && typeof member.selected_weight === "number" &&
+                member.original_weight !== member.selected_weight && (
+                  <>（原 {contributionWeight(member.original_weight)}
+                    {" → 重分 "}{contributionWeight(member.selected_weight)}）</>
+                )}
+              {member.side === "reference" ? "　参照组" : member.side === "comparison" ? "　比较组"
+                : position && position.part !== "removed" ? "　其他组，不进入两组的分母" : ""}
+              {member.event === true ? "，计入分子" : member.event === false ? "，未计入分子" : ""}
+            </p>
           )}
           {sources &&
             Object.entries(sources).map(([key, record]) => (
@@ -409,6 +519,9 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
             </summary>
             <Reading value={detail} />
           </details>
+        ) : value.target.kind === "observation" &&
+          (value.target.source_record || /^\/data\/value\/observation_evidence(?:\/(?:observations|matches)\/\d+)?$/.test(value.target.pointer ?? "")) ? (
+          <ObservationReading value={detail} />
         ) : (
           <Reading value={detail} />
         ))}
@@ -450,6 +563,85 @@ function EvidenceBody({ value, research }: { value: Trace; research: string }) {
   );
 }
 
+type Observation = {
+  object_key: string; column_id: string; measurement_id?: string;
+  raw_code?: unknown; observation_id?: string; category_label?: string;
+  value?: unknown; kind?: string; status?: string;
+  observation_time?: {raw?: string}; source_citations?: string[];
+  source_notes?: Record<string, string>; notes?: Record<string, string>;
+};
+
+function readableObservation(row: Observation) {
+  const notes = row?.source_notes ?? row?.notes;
+  return typeof row?.object_key === "string" && typeof row.column_id === "string" &&
+    (row.measurement_id == null || typeof row.measurement_id === "string") &&
+    (row.status == null || typeof row.status === "string") &&
+    (row.source_citations == null || (Array.isArray(row.source_citations) &&
+      row.source_citations.every(citation => typeof citation === "string"))) &&
+    (notes == null || (typeof notes === "object" && !Array.isArray(notes) &&
+      Object.values(notes).every(note => typeof note === "string")));
+}
+
+function ObservationReading({ value }: { value: unknown }) {
+  const page = value as {
+    label?: string;
+    object_key?: string; observations?: Observation[]; matches?: Observation[];
+    note_terms?: string[]; total?: number; offset?: number;
+  };
+  const terms = Array.isArray(page.note_terms) && Array.isArray(page.matches) ? page.note_terms : undefined;
+  const rows = (terms ? page.matches : page.observations) ?? [value as Observation];
+  if ((!terms && typeof page.object_key !== "string") ||
+    (page.total != null && typeof page.total !== "number") ||
+    (page.offset != null && typeof page.offset !== "number") ||
+    !Array.isArray(rows) || !rows.every(readableObservation)) return <Reading value={value} />;
+  const offset = page.offset ?? 0;
+  const labels: Record<string, string> = {
+    sub_case: "涉及对象", comment: "注释", source_comment: "来源注释",
+    admin_comment: "编目注释", source_coded_data: "编码出处",
+  };
+  return <>
+    <section className="evidence-record">
+      <p>
+        {terms ? (terms.length ? `注释检索　${terms.join("、")}` : "全部注释")
+          : [page.label, page.object_key].filter(Boolean).join("　")}
+        {page.total != null && <>　{rows.length > 0 && rows.length < page.total &&
+          <>第 {offset + 1}{rows.length > 1 && `–${offset + rows.length}`} 条，</>}共 {page.total} 条</>}
+      </p>
+      {!rows.length ? <p>{terms && page.total === 0 ? "未找到匹配的注释" : "此页没有记录"}</p> : (
+        <div className="evidence-table">
+          <table>
+            <thead><tr><th scope="col">变量{terms ? "与对象" : "与取值"}</th><th scope="col">原始注释与出处</th></tr></thead>
+            <tbody>{rows.map((row, i) => {
+              const column = row.measurement_id || row.column_id;
+              const context = [row.observation_time?.raw, ...(row.source_citations ?? [])].filter(Boolean);
+              return <tr key={i}>
+                <th scope="row">
+                  {sourceNumber(column) ?? column}
+                  {row.column_id !== column && !row.column_id.startsWith("material:") && <small>{row.column_id}</small>}
+                  {typeof row.category_label === "string" && <div>{row.category_label}</div>}
+                  {row.raw_code != null && row.raw_code !== row.value && <small>原码　{typeof row.raw_code === "object"
+                    ? JSON.stringify(row.raw_code) : String(row.raw_code)}</small>}
+                  {row.object_key !== page.object_key && <small>{row.object_key}</small>}
+                  {row.value != null && <div>{typeof row.value === "object" ? JSON.stringify(row.value) : String(row.value)}</div>}
+                  {row.kind === "derived" && <small>加工记录</small>}
+                  {row.status && row.status !== "usable" && <small>{sampleReason(row.status)}</small>}
+                </th>
+                <td>
+                  {row.observation_id && <small>原观察　{row.observation_id}</small>}
+                  {Object.entries(row.source_notes ?? row.notes ?? {}).map(([key, note]) =>
+                    <div key={key}><span className="evidence-role">{labels[key] ?? key}　</span>{note}</div>)}
+                  {context.length > 0 && <small>{context.join("　")}</small>}
+                </td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+      )}
+    </section>
+    <details><summary>完整原件</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>
+  </>;
+}
+
 function Reading({ value }: { value: unknown }) {
   if (!value || typeof value !== "object")
     return <span>{String(value ?? "—")}</span>;
@@ -475,7 +667,7 @@ function Reading({ value }: { value: unknown }) {
   );
 }
 
-function Relations({
+export function Relations({
   links,
   heading,
   select,
@@ -564,11 +756,12 @@ function passageHeading(trace?: Trace) {
   };
 }
 
-function useTrace(research: string, target: Location,refreshKey?:string) {
+export function useTrace(research: string, target: Location,refreshKey?:string,memberOffset = 0) {
   const body = JSON.stringify(target);
-  return useObjectRead(research + body, (signal) =>
-    request<Trace>(`/researches/${research}/evidence/trace`, {
-      method: "POST", body, signal,
+  const page = memberOffset ? "?member_offset=" + memberOffset : "";
+  return useObjectRead(research + body + page, (signal) =>
+    request<Trace>(`/researches/${research}/evidence/trace` + page, {
+      method: "POST", body, signal, readOnly:true,
     }),refreshKey,
   );
 }
@@ -669,13 +862,20 @@ export function EvidenceReader({
   close: () => void;
   returnToReport?: () => void;
 }) {
-  const [trail, setTrail] = useState<Location[]>([target]);
-  const item = trail[trail.length - 1];
+  const [trail, setTrail] = useState<{
+    item: Location; offsets: number[]; position?: PassagePosition; caption?: string;
+  }[]>([{item:target,offsets:[0]}]);
+  const current = trail[trail.length - 1];
+  const {item,offsets} = current;
+  const memberOffset = offsets[offsets.length-1];
+  const turnPage = (next:number[]) => setTrail(old=>[...old.slice(0,-1),{...current,offsets:next}]);
   const revision=useEditionChanges();
-  const read = useTrace(research, item, item.kind==="knowledge"?String(revision):undefined);
+  const read = useTrace(research, item, item.kind==="knowledge"?String(revision):undefined,memberOffset);
   const visit = useContext(VisitOriginal);
-  const select = (next: Location) => setTrail((old) => [...old, next]);
+  const select = (next: Location) => setTrail((old) => [...old,{item:next,offsets:[0]}]);
   const trace = read.value;
+  const excerpts = item.kind === "passage" ? trace?.original?.passage_selection : undefined;
+  const page = trace?.member_page;
   const inputs = trace?.inputs ?? [];
   const sources = inputs.filter(
     (link) => link.role !== "available" && link.role !== "unknown",
@@ -686,21 +886,29 @@ export function EvidenceReader({
   const publicFile = item.kind === "upload" && !!trace?.original?.public_source;
   const title =
     passage?.title ?? (marks?.length === 1 ? marks[0] : trace?.title);
-  const subtitle = item.row_indices?.length
+  const subtitle = item.kind === "common_sample" && item.sample_reading?.estimate
+    ? "共同样本"
+    : item.row_indices?.length
     ? "原表选区　" + item.row_indices.length + " 行"
     : marks?.length === 1
       ? trace?.title
       : item.artifact_name === title
         ? "运行产物"
         : publicFile ? "从公开网站导入的文件"
-        : passage?.subtitle || (trace?.excerpt && item.kind==="measurement" ? "来源原文" : describe(item));
+        : current.caption || passage?.subtitle || (trace?.excerpt && item.kind==="measurement" ? "来源原文" : describe(item));
   const available = inputs.filter((link) => link.role === "available");
   const uses = (trace?.uses ?? []).filter((link) => link.role !== "available");
   const possible = (trace?.uses ?? []).filter((link) => link.role === "available");
   return (
     <ModalAssistantContext.Provider value={null}>
-      <Modal
+      <ParallelWindow
         title="依据与引用"
+        research={research}
+        table={{
+          target: trace?.original?.table ? trace.target : undefined,
+          title: trace?.title,
+          pending: !!item.row_indices?.length && read.pending,
+        }}
         headingContent={
           returnToReport && (
             <button
@@ -713,8 +921,6 @@ export function EvidenceReader({
           )
         }
         close={returnToReport ?? close}
-        className="evidence-reader"
-        layout="reading"
       >
         <article key={JSON.stringify(item)} className="evidence-sheet">
           {trail.length > 1 && (
@@ -735,6 +941,8 @@ export function EvidenceReader({
                   {subtitle !== title && <small>{subtitle}</small>}
                   <h2>{title}</h2>
                 </div>
+                <QuestionLink target={trace.target} title={title} onVisit={close} />
+                {item.kind === "inquiry" && <CurrentQuestion id={item.id} close={close} />}
                 {visit && trace.publication && (
                   <button type="button" className="text-button" onClick={() => {
                     close();
@@ -773,7 +981,17 @@ export function EvidenceReader({
                 ? <EditionText key={JSON.stringify(item)} research={research} select={select} selection={item} entry={trace.original.reading as Edition} />
                 : <>
                   <LocateReadings key={JSON.stringify(trace.target)} research={research} source={trace.target} select={select}/>
-                  <EvidenceBody value={trace} research={research} />
+                  {Array.isArray(excerpts) ? (
+                    <SelectedPassages parts={excerpts} position={current.position}
+                      inspect={(item, caption, position) => setTrail(old => [
+                        ...old.slice(0, -1), {...current, position}, {item, offsets: [0], caption},
+                      ])}
+                    />
+                  ) : <EvidenceBody value={trace} research={research} inspect={target => {
+                    if (!visit || target.kind !== "common_sample") return select(target);
+                    close();
+                    visit(target);
+                  }} />}
                 </>}
               <Relations
                 heading={
@@ -782,6 +1000,11 @@ export function EvidenceReader({
                 links={sources}
                 select={select}
               />
+              {page && page.total > 0 && <nav aria-label="来源成员分页" className="evidence-pages">
+                {offsets.length>1 && <button onClick={()=>turnPage(offsets.slice(0,-1))}>上一页成员</button>}
+                <span>来源成员 {page.offset+1}–{page.next_offset ?? page.total}，共 {page.total} 条</span>
+                {page.next_offset!=null && <button onClick={()=>turnPage([...offsets,page.next_offset!])}>下一页成员</button>}
+              </nav>}
               {uncertain.map((link, i) => (
                 <p className="evidence-note" key={i}>
                   {link.label}
@@ -820,7 +1043,7 @@ export function EvidenceReader({
             </>
           )}
         </article>
-      </Modal>
+      </ParallelWindow>
     </ModalAssistantContext.Provider>
   );
 }

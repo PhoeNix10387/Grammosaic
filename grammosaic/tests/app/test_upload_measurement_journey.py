@@ -395,7 +395,7 @@ def test_external_objects_and_saved_artifact_fields_register_without_domain_ids(
     f = journey
     original = upload(f, b"id,score\nmy-object,1.50\n")
     run, endpoint = emit(f, original, object_kind="external")
-    assert "须明确语言或社会对象" in ok(f.a.get(endpoint))[0]["error"]
+    assert "保存为研究变量须明确语言或社会对象" in ok(f.a.get(endpoint))[0]["error"]
     assert f.a.post(endpoint, json={"name": "score.measurement.json"}).status_code == 400
     assert ok(f.a.get(f.root))["products"] == []
     producer = ok(

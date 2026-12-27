@@ -58,7 +58,16 @@ class Scenario:
         }
 
 
-@dataclass(frozen=True)
+def typed_identity(value):
+    """Compare nested original inputs without equating boolean and numeric codes."""
+    if isinstance(value, Mapping):
+        return {_category(k): typed_identity(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return tuple(map(typed_identity, value))
+    return _category(value)
+
+
+@dataclass(frozen=True, eq=False)
 class Population:
     """The declared observation frame. Row positions include ineligible records."""
 
@@ -70,6 +79,13 @@ class Population:
     levels: tuple[Scalar, ...]
     target: str
     key: str
+
+    def __eq__(self, other):
+        if not isinstance(other, Population):
+            return NotImplemented
+        if self is other:
+            return True
+        return typed_identity(vars(self)) == typed_identity(vars(other))
 
     @classmethod
     def from_rows(cls, rows, *, kind, levels=(), target="target", key="unit_id", status="status"):
@@ -276,6 +292,12 @@ class Population:
         details = dict(
             predictors=predictors,
             selection=result["selection"],
+            requested=options.get("imputations", 30),
+            selection_mode=options.get("selection", "prespecified"),
+            required_predictors=list(options.get("required_predictors", ())),
+            selection_design=inner.model_dump()
+            if options.get("selection_design") is not None
+            else None,
             seed=options.get("seed", 0),
             donor_group=result["donor_group"],
             assumptions=result["assumptions"],

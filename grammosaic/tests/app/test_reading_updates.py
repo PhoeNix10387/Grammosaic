@@ -5,8 +5,9 @@ from types import SimpleNamespace
 import pytest
 
 from grammosaic.app.storage import ReportRow
+from grammosaic.research.inquiry import AnalysisReading
 from grammosaic.research.member_changes import Unlinked, original_members
-from grammosaic.research.objects import CodeTableSelection
+from grammosaic.research.objects import CodeTableSelection, RecordTarget
 from grammosaic.research.reading_updates import _groups, _pairs
 from tests.fixtures.inquiry import answers, decide, ok, save
 from tests.fixtures.workspace import clients as clients  # noqa: F401
@@ -84,6 +85,7 @@ def test_updates_require_a_published_edition_an_owned_question_and_current_succe
     assert b.get(url, params={"report_id": "first"}).status_code == 404
     assert ok(a.get(url, params={"report_id": "unrelated"})) == []
     (change,) = ok(a.get(url, params={"report_id": "first"}))
+    assert change["question_id"] == q
     assert change["before"]["record_id"] == old
     assert change["after"]["record_id"] == new
     assert change["after"]["report_id"] is None
@@ -109,7 +111,7 @@ def test_narrowing_requires_a_new_table_in_the_same_analysis_and_question():
                     decision=decision,
                 )
             ],
-            evidence_objects=[SimpleNamespace(kind="code", id=id, artifact_name="summary.csv")],
+            evidence_objects=[RecordTarget(kind="code", id=id, artifact_name="summary.csv")],
         )
 
     def question(run, analysis):
@@ -117,7 +119,7 @@ def test_narrowing_requires_a_new_table_in_the_same_analysis_and_question():
             kind="question",
             uses=[
                 SimpleNamespace(
-                    table=SimpleNamespace(run_id=run, artifact_name="summary.csv"),
+                    table=AnalysisReading(run_id=run, artifact_name="summary.csv"),
                     role="support",
                     analysis_id=analysis,
                 )
@@ -145,6 +147,11 @@ def test_narrowing_requires_a_new_table_in_the_same_analysis_and_question():
     assert len(pairs("b", "group")) == 1
     assert not pairs("other", "group")
     assert not pairs("b", "different")
+    original[("q", 1)].uses[0].table.row_indices = [7]
+    entries[0].evidence_objects[0].row_indices = [6]
+    assert not pairs("b", "group")
+    entries[0].evidence_objects[0].row_indices = [7]
+    assert len(pairs("b", "group")) == 1
     events[-1].question_version = 1
     assert not pairs("b", "group")
 

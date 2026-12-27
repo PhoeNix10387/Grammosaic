@@ -8,6 +8,7 @@ Suppose `outputs/estimates.csv` contains columns `mean`, `lo`, `hi` and `n`. The
 
 ```python
 from research_methods.results import save_results
+from research_methods.method_references import method_references
 
 save_results(
     "outputs/summary.science.json",
@@ -15,7 +16,8 @@ save_results(
     items=[dict(
         key="count", label="Mean count", kind="estimate",
         unit="counts per language", target="Eligible languages with attested values",
-        method="Mean over languages", interval_method="Percentile interval",
+        method="Mean over languages", interval_method="95% percentile bootstrap of languages",
+        references=method_references("bootstrap"),
         source=dict(file="estimates.csv", rows=[0]),
         fields=dict(point="mean", lower="lo", upper="hi", unit_count="n"),
         relations=[dict(role="members", source=dict(file="eligible.csv"))],
@@ -23,19 +25,28 @@ save_results(
 )
 ```
 
-In R, the workbench supplies the location of the standalone writer. The same result can also be written with an ordinary JSON encoder.
+In R, the workbench supplies the location of the [standalone writer](../src/research_methods/results.R), which uses `jsonlite`. Outside the workbench, source that file directly. The R helper preserves arrays such as a one-element row selection. It checks result keys but leaves detailed item validation to the reader. The Python writer validates the result structure before writing. Neither writer verifies the files addressed by an item.
 
 ```r
 source(Sys.getenv("RESEARCH_RESULTS_R"))
 save_results("outputs/summary.science.json", "Estimated count", list(list(
   key="count", label="Mean count", kind="estimate",
   unit="counts per language", target="Eligible languages with attested values",
-  method="Mean over languages", interval_method="Percentile interval",
+  method="Mean over languages", interval_method="95% percentile bootstrap of languages",
+  references=method_references("bootstrap"),
   source=list(file="estimates.csv", rows=0L),
   fields=list(point="mean", lower="lo", upper="hi", unit_count="n"),
   relations=list(list(role="members", source=list(file="eligible.csv")))
 )))
 ```
+
+## Method references in Python and R
+
+Both examples attach the entry for the bootstrap procedure to the item's `references` field. State the resampled units, any pairing and the confidence level in `interval_method` and link saved repetitions separately when available. A reference for resampling supplies no evidence that the particular languages were independent.
+
+For a [worked spatial example](dependence.md#method-references), `method_references("typology-settings")` returns records for the versioned author script, the paper and its erratum. Asking for either `typology-spatial` or `typology-erratum` also appends the missing companion. Cite both when discussing the analysis. In Python, `reference_by_url` resolves only the specified source and preserves older unversioned links.
+
+Both helpers use the same [catalogue](../src/research_methods/method_references.json). They retain the first occurrence of each requested key and reject unknown keys. R reads the path from `RESEARCH_REFERENCES` in the workbench. Elsewhere supply `catalogue="path/to/method_references.json"`. Pass the returned list directly, even for one key. For an uncatalogued source supply a record with `citation`, `url` and `supports`, identifying the exact step supported. Give a data source its own citation and link the underlying observations through `relations`.
 
 ## Address and interpretation
 
@@ -47,7 +58,7 @@ When the source already contains a ratio, map `numerator` and `denominator` to o
 - A location uses `file` relative to the output directory and optionally a prior `run_id` in the same study. Select distinct zero-based CSV records after the header by `rows`, or one JSON location by `pointer` using [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901). An empty pointer denotes the whole JSON document. Omit both selectors for the whole file.
 - `fields` maps roles to column or object names at one record. Scalar content is read directly. Use `contrast`, `scope`, `unit`, `target` and `method` to distinguish the population, estimand, reference and calculation. Include the interval level and procedure in `interval_method`. A relation contains `role`, `source` and optional `note`. Use separate relations for eligible records, contributing units, numerator, denominator or paired draws when these differ.
 - For an unusable point specify `point_status` as `no_finite_estimate`, `not_converged`, `not_estimable` or `unknown`. A usable point can coexist with an `unsupported` or `unavailable` interval. Distinguish this from `not_requested`. A numeric string does not establish convergence. Preserve raw numbers at the source.
-- A diagnostic identifies the affected aspect (`point`, `interval`, `membership`, `prediction`, `calculation`, or `unknown`), a `message`, optional `severity` and optional source. Place messages without a verified assignment in the run's `unassigned` array. Give each method reference a `citation`, `url` and specific `supports` statement.
+- A diagnostic identifies the affected aspect (`point`, `interval`, `membership`, `prediction`, `calculation`, or `unknown`), a `message`, optional `severity` and optional source. Place messages without a verified assignment in the run's `unassigned` array.
 
 The workbench resolves each item independently. Missing records or unsupported locations are reported alongside readable items. A partially readable set remains inspectable, including the original description. Reusing a selection preserves its source order in the submitted list and records the selection alongside the frozen input.
 
@@ -62,9 +73,13 @@ For example, let `delta` be a two-dimensional NumPy array of paired differences 
 A posterior comparison needs the same draw for every component of a contrast. To write named NumPy arrays without thinning or reducing precision, keep axis definitions and settings alongside an indexed set.
 
 ```python
+import numpy as np
 from research_methods.array_files import load_arrays, save_arrays
 
-# The first two axes of both arrays are chain and draw.
+# Small example with one chain, two draws and two languages.
+effects = np.array([[[0.2, 0.4], [0.1, 0.5]]])
+divergences = np.array([[False, False]])
+language_codes = np.array(["A", "B"])
 index = save_arrays("outputs/fit", {
     "effects": effects,
     "diverging": divergences,

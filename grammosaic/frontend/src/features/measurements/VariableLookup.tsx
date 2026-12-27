@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardRef } from "../../shared/contracts";
 import { Icon } from "../../shared/Icon";
-import { databaseName } from "../../shared/materials";
+import { databaseName, type sourceMaterialState } from "../../shared/materials";
 import { RelatedReadings } from "../knowledge/RelatedReadings";
 import "./variable-lookup.css";
 
@@ -11,15 +11,20 @@ const code = (item: CardRef) => item.id.split(":").at(-1)!;
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase().trim();
 const pageSize = 30;
 
+export const variableStatus = {
+  pinned: { label: "已加入研究", hint: undefined },
+  saved: { label: "已保存，未固定", hint: "可在“全部材料”中勾选原件，选择“固定所选”。" },
+  excluded: { label: "已排除", hint: "可在“全部材料”的“已排除”中解除排除。" },
+};
+
 // Direct lookup searches the loaded manifest. It is independent of assistant
 // recommendations and cannot add a catalogue hit to a saved candidate group.
 export function VariableLookup({
-  cards, bag, excluded, save, openCard, active, research,
+  cards, stateFor, save, openCard, active, research,
 }: {
   research: string;
   cards: CardRef[];
-  bag: Measurement[];
-  excluded: string[];
+  stateFor: (item: Measurement) => ReturnType<typeof sourceMaterialState>;
   save: (measurements: Measurement[]) => Promise<void>;
   openCard: (card: CardRef) => void;
   active: boolean;
@@ -63,11 +68,9 @@ export function VariableLookup({
   const current = Math.min(page, pages - 1);
   const start = current * pageSize;
   const visible = matches.slice(start, start + pageSize);
-  const saved = new Set(bag.map(key));
-  const blocked = new Set(excluded);
   const pending = new Set(chosen);
   const selected = pending.size ? index.filter((item) =>
-    pending.has(item.key) && !saved.has(item.key) && !blocked.has(item.card.id)
+    pending.has(item.key) && !stateFor(item.card)
   ) : [];
   useEffect(() => {
     if (selected.length !== chosen.length) setChosen(selected.map((item) => item.key));
@@ -167,7 +170,7 @@ export function VariableLookup({
           </>}
         </li>}
         {visible.map(({ card, key: id }) => {
-          const state = saved.has(id) ? "已在架上" : blocked.has(card.id) ? "已排除" : "";
+          const state = stateFor(card);
           const checked = !state && pending.has(id);
           return (
             <li key={id} data-selected={checked || undefined}>
@@ -189,7 +192,7 @@ export function VariableLookup({
                 </span>
                 <strong>{card.name}</strong>
                 {state ? (
-                  <small>{state}</small>
+                  <small title={variableStatus[state].hint}>{variableStatus[state].label}</small>
                 ) : (
                   <span className="lookup-read"><Icon name="book" size={15} /> 定义</span>
                 )}
@@ -231,7 +234,7 @@ export function VariableLookup({
             disabled={saving}
             onClick={() => void submit()}
           >
-            {saving ? "正在加入…" : `加入材料架（${selected.length}）`}
+            {saving ? "正在加入…" : `加入研究（${selected.length}）`}
           </button>
         </footer>
       )}

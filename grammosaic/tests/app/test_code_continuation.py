@@ -20,17 +20,6 @@ from tests.fixtures.assistant.native import current_frame, response
 from tests.fixtures.workspace import ManualExecutor, clients, create
 
 
-class PendingPool(ManualExecutor):
-    def drain(self):
-        while self.jobs:
-            future, fn, args = self.jobs.pop(0)
-            try:
-                future.set_result(fn(*args))
-            except Exception as error:
-                future.set_exception(error)
-                raise
-
-
 @pytest.fixture
 def continuation(clients, monkeypatch, request):
     client, _, _ = clients
@@ -38,7 +27,7 @@ def continuation(clients, monkeypatch, request):
     runtime = client.app.state.assistant
     service = runtime.store.service
     owner = client.get("/api/auth/me").json()["id"]
-    pool = PendingPool()
+    pool = ManualExecutor()
     monkeypatch.setattr(runtime.turns, "pool", pool)
     submitted = []
     monkeypatch.setattr(runtime, "submit", lambda *args: submitted.append(args))
@@ -103,6 +92,45 @@ def continuation(clients, monkeypatch, request):
         return identity
 
     return runtime, service, owner, research, source, context, pool, submitted, status, run
+
+
+def test_current_work_reads_only_its_background_index_and_skips_unrelated_payloads(continuation):
+    from sqlalchemy import event, select
+
+    from grammosaic.research.background_work import _assigned, snapshot_for_task
+
+    _, service, owner, study, task, ctx, _, _, state, add = continuation
+    state("running")
+    target = add("running")
+    research = study["id"]
+    with service.database.session() as session:
+        for i in range(80):
+            key = uuid4().hex
+            session.add(CodeRunRow(
+                id=key, research_id=research, operation_id=key, payload={
+                    "background": i % 2 == 0, "status": "succeeded",
+                    "task_context": dict(ctx, generation=ctx["generation"] + 1),
+                    "stdout": "x" * 65536,
+                },
+            ))
+        session.commit()
+        query = select(CodeRunRow.id).where(
+            *_assigned(research, {(task["id"], task["generation"])})
+        )
+        compiled = query.compile(session.bind, compile_kwargs={"literal_binds": True})
+        plan = session.connection().exec_driver_sql("EXPLAIN QUERY PLAN " + str(compiled)).all()
+        assert any("ix_workspace_background_turn" in line[-1] for line in plan)
+    loaded = []
+    def inspect(row, _):
+        loaded.append(row.id)
+
+    event.listen(CodeRunRow, "load", inspect)
+    try:
+        work, notices = snapshot_for_task(service, owner, research, task["id"], task["generation"])
+    finally:
+        event.remove(CodeRunRow, "load", inspect)
+    assert [entry["id"] for entry in work] == [target]
+    assert not notices and not loaded
 
 
 @pytest.mark.parametrize("waiting", [False, True])
@@ -259,6 +287,8 @@ def test_run_completed_during_finish_decision_still_wakes_waiting_turn(
 
 @pytest.mark.parametrize("outcome", ["deliver", "wait_background", "answer"])
 def test_late_sibling_follows_the_delivery_on_its_own_line(continuation, outcome):
+    from grammosaic.assistant.tasks.interjections import foreground_target
+
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     first, second = run(), run("running")
     status("succeeded")
@@ -274,6 +304,9 @@ def test_late_sibling_follows_the_delivery_on_its_own_line(continuation, outcome
             "delivery": {"status": "partial" if waiting else "complete", "items":
                 [{"id": "pending:" + second, "state": "blocked"}] if waiting else []},
         }}
+        expected = None if outcome == "deliver" else task
+        for parent in (task, session.get(TaskRow, source["id"])):
+            assert foreground_target(session, research["id"], parent) is expected
         row = session.get(CodeRunRow, second)
         row.payload = {**row.payload, "status": "succeeded"}
         session.commit()
@@ -288,6 +321,82 @@ def test_late_sibling_follows_the_delivery_on_its_own_line(continuation, outcome
             assert [r["run_id"] for r in completed_run_reads(
                 session, research["id"], submitted[1][-1]["id"]
             )] == [second]
+            last = session.get(TaskRow, submitted[1][-1]["id"])
+            last.status = "succeeded"
+            last.payload = {**last.payload, "result": {"disposition": "answer"}}
+            for identity in (source["id"], child["id"], last.id):
+                parent = session.get(TaskRow, identity)
+                assert foreground_target(session, research["id"], parent) is None
+
+
+@pytest.mark.parametrize("parent", ["source", "answer"])
+@pytest.mark.parametrize("late", [False, True])
+def test_stop_after_local_answer_reaches_only_undelivered_sibling(continuation, parent, late):
+    from grammosaic.assistant.tasks.code_continuation import recover_notices
+    from grammosaic.assistant.tasks.interjections import foreground_target
+
+    runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
+    rid = research["id"]
+    first, second = run(), run("running")
+    status("succeeded")
+    service.code_completed(owner, rid, first, context)
+    pool.drain()
+    child = submitted.pop()[-1]
+    link = {"task_id": child["id"], "generation": child["generation"]}
+    store = runtime.store
+    assert store.write(child["id"], 1, "result", {
+        "disposition": "answer", "text": "首图缺少原始编码。",
+    }, status="succeeded")
+    separate = store.command(owner, rid, "start", StartTask(
+        operation_id=uuid4().hex, expected_version=service.get(owner, rid)["version"],
+        question="另一个问题。",
+    ))
+    assert not separate.get("interrupted_work")
+    assert store.write(separate["id"], 1, "result", {"disposition": "answer"}, status="succeeded")
+    with service.database.session() as session:
+        assert foreground_target(session, rid, session.get(TaskRow, separate["id"])) is None
+    question = store.command(owner, rid, "start", StartTask(
+        operation_id=uuid4().hex, expected_version=service.get(owner, rid)["version"],
+        parent_id=(source if parent == "source" else child)["id"],
+        question="保留首图，停止剩余核查。",
+    ))
+    assert question.get("interrupted_work") == link
+    prompts = []
+
+    class StopReply:
+        client = None
+
+        async def respond(self, **kwargs):
+            prompts.append(current_frame(kwargs["input"]))
+            if late:
+                with service.database.session() as session:
+                    row = session.get(CodeRunRow, second)
+                    row.payload = {**row.payload, "status": "succeeded"}
+                    session.commit()
+                service.code_completed(owner, rid, second, context)
+            return response({"step": {
+                "kind": "finish", "disposition": "answer", "text": "不再继续核查。",
+                "interrupted_work_disposition": "stopped",
+            }}), {}
+
+        async def close(self):
+            pass
+
+    runtime.client_factory = StopReply
+    runtime._execute(owner, rid, question)
+    frame, = prompts
+    assert frame["interrupted_work"]["original_request"] == source["question"]
+    assert store.get(owner, rid, child["id"])["work_resolution"]["disposition"] == "stopped"
+    for _ in range(2):
+        service.code_completed(owner, rid, second, context)
+        pool.drain()
+        recover_notices(runtime)
+    assert not submitted
+    assert read_run(service, owner, rid, first).status == "succeeded"
+    assert read_run(service, owner, rid, second).status == ("succeeded" if late else "stopped")
+    with service.database.session() as session:
+        assert not session.get(CodeRunRow, second).payload.get("continuation_task_id")
+        assert foreground_target(session, rid, session.get(TaskRow, source["id"])) is None
 
 
 def test_replacing_message_after_notice_commit_does_not_submit_withdrawn_turn(
@@ -335,7 +444,7 @@ def test_replacing_inflight_user_turn_discards_old_reply_and_delivers_new_code(c
     runtime, service, owner, research, source, context, pool, submitted, _, _ = continuation
     store = runtime.store
     research_id = research["id"]
-    service.numerical_executor = PendingPool()
+    service.numerical_executor = ManualExecutor()
     edited = []
     new_runs = []
 
@@ -740,7 +849,7 @@ def test_explicit_task_stop_then_fast_resume_never_revives_queued_code(continuat
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     delegation = research_scope(continuation)
     status("running")
-    numerical = PendingPool()
+    numerical = ManualExecutor()
     service.numerical_executor = numerical
     receipt = execute(
         service,
@@ -776,7 +885,12 @@ def test_explicit_task_stop_then_fast_resume_never_revives_queued_code(continuat
     assert read_run(service, owner, research["id"], receipt.id).stdout == ""
 
 
-def test_ordinary_background_completion_is_not_lost_behind_new_user_turn(continuation):
+@pytest.mark.parametrize("exit_path", ["succeeded", "stop_queued", "stop_waiting", "setup_failure"])
+def test_ordinary_background_completion_is_not_lost_behind_new_user_turn(
+    continuation, exit_path, monkeypatch,
+):
+    from grammosaic.assistant.tasks.store import TaskCommand
+
     runtime, service, owner, research, source, context, pool, submitted, status, run = continuation
     identity = run()
     status("succeeded")
@@ -791,16 +905,47 @@ def test_ordinary_background_completion_is_not_lost_behind_new_user_turn(continu
         ),
     )
     service.code_completed(owner, research["id"], identity, context)
-    pool.drain()
+    if exit_path == "stop_queued":
+        # The queue entry is cancelled without entering the worker's finally block.
+        type(runtime).submit(runtime, owner, research["id"], newer)
+    elif exit_path == "stop_waiting":
+        assert runtime.store.write(
+            newer["id"], 1, "result", {"status": "needs_clarification", "question": "Which?"},
+            status="waiting_for_input",
+        )
+        after_turn(runtime, owner, research["id"], newer["id"], 1)
+    if exit_path == "stop_queued":
+        # The notice has to run while the newer task is queued.
+        pool.run()
+    else:
+        pool.drain()
     assert submitted == []
-    with service.database.session() as session:
-        session.get(TaskRow, newer["id"]).status = "succeeded"
-        session.commit()
-    after_turn(runtime, owner, research["id"], newer["id"], newer["generation"])
+    if exit_path == "succeeded":
+        with service.database.session() as session:
+            session.get(TaskRow, newer["id"]).status = "succeeded"
+            session.commit()
+        after_turn(runtime, owner, research["id"], newer["id"], newer["generation"])
+    elif exit_path == "setup_failure":
+        def unavailable(*args, **kwargs):
+            raise OSError("repository temporarily unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "get", unavailable)
+            runtime._execute(owner, research["id"], newer)
+        assert runtime.store.get(owner, research["id"], newer["id"])["status"] == "failed"
+    else:
+        version = runtime.store.get(owner, research["id"], newer["id"])["version"]
+        command = TaskCommand(operation_id=uuid4().hex, expected_version=version)
+        for _ in range(2):
+            stopped = runtime.store.command(owner, research["id"], "stop", command, newer["id"])
+            runtime.cancel(newer["id"], generation=stopped["generation"] - 1)
     pool.drain()
     assert len(submitted) == 1
     assert submitted[0][-1]["delegated_request"]["text"] == source["question"]
     assert identity in submitted[0][-1]["question"]
+    service.code_completed(owner, research["id"], identity, context)
+    pool.drain()
+    assert len(submitted) == 1
 
 
 @pytest.mark.parametrize("action", ["supersede", "stop"])
@@ -1176,8 +1321,9 @@ def test_mixed_recovery_can_read_verified_work_without_sending_an_unknown_run_ag
 
 
 @pytest.mark.parametrize("decision", [None, "continue", "fulfilled", "stopped", "superseded"])
+@pytest.mark.parametrize("after_explanation", [False, True])
 def test_direct_question_during_background_wait_resolves_only_the_promised_work(
-    continuation, decision, tmp_path
+    continuation, decision, after_explanation, tmp_path
 ):
     from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
 
@@ -1210,6 +1356,25 @@ def test_direct_question_during_background_wait_resolves_only_the_promised_work(
     assert side.claim() == "same-thread"
     side.save("same-thread", prompt_state={"version": 2})
     reply = {"disposition": "answer", "text": "表中记录了两种语言。"}
+    if after_explanation:
+        assert store.write(question["id"], 1, "result", reply, status="succeeded")
+        after_turn(runtime, owner, rid, question["id"], 1)
+        question = store.command(
+            owner, rid, "start",
+            StartTask(
+                operation_id=uuid4().hex, expected_version=service.get(owner, rid)["version"],
+                parent_id=question["id"], question="再按地区核查遗漏的语言。",
+            ),
+        )
+        assert question["interrupted_work"] == context
+        pool.drain()
+        assert not submitted
+        assert store.write(question["id"], 1, "progress", {}, status="running")
+        side = cursor(question["id"])
+        assert side.claim() == "same-thread"
+        assert side.prompt_state == {"version": 2}
+        side.save("same-thread", prompt_state={"version": 3})
+        reply = {"disposition": "answer", "text": "已按地区核查。"}
     if decision:
         reply["interrupted_work_disposition"] = decision
     assert store.write(question["id"], 1, "result", reply, status="succeeded")
@@ -1227,7 +1392,7 @@ def test_direct_question_during_background_wait_resolves_only_the_promised_work(
         assert store.write(child["id"], 1, "progress", {}, status="running")
         resumed = cursor(child["id"])
         assert resumed.claim() == "same-thread"
-        assert resumed.prompt_state == {"version": 2}
+        assert resumed.prompt_state == {"version": 3 if after_explanation else 2}
     else:
         assert not submitted
 

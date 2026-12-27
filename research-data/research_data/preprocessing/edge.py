@@ -12,7 +12,9 @@ from pathlib import Path
 
 from commonnexus import Nexus
 
-FORMAT = "edge-summary-prepared-v1"
+from ..source_catalog import SOURCE_FORMATS
+
+FORMAT = SOURCE_FORMATS["edge"]
 
 
 def _parse(text: str):

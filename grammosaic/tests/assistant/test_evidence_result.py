@@ -41,7 +41,7 @@ def artifact(store, ctx, root, tool, value, **fields):
 
 
 def test_saved_root_with_wrong_pointer_can_recover_parent_object_and_scalar(tools, monkeypatch):
-    from grammosaic.assistant.tasks import session as history
+    from grammosaic.research import evidence_readings
 
     ctx = begin(tools)
     task = TaskStore(tools.service, tools.config).command(
@@ -65,13 +65,13 @@ def test_saved_root_with_wrong_pointer_can_recover_parent_object_and_scalar(tool
         session.add(ArtifactRow(task_id=task["id"], ref=root, payload=original))
         session.commit()
     loaded = []
-    reader = history.saved_evidence
+    reader = evidence_readings.read_saved_evidence
 
     def recorded(service, owner, research_id, reference):
         loaded.append(reference)
         return reader(service, owner, research_id, reference)
 
-    monkeypatch.setattr(history, "saved_evidence", recorded)
+    monkeypatch.setattr(evidence_readings, "read_saved_evidence", recorded)
     rejected = tools.call(
         ctx, "evidence.result", {"result_ref": root + "#/data/value/value/estimate"}
     )
@@ -679,8 +679,8 @@ def test_missing_source_evidence_keeps_the_actual_read_outcome(tools, status, fi
      "/data/value/rows/0/A~1B", "/data/value/rows/0/A~0B"),
 ])
 def test_reopening_an_object_uses_its_edition_and_selection(tools, source_tool, data, pointer, sibling):
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.evidence_directory import evidence_reading
+    from grammosaic.research.evidence_readings import resolve
 
     ctx = begin(tools)
     for root in ("result:first", "result:revised"):

@@ -12,7 +12,7 @@ from grammosaic.research.web_readings import saved_verification_only
 def previous_page(service, ctx, url):
     """Only completed fetches in this turn's ancestry can satisfy a new URL read."""
     from grammosaic.app.storage import EventRow, TaskRow
-    from grammosaic.assistant.tasks.session import parent_links
+    from grammosaic.research.task_history import parent_links
 
     with service.database.session() as session:
         service.require_owner(session, ctx.owner, ctx.research_id)
@@ -63,6 +63,8 @@ def _saved_readings(session, events):
         "view": "$.input.view",
         "offset": "$.data.value.offset",
         "identity": "$.input.identity",
+        "location_id": "$.data.value.reading.location.id",
+        "source_release": "$.data.value.source.release",
         "source_ref": "$.input.source_ref",
         "release": "$.resource_versions.literature",
     }
@@ -165,18 +167,19 @@ def project_access(session, events):
             if ref not in readings.values():
                 readings[scope] = ref
         elif row["document_id"]:
-            doc_key = row["work_id"], row["document_id"], row["release"]
+            release = row["source_release"] or row["release"]
+            doc_key = row["work_id"], row["document_id"], release
             entry = documents.setdefault(
                 doc_key,
                 {
                     "work_id": row["work_id"],
                     "document_id": row["document_id"],
                     "title": row["source_title"],
-                    "release": row["release"],
+                    "release": release,
                     "reads": {},
                 },
             )
-            scope = row["view"] or (
+            scope = row["saved_scope"] or row["view"] or (
                 "quotation" if tool == "literature.quote" else "selected_passage"
             )
             reading = {"scope": scope, "ref": row["ref"]}
@@ -184,8 +187,8 @@ def project_access(session, events):
                 reading["offset"] = row["offset"]
             if row["unit_count"] is not None:
                 reading["units"] = row["unit_count"]
-            if row["identity"]:
-                reading["identity"] = row["identity"]
+            if identity := row["location_id"] or row["identity"]:
+                reading["identity"] = identity
             entry["reads"][row["ref"]] = reading
     if not pages and not documents:
         return None, covered

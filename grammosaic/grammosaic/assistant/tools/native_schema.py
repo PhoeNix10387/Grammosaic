@@ -101,5 +101,93 @@ def execution_parameters(schema, profile):
         "research_methods supports Bernoulli, Gaussian and ordinal regression.",
         *instructions,
         "For other inputs, variants, or isolated prediction assessment, expand this same "
-        "operation with tools(names=['code execution']).",
+        "operation with tools(names=['code.execute']).",
     ])
+
+
+def group_projection(name, groups):
+    """Union useful inputs. If a group needs the full function, never narrow it."""
+    variants = {group.projection for group in groups if name in group.tools}
+    if not variants or None in variants or any(tool != name for tool, _ in variants):
+        return None
+    modes = {mode for _, mode in variants}
+    if name == "code.execute":
+        if "general" in modes:
+            modes.remove("general")
+            modes.update(("source_table", "upload", "artifact", "script", "run_input"))
+        return frozenset(modes)
+    return modes.pop() if len(modes) == 1 else None
+
+
+def projected_parameters(name, schema, mode):
+    """Only for the CLI's non-strict catalogue. Keep the registered input authoritative."""
+    fields = schema["properties"]
+    defs = schema.get("$defs", {})
+
+    def omit(*keys):
+        for key in keys:
+            fields.pop(key)
+
+    if name == "workspace.read" and mode == "overview":
+        omit("target", "member_offset")
+        fields["part"]["enum"].remove("evidence")
+        text = (
+            "Read overview, inquiry (questions, concepts, analyses and tables), or judgments "
+            "(supply question_id, choose mode current/history/changes). For evidence tracing"
+        )
+    elif name == "knowledge.save" and mode == "notes":
+        note = defs["ReadingDraft"]["properties"]
+        note["kind"]["enum"].remove("coding")
+        note.pop("table")
+        text = (
+            "Save observations, notes or criteria with their sources. Use original targets "
+            "and zero-based upload row_indices excluding headers. For keyed coding tables"
+        )
+    elif name == "research.record.save" and mode == "finding":
+        fields["record_type"]["enum"] = ["finding"]
+        omit("closure_review", "concern", "judgment_review")
+        text = (
+            "Record a finding, change or retire one at its actual scope. Cite the "
+            "observations, material versions, comparisons and targets used. Mark hypotheses "
+            "as such. An explanation alone belongs in the discussion. For reasons and reviews"
+        )
+    elif name == "chart.save" and mode == "basic":
+        omit("key_comparisons")
+        defs["ChartSettings"]["properties"].pop("contributions")
+        text = (
+            "Plot a saved CSV. Use actual column names. For bars and point intervals, x gives "
+            "categories and y values. Reuse a linked_records column in chart.member_links "
+            "for actual members, or bind exact selections. Link existing "
+            "comparisons with comparison_refs. For new comparisons or contribution views"
+        )
+    elif name == "workspace.report.generate" and mode == "draft":
+        omit("citation_edits", "text_edits", "report_id")
+        schema["required"] = ["report"]
+        fields["complete"] = {"type": "boolean", "enum": [False], "default": False}
+        text = (
+            "Save report as a private draft. Use result_refs for exact saved results, cite "
+            "original sources and preserve figure values. Read the returned edition before "
+            "publication. For edits or publication"
+        )
+    elif name == "workspace.report.generate" and mode == "edition":
+        omit("report")
+        schema["required"] = ["report_id"]
+        text = (
+            "Revise a saved draft in place with complete=false. Read the new edition, then "
+            "publish by checked report_id with complete=true and no edits. For a new draft"
+        )
+    else:
+        raise ValueError(f"Unknown projection for {name}: {mode}")
+    return f"{text}, open the full contract with tools(names=['{name}'])."
+
+
+def tool_instructions(agent, name, schema, permitted, *, hosted):
+    """Describe only actions allowed to the role and arguments in its current menu."""
+    if name == "code.execute" and hosted and agent._execution_profile:
+        from grammosaic.assistant.workflows.research_guidance import MISSINGNESS_SCOPE
+
+        description = execution_parameters(schema, agent._execution_profile)
+        return f"{description} {MISSINGNESS_SCOPE}"
+    if hosted and name in agent._tool_profiles:
+        return projected_parameters(name, schema, agent._tool_profiles[name])
+    return agent.model_tool(name).instructions(permitted)

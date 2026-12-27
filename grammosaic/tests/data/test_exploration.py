@@ -132,7 +132,11 @@ def test_mixed_source_matching_is_stable_and_reports_actual_frozen_profile(explo
     assert membership(result.descriptive) == membership(reordered.descriptive)
     explicit = read(exploration, variables, matching_language_source="wals")
     profile = exploration[0].connections.decisions("wals", "sample")["profile"]["profile_id"]
+    table_ref = explicit.descriptive.matching.table_ref
+    assert table_ref.startswith("pairing:")
+    assert table_ref != result.descriptive.matching.table_ref
     assert explicit.descriptive.matching.model_dump(mode="json") == dict(
+        table_ref=table_ref,
         language_source="wals",
         society_collection_id="sample",
         population_id=profile,

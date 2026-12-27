@@ -1,4 +1,4 @@
-import { sampleTitle } from "../samples/sampleReadings";
+import { locatedSampleTitle } from "../samples/sampleReadings";
 import { useEditionChanges } from "../knowledge/editions";
 import { useRef, useState } from "react";
 import { operationId, request } from "../../shared/api/client";
@@ -7,6 +7,8 @@ import { MarkdownReading } from "../../shared/MarkdownReading";
 import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { describe, TraceButton, type Location } from "../evidence/EvidenceReader";
+import { codePart } from "../evidence/codeLocator";
+import { findingLabel } from "./inquiryLayout";
 import "./judgments.css";
 
 type S = components["schemas"];
@@ -34,15 +36,17 @@ function Evidence({ research, targets }: { research: string; targets?: Location[
   return (
     <div className="judgment-links">
       {targets.map((item, index) => {
-        const name = item.row_indices?.length
-          ? "原表选区（" + item.row_indices.length + " 行）"
-          : item.selection_ids?.length
-            ? "图中选区（" + item.selection_ids.length + " 项）"
-            : item.kind === "common_sample"
-              ? "查看" + sampleTitle(item.sample_reading, "样本")
-              : item.artifact_name?.endsWith(".view.json")
-                ? "图表依据"
-                : describe(item) || "查看依据";
+        const name = item.row_indices?.length === 1 && item.kind === "code"
+          ? "原表" + codePart(item)
+          : item.row_indices?.length
+            ? "原表选区（" + item.row_indices.length + " 行）"
+            : item.selection_ids?.length
+              ? codePart(item)
+              : item.kind === "common_sample"
+                ? "查看" + locatedSampleTitle(item.id, item.sample_reading, "样本")
+                : item.artifact_name?.endsWith(".view.json")
+                  ? "图表依据"
+                  : describe(item) || "查看依据";
         return (
           <TraceButton
             key={JSON.stringify(item)}
@@ -227,15 +231,12 @@ function Current({
       <div className="judgment-heading">
         <strong>{answer.title === answer.statement ? "这项判断" : answer.title}</strong>
         <span>
-          {pending
-            ? "需复核"
-            : answer.scope_limit
-              ? "仅按原条件解读"
-              : answer.scope_basis === "frozen"
-                ? "仅限原始范围"
-                : answer.decision === "retain"
-                  ? "复核后保留"
-                  : "当前采用"}
+          {findingLabel({...answer, origin: answer.finding_origin}, {
+            status: pending ? "pending" : "current",
+            decision: answer.decision, researcher_confirmed: answer.researcher_confirmed,
+          })}
+          {!pending && answer.scope_basis === "frozen" &&
+            (answer.scope_limit ? <>　<span>仅按原条件解读</span></> : "　仅限原始范围")}
         </span>
       </div>
       {answer.causes?.map((cause) => (

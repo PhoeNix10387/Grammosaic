@@ -37,9 +37,17 @@ class ManualExecutor:
 
     def run(self):
         future, fn, args = self.jobs.pop(0)
-        result = fn(*args)
+        try:
+            result = fn(*args)
+        except Exception as error:
+            future.set_exception(error)
+            raise
         future.set_result(result)
         return result
+
+    def drain(self):
+        while self.jobs:
+            self.run()
 
 
 def op(**kwargs):

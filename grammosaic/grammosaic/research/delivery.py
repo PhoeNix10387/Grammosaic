@@ -23,6 +23,7 @@ from grammosaic.research.memory_contracts import ClosureReview
 from grammosaic.research.objects import VisualizationReference
 from grammosaic.research.path import PathTarget
 from grammosaic.research.records import read_records
+from grammosaic.research.report_evidence import visible_report
 
 TABLE_MEDIA_TYPES = (
     "text/csv",
@@ -335,7 +336,6 @@ def research_deliveries(
     session, research, visualization_deliveries=None, *, origins=None, products_only=False,
 ):
     """Batch committed work for each turn, with exact targets and no tool-response bodies."""
-    from grammosaic.app.reports import visible_report
     from grammosaic.research.activities import operation_outputs
 
     research_id = research.id
@@ -541,7 +541,6 @@ class ReportDelivery(Model):
 
 
 def read(service, owner, research_id):
-    from grammosaic.app.reports import visible_report
     from grammosaic.research.code_basis import array_fields
 
     with service.database.session() as session:

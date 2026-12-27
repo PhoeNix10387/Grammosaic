@@ -26,7 +26,7 @@ def review(monkeypatch):
         "other": receipt("literature.contents", {"units": units}, document_id="other"),
     }
     monkeypatch.setattr(
-        "grammosaic.assistant.tasks.session.saved_evidence",
+        "grammosaic.research.evidence_readings.read_saved_evidence",
         lambda service, owner, research_id, ref: saved[ref],
     )
     references = ["source#/data/value/units/0", "wrapper", "author", "author-wrapper"]

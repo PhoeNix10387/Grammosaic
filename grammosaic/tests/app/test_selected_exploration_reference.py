@@ -195,8 +195,8 @@ def test_selected_sites_language_alone_expands_but_society_restricts_links():
 
 
 def test_multiple_selected_objects_supply_counts_and_located_original_rows():
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.tool_feedback import compact
+    from grammosaic.research.evidence_readings import resolve
 
     original = [
         {
@@ -228,3 +228,118 @@ def test_multiple_selected_objects_supply_counts_and_located_original_rows():
         assert "raw_record" not in str(summary)
         pointer = summary["members_read"]["arguments"]["result_ref"]
         assert resolve({"s": receipt}, pointer)["observations"] == original
+
+
+def test_comparison_captures_exact_links_and_their_original_distributions(exploration, monkeypatch):
+    from grammosaic.assistant.workflows.tool_feedback import compact
+    from grammosaic.research import visualizations
+    from grammosaic.research.materials import material_for
+    from grammosaic.research.objects import VisualizationReference
+    from tests.fixtures.data.exploration import with_pairs
+
+    columns = ["grambank:Y1", "dplace:X1"]
+
+    def read():
+        return explore_data(*exploration, {"variables": columns}, full_population=True)
+
+    keys = {r.object_id: r.object_key for r in read().observations}
+    with_pairs(monkeypatch, exploration[0], keys["l1"], {keys["s1"], keys["s2"]})
+    data = read()
+    data.descriptive.sample_ref = "current"
+    sites = data.descriptive.sample_sites
+    index = next(i for i, site in enumerate(sites) if site.society_key == keys["s1"])
+    site = sites[index]
+    record = SimpleNamespace(
+        payload={
+            "trial": None,
+            "materials": [
+                {
+                    **material_for(
+                        dict(
+                            measurement=dict(id=c, sha256="source"),
+                            name=c,
+                            scope=dict(kind="language" if i == 0 else "society"),
+                        )
+                    ),
+                    "id": c,
+                }
+                for i, c in enumerate(columns)
+            ],
+        }
+    )
+    service = SimpleNamespace(
+        database=SimpleNamespace(session=lambda: nullcontext(None)),
+        owned=lambda *args: record,
+        read_exploration=lambda *a, **kw: data,
+    )
+    selection = dict(
+        object_keys=[site.language_key],
+        site_indices=[index],
+        selection_mode="compare",
+    )
+    request = ExplorationReference(
+        query=dict(variables=columns, member_list_ref="fixed"),
+        common_sample_ref="current",
+        **selection,
+    )
+    snapshot = freeze_reference(service, "owner", "research", request)
+    assert snapshot["read_query"]["member_list_ref"] == "fixed"
+    assert snapshot["members"]["sample_sites"] == [site.model_dump(mode="json")]
+    view = compact(
+        dict(
+            tool="workspace.reference",
+            result_ref="r",
+            status="ok",
+            data={"value": snapshot},
+        ),
+        candidate_read=True,
+    )["data"]
+    assert view["selection_mode"] == "compare"
+    assert view["member_list_ref"] == "fixed"
+    assert view["common_sample_ref"] == "current"
+    assert "source_ref=r " in view["reuse_selection"]
+    assert "query.member_list_ref" in view["list_scope"]
+    assert "raw_record" not in str(view)
+    stats = view["statistics"]
+    assert stats["shared_objects"] == 1
+    assert stats["selected"]["candidate_units"] == 1
+    assert stats["remainder"]["candidate_units"] == len(sites) - 1
+    for i, original in enumerate(data.descriptive.variables):
+        full = stats["full"]["variables"][i]
+        assert full["valid_units"] == original.valid_units
+        assert full["excluded_units"] == original.excluded_units
+        sides = [stats[key]["variables"][i] for key in ("selected", "remainder")]
+        assert sum(v["valid_units"] + v["excluded_units"] for v in sides) == (
+            original.valid_units + original.excluded_units + (i == 0)
+        )
+    for version in ("stale", None):
+        with pytest.raises(ConflictError):
+            freeze_reference(
+                service,
+                "owner",
+                "research",
+                request.model_copy(update={"common_sample_ref": version}),
+            )
+
+    saved = visualizations.Visualization(
+        id="saved",
+        research_id="research",
+        title="Saved",
+        created_at="2026-12-01",
+        material_ids=columns,
+        view="map",
+        materials=[],
+        data=data,
+    )
+    monkeypatch.setattr(visualizations, "read", lambda *args: saved)
+    saved_ref = VisualizationReference(visualization_id="saved", **selection)
+    captured = freeze_reference(None, "owner", "research", saved_ref)
+    assert captured["members"]["statistics"] == snapshot["members"]["statistics"]
+    for mode in ("selected", None):
+        captured = freeze_reference(
+            None, "owner", "research", saved_ref.model_copy(update={"selection_mode": mode})
+        )
+        if mode:
+            assert "remainder" not in captured["members"]["statistics"]
+        else:
+            assert "statistics" not in captured["members"]

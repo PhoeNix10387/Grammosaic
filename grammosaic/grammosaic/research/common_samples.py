@@ -5,20 +5,33 @@ import json
 import zlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import batched
 from typing import Literal
 
 from pydantic import Field, JsonValue, model_validator
-from sqlalchemy import select, tuple_
+from sqlalchemy import select, text, tuple_
 from sqlalchemy.dialects.sqlite import insert
 
-from grammosaic.app.storage import CommonSampleRow, SampleDesignRow, SampleFormationPage
+from grammosaic.app.storage import (
+    CommonSampleRow,
+    ResearchRecord,
+    SampleDesignRow,
+    SampleFormationPage,
+)
 from grammosaic.data.exploration.sampling import contribution_weights
 from grammosaic.data.exploration.types import SampleMatchingBinding
+from grammosaic.data.measurements.models import ContentReference
 from grammosaic.data.measurements.store import content_reference
-from grammosaic.errors import InvalidInputError, NotFoundError
+from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
-from grammosaic.research.comparison_target import resolve_selection
+from grammosaic.research.comparison_target import (
+    comparison_domain,
+    comparison_levels,
+    resolve_selection,
+)
+from grammosaic.research.estimate_contract import Allocation, SampleEstimate
 from grammosaic.research.evidence_parts import SampleReading
+from grammosaic.research.sample_estimate import project_estimate
 from grammosaic.research.sample_table import SampleSelection, SampleTable, SelectedCell, tabulate
 
 
@@ -34,11 +47,12 @@ class CommonSampleRead(SampleSelection):
         ),
     )
     object_key: str | None = Field(
-        default=None, min_length=1,
+        default=None,
+        min_length=1,
         description=(
             "For observations, one original endpoint including those outside joint support. "
             "For relationships, inspect one original endpoint within joint support."
-        )
+        ),
     )
     stage: str | None = Field(
         default=None,
@@ -55,7 +69,10 @@ class CommonSampleRead(SampleSelection):
     )
     member_scope: Literal["cell", "denominator"] = Field(
         default="cell",
-        description="For members of a selected cell, return the numerator or the complete denominator of metric.",
+        description=(
+            "For members of a selected cell, return the numerator or the complete denominator "
+            "of metric."
+        ),
     )
     exact_only: bool = Field(
         default=False,
@@ -66,12 +83,19 @@ class CommonSampleRead(SampleSelection):
 
     @model_validator(mode="after")
     def formation_selection(self):
+        if self.estimate and self.view not in {"members", "overview"}:
+            raise ValueError("Read an estimate with overview or members.")
         if self.member_scope == "denominator" and (not self.metric or self.view != "members"):
             raise ValueError("Read members with the cell and metric whose denominator you need.")
         if self.cell and self.view not in {"members", "table"}:
             raise ValueError("Read a table cell or its members.")
+        if self.column_ids is not None and self.view != "table" and self.cell is None:
+            raise ValueError(
+                "Use column_ids for view=table or view=members with a cell. "
+                "Omit column_ids to read complete members."
+            )
         if self.note_terms is not None and (
-            self.view!="observations" or any(not term.strip() for term in self.note_terms)
+            self.view != "observations" or any(not term.strip() for term in self.note_terms)
         ):
             raise ValueError(
                 "Use note_terms with observations. Supply nonempty terms or [] for all notes."
@@ -117,6 +141,15 @@ class SampleColumn(Model):
     adoption: dict[str, str] | None
     scope: dict[str, JsonValue] | None
     included_codes: list[JsonValue] | None
+    empty_string_is_category: bool | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="True if the declared empty code is an adopted outcome category.",
+    )
+    working_copy_changes: list[Literal["scope", "included_codes"]] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+    )
 
 
 class SampleFormationStage(Model):
@@ -146,19 +179,21 @@ class CommonSampleView(Model):
     unit: Literal["original_language", "original_society", "language_society_pair"]
     read_assets_id: str
     selection: dict[str, JsonValue]
+    counterfactual: dict[str, JsonValue] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     matching: SampleMatchingBinding | None
     match_filter: Literal["exact_glottocode"] | None
     count: int
     language_count: int
     society_count: int
-    weighting: Literal["members", "equal_language"]
+    weighting: Allocation
+    estimate: SampleEstimate | None = Field(default=None, exclude_if=lambda v:v is None)
     columns: dict[str, SampleColumn]
     total_weight: float
     diagnosis: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
     comparison: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
-    relationships: dict[str, JsonValue] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
+    relationships: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
     observation_evidence: dict[str, JsonValue] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -170,7 +205,31 @@ class CommonSampleView(Model):
     member_scope: Literal["cell", "denominator"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
-    levels: dict[str, str] | None = None
+    levels: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Original codes and labels for the requested column, including unavailable codes "
+            "and declared categories with no observations. Group codes must be nonempty."
+        ),
+    )
+    unavailable_codes: dict[str, str] | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description=(
+            "For levels, codes that cannot define an event or group and the reason for each "
+            "under the frozen interpretation, selection and code format."
+        ),
+    )
+    unavailable_roles: dict[
+        Literal["event", "group"], Literal["observed_empty_code", "observed_whitespace_code"]
+    ] | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description=(
+            "For levels, comparison roles unavailable for the entire column because of "
+            "codes observed in the parent sample. This is a comparison method constraint."
+        ),
+    )
     members: list[dict[str, JsonValue]] | None = None
     offset: int | None = None
     table: SampleTable | None = None
@@ -190,12 +249,30 @@ def language_source_keys(member):
     return tuple(sorted(set(member["object_keys"].values())))
 
 
-def freeze(service, owner, study, population, sample):
+def sample_exclusions(exclusions, columns):
+    """Match a material restriction to its column, a measurement restriction to all copies."""
+    from grammosaic.research.materials import excluded
+
+    return {
+        column: sorted(matches, key=lambda item: (item["kind"], item["id"]))
+        for column, identity in columns.items()
+        if (
+            matches := [
+                {key: entry[key] for key in ("kind", "id", "reason")}
+                for entry in exclusions
+                if excluded(entry, {"id": column, "measurement": {"id": identity}})
+            ]
+        )
+    }
+
+
+def freeze(service, owner, study, population, sample, *, coverage_only=False):
     """Freeze the selected members and the evidence explaining how they were selected."""
     pending = prepared_sample(population, sample)
     with service.database.session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
         service.require_owner(session, owner, study)
-        ref = save_sample(session, study, pending)
+        ref = save_sample(session, study, pending, coverage_only=coverage_only)
         session.commit()
     return ref
 
@@ -209,7 +286,29 @@ class PreparedSample:
     definitions: list
 
 
-def prepared_sample(population, sample):
+def source_categories(service, columns):
+    """Resolve the frozen codebook for an explicit reading, never for a sample overview."""
+    from .measurement_interpretations import store_for
+
+    references = {
+        key: ContentReference.model_validate(info["definition"])
+        for key, info in columns.items()
+        if info.get("definition") and info.get("categories")
+    }
+    if not references:
+        return {}
+    with service.database.session() as session:
+        store = store_for(session)
+        return {
+            key: [
+                category.model_dump(mode="json", exclude={"evidence"})
+                for category in store.definition(reference).value_domain.categories
+            ]
+            for key, reference in references.items()
+        }
+
+
+def prepared_sample(population, sample, *, counterfactual=None):
     """Build outside the write transaction, including for multi-set comparisons."""
     from grammosaic.data.exploration.formation import build_sample_formation
 
@@ -233,6 +332,8 @@ def prepared_sample(population, sample):
             "adoption": v.adoption.model_dump(mode="json") if v.adoption else None,
             "scope": v.scope,
             "included_codes": v.included_codes,
+            **comparison_domain(v),
+            **({"working_copy_changes": v.working_copy_changes} if v.working_copy_changes else {}),
             "categories": {
                 str(c.code): (
                     c.description
@@ -263,7 +364,11 @@ def prepared_sample(population, sample):
     members.sort(key=lambda row: (row["language_key"] or "", row["society_key"] or ""))
     body = {
         "read_assets_id": population.read_assets_id,
-        "columns": columns,
+        # Content identity excludes presentation order. A read without axes must
+        # also be independent of which request happened to freeze the rows first.
+        "columns": dict(sorted(columns.items(), key=lambda item: (
+            item[1]["unit"] != "original_language_record", item[1]["measurement_id"], item[0]
+        ))),
         "selection": population.query.model_dump(
             include={
                 "society_collection_id",
@@ -283,6 +388,13 @@ def prepared_sample(population, sample):
             "language_equal_paired": "language_society_pair",
         }[sample["basis"]],
     }
+
+    if counterfactual:
+        affected = {k: v for k, v in counterfactual["excluded"].items() if k in columns}
+        if affected:
+            body["counterfactual"] = {**counterfactual, "excluded": affected}
+    if kept := getattr(population, "member_list", None):
+        body["selection"]["member_list_ref"] = kept.ref
 
     def canonical(value):
         return json.dumps(
@@ -325,7 +437,16 @@ def prepared_sample(population, sample):
         ]
     body["formation"] = formation
     rows = canonical(members)
-    digest = hashlib.sha256(canonical(body) + b"\n")
+    # The first saved copy retains its labels for historical reading. Editing a
+    # display name does not create another sample or invalidate a mounted design.
+    identity = {
+        **body,
+        "columns": {
+            key: {k: v for k, v in column.items() if k != "name"}
+            for key, column in columns.items()
+        },
+    }
+    digest = hashlib.sha256(canonical(identity) + b"\n")
     digest.update(rows)
     pages = []
     for stage, entries in sorted(stage_rows.items()):
@@ -358,7 +479,20 @@ def prepared_sample(population, sample):
     )
 
 
-def save_sample(session, study, pending):
+def save_sample(session, study, pending, *, coverage_only=False):
+    # Formation can take time. Recheck only the affected prohibitions under the write lock,
+    # including when a previous freeze already has this content address.
+    restrictions = session.scalar(
+        select(ResearchRecord.payload["exclusions"]).where(ResearchRecord.id == study)
+    )
+    actual = sample_exclusions(
+        restrictions or [],
+        {key: column["measurement_id"] for key, column in pending.basis["columns"].items()},
+    )
+    if actual != pending.basis.get("counterfactual", {}).get("excluded", {}):
+        if coverage_only:
+            return None
+        raise ConflictError("材料已被排除或排除依据有变化，请核对后重新选择。")
     ref = pending.ref
     if (
         session.scalar(
@@ -409,6 +543,31 @@ def member_counts(rows):
     }
 
 
+def _decode_members(data):
+    return json.loads(zlib.decompress(data))
+
+
+def mounted_coordinates(session, study, sample_ref):
+    """Map positions in a mounted estimate to its immutable parent rows, without fitting."""
+    root, sep, restriction = sample_ref.partition("/")
+    if sep and restriction != "exact_glottocode":
+        raise InvalidInputError("Unknown common-sample selection")
+    data = session.scalar(
+        select(CommonSampleRow.members).where(
+            CommonSampleRow.research_id == study, CommonSampleRow.ref == root
+        )
+    )
+    if data is None:
+        raise NotFoundError("未找到这次计算使用的冻结样本。")
+    # Search and highlighted sides affect the selection, never the mounted members.
+    rows = [
+        (i, row["values"])
+        for i, row in enumerate(_decode_members(data))
+        if not restriction or row.get("qualification") == restriction
+    ]
+    return rows, {parent: i for i, (parent, _) in enumerate(rows)}
+
+
 def sample_summaries(session, research_id, refs):
     """Project selected sample counts without loading members, codebooks or formation pages."""
     selected = set(refs)
@@ -443,6 +602,8 @@ def materialize(
     weighting="members",
     include_members=True,
     include_parent_formation=False,
+    levels_only=False,
+    estimate_query=None, comparison=None, mount=False,
 ):
     root, sep, restriction = sample_ref.partition("/")
     if sep and restriction != "exact_glottocode":
@@ -483,7 +644,13 @@ def materialize(
                     stage["language_count"] if weighting == "equal_language" else stage["count"]
                 )
     if include_members:
-        members = json.loads(zlib.decompress(saved.members))
+        members = _decode_members(saved.members)
+        if levels_only:
+            value["members"] = members
+            return value
+        if estimate_query is not None:
+            value["members"] = members
+            return project_estimate(value,estimate_query,comparison=comparison,mount=mount)
         if exact:
             members = [r for r in members if r["qualification"] == "exact_glottocode"]
         for row, weight in zip(members, contribution_weights(members, weighting), strict=True):
@@ -497,27 +664,36 @@ _FORMATION_PAGE_SIZE = 128
 
 def member_sources(service, owner, study, sample_ref, member):
     """Resolve just the source pages containing this member's original observations."""
-    wanted = {
-        (column, i - i % _FORMATION_PAGE_SIZE): i % _FORMATION_PAGE_SIZE
-        for column, i in member["source_positions"].items()
-    }
+    positions = member["source_positions"].items()
+    rows = member_source_positions(service, owner, study, sample_ref, positions)
+    return {column: row for (column, _), row in rows.items()}
+
+
+def member_source_positions(service, owner, study, sample_ref, positions):
+    """Resolve a batch of (column, source position) pairs, decompressing each page once."""
+    wanted = defaultdict(set)
+    for column, i in positions:
+        wanted[column, i - i % _FORMATION_PAGE_SIZE].add(i)
     if not wanted:
         return {}
     page = SampleFormationPage
+    found = {}
     with service.database.session() as session:
         service.require_owner(session, owner, study)
-        rows = session.execute(
-            select(page.column_id, page.start, page.rows).where(
-                page.research_id == study,
-                page.sample_ref == sample_ref.partition("/")[0],
-                page.stage == "source_records",
-                tuple_(page.column_id, page.start).in_(list(wanted)),
+        for pages in batched(wanted, 400):
+            rows = session.execute(
+                select(page.column_id, page.start, page.rows).where(
+                    page.research_id == study,
+                    page.sample_ref == sample_ref.partition("/")[0],
+                    page.stage == "source_records",
+                    tuple_(page.column_id, page.start).in_(pages),
+                )
             )
-        )
-        return {
-            column: json.loads(zlib.decompress(data))[wanted[column, start]]
-            for column, start, data in rows
-        }
+            for column, start, data in rows:
+                records = json.loads(zlib.decompress(data))
+                for i in wanted[column, start]:
+                    found[column, i] = records[i - start]
+    return found
 
 
 def _formation_rows(service, study, query, formation):
@@ -579,16 +755,22 @@ def read_sample(service, owner, study, query, *, expand_table=True):
         query.sample_ref,
         exact_only=query.exact_only,
         weighting=query.weighting,
-        include_members=query.view in {"members", "table", "levels", "relationships"},
+        include_members=query.estimate is not None
+        or query.view in {"members", "table", "levels", "relationships"},
+        levels_only=query.view == "levels",
+        estimate_query=query if query.estimate else None,
+        comparison=comparison,
     )
-    value["total_weight"] = (
-        value["language_count"] if value["weighting"] == "equal_language" else value["count"]
-    )
+    if not query.estimate:
+        value["total_weight"] = (
+            value["language_count"] if value["weighting"] == "equal_language" else value["count"]
+        )
     if comparison:
         value["comparison"] = comparison
-        value["sample_reading"] = SampleReading(
-            weighting=query.weighting, design=query.design, axes=query.column_ids
-        ).model_dump(mode="json", exclude_none=True)
+        if not query.estimate:
+            value["sample_reading"] = SampleReading(
+                weighting=query.weighting, design=query.design, axes=query.column_ids
+            ).model_dump(mode="json", exclude_none=True)
     if not value["match_filter"] and not query.stage:
         with service.database.session() as session:
             refs = session.scalars(
@@ -604,9 +786,13 @@ def read_sample(service, owner, study, query, *, expand_table=True):
     members = value.pop("members", [])
     columns = value.pop("columns")
     value["columns"] = {
-        key: {k: v for k, v in column.items() if k != "categories"}
+        key: {k: v for k, v in column.items() if k not in {"categories", "unavailable_codes"}}
         for key, column in columns.items()
     }
+    if query.estimate:
+        if query.view=="members":
+            value["members"]=members
+        return value
     if query.view == "relationships":
         from .relationship_inputs import sample_relationships
 
@@ -625,15 +811,14 @@ def read_sample(service, owner, study, query, *, expand_table=True):
                     row["weight"] = 1.0
         value.update(formation_rows=rows, offset=query.offset)
     elif query.view == "levels":
-        column = columns.get(query.column_id)
-        if column is None or column["kind"] == "continuous":
-            raise InvalidInputError("Select a categorical column from the sample overview.")
-        observed = {
-            str(row["values"][query.column_id])
-            for row in members
-            if row["values"][query.column_id] is not None
-        }
-        value["levels"] = {**{code: code for code in sorted(observed)}, **column["categories"]}
+        value.update(
+            comparison_levels(
+                query.column_id,
+                columns.get(query.column_id),
+                members,
+                exact=bool(value["match_filter"]),
+            )
+        )
     elif query.view == "table" or query.cell:
         projection, numerator, denominator = tabulate(
             columns, members, query, expand=expand_table and query.view == "table"
@@ -663,6 +848,7 @@ def read_sample_location(service, owner, study, ref, reading):
     if not reading:
         return read_sample(service, owner, study, CommonSampleRead(sample_ref=ref))
     member = reading.member_index
+    exact_contributor = reading.estimate is not None and reading.estimate.parent_index is not None
     value = read_sample(
         service,
         owner,
@@ -670,10 +856,15 @@ def read_sample_location(service, owner, study, ref, reading):
         CommonSampleRead(
             sample_ref=ref,
             weighting=reading.weighting,
+            estimate=reading.estimate,
             design=reading.design,
             column_ids=reading.axes,
             cell=reading.cell,
-            view="table" if reading.axes else "members" if member is not None else "overview",
+            view="table"
+            if reading.axes
+            else "members"
+            if member is not None or exact_contributor
+            else "overview",
             offset=member or 0,
             limit=1,
         ),
@@ -687,6 +878,6 @@ def read_sample_location(service, owner, study, ref, reading):
         value["diagnosis"] = diagnose_sample(
             service, owner, study, AuditQuery(sample_ref=ref, audit=reading.audit)
         )
-    if member is not None and not value["members"]:
+    if (member is not None or exact_contributor) and not value["members"]:
         raise InvalidInputError("The member is outside the frozen population.")
     return value

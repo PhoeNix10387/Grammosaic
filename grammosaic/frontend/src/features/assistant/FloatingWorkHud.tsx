@@ -23,7 +23,15 @@ type Frame = {
   barWidth: number;
   barHeight: number;
   detailsWidth: number;
+  dock?: Point;
 };
+
+function dockCenter(bar?: HTMLElement | null): Point | undefined {
+  if (!bar?.closest(".study-work-status .research-work-status:not([data-moved])"))
+    return;
+  const { left, top, width, height } = bar.getBoundingClientRect();
+  if (width && height) return { x: left + width / 2, y: top + height / 2 };
+}
 
 function readPosition(): Point | undefined {
   try {
@@ -56,6 +64,7 @@ function readFrame(
     barWidth: bar?.offsetWidth ?? 0,
     barHeight: bar?.offsetHeight ?? 0,
     detailsWidth: details?.offsetWidth ?? 0,
+    dock: details ? dockCenter(bar) : undefined,
   };
 }
 
@@ -152,6 +161,8 @@ export function FloatingWorkHud({
         previous.height === next.height &&
         previous.barWidth === next.barWidth &&
         previous.barHeight === next.barHeight &&
+        previous.dock?.x === next.dock?.x &&
+        previous.dock?.y === next.dock?.y &&
         previous.detailsWidth === next.detailsWidth
           ? previous
           : next,
@@ -196,10 +207,7 @@ export function FloatingWorkHud({
     drag.current = {
       id: event.pointerId,
       pointer: { x: event.clientX, y: event.clientY },
-      anchor: event.currentTarget.closest(".study-work-status") ? {
-        x: event.currentTarget.getBoundingClientRect().left + frame.barWidth / 2,
-        y: event.currentTarget.getBoundingClientRect().top + frame.barHeight / 2,
-      } : position,
+      anchor: dockCenter(event.currentTarget) ?? position,
       moved: false,
     };
     // Capture on the button itself so a short gesture still activates it.
@@ -236,27 +244,29 @@ export function FloatingWorkHud({
     if (!offset || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
     event.stopPropagation();
+    const start = dockCenter(barRef.current) ?? position;
     remember(
       fitPosition(
-        { x: position.x + offset.x, y: position.y + offset.y },
+        { x: start.x + offset.x, y: start.y + offset.y },
         frame,
         leftEdge,
       ),
     );
   };
 
-  const above = position.y - frame.barHeight / 2 - detailsGap - edge;
+  const origin = preview || anchor ? position : frame.dock ?? position;
+  const above = origin.y - frame.barHeight / 2 - detailsGap - edge;
   const below =
-    frame.height - position.y - frame.barHeight / 2 - detailsGap - edge;
+    frame.height - origin.y - frame.barHeight / 2 - detailsGap - edge;
   const detailsAbove = below < 240 && above > below;
-  const detailsCenter = fitCenter(position.x, frame.width, frame.detailsWidth);
+  const detailsCenter = fitCenter(origin.x, frame.width, frame.detailsWidth);
   const style = {
     "--work-hud-x": `${position.x}px`,
     "--work-hud-y": `${position.y}px`,
     "--work-hud-edge": `${edge}px`,
     "--work-hud-viewport-width": `${frame.width}px`,
     "--work-hud-details-gap": `${detailsGap}px`,
-    "--work-hud-details-shift": `${detailsCenter - position.x}px`,
+    "--work-hud-details-shift": `${detailsCenter - origin.x}px`,
     "--work-hud-details-room": `${Math.max(0, detailsAbove ? above : below)}px`,
   } as CSSProperties;
 

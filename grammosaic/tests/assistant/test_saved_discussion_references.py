@@ -123,7 +123,7 @@ def test_saved_objects_start_task_and_expose_original_evidence(clients):
     assert len(reads) == 2 and all(r["tool"] == "workspace.reference" for r in reads)
     report_read, reduction_read = reads
     overview = compact(report_read)["data"]["value"]["value"]
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     original_read = overview["original_html"]
     assert original_read == {

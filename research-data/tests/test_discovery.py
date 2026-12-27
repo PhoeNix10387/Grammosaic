@@ -5,9 +5,9 @@ import json
 import sqlite3
 
 import pytest
-
 from research_data.discovery import DiscoveryReader
 from research_data.preprocessing.discovery import prepare, sections
+from research_data.source_catalog import SOURCE_FORMATS
 
 
 def synthetic_discovery(tmp_path, database="wals"):
@@ -33,6 +33,7 @@ def synthetic_discovery(tmp_path, database="wals"):
         conn.executemany(
             "INSERT INTO metadata VALUES (?,?)",
             [
+                ("format", json.dumps(SOURCE_FORMATS[database])),
                 ("tables", json.dumps(tables)),
                 ("source", json.dumps({"version": "test-v1", "metadata": {}})),
             ],

@@ -1,6 +1,7 @@
 """Describe observed support and pool a shared estimand across multiple imputations."""
 
 from math import inf, isfinite
+from statistics import mean, variance
 
 import numpy as np
 from scipy.stats import t
@@ -49,8 +50,9 @@ def pool_scalar_estimates(estimates, variances, *, estimand, complete_df=inf, ma
     if not 0 < mass < 1 or not (complete_df == inf or isfinite(complete_df) and complete_df > 0):
         raise ValueError("Invalid interval mass or complete-data degrees of freedom")
     m = len(q)
-    within = float(u.mean())
-    between = float(q.var(ddof=1))
+    # Equal estimates have zero between-set variation even if a naive sum drifts.
+    within = mean(u.tolist())
+    between = variance(q.tolist())
     total = within + (1 + 1 / m) * between
     missing_variance_share = (1 + 1 / m) * between / total
     inverse_df = missing_variance_share**2 / (m - 1)
@@ -58,7 +60,7 @@ def pool_scalar_estimates(estimates, variances, *, estimand, complete_df=inf, ma
         # Use within / total directly. 1 - missing_variance_share loses small positive values.
         inverse_df += (complete_df + 3) / (complete_df + 1) / complete_df * (total / within)
     df = 1 / inverse_df if inverse_df else inf
-    estimate, se = float(q.mean()), float(np.sqrt(total))
+    estimate, se = mean(q.tolist()), float(np.sqrt(total))
     half_width = float(t.ppf((1 + mass) / 2, df)) * se
     return {
         "estimand": estimand,

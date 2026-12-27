@@ -1,0 +1,10 @@
+.adoption-details {
+  min-width: 0;
+  font-size: var(--text-control);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.adoption-details summary { cursor: pointer; color: var(--color-primary); }
+.adoption-details > div { padding-block: 6px; }
+.adoption-details > div + div { border-top: 1px solid var(--color-border); }
+.adoption-details > div > p { margin: 2px 0; color: var(--color-text-secondary); }

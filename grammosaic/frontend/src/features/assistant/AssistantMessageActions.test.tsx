@@ -21,7 +21,7 @@ it("exposes the edit trigger for restoring keyboard focus", () => {
   render(
     <AssistantMessageActions
       text="最近一条消息"
-      onDiscuss={vi.fn()}
+      commands={{}}
       onEdit={onEdit}
       editButtonRef={editButtonRef}
     />,
@@ -41,7 +41,7 @@ it("copies the exact message through the browser clipboard", async () => {
     value: { writeText },
   });
   const text = "第一行 **含 Markdown**\n  空格";
-  render(<AssistantMessageActions text={text} onDiscuss={vi.fn()} />);
+  render(<AssistantMessageActions text={text} commands={{}} />);
   fireEvent.click(screen.getByRole("button", { name: "复制" }));
   expect(await screen.findByText("已复制")).toBeTruthy();
   expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
@@ -58,7 +58,7 @@ it("copies on an HTTP origin and restores the draft focus and selection", async 
   render(
     <dialog open>
       <textarea aria-label="草稿" defaultValue="仍在写的草稿" />
-      <AssistantMessageActions text="历史原话" onDiscuss={vi.fn()} />
+      <AssistantMessageActions text="历史原话" commands={{}} />
     </dialog>,
   );
   const draft = screen.getByRole("textbox", { name: "草稿" }) as HTMLTextAreaElement;
@@ -73,16 +73,18 @@ it("copies on an HTTP origin and restores the draft focus and selection", async 
   expect(document.querySelectorAll("textarea")).toHaveLength(1);
 });
 
-it("continues from selected words in this message and ignores selections in other messages", () => {
+it("cites selected words from this message only, separately from choosing the discussion", () => {
   const discuss = vi.fn();
+  const resume = vi.fn();
   render(<>
     <div className="assistant-message">
-      <p>Some findings have wide intervals.</p>
-      <AssistantMessageActions text="Some findings have wide intervals." onDiscuss={discuss} />
+      <div className="research-markdown"><p>Some findings have wide intervals.</p></div>
+      <p>他处的附加说明</p>
+      <AssistantMessageActions text="Some findings have wide intervals." eventId={75} taskId="old" commands={{ onQuote: discuss, onContinue: resume }} />
     </div>
     <p>Another finding</p>
   </>);
-  const button = screen.getByRole("button", { name: "从这里继续讨论" });
+  const button = screen.getByRole("button", { name: "引用这句话" });
   const select = (node: Node, start: number, end: number) => {
     const range = document.createRange();
     range.setStart(node, start);
@@ -93,8 +95,16 @@ it("continues from selected words in this message and ignores selections in othe
   };
   select(screen.getByText("Some findings have wide intervals.").firstChild!, 19, 33);
   fireEvent.click(button);
-  expect(discuss).toHaveBeenLastCalledWith("wide intervals");
+  const source = { kind: "message", id: "75" };
+  expect(discuss).toHaveBeenLastCalledWith({ kind: "activity", source, excerpt: "wide intervals" }, "助手原话　wide intervals");
+  expect(resume).not.toHaveBeenCalled();
   select(screen.getByText("Another finding").firstChild!, 0, 7);
   fireEvent.click(button);
-  expect(discuss).toHaveBeenLastCalledWith("Some findings have wide intervals.");
+  expect(discuss).toHaveBeenLastCalledWith({ kind: "activity", source }, "助手原话　Some findings have wide intervals.");
+  select(screen.getByText("他处的附加说明").firstChild!, 0, 3);
+  fireEvent.click(button);
+  expect(discuss).toHaveBeenLastCalledWith({ kind: "activity", source }, "助手原话　Some findings have wide intervals.");
+  fireEvent.click(screen.getByRole("button", { name: "接着这轮问" }));
+  expect(resume).toHaveBeenCalledExactlyOnceWith("old", 75);
+  expect(discuss).toHaveBeenCalledTimes(3);
 });

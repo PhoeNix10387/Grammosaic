@@ -1,9 +1,7 @@
 import type { Study } from "../../shared/study";
 import type { ComponentProps } from "react";
-import type {
-  PathTarget,
-  ResearchObjectReference,
-} from "../../shared/api/workspace";
+import type { PathTarget } from "../../shared/api/workspace";
+import type { MessageCommands } from "../../shared/MessageDiscussion";
 import {
   AssistantWebSources,
   AssistantMessages,
@@ -21,8 +19,7 @@ import {
 import { DiscussionContext } from "./DiscussionContext";
 import { PastDirections } from "./DiscussionSketch";
 import {
-  assistantDiscussionReferences,
-  taskMessageReferences,
+  assistantMessageId,
   userDiscussionMessage,
 } from "./discussionMessages";
 import { ResearchMarkdown } from "./ResearchMarkdown";
@@ -31,18 +28,13 @@ import type { EvidenceNavigation } from "../sources/evidenceNavigation";
 import { deliveredAnswerText, type Task } from "./taskState";
 
 export type DiscussionRound = { request: Task; answer: Task };
-type Discuss = (
-  task: Task,
-  text: string,
-  references: ResearchObjectReference[],
-) => void;
 
 export function AssistantHistoryRound({
   round: { request, answer },
   selectedSteps = [],
   fulfillmentTask,
   onFocusTask,
-  onDiscuss,
+  commands,
   onReturn,
   onOpenDelivery,
   onOpenDirection,
@@ -56,7 +48,7 @@ export function AssistantHistoryRound({
   fulfillmentTask?: Task;
   onFocusTask?: (id: string) => void;
   study: Study;
-  onDiscuss: Discuss;
+  commands: MessageCommands;
   onReturn: () => void;
   onNavigate?: EvidenceNavigation;
   onOpenCandidates?: (task: Task) => void;
@@ -105,9 +97,7 @@ export function AssistantHistoryRound({
         <div className="user-question">{message.text}</div>
         <AssistantMessageActions
           text={message.text}
-          onDiscuss={(excerpt) =>
-            onDiscuss(request, excerpt, message.references)
-          }
+          commands={commands} taskId={request.id} eventId={message.eventId} researcher
         />
       </div>
       <StageReplies
@@ -115,15 +105,13 @@ export function AssistantHistoryRound({
         events={activity.events}
         finalText={answerText}
         onOpenDelivery={onOpenDelivery}
-        onDiscuss={(text) => onDiscuss(answer, text, taskMessageReferences(answer))}
+        commands={commands}
       />
       {interim.length > 0 && (
         <AssistantMessages
           events={interim}
           finalText={answerText}
-          onDiscuss={(text) =>
-            onDiscuss(answer, text, taskMessageReferences(answer))
-          }
+          commands={commands} taskId={answer.id}
         />
       )}
       {answerText && (
@@ -142,9 +130,7 @@ export function AssistantHistoryRound({
           />
           <AssistantMessageActions
             text={answerText}
-            onDiscuss={(excerpt) =>
-              onDiscuss(answer, excerpt, assistantDiscussionReferences(answer))
-            }
+            commands={commands} taskId={answer.id} eventId={assistantMessageId(answer, activity.events)}
           />
         </div>
       )}
@@ -163,9 +149,7 @@ export function AssistantHistoryRound({
           {result.reason && <p>{result.reason}</p>}
           <AssistantMessageActions
             text={result.question}
-            onDiscuss={(excerpt) =>
-              onDiscuss(answer, excerpt, taskMessageReferences(answer))
-            }
+            commands={commands} taskId={answer.id} eventId={assistantMessageId(answer, activity.events)}
           />
         </div>
       )}

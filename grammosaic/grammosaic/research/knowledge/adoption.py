@@ -87,9 +87,33 @@ def changes(session, before, after, mode):
         "statement"
     ):
         return [scope(certain=False)], False
-    _, left = tables.table_data(session, before)
-    _, right = tables.table_data(session, after)
-    a, b = key_index(old, left), key_index(new, right)
+    from grammosaic.research.knowledge.identity import read_pair
+
+    sides, match = read_pair(session, (before, after), None)
+    (_, left, a), (_, right, b) = sides
+    if match["identity"]["status"] != "same_source":
+        # Independent sources can reuse the same codes for different units. A hand-entered
+        # coverage extension needs the complete earlier observations, including their meanings.
+        manual = (
+            old["origin"] == new["origin"] == "manual"
+            and not before.payload["sources"]
+            and not after.payload["sources"]
+            and before.payload.get("statement") == after.payload.get("statement")
+            and old["fields"] == new["fields"]
+            and old.get("links") == new.get("links")
+        )
+        if not manual:
+            return [scope(certain=False)], False
+        same_rules = all(old.get(k) == new.get(k) for k in ("unknown", "labels"))
+        if mode == "coverage" and same_rules and len(right) > len(left):
+            originals = {tuple(row[k] for k in old["fields"]) for row in left}
+            additions = {tuple(row[k] for k in old["fields"]) for row in right}
+            if originals < additions:
+                return [], True
+        if left != right or same_rules or mode == "source":
+            return [scope(certain=False)], False
+        # Identical original text can be relabelled without claiming a key correspondence.
+        a = b = {i: i for i in range(len(left))}
     dropped = sorted(a[k] for k in a.keys() - b.keys())
     affected = [scope(row_indices=dropped)] if dropped else []
 
@@ -99,14 +123,18 @@ def changes(session, before, after, mode):
         return {(x["column"], x["code"]): x["label"] for x in table.get("labels", [])}
 
     old_labels, new_labels = labels(old), labels(new)
+    old_unknown, new_unknown = tables.undetermined_codes(old), tables.undetermined_codes(new)
     for field, meaning in old["fields"].items():
         semantic = meaning != new["fields"].get(field)
-        unknown = set(old["unknown"].get(field, ())) ^ set(new["unknown"].get(field, ()))
         rows = [
             i
             for key, i in a.items()
             if key in b
-            and (semantic or left[i][field] != right[b[key]][field] or left[i][field] in unknown)
+            and (
+                semantic
+                or left[i][field] != right[b[key]][field]
+                or old_unknown(field, left[i][field]) != new_unknown(field, right[b[key]][field])
+            )
         ]
         if rows:
             affected.append(scope(row_indices=rows, column=field, certain=not semantic))
@@ -169,7 +197,7 @@ def check_choice(session, study, event, events):
 
 def check_uses(session, study, events, uses, records, dependencies):
     """Only actually cited inputs and declared products within this question."""
-    from grammosaic.research.judgment_evolution import _products, calculation_scope
+    from grammosaic.research.judgment_evolution import _products, calculation_scope, expansion_scope
 
     active = defaultdict(list)
     for (qid, _), event in latest(events).items():
@@ -198,10 +226,10 @@ def check_uses(session, study, events, uses, records, dependencies):
                     ):
                         scopes.append((target, precise and change.extent == "exact", False))
                 for eid in event.expanded_from:
-                    for target, _ in calculation_scope(
+                    for target, fixed_rows in expansion_scope(
                         session, study, RecordTarget(kind="knowledge", id=eid), products=products
                     ):
-                        scopes.append((target, False, True))
+                        scopes.append((target, False, fixed_rows))
                 projected[event.id] = scopes
             matches = [
                 (bool(exact and ref.evidence_for(t)), t)

@@ -10,25 +10,41 @@ import { Icon } from "../../shared/Icon";
 import { Modal } from "../../shared/Modal";
 import { writeResearchElementsDrag } from "../../shared/ResearchElement";
 import {
+  hasLibraryText,
+  libraryAccess,
+  libraryLinks,
+  libraryReadingLabel,
+  libraryTarget,
+  type LibraryAccess,
+  type LibraryTarget,
   literatureAuthors as authorsText,
   webReadingLabel,
 } from "../../shared/literature";
+import { chapterLabel, type Chapter } from "./PublicationReading";
 import {
   LiteratureLocations,
   readingUrl,
 } from "../../shared/LiteratureLocations";
 import "./LiteratureShelf.css";
 
-type ShelfItem = Omit<LiteratureMaterial, "year"> & {
+type ShelfItem = Omit<LiteratureMaterial, "year"> & LibraryAccess & {
   year?: string | number | null;
+  matches?: ChapterMatch[];
 };
 function literatureReference(item: ShelfItem): ResearchObjectReference {
   return item.source_ref
     ? { kind: "literature", source_ref: item.source_ref }
     : { kind: "literature", work_id: item.work_id, release: item.release };
 }
-type OpenSource = (source: { document_id: string; release: string }) => void;
-type CatalogueItem = {
+type OpenSource = (source: LibraryTarget) => void;
+type ChapterMatch = {
+  chapter: Chapter;
+  chapter_id: string;
+  unit_id: string;
+  variable_id?: string;
+  name?: string;
+};
+type CatalogueItem = LibraryAccess & {
   work_id: string;
   metadata: {
     title?: string;
@@ -38,7 +54,85 @@ type CatalogueItem = {
   };
   document_id: string | null;
   readable: boolean;
+  status?: string;
+  canonical_work_id?: string;
+  canonical_work?: CatalogueItem;
+  matched_chapters?: ChapterMatch[];
 };
+function catalogueEdition(item: CatalogueItem, release: string): ShelfItem {
+  return {
+    ...libraryAccess(item),
+    work_id: item.work_id,
+    origin: "library",
+    release,
+    document_id: item.document_id,
+    title: item.metadata.title || item.work_id,
+    authors: item.metadata.authors ?? [],
+    year: item.metadata.year,
+    doi: item.metadata.doi,
+    readable: item.readable,
+    matches: item.matched_chapters,
+  };
+}
+
+function libraryDetails(item: ShelfItem, research: string) {
+  const primary = item.readings?.[0];
+  const reading = item.readings?.find(hasLibraryText) ?? primary;
+  const sameEdition = reading?.document_id === item.document_id && reading?.release === item.release;
+  const edition = reading && !sameEdition
+    ? { ...reading, readable: reading.scope !== "catalogue" }
+    : { ...item, ...libraryAccess(item, primary) };
+  return {
+    ...libraryLinks(research, item.origin === "library" ? edition : {}, reading),
+    conflict: item.doi_conflict || (
+      !item.revisions?.some(rev => "doi" in rev.fields) &&
+      item.readings?.some(r => r.received?.doi_conflict === true)
+    ),
+    scope: libraryReadingLabel(reading?.scope ?? item.reading_scope, reading?.location),
+  };
+}
+
+function ChapterLinks({ item, open, research }: { item: ShelfItem; open?: OpenSource; research: string }) {
+  if (!item.matches?.length) return null;
+  const target = item.readable && libraryTarget(item);
+  const link = ({ chapter, chapter_id, unit_id, variable_id, name }: ChapterMatch) => {
+    const label = (
+      <>
+        <span>{chapterLabel({ ...chapter, id: chapter_id })}</span>
+        {chapter.title}
+        {variable_id && <span>{variable_id} {name}</span>}
+      </>
+    );
+    return (
+      <li key={unit_id + (variable_id ?? "")}>
+        {target && open ? (
+          <button type="button" onClick={() => open({ ...target, identity: unit_id })}
+            draggable
+            onDragStart={(event) => {
+              event.stopPropagation();
+              writeResearchElementsDrag(event.dataTransfer, research, [{
+                kind: "literature", work_id: item.work_id, ...target, identity: unit_id,
+              }]);
+            }}>
+            {label}
+          </button>
+        ) : label}
+      </li>
+    );
+  };
+  return (
+    <div className="literature-chapters">
+      <ul aria-label="匹配章节">{item.matches.slice(0, 3).map(link)}</ul>
+      {item.matches.length > 3 && (
+        <details>
+          <summary>另有 {item.matches.length - 3} 个匹配章节</summary>
+          <ul>{item.matches.slice(3).map(link)}</ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export function LiteratureShelf({
   study,
   openSource,
@@ -53,7 +147,7 @@ export function LiteratureShelf({
     if (!pane.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.height > 0)
-        setPageSize(Math.max(1, Math.floor(entry.contentRect.height / 83)));
+        setPageSize(Math.max(1, Math.floor(entry.contentRect.height / 100)));
     });
     observer.observe(pane.current);
     return () => observer.disconnect();
@@ -133,17 +227,19 @@ export function LiteratureShelf({
       setBusy(undefined);
     }
   };
+  const open = openSource && ((source: LibraryTarget) => {
+    setDetails(undefined);
+    setBrowse(false);
+    openSource(source);
+  });
   const row = (item: ShelfItem, inCatalogue = false) => {
-    const saved = materials.find(
-      (value) =>
-        value.work_id === item.work_id ||
-        (inCatalogue &&
-          value.readings?.some(
-            (r) =>
-              r.library_work_id === item.work_id && r.release === item.release,
-          )),
-    );
+    // A chapter reading shares its containing volume's library_work_id.
+    // Removing a volume must never remove a separately saved contribution.
+    const saved = materials.find((value) => value.work_id === item.work_id);
     const title = item.title || item.work_id;
+    const { summary, text, original, fileLabel, conflict, scope: libraryScope } =
+      libraryDetails(item, study.server.id);
+    const scope = item.readings?.[0]?.scope ?? item.reading_scope;
     const url = readingUrl(
       item.readings?.[0] ?? { origin: item.origin ?? "library", url: item.url },
     );
@@ -165,17 +261,17 @@ export function LiteratureShelf({
           onClick={() => setDetails(item)}
         >
           <span>{title}</span>
-          <small>
+          <small className="literature-byline">
             {authorsText(item.authors) || "作者未提供"}
             {item.year ? `，${item.year}` : ""}
-            {item.readings && item.readings.length > 1
-              ? `，${item.readings.length} 处阅读位置`
-              : item.origin === "web"
-                ? `，${webReadingLabel(item.reading_scope)}`
-                : item.origin === "upload"
-                  ? "，上传文献"
-                  : !item.readable && "，仅书目"}
           </small>
+          <small className="literature-status">
+            {item.origin === "library"
+              ? inCatalogue || !scope || (scope === "catalogue" && !text) ? summary : libraryScope
+              : item.origin === "web" ? webReadingLabel(scope) : "上传文献"}
+            {item.readings && item.readings.length > 1 && `，共 ${item.readings.length} 条记录`}
+          </small>
+          {conflict && <small className="literature-conflict">相同 DOI 登记在多项作品中，请核对原件</small>}
         </button>
         <div className="literature-actions">
           {url && (
@@ -189,22 +285,24 @@ export function LiteratureShelf({
               <Icon name="book" size={16} />
             </a>
           )}
-          {item.origin !== "web" &&
-            item.readable &&
-            item.document_id &&
-            item.release &&
-            openSource && (
+          {original && (
+            <a
+              href={original}
+              target="_blank"
+              rel="noreferrer"
+              draggable={false}
+              title={fileLabel}
+              aria-label={`${fileLabel} ${title}`}
+            >
+              <Icon name="window" size={16} />
+            </a>
+          )}
+          {text && open && (
               <button
                 type="button"
-                title="阅读全文"
+                title={text.identity ? "回到原文位置" : "阅读转录"}
                 aria-label={`阅读 ${title}`}
-                onClick={() => {
-                  setBrowse(false);
-                  openSource({
-                    document_id: item.document_id!,
-                    release: item.release!,
-                  });
-                }}
+                onClick={() => open(text)}
               >
                 <Icon name="book" size={16} />
               </button>
@@ -212,7 +310,7 @@ export function LiteratureShelf({
           <button
             type="button"
             disabled={!!busy}
-            title={saved ? "移出材料架" : "收藏文献"}
+            title={saved ? "取消收藏" : "收藏文献"}
             aria-label={`${saved ? "移除" : "收藏"} ${title}`}
             onClick={() => void change(saved ?? item, !!saved)}
           >
@@ -222,9 +320,12 @@ export function LiteratureShelf({
         {inCatalogue && saved && (
           <span className="literature-saved">已收藏</span>
         )}
+        <ChapterLinks item={item} open={open} research={study.server.id} />
       </li>
     );
   };
+  const detail = details && libraryDetails(details, study.server.id);
+  const detailSaved = details && materials.some(item => item.work_id === details.work_id);
   return (
     <>
       <div className="bag-search-add">
@@ -323,7 +424,7 @@ export function LiteratureShelf({
             <input
               type="search"
               aria-label="搜索文献目录"
-              placeholder="搜索标题、作者或书目信息"
+              placeholder="搜索标题、作者、章节或测量编号"
               value={catalogueQuery}
               onChange={(event) => {
                 setCatalogueQuery(event.target.value);
@@ -338,30 +439,32 @@ export function LiteratureShelf({
             </p>
           )}
           <ul className="literature-items">
-            {catalogue?.items.map((item) =>
-              row(
-                {
-                  work_id: item.work_id,
-                  origin: "library",
-                  release: catalogue.release,
-                  document_id: item.document_id,
-                  title: item.metadata.title || item.work_id,
-                  authors: item.metadata.authors ?? [],
-                  year: item.metadata.year ?? null,
-                  doi: item.metadata.doi ?? null,
-                  file_sha256: null,
-                  readable: item.readable,
-                },
-                true,
-              ),
-            )}
+            {catalogue?.items.map((item) => {
+              if (item.status !== "suppressed")
+                return row(catalogueEdition(item, catalogue.release), true);
+              const current = item.canonical_work ??
+                catalogue.items.find(work => work.work_id === item.canonical_work_id);
+              return (
+                <li key={item.work_id} className="literature-row literature-superseded">
+                  <div className="literature-label">
+                    <span>{item.metadata.title || item.work_id}</span>
+                    <small>已被其他版本替代</small>
+                  </div>
+                  {current?.status === "active" && current.work_id === item.canonical_work_id && (
+                    <button type="button" onClick={() => setDetails(catalogueEdition(current, catalogue.release))}>
+                      查看现用版本
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {catalogue?.total === 0 && (
             <p className="bag-empty">没有匹配的文献</p>
           )}
         </Modal>
       )}
-      {details && (
+      {details && detail && (
         <Modal
           title="文献书目信息"
           discussionReference={literatureReference(details)}
@@ -373,27 +476,22 @@ export function LiteratureShelf({
             <p>{authorsText(details.authors)}</p>
             {details.year && <p>{details.year}</p>}
             {details.doi && <p>DOI: {details.doi}</p>}
+            {detail.conflict && !details.readings?.length && (
+              <p className="literature-conflict">馆藏中另有作品登记了相同 DOI，请核对原件。</p>
+            )}
             {details.readings?.length ? (
               <LiteratureLocations
                 readings={details.readings}
                 researchId={study.server.id}
-                openSource={
-                  openSource &&
-                  ((source) => {
-                    setDetails(undefined);
-                    setBrowse(false);
-                    openSource(source);
-                  })
-                }
+                readable={details.readable}
+                openSource={open}
               />
             ) : (
               <>
                 <p>
                   {details.origin === "web"
                     ? webReadingLabel(details.reading_scope)
-                    : details.readable
-                      ? "此文献有可读全文"
-                      : "此文献当前仅有书目信息，未提供可读全文"}
+                    : detail.availability}
                 </p>
                 {details.origin === "web" &&
                   /^https?:\/\//i.test(details.url ?? "") && (
@@ -401,25 +499,23 @@ export function LiteratureShelf({
                       打开网页
                     </a>
                   )}
-                {details.origin !== "web" &&
-                  details.readable &&
-                  details.document_id &&
-                  details.release &&
-                  openSource && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDetails(undefined);
-                        setBrowse(false);
-                        openSource({
-                          document_id: details.document_id!,
-                          release: details.release!,
-                        });
-                      }}
-                    >
-                      阅读全文
+                <ChapterLinks item={details} open={open} research={study.server.id} />
+                <div className="literature-detail-actions">
+                  {detail.original && (
+                    <a href={detail.original} target="_blank" rel="noreferrer">{detail.fileLabel}</a>
+                  )}
+                  {detail.text && open && (
+                    <button type="button" onClick={() => open(detail.text!)}>
+                      阅读转录
                     </button>
                   )}
+                  {browse && (
+                    <button type="button" disabled={!!busy || detailSaved} onClick={() => void change(details, false)}>
+                      {detailSaved ? "已收藏" : "收藏文献"}
+                    </button>
+                  )}
+                </div>
+                {error && <p role="alert" className="bag-error">{error}</p>}
               </>
             )}
           </div>

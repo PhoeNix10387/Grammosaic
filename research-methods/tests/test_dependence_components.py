@@ -27,3 +27,30 @@ def test_observation_keys_and_sparse_projection():
         ["Rscript", "--vanilla", "-e", script, str(components)],
         check=True,
     )
+
+
+@pytest.mark.skipif(not shutil.which("Rscript"), reason="requires R-INLA")
+def test_spherical_diagnostic_uses_keyed_points_and_conditional_scales():
+    script = """
+    source(commandArgs(TRUE)[1])
+    g <- spherical_spde(c("west","east","repeat"),rep(0,3),c(180,-179,180),
+                        3,1000,.5,1,.05,"language")
+    selected <- rbind(c("repeat","west"), c("east","west"))
+    a <- spherical_diagnostics(g,1000,1,selected)
+    b <- spherical_diagnostics(g,1000,2)
+    swapped <- g
+    swapped$A <- g$A[c(2,1,3),]
+    stopifnot(inherits(try(spherical_diagnostics(swapped,1000,1),silent=TRUE),"try-error"))
+    rownames(swapped$A) <- g$row_keys
+    stopifnot(inherits(try(spherical_diagnostics(swapped,1000,1),silent=TRUE),"try-error"))
+    stopifnot(a$point_role=="language",a$nodes==ncol(g$A),
+              identical(a$pairs$from,selected[,1]),
+              abs(a$pairs$distance_km[2]-6371.0088*pi/180)<1e-9,
+              a$pairs$distance_km[1]==0,abs(a$pairs$correlation[1]-1)<1e-10,
+              nrow(b$pairs)==3,abs(b$pairs$correlation[1]-a$pairs$correlation[2])<1e-10,
+              max(abs(b$sites$variance-4*a$sites$variance))<1e-10,
+              inherits(try(spherical_diagnostics(g,0,1),silent=TRUE),"try-error"),
+              inherits(try(spherical_diagnostics(g,1,1,cbind("east","?")),silent=TRUE),"try-error"))
+    """
+    components = Path(dependence.__file__).with_name("components.R")
+    subprocess.run(["Rscript", "--vanilla", "-e", script, str(components)], check=True)

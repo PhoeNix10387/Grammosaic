@@ -223,8 +223,8 @@ export function EditionText({
           ))}
         </details>
       )}
-      <Decisions key={entry.id} entry={entry} {...props} />
-      <EditionActions key={entry.id} entry={entry} {...props} />
+      <Decisions key={"decisions:" + entry.id} entry={entry} {...props} />
+      <EditionActions key={"actions:" + entry.id} entry={entry} {...props} />
     </div>
   );
 }

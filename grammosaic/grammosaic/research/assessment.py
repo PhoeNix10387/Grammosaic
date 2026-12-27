@@ -117,9 +117,9 @@ def _anonymized(root, run, request, invoke, *, model=None):
         return record, read("model") if phase == "fit" else None
 
 
-def _fold(root, run, records, partition, seed, invoke):
+def _fold(root, run, records, partition, seed, invoke, *, order_key):
     study = run.assessment
-    training, inputs = release(study, records, partition, seed=seed)
+    training, inputs = release(study, records, partition, seed=seed, order_key=order_key)
     metadata = dict(
         seed=seed,
         train=training,
@@ -144,7 +144,9 @@ def _fold(root, run, records, partition, seed, invoke):
                 decisions=record.get("decisions"),
                 state_sha256=hashlib.sha256(state).hexdigest(),
             )
-            order, forecast = release(study, records, partition, seed=seed, selected=keys)
+            order, forecast = release(
+                study, records, partition, seed=seed, selected=keys, order_key=order_key
+            )
             metadata["test_input_sha256"] = hashlib.sha256(
                 json.dumps(forecast, sort_keys=True).encode()
             ).hexdigest()
@@ -181,7 +183,7 @@ def _partition_frame(records, source, design):
     return [row | {k: row["holdout_links"][k] for k in fields} for row in records]
 
 
-def evaluate(root, run, invoke, *, frame=None):
+def evaluate(root, run, invoke, *, order_seed, frame=None):
     """One original program and model inventory. Never feed any held-out score into another fit."""
     scheme = run.assessment
     records = _frame(root, run, frame)
@@ -213,7 +215,11 @@ def evaluate(root, run, invoke, *, frame=None):
                     "total": len(split.partitions),
                 },
             )
-            report, predicted = _fold(root, run, records, part, scheme.seed + i, invoke)
+            # Derive fold order from host state, independently of model randomness.
+            order_key = hashlib.sha256(f"{order_seed}/{position}/{i}".encode()).digest()
+            report, predicted = _fold(
+                root, run, records, part, scheme.seed + i, invoke, order_key=order_key
+            )
             folds.append(report)
             for row in predicted:
                 row["fold"] = i

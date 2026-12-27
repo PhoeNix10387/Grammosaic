@@ -2,7 +2,14 @@
 
 import re
 
+from grammosaic.errors import InvalidInputError
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.passages import returned_passages
+from grammosaic.research.table_locations import (
+    table_target,
+    unique_column,
+    upload_table,
+)
 
 
 def original_reader(target):
@@ -12,6 +19,7 @@ def original_reader(target):
         and target.get("artifact_name")
         and not target.get("version")
         and not target.get("column")
+        and not target.get("member_focus")
     ):
         return {
             "tool": "code.artifact",
@@ -32,6 +40,48 @@ def _under(pointer, base):
     return pointer == base or pointer.startswith(base + "/")
 
 
+def _estimate_location(sample, selected, part):
+    """A proportion is read on its whole side, a numerator on the event only."""
+    from grammosaic.research.evidence_parts import SampleReading
+
+    ref = sample["sample_ref"]
+    position = dict(selected["estimate"])
+    if loc := re.match(r"^/members/(\d+)(?:/|$)", part):
+        index = int(loc[1])
+        rows = sample.get("members") or []
+        if index >= len(rows) or "parent_index" not in rows[index]:
+            return []
+        position["parent_index"] = rows[index]["parent_index"]
+    elif _under(part, "/estimate") and part not in {"/estimate", "/estimate/selected_rows"}:
+        # Search and the position of a single member do not define the estimate.
+        position.pop("search", None)
+        position.pop("parent_index", None)
+        position["part"] = "compared"
+        if loc := re.fullmatch(r"/estimate/groups/([01])(?:/(\w+))?", part):
+            side = ("reference", "comparison")[int(loc[1])]
+            event = (
+                loc[2] in {"event_rows", "weighted_numerator"}
+                and position.get("category") is not None
+            )
+            position["part"] = side + ("_event" if event else "")
+        elif part == "/estimate/other_group":
+            position["part"] = "other_group"
+        elif part.startswith("/estimate/restriction/"):
+            step = part.rsplit("/",1)[1]
+            if step == "full":
+                ref = ref.partition("/")[0]
+            if step in {"removed", "reweighted"}:
+                position["part"] = step
+            else:
+                position["retain_parent_weights"] = step == "retained"
+    elif part and not (
+        _under(part, "/estimate") or _under(part, "/sample_reading") or part == "/members"
+    ):
+        return []
+    reading = SampleReading(**{**selected, "estimate": position})
+    return [RecordTarget(kind="common_sample", id=ref, sample_reading=reading)]
+
+
 def _sample(sample, part, reading=None):
     from grammosaic.research.evidence_parts import SampleReading
 
@@ -39,8 +89,12 @@ def _sample(sample, part, reading=None):
     if not ref:
         return []
     table = sample.get("table") or {}
+    if not part and (ordered:=sample.get("table_read")):
+        reading = {"axes":ordered["column_ids"],"weighting":ordered["weighting"]}
     focus = {"weighting": sample["weighting"]} if sample.get("weighting") else {}
     selected = sample.get("sample_reading") or reading or {}
+    if selected.get("estimate"):
+        return _estimate_location(sample, selected, part)
     if selected.get("design"):
         focus["design"] = selected["design"]
     if not part or _under(part, "/sample_reading"):
@@ -74,10 +128,15 @@ def _sample(sample, part, reading=None):
     ]
 
 
-def _column(selection, part):
-    loc = re.search(r"/selection/rows/\d+/(\d+)$", part)
-    columns = selection.get("columns") or []
-    return columns[int(loc[1])] if loc and int(loc[1]) < len(columns) else None
+class _UnresolvedTablePosition(Exception):
+    """The selected content cannot be attached to a unique original row or cell."""
+
+
+def _table_records(target, table, path):
+    location = table_target(target, table, path)
+    if location is None and path.startswith("/rows/"):
+        raise _UnresolvedTablePosition
+    return [location] if location else []
 
 
 def _upload_records(value, pointer):
@@ -96,49 +155,41 @@ def _upload_records(value, pointer):
         return [RecordTarget(**upload_location(item))]
     if value.get("format") not in {"csv", "tsv"} or not item.get("id") or not item.get("sha256"):
         return []
-    match = re.fullmatch(r"/data/value/rows(?:/(\d+)(?:/(\d+))?)?", pointer)
-    if not match and pointer not in {"", "/data", "/data/value"}:
+    if pointer not in {"", "/data"} and not _under(pointer, "/data/value"):
         return []
-    rows = value.get("rows") or []
-    indices = [n - 2 for n in value.get("row_numbers") or ()] or [
-        (value.get("offset") or 0) + i for i in range(len(rows))
-    ]
-    column = None
-    if match and match[1]:
-        position = int(match[1])
-        if position >= len(indices):
-            return []
-        indices = [indices[position]]
-        if match[2]:
-            header = value.get("columns") or []
-            col = int(match[2])
-            if col >= len(header) or not header[col] or header.count(header[col]) != 1:
-                return []
-            column = header[col]
-    if not indices:
-        return []
-    return [RecordTarget(**upload_location(item), row_indices=indices, column=column)]
+    path = "" if pointer in {"", "/data"} else pointer.removeprefix("/data/value")
+    return _table_records(RecordTarget(**upload_location(item)), upload_table(value), path)
 
 
-def _traced_record(trace, pointer):
-    """A row in an original reading is relative to that reading, not to the file."""
+def _json_record(target, value, path):
+    """Keep escaped pointer tokens intact when extending a prior JSON selection."""
+    from grammosaic.errors import InvalidInputError, NotFoundError
+    from grammosaic.research.code_results import at_pointer
+
+    try:
+        at_pointer(value, path)
+    except (InvalidInputError, NotFoundError):
+        return []
+    pointer = (target.pointer or "") + path
+    return [target.model_copy(update={"pointer": pointer or None})]
+
+
+def _traced_record(trace, path):
+    """An explicit pointer addresses the displayed content, even outside the initial focus."""
     target = RecordTarget.model_validate(trace["target"])
-    match = re.fullmatch(r"/data/evidence/original/table/rows/(\d+)(?:/(\d+))?", pointer)
-    if not match or target.kind not in {"code", "upload"}:
+    if not path or target.kind not in {"code", "upload", "knowledge"}:
         return [target]
-    table = (trace.get("original") or {}).get("table") or {}
-    indices = table.get("row_indices") or []
-    i = int(match[1])
-    if i >= len(indices) or (target.row_indices and indices[i] not in target.row_indices):
-        return []
-    column = target.column
-    if match[2]:
-        columns = table.get("columns") or []
-        j = int(match[2])
-        if j >= len(columns) or not columns[j] or columns.count(columns[j]) != 1:
-            return []
-        column = columns[j]
-    return [target.model_copy(update={"row_indices": [indices[i]], "column": column})]
+    if target.kind == "code" and target.artifact_name and target.pointer:
+        if _under(path, "/value"):
+            return _json_record(target, trace["original"]["value"], path.removeprefix("/value"))
+        return [target.model_copy(update={"pointer": None})]
+    if _under(path, "/table") and not _under(path, "/table/columns"):
+        table = (trace.get("original") or {}).get("table") or {}
+        return _table_records(target, table, path.removeprefix("/table"))
+    if target.row_indices or target.column:
+        # The statement, header and other metadata describe the edition, not a cell.
+        return [target.model_copy(update={"row_indices": None, "column": None})]
+    return [target]
 
 
 def _run_product(value, part):
@@ -150,22 +201,12 @@ def _run_product(value, part):
     entries = value.get(group) or []
     if index >= len(entries) or not (name := entries[index].get("name")):
         return []
-    product = dict(kind="code", id=value["id"], artifact_name=name)
+    product = RecordTarget(kind="code", id=value["id"], artifact_name=name)
     if not path:
-        return [RecordTarget(**product)]
-    rows = re.fullmatch(r"/rows(?:/(\d+)(?:/(\d+))?)?", path)
-    if group != "saved_tables" or not rows:
-        return []
-    table = entries[index]
-    indices = table.get("row_indices") or []
-    if rows[1]:
-        number = int(rows[1])
-        indices = indices[number : number + 1]
-    if not indices:
-        return []
-    return [
-        RecordTarget(**product, row_indices=indices, column=_column(table, "/selection" + path))
-    ]
+        return [product]
+    if group == "saved_tables":
+        return _table_records(product, entries[index], path)
+    return []
 
 
 def _saved(original, pointer, kind="observation"):
@@ -274,7 +315,19 @@ def _comparison_inputs(value, part):
     ]
 
 
-def cited_objects(original, pointer=""):
+def cited_objects(original, pointer="", *, for_write=False):
+    """Leave unmatched content readable, but never save an ambiguous row as a broader claim."""
+    try:
+        return _locations(original, pointer)
+    except _UnresolvedTablePosition:
+        if for_write:
+            raise InvalidInputError(
+                "无法唯一定位所引的原行或单元格。请核对原行号，选择列名非空且唯一的字段。"
+            ) from None
+        return []
+
+
+def _locations(original, pointer):
     tool = original.get("tool")
     data = original.get("data") or {}
     value = data.get("value") if isinstance(data, dict) else None
@@ -287,7 +340,10 @@ def cited_objects(original, pointer=""):
             pointer in {"", "/data", "/data/evidence"} or _under(pointer, "/data/evidence/original")
         )
     ):
-        return _traced_record(data["evidence"], pointer)
+        path = pointer.removeprefix("/data/evidence/original") if _under(
+            pointer, "/data/evidence/original"
+        ) else ""
+        return _traced_record(data["evidence"], path)
     if tool == "workspace.read" and data.get("judgments"):
         identity, _ = selected_judgment(original, pointer)
         if identity:
@@ -316,7 +372,13 @@ def cited_objects(original, pointer=""):
                 return found
         return _saved(original, pointer, "measurement")
     if tool == "research.files" and isinstance(value, dict):
-        return _upload_records(value, pointer) or _saved(original, pointer, "passage")
+        locations = _upload_records(value, pointer)
+        if value.get("format") in {"csv", "tsv"} and _under(pointer, "/data/value/rows"):
+            return locations
+        return locations or _saved(original, pointer, "passage")
+    if tool == "evidence.find_passages" and returned_passages(original, pointer):
+        # A page of excerpts is one reading, never an arbitrary first hit.
+        return _saved(original, pointer, "passage")
     if (tool or "").startswith(("literature.", "web.")) or tool == "research.files":
         return _saved(original, pointer, "passage")
     if not isinstance(value, dict):
@@ -326,6 +388,22 @@ def cited_objects(original, pointer=""):
     if not whole and not _under(pointer, "/data/value"):
         return []
     part = pointer.removeprefix("/data/value") if not whole else ""
+    if tool == "chart.save":
+        # The save receipt belongs to this chart, not to the whole run or to
+        # whichever chart was edited last. The request may name an older chart.
+        if part and not any(
+            _under(part, field) for field in ("/artifact", "/reference", "/record_target")
+        ):
+            return []
+        target = value.get("record_target") or {}
+        if (
+            target.get("kind") == "code"
+            and target.get("id")
+            and target.get("artifact_name")
+            and target["artifact_name"] == (value.get("artifact") or {}).get("name")
+        ):
+            return [RecordTarget.model_validate(target)]
+        return []
     if tool in {"knowledge.compare","knowledge.contrast"}:
         if value.get("collection")!="study":
             return []
@@ -365,15 +443,19 @@ def cited_objects(original, pointer=""):
             return [RecordTarget(kind="knowledge",id=value["id"])]
         page=value.get("records",[])
         column=None
-        if loc:=re.fullmatch(r"/records/(\d+)(?:/values(?:/([^/]+))?)?",part):
+        if loc := re.fullmatch(r"/records/(0|[1-9][0-9]*)(?:/values(?:/([^/]*))?)?", part):
             index=int(loc[1])
             if index>=len(page):
-                return []
+                raise _UnresolvedTablePosition
             page=[page[index]]
-            if loc[2]:
-                column=loc[2].replace("~1","/").replace("~0","~")
-                if column not in page[0]["values"]:
-                    return []
+            if loc[2] is not None:
+                if re.search(r"~(?![01])", loc[2]):
+                    raise _UnresolvedTablePosition
+                column = loc[2].replace("~1", "/").replace("~0", "~")
+                values = page[0]["values"]
+                columns = value.get("columns", list(values))
+                if column not in values or not unique_column(columns, column):
+                    raise _UnresolvedTablePosition
         elif part not in {"","/records"}:
             return []
         indices=list(dict.fromkeys(record["index"] for record in page))
@@ -407,7 +489,10 @@ def cited_objects(original, pointer=""):
                 return [RecordTarget.model_validate(value["original"])]
             return [RecordTarget(kind="input", id=run, artifact_name=value["input_file"])]
         if part.startswith(("/saved_tables/", "/artifacts/")):
-            return _run_product(value, part) or _saved(original, pointer)
+            locations = _run_product(value, part)
+            if re.match(r"^/saved_tables/[^/]+/(rows|row_indices)(?:/|$)", part):
+                return locations
+            return locations or _saved(original, pointer)
         if part.removeprefix("/").partition("/")[0] in {"id", "research_id", "status", "run_id"}:
             return []
         return [RecordTarget(kind="code", id=run, pointer=part if part == "/stdout" else None)]
@@ -447,15 +532,63 @@ def cited_objects(original, pointer=""):
             return []
     elif tool == "exploration.read" and _under(part, "/descriptive"):
         sample = value.get("descriptive") or {}
-        if part == "/descriptive" or part in {"/descriptive/count", "/descriptive/sample_ref"}:
+        from grammosaic.research.sample_table import descriptive_table
+        if (read:=descriptive_table(sample)) and (
+            part in {"/descriptive", "/descriptive/pair", "/descriptive/pair/cells"}
+            or re.fullmatch(r"/descriptive/pair/cells/(\d+)(?:/([^/]+))?", part)
+        ):
+            pair = sample["pair"]
+            if part.startswith("/descriptive/pair/cells/"):
+                i = int(part.split("/")[4])
+                if i >= len(pair["cells"]):
+                    return []
+                # Zeroes for unobserved labels are valid descriptive margins,
+                # but may be absent from a table of joint members.
+                if not pair["cells"][i]["weight"]:
+                    return _saved(original,pointer)
+            return _sample({
+                "sample_ref":read["sample_ref"],"weighting":read["weighting"],
+                "table":{"axes":read["column_ids"],"cells":pair["cells"]},
+            }, part.replace("/descriptive/pair","/table").replace("/descriptive",""))
+        if part in {"/descriptive", "/descriptive/count", "/descriptive/sample_ref"}:
             return _sample(sample, part.removeprefix("/descriptive"))
         return _saved(original, pointer)
-    elif tool == "exploration.sample" or (
-        tool == "data.connections" and _under(part, "/summary/matched_sample")
-    ):
-        sample = value if tool == "exploration.sample" else value["summary"]["matched_sample"]
-        if part.startswith(("/formation", "/levels", "/columns","/observation_evidence")):
+    elif tool == "exploration.diagnose":
+        # A diagnostic position contains the candidate scope, including missing
+        # endpoints. A page of records or works has its own saved coordinates.
+        if (
+            value.get("sample_ref")
+            and isinstance(value.get("audit"), dict)
+            and (not part or part.split("/")[1] in {
+                "audit", "base", "selected", "connections", "patterns", "reasons",
+                "missing_by_column", "missing_overlaps", "conditions", "group_count",
+                "within_group", "outcome", "shared_measurements",
+            })
+            and (part or value.get("view", "overview") == "overview")
+        ):
+            return _sample(value, "", {"audit":value["audit"]})
+        return _saved(original, pointer)
+    elif tool == "exploration.sample":
+        # A page about an original object can include excluded records. It cannot
+        # be reconstructed from the joint members or their count. Keep empty
+        # searches and pages distinct from the enclosing sample as well.
+        if whole:
+            for field in ("observation_evidence", "relationships", "formation_rows"):
+                if value.get(field) is not None:
+                    return _saved(original, "/data/value/" + field)
+            if args.get("view") == "formation" and value.get("formation") is not None:
+                return _saved(original, "/data/value/formation")
+            if value.get("levels") is not None:
+                # Unavailable codes and their reasons are siblings of levels.
+                return _saved(original, "/data/value")
+        if part.removeprefix("/").partition("/")[0] in {
+            "formation", "formation_rows", "levels", "unavailable_codes", "unavailable_roles",
+            "columns", "observation_evidence", "relationships",
+        }:
             return _saved(original, pointer)
+        return _sample(value, part) or _saved(original, pointer)
+    elif tool == "data.connections" and _under(part, "/summary/matched_sample"):
+        sample = value["summary"]["matched_sample"]
         return _sample(sample, part.removeprefix("/summary/matched_sample")) or _saved(
             original, pointer
         )
@@ -491,7 +624,7 @@ def cited_objects(original, pointer=""):
             and value.get("evidence", {}).get("target")
             and (not part or _under(part, "/evidence/original"))
         ):
-            return [RecordTarget.model_validate(value["evidence"]["target"])]
+            return _traced_record(value["evidence"], part.removeprefix("/evidence/original"))
         return _saved(original, pointer)
     else:
         return []
@@ -530,8 +663,11 @@ def cited_objects(original, pointer=""):
             if addressed:
                 return addressed
         return [RecordTarget(**target)]
-    if "part" in value and value.get("pointer") and (whole or _under(part, "/part")):
-        return [RecordTarget(**target, pointer=value["pointer"] + part.removeprefix("/part"))]
+    if "part" in value and "pointer" in value and (whole or _under(part, "/part")):
+        base = RecordTarget(**target, pointer=value["pointer"] or None)
+        return _json_record(base, value["part"], part.removeprefix("/part"))
+    if "fields" in value and file.lower().endswith(".json") and _under(part, "/fields"):
+        return _json_record(RecordTarget(**target), value["fields"], part.removeprefix("/fields"))
     marks = (value.get("visual_selection") or {}).get("items") or []
     rows = (value.get("selection") or {}).get("row_indices") or []
     if marks and (whole or _under(part, "/visual_selection")):
@@ -545,30 +681,31 @@ def cited_objects(original, pointer=""):
                 return []
             origin = sources[n]["reference"]
             indices = origin.get("row_indices") or []
-            row_at = re.search(r"/selection/(?:rows|row_indices)/(\d+)(?:/|$)", part)
-            if row_at:
-                i = int(row_at[1])
-                indices = indices[i : i + 1]
             if indices:
-                return [
-                    RecordTarget(
-                        kind="code",
-                        id=origin["run_id"],
-                        artifact_name=origin["artifact_name"],
-                        row_indices=indices,
-                        column=_column(sources[n].get("selection") or {}, part),
+                source = RecordTarget(
+                    kind="code",
+                    id=origin["run_id"],
+                    artifact_name=origin["artifact_name"],
+                    row_indices=indices,
+                )
+                path = part[source_at.end(1):]
+                if _under(path, "/selection"):
+                    return _table_records(
+                        source, sources[n].get("selection") or {}, path.removeprefix("/selection")
                     )
-                ]
-        return (
-            [RecordTarget(**target, selection_ids=[m["id"] for m in selected])] if selected else []
-        )
-    if rows and (whole or _under(part, "/selection")):
-        loc = re.match(r"^/selection/(?:rows|row_indices)/(\d+)(?:/|$)", part)
-        selected = rows[int(loc[1]) : int(loc[1]) + 1] if loc else rows
-        return (
-            [RecordTarget(**target, row_indices=selected, column=_column(value["selection"], part))]
-            if selected
-            else []
+                return [source]
+        if not selected:
+            return []
+        # A focus is relative to the exact set of marks in the captured request.
+        # A pointer into a single source above refers to that source's own records.
+        ids = [m["id"] for m in selected]
+        focus = None
+        if snapshot and set(ids) == set(address.get("selection_ids") or ()):
+            focus = address.get("member_focus")
+        return [RecordTarget(**target, selection_ids=ids, member_focus=focus)]
+    if (rows and whole) or _under(part, "/selection"):
+        return _table_records(
+            RecordTarget(**target), value.get("selection") or {}, part.removeprefix("/selection")
         )
     if whole or _under(part, "/content") or _under(part, "/fields"):
         return [RecordTarget(**target)]

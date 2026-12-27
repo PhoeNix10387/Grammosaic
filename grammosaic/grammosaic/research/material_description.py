@@ -12,7 +12,7 @@ from grammosaic.data.exploration.types import (
     ObservationPopulation,
 )
 from grammosaic.data.measurements.models import ContentReference
-from grammosaic.errors import InvalidInputError, SocietyCollectionRequiredError
+from grammosaic.errors import ConflictError, InvalidInputError, SocietyCollectionRequiredError
 from grammosaic.research.materials import derive_scope
 
 
@@ -79,6 +79,20 @@ def read_material_population(
     joint_design=False,
 ):
     """Read exact adopted columns without joining, paginating or describing their rows."""
+    pairing = inputs.pairing
+    if pairing is not None:
+        if assets.id != pairing.read_assets_id:
+            raise ConflictError("当前来源版本已变化，原配对表仍可读。请选择新底本后重新核对。")
+        if request.matching_language_source not in (None, pairing.language_source) or (
+            request.society_collection_id not in (None, pairing.society_collection_id)
+        ):
+            raise InvalidInputError("所选参照库或社会集与原配对表不同。请另选配对方式。")
+        request = request.model_copy(
+            update={
+                "matching_language_source": pairing.language_source,
+                "society_collection_id": pairing.society_collection_id,
+            }
+        )
     populations, variables, observations = [], [], []
     readings, source_rows = {}, {}
     formation_columns = set(request.sample_variables or request.variables)
@@ -158,6 +172,7 @@ def read_material_population(
                     "column_id": material["id"],
                     "column_name": material["name"],
                     "adoption": ContentReference.model_validate(material["adoption"]),
+                    "working_copy_changes": material.get("working_copy_changes", []),
                     "scope": material["scope"],
                     "included_codes": included_codes,
                     **selection_counts(rows),
@@ -183,10 +198,12 @@ def read_material_population(
                 else apply_category_selection(originals, included_codes)
             )
 
-    return ObservationPopulation(
+    population = ObservationPopulation(
         read_assets_id=populations[0].read_assets_id,
+        paired_input=pairing,
         query=material_query(request, [material for material, _ in inputs]),
-        scope_basis="Each column uses its exact adopted material scope and interpretation. "
+        scope_basis="Each column uses its adopted interpretation and the displayed scope and "
+        "category selection. working_copy_changes identifies temporary edits to that adoption. "
         "Joint descriptions align original objects, not reading variants as additional samples.",
         variables=variables,
         observations=observations,
@@ -194,6 +211,11 @@ def read_material_population(
         topology=_topology(populations),
         conditions=list(dict.fromkeys(c for p in populations for c in p.conditions)),
     )
+    if fixed := getattr(inputs, "member_list", None):
+        from grammosaic.data.exploration.list_membership import restrict_to_list
+
+        return restrict_to_list(assets, population, *fixed)
+    return population
 
 
 def material_query(request, materials):
@@ -214,7 +236,8 @@ def material_query(request, materials):
 
 
 def describe_materials(
-    assets, catalog, request, inputs, products, *, full_population=False, save_sample=None
+    assets, catalog, request, inputs, products, *, full_population=False, save_sample=None,
+    include_sample_observations=False,
 ):
     population = read_material_population(
         assets,
@@ -235,11 +258,17 @@ def describe_materials(
         v.column_id in required and v.unit != "external_record" for v in population.variables
     ):
         summary.sample_ref = save_sample(population, sample)
-    rows = [row for row in population.observations if row.column_id in request.variables]
+    # Frozen selections can retain supporting records without changing the displayed pair.
+    rows = [
+        row for row in population.observations
+        if row.column_id in request.variables
+        or (include_sample_observations and row.column_id in required)
+    ]
     offset = 0 if full_population else request.offset
     limit = max(1, len(rows)) if full_population else request.limit
     return ExplorationResult(
         **population.model_dump(exclude={"variables", "observations"}),
+        paired_input=population.paired_input,
         variables=population.variables,
         observations=rows[offset : offset + limit],
         total=len(rows),

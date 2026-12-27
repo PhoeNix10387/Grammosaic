@@ -71,9 +71,9 @@ def test_source_read_forwards_exact_selector():
 
 
 def test_each_source_directory_opens_its_own_text_and_keeps_citation_scope():
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.object_facts import scientific_facts
     from grammosaic.assistant.workflows.tool_feedback import compact
+    from grammosaic.research.evidence_readings import resolve
 
     def receipt(items):
         return dict(tool="variables.source", status="ok", result_ref="result:original",

@@ -11,6 +11,7 @@ from pathlib import Path
 from research_literature.catalog.bibliography import (
     apply_batch,
     audit,
+    doi_conflicts,
     initialize_bibliography,
     rollback_batch,
 )
@@ -37,6 +38,7 @@ def validate_batch(root, batch_id, proposals):
         with sqlite3.connect(candidate / "catalog.sqlite") as db:
             integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
             foreign_keys = db.execute("PRAGMA foreign_key_check").fetchall()
+            conflicts = doi_conflicts(db)
         if integrity != "ok" or foreign_keys:
             raise ValueError("Candidate catalogue integrity or foreign-key check failed")
         return {
@@ -44,6 +46,7 @@ def validate_batch(root, batch_id, proposals):
             "applied_to_source": False,
             "candidate_result": result,
             "integrity": integrity,
+            "doi_conflicts": conflicts,
         }
 
 

@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass, field
 
-from grammosaic.app.evidence.references import reading_target
+from grammosaic.research.evidence_readings import reading_target
 
 from .analysis_evidence import evidence_read
 from .object_facts import scientific_facts

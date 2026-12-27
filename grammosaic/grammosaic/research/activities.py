@@ -12,6 +12,7 @@ from grammosaic.app import storage as s
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import Operation
+from grammosaic.research.report_evidence import visible_report
 
 SourceKind = Literal[
     "task",
@@ -519,14 +520,16 @@ def _source_title(model):
 
 
 def _source_task(model):
-    return func.coalesce(model.payload["source_task"].as_string(), model.payload["source_task_id"].as_string(),
-                         model.payload["origin"]["task_id"].as_string(), model.payload["execution_origin"]["task_id"].as_string(),
-                         model.payload["task_context"]["task_id"].as_string())
+    return func.coalesce(
+        model.payload["source_task"].as_string(),
+        model.payload["source_task_id"].as_string(),
+        model.payload["origin"]["task_id"].as_string(),
+        model.payload["execution_origin"]["task_id"].as_string(),
+        model.payload["task_context"]["task_id"].as_string(),
+    )
 
 
 def _stored_sources(session, record, kinds):
-    from grammosaic.app.reports import visible_report
-
     for kind, model in kinds.items():
         identity = model.variable_id if kind == "transform" else model.id
         for row in session.execute(
@@ -607,7 +610,9 @@ def _catalog(
     def add(item):
         values[(item.ref.kind, item.ref.id)] = item
 
-    for item in _task_sources(record, tasks if tasks is not None else _task_source_rows(session, record.id)):
+    for item in _task_sources(
+        record, tasks if tasks is not None else _task_source_rows(session, record.id)
+    ):
         add(item)
     if messages is None:
         messages = session.execute(
@@ -631,7 +636,7 @@ def _catalog(
                 "message",
                 event.id,
                 "助手回复"
-                if event.kind in {"reply", "result", "model_completed"}
+                if event.kind in {"reply", "result", "model_completed", "progress"}
                 else "后台接续"
                 if event.source == "host_continuation"
                 else "用户消息",
@@ -705,12 +710,16 @@ def _catalog(
 def _discussion_events():
     from sqlalchemy import or_
 
-    from grammosaic.assistant.tasks.session import visible_history_events
+    from grammosaic.research.task_history import visible_history_events
 
     kind = s.EventRow.payload["kind"].as_string()
     return or_(
         kind.in_(["message", "reply", "result"]),
         (kind == "model_completed") & visible_history_events(),
+        (kind == "progress")
+        & (s.EventRow.payload["data"]["disposition"].as_string() == "continue")
+        & (func.json_type(s.EventRow.payload, "$.data.text") == "text")
+        & (func.trim(s.EventRow.payload["data"]["text"].as_string(), " \t\r\n") != ""),
     )
 
 
@@ -749,7 +758,9 @@ def activity_readings(session, research_id, *, entries=None):
         task.research_id == research_id,
         task.payload["review_resolution"].as_string().is_not(None),
     ).order_by(task.payload["updated_at"].as_string().desc(), task.id)):
-        if resolution and any(r.get("disposition") == "revised" for r in resolution.get("responses", [])):
+        if resolution and any(
+            r.get("disposition") == "revised" for r in resolution.get("responses", [])
+        ):
             for identity in resolution.get("record_ids", []):
                 reviewed.setdefault(identity, resolution.get("summary") or "")
 
@@ -770,11 +781,17 @@ def activity_readings(session, research_id, *, entries=None):
         keys = {key for entry in candidates for _, key in judgment_activity_sources(entry, by_id)}
         memberships = {}
         for link in session.execute(
-            select(s.ActivitySourceRow.kind, s.ActivitySourceRow.source_id,
-                   s.ActivitySourceRow.activity_id, s.ActivitySourceRow.primary, s.ActivitySourceRow.explicit)
-            .where(s.ActivitySourceRow.research_id == research_id,
-                   s.ActivitySourceRow.source_id.in_(keys),
-                   s.ActivitySourceRow.kind.in_(("record", "task")))
+            select(
+                s.ActivitySourceRow.kind,
+                s.ActivitySourceRow.source_id,
+                s.ActivitySourceRow.activity_id,
+                s.ActivitySourceRow.primary,
+                s.ActivitySourceRow.explicit,
+            ).where(
+                s.ActivitySourceRow.research_id == research_id,
+                s.ActivitySourceRow.source_id.in_(keys),
+                s.ActivitySourceRow.kind.in_(("record", "task")),
+            )
         ):
             memberships.setdefault((link.kind, link.source_id), []).append(link)
         owners = {}
@@ -788,9 +805,11 @@ def activity_readings(session, research_id, *, entries=None):
                 if activity:
                     if activity.reviewed_change is None:
                         activity.reviewed_change = ReviewedChange(
-                            record_id=entry.id, previous_title=prior.title,
+                            record_id=entry.id,
+                            previous_title=prior.title,
                             title=entry.title or entry.summary or entry.text,
-                            previous=prior.summary or prior.text, current=entry.summary or entry.text,
+                            previous=prior.summary or prior.text,
+                            current=entry.summary or entry.text,
                             reason=entry.revision_reason or reviewed.get(entry.id) or "",
                             needs_review=record_reading(entry) == "pending",
                         )
@@ -962,7 +981,7 @@ def read_source(service, owner, research_id, kind, identity):
                 raise missing from error
             return message
         if kind == "task":
-            from grammosaic.assistant.tasks.session import HistoryRead, read_history
+            from grammosaic.research.task_history import HistoryRead, read_history
 
             task = s.TaskRow
             if session.scalar(select(task.id).where(
@@ -985,8 +1004,6 @@ def read_source(service, owner, research_id, kind, identity):
                 raise missing
             return links[0].payload
         if kind in ROW_SOURCES:
-            from grammosaic.app.reports import visible_report
-
             model = ROW_SOURCES[kind]
             key = model.variable_id if kind == "transform" else model.id
             payload = session.scalar(select(model.payload).where(
@@ -1002,8 +1019,12 @@ def read_source(service, owner, research_id, kind, identity):
                      if item.get("id", item.get("work_id")) == identity), None)
         if item is None:
             raise missing
-        if kind == "literature" and item.get("origin") in {"web", "upload"} and item.get("source_ref"):
-            from grammosaic.app.evidence.references import saved_literature_context
+        if (
+            kind == "literature"
+            and item.get("origin") in {"web", "upload"}
+            and item.get("source_ref")
+        ):
+            from grammosaic.research.evidence_readings import saved_literature_context
 
             try:
                 _, selection = saved_literature_context(

@@ -51,3 +51,18 @@ def seed(service, study, identity, addresses, parents=(), scope_basis="frozen"):
             )
         )
         s.commit()
+
+
+def comparison_analysis(client, root, *runs):
+    return ok(client.post(root + "/analyses", json=op(title="同题比较", code_run_ids=list(runs))))
+
+
+def question_with_tables(analysis, *locations):
+    return {
+        "kind": "question",
+        "text": "语系内的趋势如何？",
+        "uses": [
+            dict(analysis_id=analysis["id"], purpose=purpose, role=role, table=table)
+            for purpose, role, table in locations
+        ],
+    }

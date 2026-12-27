@@ -428,7 +428,7 @@ it("shows a quoted viewing object once and keeps both roles when sending", () =>
   }));
 });
 
-it("previews selected words and their evidence beside the draft, with cancellable attachment and original parent", () => {
+it("cites selected words without importing the old chart or changing the current discussion", () => {
   const chart = {
     kind: "code",
     run_id: "run",
@@ -441,7 +441,7 @@ it("previews selected words and their evidence beside the draft, with cancellabl
   } as const;
   const tasks = [1, 2, 3].map((id) => ({
     id: String(id), generation: 1, research_id: "r", origin: "user", status: "succeeded",
-    question: `第 ${id} 轮问题`, result: {
+    assistant_message_event_id: id * 17, question: "第 " + id + " 轮问题", result: {
       text: id === 2 ? "第 2 轮原话，以及未选中的内容。" : `第 ${id} 轮原话`,
     },
     references: id === 2 ? [{ request: chart, label: "原对比图", kind: "code" }] : [],
@@ -460,6 +460,7 @@ it("previews selected words and their evidence beside the draft, with cancellabl
           openCard={vi.fn()}
           references={references}
           addReference={(value) => setReferences((previous) => [...previous, value])}
+          removeReference={index => setReferences(old => old.filter((_, i) => index !== i))}
         />
       </ModalDiscussionContext.Provider>
     );
@@ -479,7 +480,7 @@ it("previews selected words and their evidence beside the draft, with cancellabl
   expect(screen.queryByText("第 1 轮原话")).toBeNull();
   const answer = screen.getByText(originalAnswer);
   const message = answer.closest<HTMLElement>(".assistant-message")!;
-  const discuss = within(message).getByRole("button", { name: "从这里继续讨论" });
+  const discuss = within(message).getByRole("button", { name: "引用这句话" });
   const quoteSelection = () => {
     const range = document.createRange();
     range.setStart(answer.firstChild!, 0);
@@ -494,26 +495,23 @@ it("previews selected words and their evidence beside the draft, with cancellabl
   const input = screen.getByRole("textbox", { name: "助手消息" }) as HTMLTextAreaElement;
   const composer = within(input.closest("form")!);
   expect(input.value).toBe("正在起草的问题");
-  expect(composer.getAllByLabelText("正在回复")).toHaveLength(1);
-  expect(within(composer.getByLabelText("正在回复")).getByText(excerpt)).toBeTruthy();
+  expect(composer.getByText(/^助手原话\s+第 2 轮原话$/)).toBeTruthy();
   expect(composer.queryByText(originalAnswer)).toBeNull();
-  expect(composer.queryByText("当前查看")).toBeNull();
-  expect(screen.getByText("图形（选中 2 项）")).toBeTruthy();
-  expect(screen.getByText("GB:1")).toBeTruthy();
-  expect(sendDraft).not.toHaveBeenCalled();
-  fireEvent.click(composer.getByRole("button", { name: "取消引用" }));
-  expect(composer.queryByLabelText("正在回复")).toBeNull();
   expect(composer.queryByText("图形（选中 2 项）")).toBeNull();
   expect(composer.getByText("GB:1")).toBeTruthy();
-  expect(composer.getByText("当前查看")).toBeTruthy();
+  expect(sendDraft).not.toHaveBeenCalled();
+  fireEvent.click(composer.getByRole("button", { name: "移除引用 2" }));
+  expect(composer.queryByText(/^助手原话\s+第 2 轮原话$/)).toBeNull();
+  expect(composer.getByText("GB:1")).toBeTruthy();
   expect(input.value).toBe("正在起草的问题");
   quoteSelection();
-  expect(composer.getAllByText(excerpt)).toHaveLength(1);
+  quoteSelection();
+  expect(composer.getAllByText(/^助手原话\s+第 2 轮原话$/)).toHaveLength(1);
   fireEvent.change(input, { target: { value: "想追问原图的两个点" } });
   fireEvent.click(screen.getByRole("button", { name: "发送并讨论" }));
   expect(sendDraft).toHaveBeenCalledExactlyOnceWith(
-    "> 第 2 轮原话\n\n想追问原图的两个点",
-    { references: [original, chart], parentTaskId: "2" },
+    "想追问原图的两个点",
+    { references: [original, {kind:"activity", source: {kind:"message", id:"34"}, excerpt}], parentTaskId: "3", viewing: focus },
   );
   fireEvent.click(screen.getByRole("button", { name: "查看上一轮" }));
   expect(screen.getByText("第 1 轮原话")).toBeTruthy();

@@ -6,6 +6,7 @@ import { ReadFeedback } from "../../shared/ReadFeedback";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { SourceRecords, type FormationRow } from "./CommonSampleFormation";
 import { SampleAuditAtlas, type Atlas } from "./SampleAuditAtlas";
+import { useSampleDetail } from "../evidence/ParallelWindow";
 import { sampleReason } from "./sampleReasons";
 import "./sample-diagnosis.css";
 
@@ -68,19 +69,21 @@ export function SampleDiagnosis({
   research,
   sampleRef,
   initial,
+  initialOffset = 0,
   back,
   close,
 }: {
   research: string;
   sampleRef: string;
   initial?: Audit | null;
+  initialOffset?: number;
   back: () => void;
   close: () => void;
 }) {
   const [selection, setSelection] = useState<Audit>(
     initial ?? { base: "candidates", complement: false },
   );
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(initialOffset);
   const [prior, setPrior] = useState<Audit[]>([]);
   const body = JSON.stringify({
     sample_ref: sampleRef,
@@ -96,6 +99,9 @@ export function SampleDiagnosis({
     ),
   );
   const value = read.value;
+  useSampleDetail(value && {
+    kind: "common_sample", sample_ref: sampleRef, sample_reading: { weighting: "members", audit: selection },
+  }, offset);
   const name = (key: string) => value?.columns[key]?.name ?? key;
   const frame: Audit = {
     base: selection.base,

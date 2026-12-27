@@ -202,7 +202,7 @@ it("pairs numeric points by original identity and omits unusable values from the
   fireEvent.click(screen.getByText("无法配对的对象 · 2"));
   fireEvent.click(
     screen.getByRole("button", {
-      name: "产物 · 加工后无法定义 · 1",
+      name: /^产物 · 加工后无法定义 ?· 1$/,
     }),
   );
   expect(select).toHaveBeenLastCalledWith(["society:two"]);
@@ -257,7 +257,7 @@ it("reports the comparison input and preserves the same original selection when 
   fireEvent.click(screen.getByText("逐个对象对照"));
   expect(
     screen
-      .getByRole("button", { name: "同名 8 → 乙" })
+      .getByRole("button", { name: /^同名 ?8 ?→ ?乙$/ })
       .getAttribute("aria-pressed"),
   ).toBe("true");
   const expected = {

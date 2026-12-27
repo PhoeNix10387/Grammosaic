@@ -1,4 +1,5 @@
 import { Icon } from "../../shared/Icon";
+import { useReaderPlace } from "../../shared/readerPlace";
 import { navigateSpatialObjects, spatialObjectKeys } from "./spatialKeyboard";
 import { formatNumber } from "../../shared/formatNumber";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -54,6 +55,13 @@ export type RecordMapPoint = {
 };
 export type RecordMapViewport = { x: number; y: number; k: number };
 export const worldViewport = (): RecordMapViewport => ({ x: 0, y: 0, k: 1 });
+type MapCamera = {
+  viewport: RecordMapViewport;
+  size: { width: number; height: number };
+  dockWidth: number;
+};
+type Nearby = { kind: "selected" } | { kind: "nearby" | "cluster"; anchor: string };
+type NearbyPlace = { at?: Nearby; search: string; page: number };
 
 export function recordMapProjection(
   width: number,
@@ -69,12 +77,24 @@ export function recordMapProjection(
   );
 }
 
+function nearbyKeys(
+  point: RecordMapPoint, points: RecordMapPoint[],
+  project: ReturnType<typeof recordMapProjection>, k: number,
+) {
+  const origin = project([point.longitude, point.latitude])!;
+  return points.filter((p) => {
+    const position = project([p.longitude, p.latitude])!;
+    return Math.hypot(position[0] - origin[0], position[1] - origin[1]) * k <= 18;
+  }).map((p) => p.key);
+}
+
 export function FrozenRecordMap({
   points: allPoints,
+  placeKey,
   selectionMode,
   label,
-  viewport,
-  onViewport,
+  viewport: controlledViewport,
+  onViewport: notifyViewport,
   onChoose,
   onSelection,
   groupNearby = false,
@@ -83,12 +103,13 @@ export function FrozenRecordMap({
   areaWeightLabel = "按提供的贡献权重",
 }: {
   points: RecordMapPoint[];
+  placeKey?: string;
   /** For saved point inventories only. Area glyphs and weighted sectors have their own semantics. */
   groupNearby?: boolean;
   selectionMode?: "dim" | "isolate";
   label: string;
-  viewport: RecordMapViewport;
-  onViewport: (viewport: RecordMapViewport) => void;
+  viewport?: RecordMapViewport;
+  onViewport?: (viewport: RecordMapViewport) => void;
   onChoose: (key: string, trigger: HTMLElement | SVGElement) => void;
   onSelection?: (
     keys: string[],
@@ -113,27 +134,47 @@ export function FrozenRecordMap({
   const placeLabels = useRef<SVGGElement>(null);
   const areas = useRef<SVGGElement>(null);
   const behavior = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+  const [camera, rememberCamera] = useReaderPlace<MapCamera>("map:" + placeKey);
+  const [neighbours, rememberNearby] = useReaderPlace<NearbyPlace>("nearby:" + placeKey);
+  const [localViewport, setLocalViewport] = useState(
+    () => (placeKey && camera ? camera.viewport : worldViewport()),
+  );
+  const viewport = controlledViewport ?? localViewport;
+  // The projection is fitted to the pane. A former translation is meaningful
+  // only in its former pixel geometry until the live frame is measured.
+  const [size, setSize] = useState(() =>
+    placeKey && camera ? camera.size : { width: 1000, height: 640 });
+  const storeCamera = ({ x, y, k }: RecordMapViewport) => {
+    if (placeKey) rememberCamera({ viewport: { x, y, k }, size, dockWidth });
+  };
+  const onViewport = (next: RecordMapViewport) => {
+    storeCamera(next);
+    if (!controlledViewport) setLocalViewport(next);
+    notifyViewport?.(next);
+  };
   const callbacks = useRef({ onViewport, onChoose, onSelection });
   callbacks.current = { onViewport, onChoose, onSelection };
   const currentBasemap = useRef<Basemap | undefined>(undefined);
   const currentViewport = useRef(viewport);
   const restoring = useRef(false);
-  const [size, setSize] = useState({ width: 1000, height: 640 });
   const [detailZoom, setDetailZoom] = useState(viewport.k >= areaDetailZoom);
   const [basemap, setBasemap] = useState<Basemap>();
   currentBasemap.current = basemap;
   const [landError, setLandError] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(0);
-  const [overlap, setOverlap] = useState<string[]>([]);
+  const [search, setSearch] = useState(neighbours?.search ?? "");
+  const [page, setPage] = useState(neighbours?.page ?? 0);
   const overlapTrigger = useRef<HTMLElement | SVGElement | null>(null);
   const overlapClose = useRef<HTMLButtonElement>(null);
   const projection = useMemo(
     () => recordMapProjection(size.width, size.height, dockWidth),
     [size, dockWidth],
   );
-  const previousGeometry = useRef({ projection, size, dockWidth });
+  const oldDock = placeKey && camera ? camera.dockWidth : dockWidth;
+  const previousGeometry = useRef({
+    projection: oldDock === dockWidth ? projection : recordMapProjection(size.width, size.height, oldDock),
+    size, dockWidth: oldDock,
+  });
   useEffect(() => {
     const old = previousGeometry.current;
     previousGeometry.current = { projection, size, dockWidth };
@@ -178,6 +219,30 @@ export function FrozenRecordMap({
     .filter((point) => point.selected)
     .map((point) => point.key);
   const hasSelection = selectedKeys.length > 0;
+  const anchor = useRef(neighbours?.at);
+  const [overlap, setOverlap] = useState<string[]>(() => {
+    const at = anchor.current;
+    if (!at) return [];
+    if (at.kind === "selected") return selectedKeys;
+    if (at.kind === "cluster") return locations?.find((group) =>
+      group.points.some((p) => p.key === at.anchor))?.points.map((p) => p.key) ?? [];
+    const point = points.find((p) => p.key === at.anchor);
+    return point ? nearbyKeys(point, points, projection, viewport.k) : [];
+  });
+  useEffect(() => {
+    if (!placeKey || (!overlap.length && !anchor.current)) return;
+    if (!overlap.length) {
+      anchor.current = undefined;
+      rememberNearby({ search: "", page: 0 });
+    } else rememberNearby({ at: anchor.current, search, page });
+  }, [overlap, search, page, rememberNearby, placeKey]);
+  const openOverlap = (at: Nearby, keys: string[], trigger: HTMLElement | SVGElement) => {
+    overlapTrigger.current = trigger;
+    anchor.current = at;
+    setPage(0);
+    setSearch("");
+    setOverlap(keys);
+  };
 
   useEffect(() => {
     const measure = () => {
@@ -215,6 +280,9 @@ export function FrozenRecordMap({
     const selection = select(node);
     const redraw = (event: D3ZoomEvent<SVGSVGElement, unknown>) => {
       currentViewport.current = event.transform;
+      // A wheel gesture can still be waiting for D3's delayed end event
+      // when the user follows a link or closes this work page.
+      if (!restoring.current && event.sourceEvent) storeCamera(event.transform);
       setDetailZoom(event.transform.k >= areaDetailZoom);
       select(content.current!).attr("transform", event.transform.toString());
       select(areas.current!)
@@ -280,15 +348,7 @@ export function FrozenRecordMap({
       event: MouseEvent | KeyboardEvent,
       point: RecordMapPoint,
     ) => {
-      const origin = projection([point.longitude, point.latitude])!;
-      const coincident = locations ? [point] : points.filter((p) => {
-        const position = projection([p.longitude, p.latitude])!;
-        return (
-          Math.hypot(position[0] - origin[0], position[1] - origin[1]) *
-            currentViewport.current.k <=
-          18
-        );
-      });
+      const coincident = locations ? [point.key] : nearbyKeys(point, points, projection, currentViewport.current.k);
       if (callbacks.current.onSelection) {
         callbacks.current.onSelection(
           [point.key],
@@ -302,10 +362,7 @@ export function FrozenRecordMap({
         return;
       }
       if (coincident.length > 1 || callbacks.current.onSelection) {
-        overlapTrigger.current = event.currentTarget as SVGElement;
-        setSearch("");
-        setPage(0);
-        setOverlap(coincident.map((p) => p.key));
+        openOverlap({ kind: "nearby", anchor: point.key }, coincident, event.currentTarget as SVGElement);
       } else
         callbacks.current.onChoose(
           point.key,
@@ -457,13 +514,13 @@ export function FrozenRecordMap({
   const matching = overlaps.filter((p) =>
     `${p.name} ${p.role} ${p.stateLabel}`
       .toLocaleLowerCase()
-      .includes(search.toLocaleLowerCase()),
+      .includes(overlaps.length > 8 ? search.toLocaleLowerCase() : ""),
   );
   const lastPage = Math.max(0, Math.ceil(matching.length / 8) - 1);
   const currentPage = Math.min(page, lastPage);
   const rows = matching.slice(currentPage * 8, currentPage * 8 + 8);
   useEffect(() => {
-    if (overlap.length) overlapClose.current?.focus();
+    if (overlap.length && overlapTrigger.current) overlapClose.current?.focus({ preventScroll: true });
   }, [overlap]);
   const closeOverlap = () => {
     setOverlap([]);
@@ -582,10 +639,7 @@ export function FrozenRecordMap({
           <g ref={areas}>
             {locations && <SampleMapMarks locations={locations} viewport={viewport}
               width={size.width - dockWidth} height={size.height} onOpen={(keys, trigger) => {
-                overlapTrigger.current = trigger;
-                setSearch("");
-                setPage(0);
-                setOverlap(keys);
+                openOverlap({ kind: "cluster", anchor: keys[0] }, keys, trigger);
               }} />}
             {areaOverview &&
               portraits.map((area) => {
@@ -740,10 +794,7 @@ export function FrozenRecordMap({
             className="member-map-selection-count"
             title="查看所选地图点；同一语言可有多个记录或贡献点"
             onClick={(event) => {
-              overlapTrigger.current = event.currentTarget;
-              setOverlap(selectedKeys);
-              setPage(0);
-              setSearch("");
+              openOverlap({ kind: "selected" }, selectedKeys, event.currentTarget);
             }}
           >
             高亮 {selectedKeys.length} 个地图点

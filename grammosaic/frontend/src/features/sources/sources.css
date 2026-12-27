@@ -14,6 +14,13 @@
   overflow: auto;
   max-height: 65vh;
 }
+.modal-reading:not(.modal-compact-assistant) .modal-body:has(> .source-reader) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  height: min(820px, calc(100dvh - 110px));
+  overflow: hidden;
+}
 .source-reader {
   flex: 1;
   min-width: 0;
@@ -101,9 +108,9 @@
   font-size: var(--text-small);
 }
 .source-passage p {
-  font-family: Georgia, "Noto Serif", serif;
-  font-size: var(--text-title);
-  line-height: 1.9;
+  font-family: Georgia, "Noto Serif", "Noto Serif SC", serif;
+  font-size: var(--text-prose);
+  line-height: var(--leading-prose);
   white-space: pre-line;
   color: var(--color-text);
 }
@@ -174,6 +181,13 @@ pre {
   line-height: 1.5;
   margin: 1em 0 0.6em;
 }
+.source-navigation {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.source-navigation + h2 {
+  margin-top: 0.25em;
+}
 .source-page-marker {
   margin: 22px 0 14px;
   padding-top: 10px;
@@ -218,6 +232,10 @@ pre {
 }
 .publication-measurements .matches-passage {
   background: color-mix(in srgb, var(--color-primary) 9%, var(--color-surface));
+}
+.publication-measurements button:disabled {
+  opacity: 1;
+  color: var(--color-text-secondary);
 }
 .publication-table {
   overflow-x: auto;
@@ -264,4 +282,9 @@ pre {
 }
 .reader-text:has(.passage-select) {
   padding-inline-start: max(6vw, 90px);
+}
+@media (hover: none) {
+  .source-passage .passage-select {
+    opacity: 1;
+  }
 }

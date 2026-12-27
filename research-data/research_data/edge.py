@@ -6,10 +6,13 @@ from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from .access import _TableReader
+from .selection import identifiers
 
 
 class EdgeReader(_TableReader):
     """Expose both source trees with explicit tree selection."""
+
+    database = "edge"
 
     def trees(self) -> list[dict[str, Any]]:
         """List source names, global roots, sizes and annotation counts."""
@@ -20,15 +23,9 @@ class EdgeReader(_TableReader):
         language_ids: Iterable[str] | None = None,
         columns: Sequence[str] | None = None,
     ) -> Iterator[dict[str, Any]]:
-        filters = (
-            {}
-            if language_ids is None
-            else {
-                "language_id": [language_ids]
-                if isinstance(language_ids, str)
-                else list(language_ids)
-            }
-        )
+        filters = {}
+        if language_ids is not None:
+            filters["language_id"] = self._selection(language_ids, "languages", "language_id")
         return self.table("languages", columns, filters)
 
     def rawtree(self) -> str:
@@ -45,14 +42,14 @@ class EdgeReader(_TableReader):
         if node_ids is not None:
             if language_ids is not None:
                 raise ValueError("Select either EDGE language IDs or attachment nodes")
-            selected = {node_ids} if isinstance(node_ids, str) else set(node_ids)
+            selected = set(identifiers(node_ids))
             if not selected:
                 return catalog, (), [], []
             leaves = list(self.table("leaves", filters={**scope, "node_id": selected}))
         elif language_ids is None:
             return catalog, self.table("nodes", columns, scope), None, None
         else:
-            selected = {language_ids} if isinstance(language_ids, str) else set(language_ids)
+            selected = set(identifiers(language_ids))
             if not selected:
                 raise ValueError("Select at least one language")
             leaves = list(self.table("leaves", filters={**scope, "language_id": selected}))

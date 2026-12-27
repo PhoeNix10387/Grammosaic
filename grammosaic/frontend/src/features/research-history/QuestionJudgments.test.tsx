@@ -216,7 +216,7 @@ it("shows a distinct comparison, preserves original selections and reads the eve
   expect(screen.getByText("修订后")).toBeTruthy();
   expect(screen.getByText(current.qualification)).toBeTruthy();
   expect(screen.getByText("原表选区（2 行）")).toBeTruthy();
-  expect(screen.getByText("原表选区（1 行）")).toBeTruthy();
+  expect(screen.getByText("原表第 5 行")).toBeTruthy();
   expect(screen.getByText("排除近邻代替。")).toBeTruthy();
   expect(screen.queryByText("原条件下比较。")).toBeNull();
   fireEvent.click(screen.getByText("历史记录"));

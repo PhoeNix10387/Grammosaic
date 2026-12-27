@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from json import dumps
-from math import isfinite
+from math import fsum, isfinite
 from statistics import mean, median_low, variance
 from typing import NamedTuple
 
@@ -13,6 +13,7 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.stats import t
 
+from .centering import fit_center
 from .holdouts import Holdout, split_records
 from .measurement_values import Scalar, _category, _finite, _label, _value
 from .missing import pool_scalar_estimates
@@ -453,8 +454,29 @@ def _analysis_groups(units):
     return tuple(root(index) for index in range(len(units)))
 
 
+def _group_sums(scores, groups):
+    parts = defaultdict(list)
+    for score, group in zip(scores, groups, strict=True):
+        parts[group].append(score)
+    return {group: fsum(terms) for group, terms in parts.items()}
+
+
+def _one_way_variance(totals, scores):
+    """Use the unaggregated score scale to distinguish cancellation from small units."""
+    scale = max(map(abs, scores))
+    if not scale:
+        return 0.0
+    magnitude = fsum(abs(s / scale) for s in scores)
+    squared = fsum((v / scale) ** 2 for v in totals)
+    if squared <= (32 * np.finfo(float).eps * magnitude) ** 2:
+        return 0.0
+    n = len(totals)
+    return float(n / (n - 1) * squared) * float(scale) * float(scale)
+
+
 def _summarize(values, groups):
-    estimate = mean(values) if values else None
+    center = fit_center(values) if values else None
+    estimate = center.mean if center else None
     summary = {
         "estimate": estimate,
         "unit_count": len(values),
@@ -468,14 +490,13 @@ def _summarize(values, groups):
     summary["uncertainty_status"] = "missing_dependence_labels"
     if groups is None:
         return summary
-    scores = defaultdict(float)
-    for value, group in zip(values, groups, strict=True):
-        scores[group] += value / len(values) - estimate / len(values)
-    count = len(scores)
+    scores = center.center(values) / len(values)
+    totals = _group_sums(scores, groups)
+    count = len(totals)
     summary.update(independent_cluster_count=count, uncertainty_status="insufficient_clusters")
     if count < 2:
         return summary
-    within = count / (count - 1) * sum(score * score for score in scores.values())
+    within = _one_way_variance(totals.values(), scores)
     if not isfinite(within):
         summary["uncertainty_status"] = "nonfinite_within_variance"
         return summary
@@ -720,6 +741,9 @@ def _summarize_draws(datasets, observed_values, groups, event, estimand):
             "total_variance": None,
             "interval": None,
             "uncertainty_status": "incomplete_within_variance",
+            "within_variance_failures": dict(
+                Counter(d["uncertainty_status"] for d in datasets if d["within_variance"] is None)
+            ),
         }
     return pooled
 

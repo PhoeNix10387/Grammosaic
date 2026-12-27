@@ -60,7 +60,7 @@ function Rates({ c, open }: { c: Contrast; open: () => void }) {
       <small>
         <i />
         {c.outcome}
-        {dots && (
+        {dots && rows.some(r => Number(r.numerator) < Number(r.denominator)) && (
           <>
             <i className="graph-remainder" />
             其余

@@ -99,9 +99,10 @@ def derive_decomposition(design, term, coefficient_draws, *, design_columns):
         ]
         delta, unit = None, "unit_category_composition_transfer"
     results = []
+    reference = design["focal_reference_scale"]
     for contrast_id, direction, first, second in contrasts:
-        wi = identified_direction(design["within_values"], direction)
-        bi = identified_direction(design["between_values"], direction)
+        wi = identified_direction(design["within_values"], direction, reference_scale=reference)
+        bi = identified_direction(design["between_values"], direction, reference_scale=reference)
         w, b = within @ direction, between @ direction
         for estimand, values, focal_support, weights in (
             ("within_family", w, wi, dict(zip(names, direction, strict=True))),
@@ -115,7 +116,9 @@ def derive_decomposition(design, term, coefficient_draws, *, design_columns):
             ),
         ):
             identified = orthogonal_to_null_space(
-                [weights.get(name, 0.0) for name in design_columns], null_space
+                [weights.get(name, 0.0) for name in design_columns],
+                null_space,
+                scales=design["diagnostic_scale"],
             )
             information_reason = None
             if not identified:

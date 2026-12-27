@@ -15,7 +15,7 @@ from research_literature.search.profile import PROFILE as LITERATURE_PROFILE
 from grammosaic.assistant.retrieval_metrics import stage
 from grammosaic.assistant.variables.index import TEXT_POLICY, VariableIndex, sha256
 from grammosaic.assistant.variables.retrieval_profile import VARIABLE_PROFILE
-from grammosaic.assistant.variables.search import VariableSearch
+from grammosaic.assistant.variables.search import VariableSearch, lexical_signature
 from grammosaic.config import variable_search_root
 from grammosaic.data.sources.frozen import signature
 
@@ -42,6 +42,7 @@ class Retrieval:
         self._status_lock = threading.Lock()
         self._manifest_lock = threading.Lock()
         self._verified_lexical = None
+        self._verified_keywords = {}
         self._load_lock = threading.RLock()
         self._closing = threading.Event()
         self._state = "idle"
@@ -110,6 +111,7 @@ class Retrieval:
             with LiteratureKnowledgeBase(root) as library:
                 if library.release.get("empty") or self._closing.is_set():
                     return
+                library.index.probe()
                 if not self.lexical_only and self.status()["semantic_state"] == "ready":
                     _ = library.index.vectors
         except Exception:
@@ -138,6 +140,8 @@ class Retrieval:
         """Prime installed public resources without reading any study or changing indexes."""
         with self._load_lock:
             if self.status()["state"] == "ready":
+                if self._verified_keywords:
+                    self.keyword_index()
                 return
             with self._status_lock:
                 self._state = "loading"
@@ -148,7 +152,7 @@ class Retrieval:
             logger.info("Retrieval warmup: 核查现有变量索引")
             try:
                 self._check_open()
-                self._foundation_lexical()
+                self.keyword_index()
                 self._check_open()
                 if self.lexical_only:
                     with self._status_lock:
@@ -244,38 +248,61 @@ class Retrieval:
         self._check_catalogue(self.lexical_path)
 
     def _check_catalogue(self, path):
+        from grammosaic.assistant.variables.search import verify_lexical
+
         if self.catalog is None:
             from grammosaic.data.variables.catalog import FoundationCatalog
 
             self.catalog = FoundationCatalog(self.config.research_data_root)
         self.catalog.check()
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
-            row = db.execute(
-                "SELECT value FROM metadata WHERE key='catalog_fingerprint'"
-            ).fetchone()
-        if row is None or row[0] != self.catalog.fingerprint:
-            raise ValueError("Search index belongs to different source definitions; rebuild it")
+        stamp = (lexical_signature(path), self.catalog.fingerprint)
+        if self._verified_keywords.get(path) != stamp:
+            verify_lexical(path, self.catalog.fingerprint)
+            if stamp != (lexical_signature(path), self.catalog.fingerprint):
+                raise ValueError("Search index changed during verification")
+            self._verified_keywords[path] = stamp
 
-    def _foundation_lexical(self):
+    def keyword_index(self, *, local_build=False):
+        """Preflight and warmup only read. Local development queries may build their own copy."""
         from grammosaic.assistant.variables.search import (
             build_foundation_lexical,
             foundation_lexical_path,
         )
         from grammosaic.data.variables.catalog import FoundationCatalog
 
-        with self._manifest_lock:
-            if self.catalog is None:
-                self.catalog = FoundationCatalog(self.config.research_data_root)
-            path = foundation_lexical_path(self.root, self.catalog)
-            if not path.exists():
-                build_foundation_lexical(self.catalog, path)
-            self._check_catalogue(path)
+        try:
+            with self._manifest_lock:
+                if self.catalog is None:
+                    self.catalog = FoundationCatalog(self.config.research_data_root)
+                path = foundation_lexical_path(self.root, self.catalog)
+                if not path.is_file():
+                    if not (
+                        local_build
+                        and getattr(self.config, "variable_search_root", None) is None
+                        and getattr(self.config, "environment", None) in ("development", "test")
+                        and getattr(self.config, "cli_scope", None) != "production"
+                        and path.resolve().is_relative_to(self.config.runtime_root.resolve())
+                    ):
+                        raise FileNotFoundError(
+                            f"Missing keyword index {path}. "
+                            "Run python -m scripts.ops.install_data_assets"
+                        )
+                    build_foundation_lexical(self.catalog, path)
+                self._check_catalogue(path)
+        except (OSError, ValueError, sqlite3.Error):
+            with self._status_lock:
+                self._keyword_state = "failed"
+                if self._state == "ready":
+                    self._state = "failed"
+                    self._stage = "关键词索引核验失败"
+                    self._error = "关键词索引不可用，请核对安装。"
+            raise
         with self._status_lock:
             self._keyword_state = "ready"
         return path
 
     def lexical(self, query, limit, *, scope="definitions"):
-        path = self._foundation_lexical()
+        path = self.keyword_index(local_build=True)
         return VariableSearch(path).lexical(query, limit, scope=scope)
 
     def _cached_encoder(self, attribute):

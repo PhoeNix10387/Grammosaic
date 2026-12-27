@@ -1,55 +1,66 @@
 """Back up SQLite, then add Workspace tables without changing accounts or existing records."""
 
 import argparse
-import sqlite3
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy.schema import CreateIndex
 
-from grammosaic.app.storage import ARTIFACT_READING_INDEX, PATH_ARTIFACT_INDEX, PROPOSAL_START_INDEX, TABLES
+from grammosaic.app.storage import (
+    ARTIFACT_READING_INDEX,
+    BACKGROUND_RUN_INDEX,
+    PATH_ARTIFACT_INDEX,
+    PROPOSAL_START_INDEX,
+    TABLES,
+    ensure_workbench_triggers,
+)
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import Base, Database, sqlite_file
-
-
-def backup_sqlite(path: Path, backup: Path):
-    with (
-        closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source,
-        closing(sqlite3.connect(backup)) as target,
-    ):
-        source.backup(target)
-        if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("Recovery backup failed integrity check")
+from scripts.ops.workspace_maintenance import backup_sqlite, check_installation, maintenance
 
 
 def initialize(config):
     url = config.database_url
     path = sqlite_file(url, writable=True).path
     backup = None
-    if path.exists():
-        directory = config.runtime_root / "backups"
-        directory.mkdir(parents=True, exist_ok=True)
-        backup = directory / (
-            "before-workspace-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f") + ".sqlite3"
-        )
-        backup_sqlite(path, backup)
-    initialize_schema(url)
+    config.runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with maintenance(config.runtime_root, offline=True, database=path):
+        if path.exists():
+            directory = config.runtime_root / "backups"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            backup = directory / (
+                "before-workspace-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f") + ".sqlite3"
+            )
+            backup_sqlite(path, backup)
+        initialize_schema(url, runtime_root=config.runtime_root)
     print(f"Workspace tables ready; recovery snapshot: {backup or 'new empty installation'}")
 
 
-def initialize_schema(url: str):
+def repair_workspace_schema(connection):
+    """Restore the secondary objects that create_all skips on existing tables."""
+    ensure_workbench_triggers(connection)
+    for index in (
+        PATH_ARTIFACT_INDEX, ARTIFACT_READING_INDEX, PROPOSAL_START_INDEX, BACKGROUND_RUN_INDEX,
+    ):
+        connection.execute(CreateIndex(index, if_not_exists=True))
+
+
+def initialize_schema(url: str, *, runtime_root: Path | None = None):
     """Apply the shared account and research schema after taking a recovery snapshot."""
     from grammosaic.app.accounts.initialization import initialize_accounts
 
     database = Database(url)
     try:
-        initialize_accounts(database)
-        Base.metadata.create_all(database.engine, tables=TABLES, checkfirst=True)
-        # create_all skips indexes on an existing table.
         with database.engine.begin() as connection:
-            for index in (PATH_ARTIFACT_INDEX, ARTIFACT_READING_INDEX, PROPOSAL_START_INDEX):
-                connection.execute(CreateIndex(index, if_not_exists=True))
+            # SQLite's legacy transaction mode leaves DDL outside an implicit BEGIN.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            initialize_accounts(connection)
+            tables = set(connection.exec_driver_sql(
+                "SELECT lower(name) FROM sqlite_master WHERE type='table'"
+            ).scalars())
+            check_installation(connection.exec_driver_sql, tables, runtime_root)
+            Base.metadata.create_all(connection, tables=TABLES, checkfirst=True)
+            repair_workspace_schema(connection)
     finally:
         database.dispose()
 

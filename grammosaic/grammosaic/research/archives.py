@@ -12,6 +12,19 @@ MAX_FILES = 200
 MAX_EXPANDED = 200 * 1024 * 1024
 
 
+def public_original(member):
+    """The downloadable ZIP's identity is recorded on each accepted public member."""
+    source = member.get("public_source") or {}
+    archive = member.get("archive")
+    if not archive or not source.get("archive_file_id"):
+        return None
+    return {
+        "id": source["archive_file_id"], "size": source.get("size"),
+        "filename": archive.get("filename"), "sha256": archive.get("sha256"),
+        "media_type": "application/zip",
+    }
+
+
 def _path(entry):
     raw = unicodedata.normalize("NFC", entry.orig_filename)
     parts = raw.removesuffix("/").split("/")

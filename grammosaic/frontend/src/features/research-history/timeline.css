@@ -1,4 +1,4 @@
-/* The timeline is an index of discussions. Its reading column owns the page. */
+/* Saved work and discussions share one index and a separate reading column. */
 .records-reader {
   --ink: #203632;
   --leaf: #17695e;
@@ -355,11 +355,17 @@
   font-size: 13px;
   color: var(--soft-ink);
 }
-.turn-message > header button,
+.turn-message > header {
+  flex-wrap: wrap;
+}
+.turn-message > header button:first-of-type,
 .turn-note > header button {
   margin-left: auto;
 }
 .turn-message > header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--soft-ink);
   font-size: 13px;
 }
@@ -796,4 +802,98 @@
 @container (max-width: 920px) {
   .turn-primary .graph-chart .graph-intervals button {grid-template-columns:1fr auto; gap:6px;}
   .turn-primary .graph-chart .graph-intervals button > i {grid-column:1/-1;grid-row:2;}
+}
+
+.records-question {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-bottom: 12px;
+  color: var(--soft-ink);
+  font-size: var(--text-body);
+}
+.records-question strong {
+  grid-column: 1 / -1;
+  line-height: 1.6;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.turn-reading .turn-revision {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  padding: 16px 0 0;
+}
+.turn-reading .turn-revision:first-child {
+  border: 0;
+  margin: 0;
+  padding-top: 0;
+}
+.turn-link {
+  margin-top: 16px;
+  line-height: 1.65;
+  padding-inline-start: 14px;
+  border-left: 2px solid #98c8b3;
+}
+.turn-link p span {
+  font-size: var(--text-body);
+  color: var(--soft-ink);
+  margin-right: 10px;
+}
+.turn-inputs,
+.turn-link > span,
+.turn-uses,
+.turn-reading .turn-unused,
+.turn-reading .turn-edition {
+  font-size: 13px;
+  color: var(--soft-ink);
+}
+.turn-link > span {
+  margin-inline-start: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.turn-inputs {
+  margin-top: 8px;
+}
+.turn-inputs summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.turn-inputs button {
+  margin-inline-start: 8px;
+  max-width: calc(100% - 8px);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.turn-inputs[open] button {
+  display: flex;
+  margin-top: 4px;
+}
+.turn-uses {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+}
+.turn-uses > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 12px;
+  line-height: 1.65;
+}
+.turn-uses button,
+.turn-link button,
+.turn-reading .turn-edition {
+  padding-inline: 0;
+}
+.turn-reading .turn-unused {
+  margin-block: 5px 0;
+}
+.turn-reading .turn-edition {
+  display: flex;
+  margin-top: 12px;
 }

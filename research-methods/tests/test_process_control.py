@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+
 from research_methods import execution as domain
 
 

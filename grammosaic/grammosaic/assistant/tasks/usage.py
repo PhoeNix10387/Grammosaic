@@ -7,17 +7,12 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 
+from grammosaic.platform.codex_usage import CODEX_FIELDS, is_codex_receipt
+
 # Withdrawal changes visibility but does not undo a dispatched call.
 RECEIPT_KIND_SQL = "coalesce(json_extract(e.payload,'$.call_kind'), json_extract(e.payload,'$.kind'))"
 
 OUTPUT_WEIGHT = 4
-CODEX_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
-
-
-def is_codex_receipt(metrics):
-    return any(key in metrics for key in (
-        "codex_thread_id", "codex_thread_usage", "codex_usage_incomplete", "codex_not_sent",
-    ))
 
 
 @dataclass(frozen=True)
@@ -48,6 +43,11 @@ def codex_usage_delta(metrics, threads) -> CodexInterval | None:
     if previous is None:
         # A resumed thread with no known baseline might include earlier work.
         threads[thread] = current, False
+        return None
+    if current == previous and (gap or metrics.get("codex_interrupted") is True):
+        # On interruption the CLI can echo the previous turn's total. It
+        # neither measures the interrupted turn nor closes an earlier gap.
+        threads[thread] = previous, True
         return None
     sent, hit, output = (value - baseline for value, baseline in zip(current, previous))
     if min(sent, hit, output) < 0 or hit > sent:

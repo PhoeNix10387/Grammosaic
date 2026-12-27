@@ -1,12 +1,14 @@
 """Align contributions, distinguish combined exposures from uncertain alternatives."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
 from scipy.special import logsumexp
 
-from .measurement_values import valid_cluster_label
+from .measurement_values import _check_key_collisions, _cluster_key, _native, valid_cluster_label
+from .method_references import method_references
 from .posterior import (
     bernoulli_log_likelihood,
     bernoulli_probability,
@@ -14,8 +16,105 @@ from .posterior import (
     ordinal_log_likelihood,
     ordinal_probabilities,
 )
+from .sampling import frame_records
 
 Interpretation = Literal["joint_exposure", "exclusive_candidates"]
+
+
+def _member_key(key):
+    """Keep a stable record identity, including a pair of original endpoint keys."""
+    if isinstance(key, str) and key.strip():
+        return key
+    if (
+        isinstance(key, tuple | list)
+        and key
+        and all(isinstance(part, str) and part.strip() for part in key)
+    ):
+        return tuple(key)
+    raise ValueError("Use nonempty string unit keys or tuples of nonempty strings")
+
+
+def _positions(positions, available):
+    """An explicit restriction selects a subset in frame order, without replication."""
+    if positions is None:
+        return list(available)
+    if isinstance(positions, str | bytes) or not isinstance(positions, Iterable):
+        raise ValueError("Select distinct positions from the available rows")
+    chosen = list(map(_native, positions))
+    if (
+        any(type(i) is not int for i in chosen)
+        or len(set(chosen)) != len(chosen)
+        or not set(chosen).issubset(available)
+    ):
+        raise ValueError("Select distinct positions from the available rows")
+    return sorted(chosen)
+
+
+def allocate_contributions(rows, *, unit, within=(), positions=None):
+    """Give each unit one share, independently inside each specified partition.
+
+    Positions address the original frame, even after restriction. Each unit_key
+    identifies one original row. Explicit allocation replaces any earlier weight.
+    """
+    frame = frame_records(rows)
+    if not isinstance(within, tuple | list):
+        raise ValueError("Pass a sequence of partition columns")
+    names = list(within)
+    columns = [unit, *names]
+    if any(not isinstance(k, str) or not k.strip() for k in columns):
+        raise ValueError("Specify nonempty unit and partition columns")
+    if len(set(columns)) != len(columns):
+        raise ValueError("Specify distinct, nonempty unit and partition columns")
+    if "weight" in columns:
+        raise ValueError("The output weight cannot identify a unit or partition")
+    keys = [_member_key(row["unit_key"]) for row in frame]
+    if len(set(keys)) != len(keys):
+        raise ValueError("Assign a unique unit_key to each original row")
+    selected = _positions(positions, range(len(frame)))
+    retained = set(selected)
+    members = [dict(frame[i], unit_key=keys[i]) for i in selected]
+    # Typed components keep categories such as True and 1 separate even inside tuples.
+    axis = Contributions.align(
+        (tuple(_cluster_key(row[k]) for k in columns), row["unit_key"]) for row in members
+    )
+    for member, weight in zip(members, axis.weights, strict=True):
+        member["weight"] = float(weight)
+    return dict(
+        unit=unit,
+        within=names,
+        rows=selected,
+        excluded_rows=[i for i in range(len(frame)) if i not in retained],
+        members=members,
+        method_references=method_references(
+            "within-group-weighting" if names else "unit-weighting"
+        ),
+    )
+
+
+def _allocated_rows(allocation, positions):
+    """Select without reallocation, retaining the original positions across JSON round trips."""
+    inherited = allocation["rows"]
+    omitted = allocation["excluded_rows"]
+    total = len(inherited) + len(omitted)
+    if any(type(i) is not int for i in (*inherited, *omitted)) or set(inherited).union(
+        omitted
+    ) != set(range(total)):
+        raise ValueError("Allocation requires distinct positions covering the original frame")
+    records = {
+        i: dict(row, unit_key=_member_key(row["unit_key"]))
+        for i, row in zip(inherited, allocation["members"], strict=True)
+    }
+    selected = _positions(positions, records)
+    keep = set(selected)
+    scope = dict(
+        allocation={k: allocation[k] for k in ("unit", "within", "rows")},
+        selected_rows=selected,
+        excluded_rows={
+            "before_allocation": omitted,
+            "after_allocation": [i for i in inherited if i not in keep],
+        },
+    )
+    return records, scope
 
 
 def within_between(values, groups, *, weights=None):
@@ -29,15 +128,22 @@ def within_between(values, groups, *, weights=None):
     w = np.ones(len(groups)) if weights is None else np.asarray(weights, dtype=float)
     if w.shape != (len(groups),) or not np.isfinite(w).all() or (w <= 0).any():
         raise ValueError("Each included observation needs one positive finite weight")
-    overall = np.average(data, axis=0, weights=w / w.max())
+    _check_key_collisions(groups, "Group labels")
+    origin = data.min(axis=0)
+    overall = np.average(data - origin, axis=0, weights=w / w.max())
     members = {}
     for i, key in enumerate(groups):
         members.setdefault(key, []).append(i)
     means = {}
+    within, between = np.empty_like(data), np.empty_like(data)
     for key, rows in members.items():
-        means[key] = np.average(data[rows], axis=0, weights=w[rows] / w[rows].max())
-    group = np.stack([means[key] for key in groups])
-    return dict(within=data - group, between=group - overall, mean=overall, group_means=means)
+        local = data[rows].min(axis=0)
+        shifted = data[rows] - local
+        delta = np.average(shifted, axis=0, weights=w[rows] / w[rows].max())
+        means[key] = local + delta
+        within[rows] = shifted - delta
+        between[rows] = (local - origin) + delta - overall
+    return dict(within=within, between=between, mean=origin + overall, group_means=means)
 
 
 @dataclass(frozen=True)
@@ -53,16 +159,25 @@ class Contributions:
     def align(cls, keys, *, weights=None):
         """Key pairs are (unit, source). Omit weights to share each unit equally."""
         keys = tuple(tuple(key) for key in keys)
-        if len(set(keys)) != len(keys) or any(len(key) != 2 or not key[0] for key in keys):
+        if any(len(key) != 2 for key in keys):
             raise ValueError("Expected distinct (unit, source) keys")
-        units = tuple(sorted({key[0] for key in keys}))
+        _check_key_collisions((key[0] for key in keys), "Unit keys")
+        if len(set(keys)) != len(keys):
+            raise ValueError("Expected distinct (unit, source) keys")
+        units = tuple(sorted({key[0] for key in keys}, key=_cluster_key))
         lookup = {key: i for i, key in enumerate(units)}
         index = np.asarray([lookup[key[0]] for key in keys], dtype=int)
         if weights is None:
             values = np.ones(len(keys))
         else:
+
+            def identity(pair):
+                unit, source = pair
+                return _cluster_key(unit), _cluster_key(source) if source is not None else None
+
+            by_key = {identity(pair): value for pair, value in weights.items()}
             try:
-                values = np.array([weights[key] for key in keys], dtype=float)
+                values = np.array([by_key[identity(key)] for key in keys], dtype=float)
             except KeyError as error:
                 raise ValueError(f"Missing contribution weight for {error.args[0]}") from error
         if values.shape != (len(keys),) or not np.isfinite(values).all() or (values <= 0).any():
@@ -83,10 +198,19 @@ class Contributions:
         if not data.ndim or data.shape[0] != len(self.keys):
             raise ValueError("Supply one row per contribution")
         result = np.zeros((len(self.units), *data.shape[1:]))
+        # Average deviations from the endpoint nearest zero, or from zero if
+        # signs vary. A unit with repeated identical contributions stays exact.
+        lower, upper = np.full_like(result, np.inf), np.full_like(result, -np.inf)
+        np.minimum.at(lower, self.unit_indices, data)
+        np.maximum.at(upper, self.unit_indices, data)
+        origin = np.clip(0.0, lower, upper)
         np.add.at(
-            result, self.unit_indices, data * self.weights.reshape((-1,) + (1,) * (data.ndim - 1))
+            result,
+            self.unit_indices,
+            (data - origin[self.unit_indices])
+            * self.weights.reshape((-1,) + (1,) * (data.ndim - 1)),
         )
-        return result
+        return result + origin
 
     def _address(self, eta, interpretation):
         x = np.asarray(eta, dtype=float)
@@ -118,7 +242,10 @@ class Contributions:
         """One density or mass per draw and unit. Exclusive candidates mix likelihoods."""
         x = self._address(eta, interpretation)
         try:
-            y = np.asarray([observed[key] for key in self.units])
+            _check_key_collisions((*self.units, *observed), "Outcome keys")
+            y = np.asarray(
+                [observed[key] for key in self.units], dtype=object if family == "ordinal" else None
+            )
         except KeyError as error:
             raise ValueError(f"No outcome for {error.args[0]}") from error
         if interpretation == "exclusive_candidates":
@@ -171,6 +298,9 @@ def scoped_components(records, values, *, comparability=None, weights=None):
     records = tuple(records)
     if not records or not all(isinstance(r, ScopedObservation) for r in records):
         raise ValueError("Supply the scoped source observations")
+    for field in ("origin", "language", "scope"):
+        _check_key_collisions((getattr(r, field) for r in records), field)
+    _check_key_collisions((work for r in records for work in r.works), "Work identities")
     if len({r.origin for r in records}) != len(records):
         raise ValueError("Do not expand the same original observation across social matches")
     if len({(r.language, r.scope) for r in records}) != len(records):
@@ -203,6 +333,6 @@ def scoped_components(records, values, *, comparability=None, weights=None):
         within_variation=np.any(
             [np.ptp(data[rows], axis=0) > 0 for rows in groups.values()], axis=0
         ),
-        between_variation=np.ptp(np.stack(list(parts["group_means"].values())), axis=0) > 0,
+        between_variation=np.ptp(parts["between"], axis=0) > 0,
     )
     return audit

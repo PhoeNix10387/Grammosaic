@@ -14,11 +14,14 @@ import {
   readResampling,
   samplingScale,
   type Draw,
+  type ResamplingInference,
   type SamplingPlan,
   type SamplingResult,
 } from "./resampling";
 import "./sampling-result.css";
 import { OriginalRow, readingColumns, summaryHeading } from "./RecordColumns";
+import { CsvSessionNotice } from "./CsvSessionNotice";
+import { CsvSourceDownload, csvExportPath } from "./CsvSourceDownload";
 import type { SampleSource } from "../samples/sampleRecords";
 
 type Props = {
@@ -28,6 +31,7 @@ type Props = {
   members: CodeArtifact;
   design?: CodeArtifact;
   rowIndices?: number[] | null;
+  scheme?: string;
   onReference?: (ref: ResearchObjectReference | null) => void;
 };
 const format = (n: number) =>
@@ -62,14 +66,18 @@ export function SamplingResultView(props: Props) {
         <a href={artifact.url} download>
           下载抽样表
         </a>
+        <CsvSourceDownload file={artifact} />
+        <CsvSessionNotice file={artifact} />
       </p>
     );
   if (!read.value) return <p role="status">正在读取抽样结果…</p>;
   if (props.rowIndices?.some((i) => !read.value?.draws[i]))
     return <p role="alert">原引用中的轮次不在这份抽样表中。</p>;
+  if (props.scheme && !read.value.draws.some(d => d.scheme === props.scheme))
+    return <p role="alert">找不到这项估计对应的抽样方案。</p>;
   return (
     <SamplingReader
-      key={JSON.stringify(props.rowIndices)}
+      key={JSON.stringify([props.rowIndices, props.scheme])}
       result={read.value}
       {...props}
     />
@@ -84,14 +92,14 @@ function SamplingReader({
   researchId,
   runId,
   rowIndices,
+  scheme: selectedScheme,
   onReference,
 }: Props & { result: SamplingResult }) {
   const draws = useMemo(() => {
     const rows = rowIndices && new Set(rowIndices);
-    return rows
-      ? result.draws.filter((draw) => rows.has(draw.index))
-      : result.draws;
-  }, [result, rowIndices]);
+    return result.draws.filter((draw) =>
+      (!rows || rows.has(draw.index)) && (!selectedScheme || selectedScheme === draw.scheme));
+  }, [result, rowIndices, selectedScheme]);
   const schemes = useMemo(() => {
     const groups = new Map<string, Draw[]>();
     for (const draw of draws) {
@@ -189,6 +197,7 @@ function SamplingReader({
   if (!current) return <p role="status">所选范围内没有保存的抽样轮次。</p>;
   const memberRows = Array.from(new Set(current.members));
   const plan = result.plans.get(filter.scheme);
+  const sharedRounds = rowIndices?.length ? 0 : result.sharedRounds;
   const geo = result.fields.indexOf("glottocode");
   const canMap = memberRows.some((i) => result.frame[i][geo]?.trim());
   const fullScope =
@@ -216,7 +225,8 @@ function SamplingReader({
       <header>
         <h3>{result.quantity}</h3>
         <p>
-          {schemes.size} 种方案，共 {draws.length} 次抽样尝试
+          {sharedRounds && schemes.size > 1 ? `${schemes.size} 项估计共用 ${sharedRounds} 轮语言重抽`
+            : `${schemes.size} 组结果，共 ${draws.length} 条抽样记录`}
           {references
             .filter((r) => r.value !== null)
             .map((r) => (
@@ -268,7 +278,7 @@ function SamplingReader({
                   design.design.repeats !== series.length
                     ? "计划 " + design.design.repeats + " 轮，"
                     : ""}
-                  {series.length} 次尝试中 {series.length - failed} 次得到估计
+                    {series.length - failed} / {series.length} 次得到估计
                 </span>
                 {mean !== null && (
                   <strong className="sampling-mean">
@@ -297,6 +307,9 @@ function SamplingReader({
                 )}
               </div>
               {design && <p className="sampling-target">{design.target}</p>}
+              {!rowIndices?.length && design?.design.inference && (
+                <InferenceReading info={design.design.inference} />
+              )}
               {scale && failed < series.length && (
                 <>
                   <div
@@ -497,6 +510,22 @@ function SamplingReader({
             下载抽样设计及机会
           </a>
         )}
+        {(csvExportPath(artifact) || csvExportPath(members)) && (
+          <details className="sampling-source-download" onKeyDown={event => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+            <summary>连同来源下载</summary>
+            <div>
+              <CsvSourceDownload file={artifact} label="各轮结果和来源" />
+              <CsvSourceDownload file={members} label="成员表和来源" />
+            </div>
+          </details>
+        )}
+        <CsvSessionNotice files={{ 各轮结果: artifact, 成员表: members }} />
       </footer>
     </section>
   );
@@ -551,18 +580,32 @@ function DrawMembers({
   const [term, setTerm] = useState("");
   const query = term.trim().toLocaleLowerCase();
   const [all, setAll] = useState(false);
-  const preview = readingColumns(result.fields, result.frame, current.members);
+  const paired = result.plans.get(current.scheme)?.design.inference;
+  const preview = paired ? contributionColumns(result.fields, paired.endpoint)
+    : readingColumns(result.fields, result.frame, current.members);
   const columns = (!all && preview) || result.fields.map((_, i) => i);
+  const positions = useMemo(() => {
+    const byRecord = new Map<number, number[]>();
+    current.members.forEach((row, position) => {
+      const previous = byRecord.get(row);
+      if (previous) previous.push(position + 1);
+      else byRecord.set(row, [position + 1]);
+    });
+    return byRecord;
+  }, [current.members]);
+  const repeated = positions.size < current.members.length;
+  const unique = Array.from(positions.keys());
   const rows = query
-    ? current.members.filter(
+    ? unique.filter(
         (i) =>
           result.frame[i].some((cell) =>
             cell.toLocaleLowerCase().includes(query),
           ) || String(i + 1) === query,
       )
-    : current.members;
+    : unique;
+  const count = rows.reduce((n, i) => n + positions.get(i)!.length, 0);
   return (
-    <div className="sampling-inclusion">
+    <div className="sampling-inclusion sampling-members">
       <div className="sampling-controls">
         <input
           type="search"
@@ -572,9 +615,8 @@ function DrawMembers({
           onChange={(e) => setTerm(e.target.value)}
         />
         <span role="status">
-          {query
-            ? "找到 " + rows.length + " 条"
-            : "按抽取顺序列出，保留重复抽中的记录"}
+          {query ? "找到 " : ""}{rows.length} 条原记录
+          {repeated && `，共抽中 ${count} 次`}
         </span>
         {preview && (
           <button type="button" onClick={() => setAll(!all)}>
@@ -582,11 +624,13 @@ function DrawMembers({
           </button>
         )}
       </div>
-      <div className="sampling-frequency">
+      {repeated && <p>按首次抽中的顺序排列。展开次数可查每次在本轮记录中的位置。</p>}
+      <div className="sampling-frequency" key={JSON.stringify([current.index, query])}>
         <table aria-label="本轮成员名单">
           <thead>
             <tr>
               <th>原表记录</th>
+              {repeated && <th>抽中次数</th>}
               {columns.map((i) => (
                 <th key={i}>
                   {all ? result.fields[i] : summaryHeading(result.fields[i], result.fields)}
@@ -595,8 +639,8 @@ function DrawMembers({
             </tr>
           </thead>
           <tbody>
-            {rows.map((index, i) => (
-              <tr key={i}>
+            {rows.map((index) => (
+              <tr key={index}>
                 <td>
                   <button
                     onClick={() => attach(index)}
@@ -611,8 +655,17 @@ function DrawMembers({
                     columns={result.fields}
                   />
                 </td>
+                {repeated && <td><details>
+                  <summary aria-label={`原表第 ${index + 1} 行抽中 ${positions.get(index)!.length} 次`}>
+                    {positions.get(index)!.length} 次
+                  </summary>
+                  {positions.get(index)!.join("、")}
+                </details></td>}
                 {columns.map((j) => (
-                  <td key={j}>{result.frame[index][j]}</td>
+                  <td key={j} title={result.frame[index][j]}>
+                    {!all && paired && ["baseline_weight", "alternative_weight"].includes(result.fields[j])
+                      && result.frame[index][j] ? format(Number(result.frame[index][j])) : result.frame[index][j]}
+                  </td>
                 ))}
               </tr>
             ))}
@@ -621,6 +674,17 @@ function DrawMembers({
       </div>
     </div>
   );
+}
+
+function contributionColumns(fields: string[], endpoint: ResamplingInference["endpoint"]) {
+  const columns = ["language_name", "society_name"].some(k => fields.includes(k))
+    ? [fields.includes("language_name") ? "language_name" : "language_id",
+       fields.includes("society_name") ? "society_name" : "unit_key"]
+    : ["language_id", "unit_key"];
+  for (const variant of endpoint === "delta" ? ["baseline", "alternative"] : [endpoint]) {
+    for (const key of ["group", "value", "weight"]) columns.push(variant + "_" + key);
+  }
+  return columns.map(k => fields.indexOf(k)).filter(i => i >= 0);
 }
 
 function FrequencyTable({
@@ -632,9 +696,11 @@ function FrequencyTable({
 }) {
   const accepted = draws.filter(acceptedDraw);
   const counts = inclusionCounts(accepted, result.frame.length);
-  const column = result.fields.includes("language")
-    ? result.fields.indexOf("language")
-    : result.fields.indexOf("glottocode");
+  const labels = [
+    ["language_name", "language", "glottocode", "language_id"],
+    ["society_name", "society"],
+  ].map(keys => keys.map(k => result.fields.indexOf(k)).find(i => i >= 0))
+    .filter((i): i is number => i !== undefined);
   return (
     <div className="sampling-frequency">
       {!accepted.length ? (
@@ -660,7 +726,7 @@ function FrequencyTable({
                 .map(({ count, i }) => (
                   <tr key={i}>
                     <td>
-                      {result.frame[i][column]} <small>#{i + 1}</small>
+                      {labels.map(col => result.frame[i][col]).filter(Boolean).join(" / ")} <small>#{i + 1}</small>
                     </td>
                     <td>{count}</td>
                     <td>{format((count / accepted.length) * 100)}%</td>
@@ -674,11 +740,89 @@ function FrequencyTable({
   );
 }
 
+function InferenceReading({ info }: { info: ResamplingInference }) {
+  const support = Object.entries(info.support);
+  const overlap = support.flatMap(([key, {shared_languages: count}]) =>
+    count == null ? [] : [{name: key === "baseline" ? "原方案" : "对照方案", count}]);
+  const notes = support.map(([key, { weight_scope: scope }]) => {
+    if (!scope || scope.input_rows === scope.contributing_rows) return null;
+    const other = scope.excluded.other_group;
+    const shared = other?.shared_languages;
+    return {
+      scheme: key === "baseline" ? "原方案" : "对照方案",
+      text: `输入 ${scope.input_rows} 条，${scope.contributing_rows} 条用于估计，沿用输入时的权重。` +
+        (shared ? `其中 ${shared} 种语言在比较的两组以外也有记录。` : ""),
+    };
+  }).filter(n => n != null);
+  const messages = {
+    percentile: info.interval && `${format(100 * info.confidence_level)}% 重抽区间为 ${format(info.interval[0])} 至 ${format(info.interval[1])}。`,
+    identity: "两个方案的估计输入完全相同，相减必为零。",
+    insufficient_independent_units: "至少一侧不足两种语言，无法用重抽估计语言间的波动。",
+    collapsed_percentiles: "重抽的两个百分位重合，不能据此断定总体差异没有波动。",
+    insufficient_estimable_replicates: "能估计的轮次不足两轮，无法给出重抽区间。",
+  };
+  return (
+    <div className="sampling-inference">
+      <p>
+        {info.observed != null && <strong>原记录估计 {format(info.observed)}。</strong>}
+        {info.reference_mode === "fixed" && "固定实测参照值，仅重抽比较组。"}
+        {messages[info.interpretation]}
+      </p>
+      <details>
+        <summary>查看各组的语言数与权重</summary>
+        <div className="sampling-frequency">
+          <table aria-label="重抽前各组的记录和语言">
+            <thead><tr>
+              <th>方案</th><th>分组</th><th>记录数</th><th>原始观测数</th>
+              <th>语言数</th><th>权重分母</th><th>单一语言最大占比</th>
+            </tr></thead>
+            <tbody>
+              {support.flatMap(([key, support]) =>
+                support.arms.map((arm, i) => (
+                  <tr key={key + i}>
+                    <th scope="row">{key === "baseline" ? "原方案" : "对照方案"}</th>
+                    <td>{arm.group == null ? "全部" : <>{i === 0 ? "参照" : "比较"} {String(arm.group)}{arm.fixed && "（固定）"}</>}</td>
+                    <td>{arm.contributing_rows}</td>
+                    <td>{arm.observations ?? "未知"}</td>
+                    <td>{arm.languages}{arm.unknown_language_rows > 0 && `，另有 ${arm.unknown_language_rows} 条未识别`}</td>
+                    <td title={arm.weight_denominator?.toString()}>
+                      {arm.weight_denominator == null ? "未知" : format(arm.weight_denominator)}
+                    </td>
+                    <td>{arm.largest_language_share == null ? "未知" : format(100 * arm.largest_language_share) + "%"}</td>
+                  </tr>
+                )))}
+            </tbody>
+          </table>
+        </div>
+        {notes.length === 2 && notes[0].text === notes[1].text ?
+          <p>两种方案均{notes[0].text}</p> :
+          notes.map(note => <p key={note.scheme}>{note.scheme}{note.text}</p>)}
+        {overlap.length > 0 && <p>{overlap.length === 2 && overlap[0].count === overlap[1].count
+          ? `两种方案中均有 ${overlap[0].count} 种语言同时出现在两组。`
+          : overlap.map(x => `${x.name}有 ${x.count} 种语言同时出现在两组。`).join("")}</p>}
+      </details>
+    </div>
+  );
+}
+
 function explain(reason: string) {
+  const armFailure = /^(baseline|alternative|delta)\.(sample|reference|comparison|reference\+comparison|nonfinite)$/;
+  const parts = reason.split("|");
+  if (parts.every(part => armFailure.test(part))) {
+    return parts.map(part => {
+      const [, endpoint, code] = armFailure.exec(part)!;
+      const label = endpoint === "baseline" ? "原方案" : endpoint === "alternative" ? "对照方案" : "方案差";
+      if (code === "nonfinite") return label + "无法得到有限估计值。";
+      const group = code === "reference" ? "的参照组" : code === "comparison" ? "的比较组"
+        : code === "reference+comparison" ? "的两个组都" : "";
+      return label + group + "没有可用于估计的记录。";
+    }).join("");
+  }
   return reason
     .replaceAll("empty_stratum", "指定的组没有候选记录")
     .replaceAll("too_few_units", "组内可抽取的对象少于指定数量")
     .replaceAll("empty_allocation", "没有给任何组分配名额")
+    .replaceAll("insufficient_support", "本轮缺少比较所需的记录")
     .replaceAll("not_estimable", "本轮缺少估计所需的资料");
 }
 
@@ -693,7 +837,7 @@ function PlanSummary({ plan }: { plan: SamplingPlan }) {
       <summary>
         <span>查看完整抽样设计</span>
         <span>
-          {summary.units.toLocaleString("zh-CN")} 个对象，{summary.strata} 组
+          {summary.units.toLocaleString("zh-CN")} {design.inference ? "种语言" : "个对象"}，{summary.strata} 个抽样层
         </span>
         <span>
           {design.constraint && "额外筛选前，"}
@@ -778,11 +922,17 @@ function PlanFrequencies({
   const [show, setShow] = useState("all");
   const selected = draws.filter(acceptedDraw);
   const counts = inclusionCounts(selected, result.frame.length);
-  const labels = result.fields.indexOf("language");
+  const unit = plan.design.unit;
+  const fields = plan.design.inference || ["language", "language_id", "glottocode"].includes(unit ?? "")
+    ? ["language_name", "language"]
+    : unit === "society_id" || unit === "society"
+      ? ["society_name", "society"]
+      : unit ? [unit + "_name"] : ["language"];
+  const labelColumns = fields.map(k => result.fields.indexOf(k)).filter(i => i >= 0);
   const rows = plan.units
     .map((u) => ({
       ...u,
-      name: result.frame[u.rows[0]][labels] || u.unit,
+      name: labelColumns.map(i => result.frame[u.rows[0]][i]).find(Boolean) || u.unit,
       count: counts[u.rows[0]],
     }))
     .filter((u) => {

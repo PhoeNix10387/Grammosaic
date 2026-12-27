@@ -1,30 +1,212 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, operationId } from "../../shared/api/client";
-import { workspaceApi, type InquiryContent, type InquiryItem, type InquiryOverview } from "../../shared/api/workspace";
+import { workspaceApi, type InquiryContent, type InquiryItem, type InquiryOverview, type Material } from "../../shared/api/workspace";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
-import { analysisName, measurementKey, sameTable, roles } from "./inquiryLayout";
+import { materialScopeText, readingLabel, sourceNumber, type MaterialReadingSummary } from "../../shared/materials";
+import { codePart, readingKey } from "../evidence/codeLocator";
+import { analysisName, branchesOf, citedLocations, measurementKey, roles, sameFile,
+  type Analysis, type AnalysisReading } from "./inquiryLayout";
+import "./inquiry-materials.css";
 
 type Question = Extract<InquiryContent, { kind: "question" }>;
 type Concept = Extract<InquiryContent, { kind: "concept" }>;
 type Use = NonNullable<Question["uses"]>[number];
 type Reading = NonNullable<Concept["readings"]>[number];
+type MaterialUse = NonNullable<Question["material_uses"]>[number];
+type Catalogue = {
+  materials: ReadonlyMap<string, Material>;
+  readings?: ReadonlyMap<string, MaterialReadingSummary>;
+};
+const materialRoles = { adopted: "采用", alternative: "备选", candidate: "候选" };
 
 function label(content: InquiryContent) {
   return content.kind === "question" ? content.text : content.name;
 }
 
-function QuestionFields({ value, change, overview, id, choose, clarification, clarify }: {
+function newContent(kind: string): Question | Concept {
+  return kind === "concept" ? { kind: "concept", name: "", definition: "" } : { kind: "question", text: "" };
+}
+
+function materialVersion(adoption: MaterialUse["adoption"], { materials, readings }: Catalogue) {
+  const current = materials.get(adoption.id);
+  const saved = readings?.get(adoption.digest);
+  const reading = saved?.material.id === adoption.id && saved.material.adoption?.digest === adoption.digest
+    ? saved : undefined;
+  // The display name can change. Never describe an older adoption with today's scope or interpretation.
+  const historical = current?.adoption && current.adoption.digest !== adoption.digest;
+  const exact = reading?.material ?? (current?.adoption?.digest === adoption.digest ? current : undefined);
+  const source = exact && sourceNumber(exact.measurement.id);
+  const name = current?.name ?? exact?.name ?? adoption.id;
+  return {
+    adoption, name, basis: reading?.basis,
+    version: (historical ? "历史版 " : "版本 ") + adoption.digest.slice(0, 8),
+    detail: exact ? [source !== name && source, materialScopeText(exact,reading), readingLabel(reading)]
+      .filter(Boolean).join(" · ") : "暂时无法读取这一版的范围和判读",
+  };
+}
+
+function VersionLabel({ entry }: { entry: ReturnType<typeof materialVersion> }) {
+  return <span className="question-material-label">
+    {entry.name}<span title={entry.adoption.digest}>{entry.version}</span>
+    <small>{entry.detail}</small>
+  </span>;
+}
+
+function MaterialLink({ use, catalogue, available, otherAdopted, update }: {
+  use: MaterialUse; catalogue: Catalogue; available: boolean;
+  otherAdopted: boolean; update: (next?: MaterialUse) => void;
+}) {
+  const [editing, edit] = useState(!use.purpose);
+  const purpose = useRef<HTMLTextAreaElement>(null);
+  const entry = materialVersion(use.adoption, catalogue);
+  return <div className="question-material-link">
+    <button type="button" aria-expanded={editing}
+      onClick={() => { if (!editing || !available || purpose.current?.reportValidity()) edit(!editing); }}>
+      <span className="question-material-role">{materialRoles[use.role]}</span>
+      <span className="question-material-description">
+        <VersionLabel entry={entry} />
+        {(!editing || !available) && <span className="question-material-purpose">{use.purpose}</span>}
+      </span>
+      <DisclosureIcon expanded={editing} size={16} />
+    </button>
+    {editing && <div className="inquiry-use-fields">
+      {entry.basis && <small>判读依据　{entry.basis}</small>}
+      {!available ? <>
+        {use.reason && <small>选择理由　{use.reason}</small>}
+        <small>这份材料目前不可用。可以保留已保存的关联，也可以解除关联。</small>
+      </> : <><div className="question-material-fields">
+        <label>在本题中
+          <select value={use.role} onChange={e => update({ ...use, role: e.target.value as MaterialUse["role"] })}>
+            {Object.entries(materialRoles).map(([role, name]) =>
+              <option key={role} value={role} disabled={role === "adopted" && otherAdopted}>{name}</option>)}
+          </select>
+        </label>
+        <label>用途<textarea ref={purpose} rows={1} required autoFocus={!use.purpose} value={use.purpose}
+          placeholder="用这份材料回答什么？"
+          onChange={e => update({ ...use, purpose: e.target.value.trim() ? e.target.value : "" })} /></label>
+      </div>
+      {otherAdopted && <small>本题已采用这份材料的另一版。换用这一版前，请先将原版改为备选或候选。</small>}
+      <label>选择理由（可选）<textarea rows={1} value={use.reason ?? ""}
+        onChange={e => update({ ...use, reason: e.target.value.trim() ? e.target.value : null })} /></label>
+      </>}
+      <button type="button" onClick={() => update()}>解除关联</button>
+    </div>}
+  </div>;
+}
+
+function QuestionMaterials({ catalogue, uses, change }: {
+  catalogue: Catalogue; uses: MaterialUse[]; change: (next: MaterialUse[]) => void;
+}) {
+  const [choosing, choose] = useState(false);
+  const [query, search] = useState("");
+  const available = new Map<string, MaterialUse["adoption"]>();
+  const registered = new Set<string>();
+  for (const material of catalogue.materials.values()) {
+    if (!material.reference_only && material.adoption?.id === material.id) {
+      registered.add(material.id);
+      available.set(material.adoption.digest, material.adoption);
+    }
+  }
+  for (const { material } of catalogue.readings?.values() ?? []) {
+    if (!material.reference_only && registered.has(material.id) && material.adoption?.id === material.id)
+      available.set(material.adoption.digest, material.adoption);
+  }
+  for (const use of uses) available.delete(use.adoption.digest);
+  if (!uses.length && !available.size) return null;
+  const matches = choosing ? Array.from(available.values(), ref => materialVersion(ref, catalogue))
+    .filter(({ name, version, detail }) => [name, version, detail].join(" ").toLowerCase().includes(query.trim().toLowerCase())) : [];
+  const hasAdoption = (id: string, except?: MaterialUse) =>
+    uses.some(u => u !== except && u.adoption.id === id && u.role === "adopted");
+  function add(adoption: MaterialUse["adoption"]) {
+    change([...uses, { adoption, role: hasAdoption(adoption.id) ? "alternative" : "adopted", purpose: "" }]);
+    choose(false);
+  }
+  return <fieldset className="question-materials">
+    {uses.length > 0 && <legend>本题的材料</legend>}
+    {uses.map(use => <MaterialLink key={use.adoption.digest} use={use} catalogue={catalogue}
+      available={registered.has(use.adoption.id)} otherAdopted={hasAdoption(use.adoption.id, use)}
+      update={next => change(next ? uses.map(u => u === use ? next : u) : uses.filter(u => u !== use))} />)}
+    {available.size > 0 && <button type="button" aria-expanded={choosing}
+      onClick={() => { choose(!choosing); search(""); }}>
+      <Icon name={choosing ? "chevron-up" : "plus"} size={16} />{choosing ? "收起材料列表" : "关联材料"}
+    </button>}
+    {choosing && available.size > 0 && <div className="question-material-picker">
+      {(available.size > 6 || query) && <input type="search" aria-label="查找材料" placeholder="查找名称、编号、范围或判读"
+        value={query} onChange={e => search(e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} />}
+      <div>
+        {matches.map(entry => <button type="button" key={entry.adoption.digest} onClick={() => add(entry.adoption)}>
+          <VersionLabel entry={entry} /><Icon name="plus" size={16} />
+        </button>)}
+        {!matches.length && <small>未找到匹配的材料。</small>}
+      </div>
+    </div>}
+  </fieldset>;
+}
+
+/** Reusing an existing selection must keep its members and denominator. A
+ * plain file from the directory is a separate, explicitly selectable option. */
+function ReadingField({ analysis, overview, use, change }: {
+  analysis: Analysis; overview: InquiryOverview; use: Use; change: (value: Use) => void;
+}) {
+  const sources = [...analysis.tables, ...(analysis.figures ?? [])];
+  if (!sources.length && !use.table) return null;
+  const choices = new Map<string, AnalysisReading>();
+  for (const { run_id, artifact_name } of sources) {
+    const file = { run_id, artifact_name };
+    choices.set(readingKey(file), file);
+  }
+  const cited = [
+    ...branchesOf(overview).flatMap(q => q.content.uses?.flatMap(u =>
+      u.analysis_id === analysis.id && u.table ? [u.table] : []) ?? []),
+    ...(overview.findings ?? []).flatMap(citedLocations),
+  ];
+  for (const item of cited)
+    if (codePart(item) && sources.some(f => sameFile(f, item))) choices.set(readingKey(item), item);
+  const location = use.table;
+  const available = location && sources.some(f => sameFile(f, location));
+  const options = [...choices.values()];
+  const index = location ? options.findIndex(t => readingKey(t) === readingKey(location)) : -1;
+  // A manually entered row is not offered as a saved selection until saved.
+  const file = options.findIndex(t => location && sameFile(t, location));
+  return <>
+    <label>直接打开的图表或选区（可选）
+      <select value={location && !available ? "missing" : index >= 0 ? index : file}
+        onChange={e => change({ ...use, table: options[Number(e.target.value)] ?? null })}>
+        <option value={-1}>只关联分析</option>
+        {location && !available && <option disabled value="missing">{location.artifact_name}（暂不可用）</option>}
+        {options.map((t, i) => {
+          const display = analysis.figures?.find(f => sameFile(f, t))?.title || t.artifact_name;
+          const repeated = sources.some(f => f.run_id !== t.run_id &&
+            (f.artifact_name === t.artifact_name || ("title" in f && f.title === display)));
+          return <option key={i} value={i}>
+            {[display, repeated && "运行 " + t.run_id.slice(-8), codePart(t)].filter(Boolean).join("　")}
+          </option>;
+        })}
+      </select>
+    </label>
+    {available && location.artifact_name.toLowerCase().endsWith(".csv") && (location.row_indices?.length ?? 0) <= 1 &&
+      <label>原表记录行号（可选）
+        <input type="number" min={1} step={1} placeholder="从 1 开始，不含表头。留空打开整张表"
+          value={location.row_indices?.length ? location.row_indices[0] + 1 : ""}
+          onChange={e => change({ ...use, table: {
+            ...location, row_indices: e.target.value ? [e.target.valueAsNumber - 1] : null,
+          } })} />
+      </label>}
+  </>;
+}
+
+function QuestionFields({ value, change, overview, id, choose, clarification, clarify, catalogue }: {
+  catalogue: Catalogue;
   clarification: string; clarify: (value: string) => void;
   value: Question; change: (q: Question) => void; overview: InquiryOverview; id?: string;
   choose: (id: string) => void;
 }) {
   const uses = value.uses ?? [];
-  function setUse(id: string, use?: Use) {
-    const index = uses.findIndex(item => item.analysis_id === id);
+  const originals = value.evidence_uses ?? [];
+  function setUse(index: number, use?: Use) {
     const next = [...uses];
-    if (index === -1 && use) next.push(use);
-    else if (use) next[index] = use;
-    else if (index !== -1) next.splice(index, 1);
+    if (use) next[index] = use;
+    else next.splice(index, 1);
     change({ ...value, uses: next });
   }
   return <>
@@ -34,39 +216,56 @@ function QuestionFields({ value, change, overview, id, choose, clarification, cl
       <textarea rows={2} value={clarification} onChange={e => clarify(e.currentTarget.value)}
         placeholder="只改措辞时留空。若研究范围或关注的现象有变，请说明，以便复核原判断。" />
     </label>}
+    <QuestionMaterials key={id} catalogue={catalogue} uses={value.material_uses ?? []}
+      change={material_uses => change({ ...value, material_uses })} />
+    {originals.length > 0 && <fieldset><legend>直接引用的资料</legend>
+      {originals.map((item, index) => {
+        const update = (next?: typeof item) => change({...value, evidence_uses:
+          originals.flatMap((u, i) => i === index ? (next ? [next] : []) : [u])});
+        return <div className="inquiry-use-fields" key={JSON.stringify(item.target) + index}>
+          <strong>{item.title ?? "原始资料"}</strong>
+          <label>用途<input value={item.purpose} required
+            onChange={e => update({...item, purpose: e.target.value})} /></label>
+          <label>在本题中的作用
+            <select value={item.role ?? ""}
+              onChange={e => update({...item, role: e.target.value as Use["role"] || null})}>
+              <option value="">只说明用途</option>
+              {Object.entries(roles).map(([k, name]) => <option key={k} value={k}>{name}</option>)}
+            </select>
+          </label>
+          <button className="text-button" type="button" onClick={() => update()}>解除关联</button>
+        </div>;
+      })}
+    </fieldset>}
     {overview.analyses.length > 0 && <fieldset><legend>用哪些分析回答这个问题</legend>
       {overview.analyses.map(analysis => {
         const name = analysisName(analysis, overview);
-        const use = uses.find(item => item.analysis_id === analysis.id);
-        const index = analysis.tables.findIndex(table => use?.table && sameTable(table, use.table));
+        const entries = uses.flatMap((use, i) => use.analysis_id === analysis.id ? [{ use, i }] : []);
+        const add = () => setUse(uses.length, { analysis_id: analysis.id, purpose: "" });
         return <div key={analysis.id} className="inquiry-option">
-          <label><input type="checkbox" checked={!!use} onChange={e => setUse(analysis.id,
-            e.target.checked ? { analysis_id: analysis.id, purpose: "" } : undefined)} />
+          <label>{entries.length < 2 && <input type="checkbox" checked={!!entries.length}
+            onChange={e => e.target.checked ? add() : setUse(entries[0].i)} />}
             <span>{name}{overview.analyses.some(a => a.id !== analysis.id && analysisName(a, overview) === name) &&
               <small>　{analysis.id.slice(-8)}</small>}</span>
           </label>
-          {use && <div className="inquiry-use-fields">
+          {entries.map(({ use, i }) => <div className="inquiry-use-fields" key={i}>
             <label>这项分析在这里有何用途<textarea required rows={2} value={use.purpose}
-              onChange={e => setUse(analysis.id, { ...use, purpose: e.target.value })} /></label>
+              onChange={e => setUse(i, { ...use, purpose: e.target.value })} /></label>
             <label>在这个问题中的作用（可选）
-              <select value={use.role ?? ""} onChange={e => setUse(analysis.id,
+              <select value={use.role ?? ""} onChange={e => setUse(i,
                 { ...use, role: (e.target.value || null) as Use["role"] })}>
                 <option value="">只说明用途</option>
                 {Object.entries(roles).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
               </select>
             </label>
-            {(analysis.tables.length > 0 || use.table) && <label>直接打开的原表（可选）
-              <select value={index < 0 && use.table ? "missing" : index}
-                onChange={e => setUse(analysis.id, { ...use, table: analysis.tables[Number(e.target.value)] ?? null })}>
-                <option value={-1}>只关联分析</option>
-                {index < 0 && use.table && <option disabled value="missing">{use.table.artifact_name}（暂不可用）</option>}
-                {analysis.tables.map((t, i) => <option key={i} value={i}>
-                  {t.artifact_name}{analysis.tables.filter(a => a.artifact_name === t.artifact_name).length > 1
-                    ? "　运行 " + t.run_id.slice(-8) : ""}
-                </option>)}
-              </select>
-            </label>}
-          </div>}
+            <ReadingField overview={overview} analysis={analysis} use={use} change={next => setUse(i, next)} />
+            {entries.length > 1 && <button className="text-button" type="button" onClick={() => setUse(i)}>
+              移除这项用途
+            </button>}
+          </div>)}
+          {!!entries.length && <button type="button" className="text-button" onClick={add}>
+            <Icon name="plus" size={14} />添加另一项用途
+          </button>}
         </div>;
       })}
     </fieldset>}
@@ -138,7 +337,7 @@ function ConceptFields({ value, change, overview }: {
   </>;
 }
 
-function Versions({ research, item }: { research: string; item: InquiryItem }) {
+function Versions({ research, item, catalogue }: { research: string; item: InquiryItem; catalogue: Catalogue }) {
   const [past, setPast] = useState<InquiryItem[]>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -153,7 +352,18 @@ function Versions({ research, item }: { research: string; item: InquiryItem }) {
       <p>{label(v.content)}</p>
       {v.clarification && <p>{v.clarification}</p>}
       {v.content.kind === "question"
-        ? v.content.uses?.map(u => <p key={u.analysis_id}>{u.purpose}　{u.table?.artifact_name}</p>)
+        ? <>
+          {v.content.material_uses?.map(u => <p key={u.adoption.digest}>
+            <VersionLabel entry={materialVersion(u.adoption, catalogue)} />
+            {materialRoles[u.role]}　{u.purpose}{u.reason && <small>选择理由　{u.reason}</small>}
+          </p>)}
+          {v.content.evidence_uses?.map((u, i) => <p key={i}>
+            {[u.title, u.role && roles[u.role], u.purpose].filter(Boolean).join("　")}
+          </p>)}
+          {v.content.uses?.map((u, i) => <p key={i}>
+            {[u.purpose, u.table?.artifact_name, u.table && codePart(u.table)].filter(Boolean).join("　")}
+          </p>)}
+        </>
         : v.content.kind === "comparison" ? <p>{v.content.reason}</p> : <><p>{v.content.definition}</p>{v.content.readings?.map(r => <p key={measurementKey(r.measurement)}>
           {r.measurement.id}　{r.rationale}　{r.scope}　{r.limitation}</p>)}</>}
     </article>)}
@@ -161,6 +371,8 @@ function Versions({ research, item }: { research: string; item: InquiryItem }) {
 }
 
 type Props = {
+  materials?: Material[];
+  readings?: ReadonlyMap<string, MaterialReadingSummary>;
   research: string;
   overview: InquiryOverview;
   initial?: string;
@@ -169,7 +381,8 @@ type Props = {
   onSaved: (item: InquiryItem) => void;
 };
 
-export function InquiryEditor({ research, overview, initial, onClose, onSaved, onRefresh }: Props) {
+export function InquiryEditor({ research, overview, initial, onClose, onSaved, onRefresh, materials, readings }: Props) {
+  const catalogue = { materials: new Map(materials?.map(m => [m.id, m])), readings };
   const [key, setKey] = useState(() => {
     const choices = overview.items.filter(item => item.content.kind !== "comparison");
     return initial === "question" || initial === "concept" || choices.some(item => item.id === initial)
@@ -181,7 +394,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
   const [conflict, setConflict] = useState(false);
   // Keep the base revision with its edit, even if the catalog is refreshed in another turn.
   const [base, setBase] = useState(() => overview.items.find(item => item.id === key));
-  const [draft, setDraft] = useState<InquiryContent>(() => base?.content ?? { kind: "question", text: "" });
+  const [draft, setDraft] = useState<InquiryContent>(() => base?.content ?? newContent(key));
   const [changed, setChanged] = useState(false);
   const [clarification, setClarification] = useState("");
   const operation = useRef("");
@@ -190,8 +403,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
     const item = overview.items.find(item => item.id === id);
     setKey(id);
     setBase(item);
-    setDraft(item?.content ?? (id === "concept" ? { kind: "concept", name: "", definition: "" }
-      : { kind: "question", text: "" }));
+    setDraft(item?.content ?? newContent(id));
     operation.current = "";
     setChanged(false);
     setClarification("");
@@ -240,7 +452,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
     </section>)}</aside>
     <form onSubmit={save}>
       <fieldset disabled={pending}>
-        {draft.kind === "question" ? <QuestionFields value={draft} change={change} overview={overview} id={base?.id} choose={choose}
+        {draft.kind === "question" ? <QuestionFields value={draft} change={change} overview={overview} id={base?.id} choose={choose} catalogue={catalogue}
           clarification={clarification} clarify={value => {
             setClarification(value);
             operation.current = "";
@@ -252,7 +464,7 @@ export function InquiryEditor({ research, overview, initial, onClose, onSaved, o
         <Icon name="history" size={15} />{base.origin.actor === "user" ? "研究者" : "研究助手"}保存的第 {base.version} 版
         <DisclosureIcon expanded={past} size={14} />
       </button>}
-      {past && base && <Versions research={research} item={base} />}
+      {past && base && <Versions research={research} item={base} catalogue={catalogue} />}
       {error && <p role="alert">{error}
         {conflict && <button type="button" disabled={!overview.items.some(i => i.id === key && i.version !== base?.version)}
           onClick={() => choose(key)}>重新载入最新内容</button>}

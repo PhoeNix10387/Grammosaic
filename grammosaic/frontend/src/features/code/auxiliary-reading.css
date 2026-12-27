@@ -1,0 +1,9 @@
+.auxiliary-reading strong { margin-inline: .2em; }
+.auxiliary-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25em 1em;
+  font-size: var(--text-control);
+  color: var(--color-text-secondary);
+}
+.auxiliary-coverage:empty { display: none; }

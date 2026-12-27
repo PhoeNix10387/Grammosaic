@@ -89,16 +89,24 @@ class Concordance:
         chapter = self.chapter(document_id, location["chapter"]["id"])
         if not chapter:
             return {}
+        return {**self.scope(chapter, location), "measurements": chapter["measurements"]}
+
+    @staticmethod
+    def scope(chapter, location):
+        """A table's explicit link takes precedence over its enclosing section."""
+        identity = location.get("unit_id") or location.get("id")
+        spans = location.get("spans") or []
+        if len(spans) == 1:
+            identity = spans[0]["unit_id"]
         sections = chapter["sections"]
-        match = next((s for s in sections if s["unit_id"] == location.get("id")), None)
+        match = next((s for s in sections if s["unit_id"] == identity), None)
         if match is None and location.get("section"):
             match = next((s for s in sections if s.get("section_key") == location["section"]), None)
         return {
             "database": chapter["source"],
             "version": chapter["version"],
-            "measurements": chapter["measurements"],
             "scope": match["scope"] if match else "chapter",
-            "variable_ids": match["variable_ids"] if match else [],
+            "variable_ids": list(match["variable_ids"]) if match else [],
         }
 
     def overview(self, document_id, chapter_id, *, offset, limit):

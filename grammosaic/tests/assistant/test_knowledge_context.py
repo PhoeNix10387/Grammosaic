@@ -2,12 +2,16 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.assistant.tasks.memory import directory
 from grammosaic.assistant.tasks.session import SessionPrompt
+from grammosaic.assistant.tools.contracts import ReadInput
+from grammosaic.assistant.tools.handlers.literature import LiteratureTools
+from grammosaic.assistant.workflows.literature_feedback import source_directory_view
 from grammosaic.assistant.workflows.research_guidance import research_instructions
 from grammosaic.assistant.workflows.tool_feedback import evidence_reading
 from grammosaic.research.reading import research_overview
@@ -77,7 +81,10 @@ def test_knowledge_guidance_remains_discoverable_without_preloading_or_overridin
     assert sum(serialized in str(item.get("content", "")) for item in updated) == 1
 
 
-def test_saved_source_directory_has_identity_and_location_without_copying_text():
+@pytest.mark.parametrize("native_chapter", [False, True], ids=["pdf", "native-chapter"])
+def test_saved_source_directory_has_identity_and_location_without_copying_text(native_chapter):
+    chapter = {"id": "2", "title": "Methods", "authors": "Chapter author"}
+    path = ["Source title", "Methods", "Scope"]
     source = {
         "work_id": "book",
         "document_id": "document",
@@ -87,35 +94,47 @@ def test_saved_source_directory_has_identity_and_location_without_copying_text()
         "file_sha256": "original-hash",
         "source_path": "/private/local/file",
         "classification": {"reason": "Long curation"},
+        "location_kind": "chapter" if native_chapter else "page",
+        **({"chapter": chapter} if native_chapter else {}),
     }
+    # In a library chunk, section identifies the heading block. Its title is in the path.
+    hit = {
+        "id": "chunk:1",
+        "section": "p3:b1",
+        "section_path": path,
+        "source_text": "Source prose",
+        **({"chapter": chapter} if native_chapter else {"pages": [3]}),
+    }
+    content = {"hit": hit, "adjacent_blocks": [{"source_text": "Adjacent prose"}]}
+    library = SimpleNamespace(read=lambda **kwargs: {"source": source, "content": content})
+    tools = LiteratureTools()
+    tools.library = lambda: library
+    tools.resource_versions = lambda: {"literature": "edition"}
+    request = ReadInput(document_id=source["document_id"], identity=hit["id"])
     original = {
         "tool": "literature.read",
         "status": "ok",
         "result_ref": "result:original",
-        "data": {
-            "value": {
-                "source": source,
-                "content": {
-                    "hit": {"id": "chunk:1", "section": "Scope", "page": 3, "text": "Source prose"},
-                    "adjacent_blocks": [{"text": "Adjacent prose"}],
-                },
-            }
-        },
+        "data": tools.read(None, request),
     }
     before = deepcopy(original)
     view = evidence_reading(original, {original["result_ref"]: original})
     assert view["source"]["title"] == "Source title"
+    assert view["reading"] == original["data"]["value"]["reading"]
     assert view["reading"] == {
         "scope": "located_source_text",
-        "location": {"id": "chunk:1", "section": "Scope", "page": 3},
+        "location": {
+            "id": "chunk:1",
+            "section_path": path,
+            **({"chapter": chapter, "section": "Scope"} if native_chapter else {"pages": [3]}),
+        },
     }
     assert view["read"] == {
         "tool": "evidence.result",
         "arguments": {"result_ref": "result:original"},
     }
-    assert "Source prose" not in str(view) and "Adjacent prose" not in str(view)
-    assert "private" not in str(view) and "curation" not in str(view)
-    assert original == before
+    (section,) = source_directory_view([{**view, "result_ref": original["result_ref"]}])
+    assert section["reading"]["section_path"] == path
     wrapper = {
         "tool": "evidence.result",
         "status": "ok",
@@ -125,7 +144,12 @@ def test_saved_source_directory_has_identity_and_location_without_copying_text()
     }
     wrapped = evidence_reading(wrapper, {original["result_ref"]: original})
     assert wrapped["source"] == view["source"]
+    assert wrapped["reading"] == view["reading"]
     assert wrapped["read"]["arguments"]["result_ref"] == wrapper["input"]["result_ref"]
+    for entry in (view, section, wrapped):
+        assert "Source prose" not in str(entry) and "Adjacent prose" not in str(entry)
+        assert "private" not in str(entry) and "curation" not in str(entry)
+    assert original == before
 
 
 def test_knowledge_memory_delta_keeps_sources_and_retires_old_interpretation():

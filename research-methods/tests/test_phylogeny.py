@@ -176,3 +176,38 @@ def test_invalid_saved_length_is_rejected(length):
     saved["nodes"][2]["branch_length"] = length
     with pytest.raises(ValueError, match="branch length"):
         foundation_bm_branch_basis(saved, [dict(phylogeny_reference_id="arbitrary-tip")])
+
+
+def test_same_local_branch_name_under_distinct_parents_shares_only_common_prefix():
+    paths = {
+        k: tuple(zip(("r", parent, "m", k), (0, 1, 2, 3), strict=True))
+        for k, parent in (("a", "p"), ("b", "q"), ("c", "p"))
+    }
+    frame = [_reference(f"edge:{k}", k) for k in paths]
+    depths = dict.fromkeys(paths, 3)
+    covariance = basis_covariance(bm_branch_basis(paths, depths, frame))
+    assert covariance[0] == pytest.approx([1, 0, 2 / 3])
+    with pytest.raises(ValueError, match="leaf depth"):
+        bm_branch_basis(paths, {**depths, "a": 4}, frame)
+    paths["c"] = (("r", 0), ("p", 1), ("m", 1), ("c", 3))
+    with pytest.raises(ValueError, match="Conflicting depths"):
+        bm_branch_basis(paths, depths, frame)
+    paths["c"] = (("r", 0), ("p", 1), ("p", 1), ("c", 3))
+    with pytest.raises(ValueError, match="repeated node"):
+        bm_branch_basis(paths, depths, frame)
+
+
+@pytest.mark.parametrize("lengths", [(3, 3), (2, 3), (3, 2)])
+def test_distinct_leaf_codes_require_distinct_terminal_paths(lengths):
+    path = (("root", 0), ("stem", 1), ("tip", 2))
+    paths = {k: path[:n] for k, n in zip("ab", lengths, strict=True)}
+    with pytest.raises(ValueError, match="leaf path"):
+        bm_branch_basis(paths, {k: p[-1][1] for k, p in paths.items()}, [_reference("edge:a", "a")])
+
+
+@pytest.mark.parametrize("node", ["a", "stem"])
+def test_saved_leaves_are_distinct_terminal_nodes(node):
+    saved = payload()
+    saved["leaves"][1]["node_id"] = node
+    with pytest.raises(ValueError, match="distinct terminal"):
+        foundation_bm_branch_basis(saved, [dict(phylogeny_reference_id="arbitrary-tip")])

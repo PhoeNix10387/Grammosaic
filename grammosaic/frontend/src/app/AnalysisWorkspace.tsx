@@ -1,6 +1,7 @@
 import type { ShowReference } from "../shared/ResearchElement";
-import { type ComponentProps, useState, useEffect } from "react";
+import { type ComponentProps, type ReactNode, useState, useEffect } from "react";
 import { ResearchResults } from "../features/analysis/ResearchResults";
+import { RunDirectory } from "../features/code/CodeRunsPanel";
 import { RunScripts } from "../features/code/RunScripts";
 import { runStatus } from "../features/code/runStatus";
 import {
@@ -13,10 +14,51 @@ import type {
 import type { Study } from "../shared/study";
 import type { ReadingPosition } from "../features/sources/evidenceNavigation";
 import { Icon } from "../shared/Icon";
+import { ReadFeedback } from "../shared/ReadFeedback";
 import { codeApi, type CodeRunSummary } from "../shared/api/code";
 import { useObjectRead } from "../shared/useObjectRead";
+import { AnalysisInputs } from "./AnalysisInputs";
+import type { TableActions } from "./TableBrowser";
+import { useSampleLinks } from "./TableUses";
 
 type Results = ComponentProps<typeof ResearchResults>;
+
+function AnalysisOverview({
+  analysis, runs, active, tableActions, purposes, onOpenCode, readingTitle,
+}: Pick<ComponentProps<typeof AnalysisWorkspace>,
+  "analysis" | "active" | "tableActions" | "purposes" | "onOpenCode" | "readingTitle"
+> & { runs: CodeRunSummary[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const read = useSampleLinks(
+    tableActions?.research ?? "",
+    tableActions?.refresh ?? "",
+    !!tableActions && !tableActions.inputs && active,
+  );
+  const links = tableActions?.inputs?.links ?? read.value;
+  return (
+    <div className="analysis-inventory">
+      <h2>{readingTitle || analysis.title}</h2>
+      {purposes}
+      {tableActions && (
+        <details className="analysis-materials"
+          onToggle={(event) => setExpanded(event.currentTarget.open)}>
+          <summary>材料、样本与来源</summary>
+          {expanded && !links && <ReadFeedback label="样本用途" {...read} />}
+          {expanded && links && (
+            <AnalysisInputs research={tableActions.research} actions={tableActions}
+              analysisId={analysis.id} links={links} showQuestions={!purposes} />
+          )}
+        </details>
+      )}
+      {!!runs.length && (
+        <RunDirectory runs={runs} links={links} onOpen={onOpenCode} />
+      )}
+      {!analysis.code_run_ids.length && !analysis.visualization_ids.length && (
+        <p>这项分析还没有计算记录或图表。</p>
+      )}
+    </div>
+  );
+}
 
 function RunMethod({ run, active, initial }: { run: CodeRunSummary; active: boolean; initial: boolean }) {
   const [expanded, setExpanded] = useState(initial);
@@ -74,6 +116,8 @@ export function AnalysisWorkspace({
   onOpenCode,
   onOpenChoices,
   onReference,
+  tableActions,
+  purposes,
 }: {
   analysis: ResearchAnalysis;
   readingTitle?: string;
@@ -87,6 +131,8 @@ export function AnalysisWorkspace({
   requestedPosition?: ReadingPosition;
   onOpenCode: (id: string, artifact?: string | null) => void;
   onOpenChoices?: () => void;
+  tableActions?: TableActions;
+  purposes?: ReactNode;
 }) {
   const runs = results.runs.filter((r) => analysis.code_run_ids.includes(r.id));
   const section = study.context.analysis_section ?? "results";
@@ -102,6 +148,17 @@ export function AnalysisWorkspace({
   );
   const detailActions = (
     <nav className="analysis-detail-actions" aria-label="分析详情">
+      {tableActions && (results.reading || results.domainPosition) && (
+        <button
+          className="analysis-detail-link"
+          aria-label="完整分析"
+          title="完整分析"
+          onClick={() => tableActions.browse({ kind: "analysis", id: analysis.id })}
+        >
+          <Icon name="overview" />
+          <span>完整分析</span>
+        </button>
+      )}
       {section !== "results" && (
         <button
           onClick={() => study.updateContext({ analysis_section: "results" })}
@@ -178,14 +235,7 @@ export function AnalysisWorkspace({
       </div>
       <div className="analysis-section" hidden={section !== "execution"}>
         <div className="analysis-executions">
-          {runs.map((run) => (
-            <button key={run.id} onClick={() => onOpenCode(run.id)}>
-              <Icon name="table" />
-              <span>{run.title}</span>
-              <span>{runStatus[run.status]}</span>
-              <Icon name="arrow-right" />
-            </button>
-          ))}
+          {!!runs.length && <RunDirectory runs={runs} onOpen={onOpenCode} recordsOnly />}
           {!runs.length && noRuns}
         </div>
       </div>
@@ -198,6 +248,12 @@ export function AnalysisWorkspace({
           active={active && section === "results"}
           runs={runs}
           analysisId={analysis.id}
+          overview={
+            <AnalysisOverview analysis={analysis} runs={runs}
+              active={active && section === "results"}
+              onOpenCode={onOpenCode} tableActions={tableActions}
+              purposes={purposes} readingTitle={readingTitle} />
+          }
           visualizationIds={analysis.visualization_ids}
           title={readingTitle || analysis.title}
           titleInTab

@@ -1,0 +1,143 @@
+.table-browser {
+  flex: 1;
+  min-height: 0;
+  max-height: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  line-height: 1.55;
+  color: var(--color-text);
+  font-size: var(--text-control);
+  padding-inline: var(--workbench-panel-padding);
+}
+.table-reader-nav,
+.table-browser > form,
+.table-browser .table-paging,
+.table-reader-nav [role="group"],
+.table-browser .table-controls,
+.pairing-tools > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.table-reader-nav {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+  z-index: 1;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.table-reader-nav input {
+  margin-left: auto;
+}
+.table-browser input,
+.pairing-tools select {
+  max-width: 100%;
+  background: var(--color-surface);
+  padding: 4px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  font-size: var(--text-control);
+  color: var(--color-text);
+}
+.table-browser button:not(.cite-selection) {
+  background: none;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  color: var(--color-primary);
+  text-align: start;
+}
+.table-browser .table-reader-nav button {
+  color: var(--color-text-secondary);
+}
+.table-browser button[aria-pressed="true"],
+.table-browser button:hover:not(:disabled) {
+  background: var(--color-emphasis-surface);
+  color: var(--color-emphasis-ink);
+}
+.table-browser > form,
+.table-browser .table-paging {
+  padding: 12px 0;
+}
+.table-browser > article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(11em, max-content) auto;
+  align-items: center;
+  gap: 6px 14px;
+  padding-block: 13px;
+  border-bottom: 1px solid var(--color-border);
+}
+.table-browser > article[draggable="true"] {
+  cursor: grab;
+}
+.table-browser > article:hover {
+  background: var(--color-surface-soft);
+}
+.table-browser .table-controls {
+  gap: 4px;
+  justify-content: end;
+}
+.table-title {
+  display: grid;
+  align-items: start;
+  justify-items: start;
+}
+.table-browser .table-title button {
+  font-size: var(--text-title);
+  font-weight: 550;
+  color: var(--color-text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.table-browser small {
+  display: block;
+  padding-inline: 5px;
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+}
+.table-count {
+  font-variant-numeric: tabular-nums;
+}
+.table-browser[data-compact="true"] .table-reader-nav {
+  padding-block: 4px;
+}
+.table-browser[data-compact="true"] > article {
+  padding-block: 6px;
+}
+.table-browser[data-compact="true"] .table-title button {
+  font-size: var(--text-control);
+}
+.pairing-tools {
+  padding: 4px var(--research-reading-inset);
+  font-size: var(--text-control);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-soft);
+  color: var(--color-text-secondary);
+}
+.pairing-tools > div + div {
+  padding-block: 4px;
+}
+.pairing-tools select {
+  max-width: min(35%, 31em);
+}
+.pairing-tools .text-button:first-of-type {
+  margin-inline-start: auto;
+}
+@container materials (max-width: 810px) {
+  .table-browser > article {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .table-browser .table-controls {
+    grid-column: 1 / -1;
+    justify-content: start;
+  }
+}
+.table-title select {
+  min-width: 0;
+  width: 100%;
+  font-size: var(--text-small);
+  margin-top: 4px;
+}

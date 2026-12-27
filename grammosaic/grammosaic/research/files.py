@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import shutil
+import sqlite3
 import zipfile
 from pathlib import Path
 from typing import Literal
@@ -25,6 +26,7 @@ from grammosaic.data.sources.record_files import (
 from grammosaic.data.sources.table_schemas import declared_tables
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research import archives
 from grammosaic.research.private_files import private_directory, writing
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
@@ -172,13 +174,9 @@ def original_file(service, owner, research_id, file_id, *, include_archive=False
     item = next((row for row in items if row["id"] == file_id), None)
     if item is None and include_archive and file_id:
         for row in items:
-            source = row.get("public_source") or {}
-            if row.get("archive") and source.get("archive_file_id") == file_id:
-                item = {
-                    "id": source["archive_file_id"], "size": source["size"],
-                    "filename": row["archive"]["filename"], "sha256": row["archive"]["sha256"],
-                    "created_at": row["created_at"], "media_type": "application/zip",
-                }
+            archive = archives.public_original(row)
+            if archive and archive["id"] == file_id:
+                item = {**archive, "created_at": row["created_at"]}
                 break
     if item is None:
         raise NotFoundError
@@ -517,8 +515,8 @@ def _save_upload(
     public_urls, task_context,
 ):
     from grammosaic.app.storage import ReceiptRecord
-    from grammosaic.research import archives
     from grammosaic.research.operation_receipts import read_receipt, request_digest
+    from grammosaic.research.upload_jobs import is_literature_pdf
     from grammosaic.research.workspace import now
 
     digest = hashlib.file_digest(staged, "sha256").hexdigest()
@@ -584,7 +582,7 @@ def _save_upload(
                 return previous[key]
             allowed = service.config.web_available and record.payload.get("web_search_enabled")
             for item, target in zip(items, targets[:len(items)], strict=True):
-                if item["purpose"] == "literature" and item["media_type"] == "application/pdf":
+                if is_literature_pdf(item):
                     (target / "prepare").write_text("registry" if allowed else "local")
                     prepare.append(target)
             record.payload = {**record.payload, "files": [*record.payload.get("files", []), *items]}
@@ -626,7 +624,7 @@ def prepared_file(
     from grammosaic.research import upload_jobs, upload_text
 
     item, path = original_file(service, owner, research_id, file_id)
-    if item["purpose"] != "literature" or item["media_type"] != "application/pdf":
+    if not upload_jobs.is_literature_pdf(item):
         raise InvalidInputError("请选择本研究上传的参考文献 PDF。")
     if view not in {"status", "contents", "search", "passage"}:
         raise InvalidInputError("未知文献读法。")
@@ -635,12 +633,13 @@ def prepared_file(
     if view == "passage" and not passage_id:
         raise InvalidInputError("请选择已返回的原文段落。")
     directory = path.parent
-    if not (directory / "prepare").exists():
-        (directory / "prepare").touch()
-    if getattr(service, "upload_preparation", None):
-        service.upload_preparation.schedule(directory)
+    if not upload_jobs.original_matches(directory, item):
+        raise ConflictError("原上传文件与登记内容不一致，无法确认来源。")
     state = upload_jobs.load(directory, "text")
     meta = upload_jobs.load(directory, "metadata")
+    worker = getattr(service, "upload_preparation", None)
+    if worker and "pending" in (state["status"], meta["status"]):
+        worker.schedule(directory)
     if view != "status":
         meta.pop("metadata_provenance", None)
     url = f"/api/researches/{research_id}/files/{file_id}/original"
@@ -661,14 +660,20 @@ def prepared_file(
         "metadata": meta,
         "status": "queued" if state["status"] == "pending" else state["status"],
     }
-    if view == "status" or state["status"] not in {"ready", "no_text"}:
+    if view == "status" or state["status"] not in upload_jobs.PREPARED:
         return result
     index = directory / "passages.sqlite3"
-    if view == "contents":
-        return {**result, **upload_text.contents(index)}
-    if view == "search":
-        return {**result, **upload_text.search_page(index, query, offset, limit)}
-    block = upload_text.passage(index, passage_id)
+    try:
+        if view == "contents":
+            return {**result, **upload_text.contents(index)}
+        if view == "search":
+            return {**result, **upload_text.search_page(index, query, offset, limit)}
+        block = upload_text.passage(index, passage_id)
+    except sqlite3.Error as error:
+        # The index can disappear between its version check and the actual read.
+        if worker:
+            worker.schedule(directory)
+        raise ConflictError("PDF 正文索引暂时无法读取，请稍后重试。") from error
     if not block:
         raise NotFoundError("此文献没有对应段落。")
     page = block["page"]

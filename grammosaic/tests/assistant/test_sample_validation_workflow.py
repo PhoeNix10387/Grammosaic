@@ -337,6 +337,17 @@ def test_fixed_comparison_separates_coverage_and_stratum_aggregation(tools):
     groups = call(tools, ctx, "evidence.result", result_ref=result["strata_ref"])
     index = compact(groups.model_dump(), result_lookup=ctx.results.get)["data"]["value"]
     assert len(index["supported"]) == 5
+    for field in ("observations", "exclusions"):
+        saved = call(tools,ctx,"evidence.result",result_ref=index[field+"_ref"])
+        projection = compact(saved.model_dump(),result_lookup=ctx.results.get)["data"]["value"]
+        if field=="observations":
+            assert projection["count"]==91 and "observation_ref_template" in projection
+        else:
+            assert set(projection)==set(detail["exclusions"])
+            assert all(
+                isinstance(item["rows"], int) and "result_ref" in item
+                for item in projection.values()
+            )
     group = call(
         tools, ctx, "evidence.result", result_ref=index["supported"][0]["result_ref"]
     ).data["value"]

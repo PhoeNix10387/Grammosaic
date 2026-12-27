@@ -14,7 +14,8 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 82px;
+  flex-wrap: wrap;
+  min-height: 100px;
   border-bottom: 1px solid var(--color-border);
   cursor: grab;
 }
@@ -42,27 +43,47 @@
   overflow-wrap: anywhere;
 }
 .literature-label small {
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+.literature-byline {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  color: var(--color-text-secondary);
+}
+.literature-status {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.literature-label .literature-conflict,
+.literature-details .literature-conflict {
+  color: var(--color-attention);
+}
+.literature-details h3 {
+  font-size: var(--text-section);
+  color: var(--color-text);
 }
 .literature-actions {
   display: flex;
   flex-direction: column;
 }
-.literature-actions button {
+.literature-actions :is(button, a) {
   display: grid;
   place-items: center;
+  color: var(--color-text);
   width: 30px;
   min-height: 30px;
   padding: 3px;
   border: 0;
   background: transparent;
 }
+.literature-actions :is(button, a):hover {
+  background: var(--color-selected-surface);
+  color: var(--color-primary);
+}
 .literature-saved {
-  font-size: 11px;
+  font-size: var(--text-small);
   color: var(--color-primary);
 }
 .modal.literature-catalogue {
@@ -86,11 +107,62 @@
 .literature-catalogue .literature-label > span {
   font-size: var(--text-reading);
 }
+.literature-catalogue .literature-label {
+  padding: 12px 0;
+}
+.literature-catalogue .literature-status {
+  color: var(--color-text);
+}
+.literature-catalogue .literature-superseded,
+.literature-superseded .literature-label {
+  cursor: default;
+  color: var(--color-text-secondary);
+}
+.literature-catalogue .literature-superseded {
+  min-height: 0;
+}
+.literature-chapters {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 0 0 10px 14px;
+  font-size: var(--text-body);
+  cursor: default;
+}
+.literature-chapters ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.literature-chapters :is(button, summary) {
+  color: var(--color-primary);
+  text-align: left;
+  white-space: normal;
+  padding: 6px 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.literature-chapters button:hover {
+  text-decoration: underline;
+}
+.literature-chapters li span {
+  display: block;
+}
+.literature-chapters li span:first-child {
+  color: var(--color-text-secondary);
+}
 .literature-catalogue .literature-actions {
   flex-direction: row;
 }
 .literature-details {
   padding: 16px;
+}
+.literature-detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .literature-catalogue .bag-pagination {

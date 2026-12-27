@@ -148,15 +148,31 @@ h2 > span {
   margin-left: 12px;
   font-size: var(--text-small);
 }
-.view-save-warning {
-  position: fixed;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(100vw - 32px);
-  width: max-content;
-  border-radius: 6px;
-  box-shadow: 0 2px 8px #0002;
+.research-shell > .study-notices {
+  grid-area: 3 / 1 / 4 / -1;
+  max-height: 24vh;
+  overflow: auto;
+  min-width: 0;
+  z-index: 40;
+}
+.study-notices:empty { display: none; }
+.study-notices .save-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.study-notices .save-warning button {
+  margin: 0;
+  white-space: normal;
+}
+.editor-save-status {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+  margin-inline-start: auto;
 }
 .editor-history {
   display: flex;

@@ -46,9 +46,17 @@ export function chartReading(chart: Chart) {
       ? comparison.join(measure?.unit === "ratio" ? " ÷ " : " − ") + "　" + axis
       : axis;
   const read = (value: number) => {
+    if (!Number.isFinite(value)) return "—";
+    // A tenth on a 0–1 axis spans ten percentage points. Give fractional
+    // bars at least the same resolution as percent bars, in the saved unit.
+    if (chart.kind === "bar" && measure?.unit === "fraction" &&
+        (measure.decimals ?? 0) < 3 && value >= 0 && value <= 1) {
+      const text = formatNumber(value);
+      if (value < 1 && Number(text) === 1) return "<1";
+      return text;
+    }
     if (measure?.decimals == null)
       return percentage ? formatPoints(value) : formatNumber(value);
-    if (!Number.isFinite(value)) return "—";
     const rounded = value.toFixed(measure.decimals);
     if (value && Number(rounded) === 0) return formatNumber(value);
     const limit =

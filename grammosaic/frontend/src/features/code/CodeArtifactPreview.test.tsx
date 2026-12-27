@@ -1,8 +1,74 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
+import { ReaderPlaceProvider, type ReaderPlaces } from "../../shared/readerPlace";
 import { CodeArtifactPreview, csvRows } from "./CodeArtifactPreview";
 afterEach(cleanup);
+
+it("resumes the filtered, sorted page and both scroll positions only for the same page and exact artifact", () => {
+  const places: ReaderPlaces = {};
+  const props = {
+    researchId: "study", runId: "r", name: "sample.csv", mediaType: "text/csv", url: "/csv", sha256: "first",
+    pairingCounts: { usable: 512, pending: 1 },
+    text: "score,pairing_status\n" + Array.from({length: 512}, (_, i) => i + ",usable").join("\n") + "\n-1,pending",
+  };
+  const mount = (page: ReaderPlaces, hash = props.sha256) => render(
+    <StrictMode><ReaderPlaceProvider value={page}>
+      <CodeArtifactPreview {...props} sha256={hash} />
+    </ReaderPlaceProvider></StrictMode>,
+  );
+  const frame = () => screen.getByRole("table").parentElement!;
+  const first = () => screen.getByRole("table").querySelector("tbody tr")?.getAttribute("data-row-index");
+  const ui = mount(places);
+  fireEvent.click(screen.getByRole("button", { name: "已取值 512" }));
+  fireEvent.click(screen.getByRole("button", { name: "score" }));
+  fireEvent.click(screen.getByRole("button", { name: "score" }));
+  fireEvent.click(screen.getByText("下一页"));
+  expect(first()).toBe("261");
+  fireEvent.scroll(frame(), { target: { scrollTop: 376, scrollLeft: 153 } });
+  ui.unmount();
+  expect(JSON.stringify(places)).not.toContain("usable\\n");
+  const another = mount({});
+  expect(first()).toBe("0");
+  another.unmount();
+  const changed = mount(places, "revised");
+  expect(first()).toBe("0");
+  changed.unmount();
+  const restored = mount(places);
+  expect(first()).toBe("261");
+  expect(screen.getByText("已取值 512").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("score").closest("th")?.getAttribute("aria-sort")).toBe("descending");
+  expect(frame().scrollTop).toBe(376);
+  expect(frame().scrollLeft).toBe(153);
+  restored.rerender(<StrictMode><ReaderPlaceProvider value={places}>
+    <CodeArtifactPreview {...props} rowIndices={[512]} />
+  </ReaderPlaceProvider></StrictMode>);
+  expect((screen.getByLabelText("选择第 513 条记录") as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByText(/已勾选记录在筛选范围外/)).toBeNull();
+  expect(screen.getByText("全部 513").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("score").closest("th")?.hasAttribute("aria-sort")).toBe(false);
+});
+
+it("orders numeric values and blanks without changing the original reference or chart input", () => {
+  const read = vi.fn(), original = vi.fn(() => null);
+  render(<CodeArtifactPreview name="rows.csv" mediaType="text/csv" url="/rows" text={"score,item\n0,a\n-0.7,b\n,c\n0.25,d"}
+    researchId="s" runId="r" onReference={read} renderTableActions={original}/>);
+  const order = () => [...document.querySelectorAll("tbody tr")].map(row => Number(row.getAttribute("data-row-index")));
+  const sort = () => fireEvent.click(screen.getByRole("button", { name: "score" }));
+  sort();
+  expect(order()).toEqual([1, 0, 3, 2]);
+  fireEvent.click(screen.getAllByRole("checkbox")[0]);
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ row_indices: [1] }));
+  const calls = read.mock.calls.length;
+  sort();
+  expect(order()).toEqual([3, 0, 1, 2]);
+  sort();
+  expect(order()).toEqual([0, 1, 2, 3]);
+  expect(read).toHaveBeenCalledTimes(calls);
+  expect(original).toHaveBeenLastCalledWith(["score", "item"], [["0", "a"], ["-0.7", "b"], ["", "c"], ["0.25", "d"]]);
+});
+
 it("pages large files without changing original record numbers or the selection across pages", () => {
   const read = vi.fn();
   const csv = "x\n" + Array.from({length: 29999}, (_, i) => `item${i}`).join("\n");
@@ -59,6 +125,23 @@ it("keeps explicitly bound denominators in the grouped chart's summary and full 
   fireEvent.click(screen.getByRole("button",{name:"全部列"}));
   expect(screen.getByText("n")).toBeTruthy();
   expect(screen.getByText("other")).toBeTruthy();
+});
+it("distinguishes declared denominator columns from arithmetic denominators under mixed weighting", () => {
+  const weighting = "首行按语言等权，次行按语系等权。";
+  const table = {columns:["scope","gap","left_n","right_n","note"],
+    rows:[["语言","12","90","70","A"],["语系","5","90","70","B"]]};
+  render(<CodeArtifactPreview researchId="s" runId="run" name="gaps.csv" url="/csv"
+    mediaType="text/csv" review={{table, chart:{
+      kind:"bar", source:{artifact_name:"gaps.csv"}, x:"scope", y:"gap",
+      measure:{unit:"percentage_points", weighting}, denominator_columns:["left_n","right_n"], show_legend:false
+    }}} />);
+  expect(screen.getByRole("columnheader", {name:"left_n"})).toBeTruthy();
+  expect(screen.getByRole("columnheader", {name:"right_n"})).toBeTruthy();
+  expect(screen.getByText(weighting).closest("caption")?.textContent)
+    .toContain("制图时将 left_n、right_n 标为分母，实际分母需按计权规则核对");
+  fireEvent.click(screen.getByRole("button", {name:"全部列"}));
+  expect(screen.queryByText(weighting)).toBeNull();
+  expect(screen.getByText("note")).toBeTruthy();
 });
 it("does not carry the chart label onto a manual selection of different original records", () => {
   const read = vi.fn();

@@ -20,10 +20,14 @@ def plotted_values(view):
     if len(view.rows) > COMPLETE_TABLE_ROWS:
         return None
     chart = view.chart
-    columns = list(dict.fromkeys(c for c in (chart.x, chart.y, chart.group, chart.lower, chart.upper) if c))
+    columns = list(
+        dict.fromkeys(c for c in (chart.x, chart.y, chart.group, chart.lower, chart.upper) if c)
+    )
     indices = [view.columns.index(c) for c in columns]
     values = {"columns": columns, "rows": [[row[i] for i in indices] for row in view.rows]}
-    return values if len(json.dumps(values, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS else None
+    return (
+        values if len(json.dumps(values, ensure_ascii=False)) <= COMPLETE_TABLE_CHARACTERS else None
+    )
 
 
 def code_chart(service, ctx, ref, captured):
@@ -34,13 +38,39 @@ def code_chart(service, ctx, ref, captured):
         from grammosaic.assistant.workflows.code_feedback import chart_selection_reading
         from grammosaic.research.objects import ChartMemberFocus
 
-        saved = read_visual_selection(service, ctx.owner, ctx.research_id, run_id, name, ref["selection_ids"])
+        saved = read_visual_selection(
+            service, ctx.owner, ctx.research_id, run_id, name, ref["selection_ids"]
+        )
         if focus := ref.get("member_focus"):
             saved.verify_focus(ChartMemberFocus.model_validate(focus))
+        selection = saved.model_dump(mode="json")
+        record_root = None
+        location = {}
+        if not ctx.references and any(
+            link["row_indices"]
+            for item in selection["items"] for link in item.get("linked_rows") or ()
+        ):
+            from grammosaic.assistant.tasks.actions import register_reference
+            from grammosaic.assistant.workflows.analysis_evidence import evidence_read
+
+            # Keep the verified positions, never the whole underlying table, in
+            # the passive screen receipt. Preserve mark order for JSON pointers.
+            observed = register_reference(ctx, {
+                "kind": "screen", "request": ref,
+                "visual_selection": {
+                    "items": [fields(item, "id", "linked_rows") for item in selection["items"]],
+                },
+            })
+            base = observed["result_ref"] + "#/data/value"
+            record_root = base + "/visual_selection"
+            location["request_read"] = evidence_read(base + "/request")
         return {
             "run_id": run_id, "artifact_name": name,
-            "selected_marks": chart_selection_reading(saved.model_dump(mode="json"), run_id=run_id,
-                artifact_name=name, member_focus=ref.get("member_focus")),
+            **location,
+            "selected_marks": chart_selection_reading(
+                selection, run_id=run_id, artifact_name=name,
+                member_focus=ref.get("member_focus"), record_root=record_root,
+            ),
             "read": {"tool": "code.artifact", "arguments": {
                 "run_id": run_id, "name": name, "selection_ids": ref["selection_ids"]}},
         }
@@ -106,8 +136,13 @@ def code_chart(service, ctx, ref, captured):
         from grammosaic.assistant.workflows.tabular_feedback import column_ranges
 
         indexes = [view.columns.index(col) for col in chart.denominator_columns]
-        _, ranges = column_ranges(chart.denominator_columns, ([row[i] for i in indexes] for row in view.rows))
-        reading["denominators"] = {"declared_columns": chart.denominator_columns, "source_ranges": ranges}
+        _, ranges = column_ranges(
+            chart.denominator_columns, ([row[i] for i in indexes] for row in view.rows)
+        )
+        reading["denominators"] = {
+            "declared_columns": chart.denominator_columns,
+            "source_ranges": ranges,
+        }
     else:
         reading["denominators"] = {"status": "no declared denominator columns"}
     # When the whole encoding is supplied the reader can compare intermediate
@@ -142,8 +177,11 @@ def code_chart(service, ctx, ref, captured):
 
 
 def literature_selection(service, ctx, source_ref):
-    from grammosaic.app.evidence.references import saved_literature_context
-    from grammosaic.assistant.workflows.literature_feedback import search_passage
+    from grammosaic.assistant.workflows.literature_feedback import (
+        related_measurements,
+        search_passage,
+    )
+    from grammosaic.research.evidence_readings import saved_literature_context
 
     artifact, selection = saved_literature_context(service, ctx.owner, ctx.research_id, source_ref)
     value, origin = selection.value, selection.object_ref
@@ -166,18 +204,23 @@ def literature_selection(service, ctx, source_ref):
         elif "/passages/" in origin and len(content.get("passages", [])) == 1:
             reading["text"] = content["passages"][0]
         return reading
-    content = value.get("context") or value.get("content") or {}
+    if scope := (value.get("reading") or {}).get("scope"):
+        reading["scope"] = scope
+    content = value.get("content") or {}
     if content.get("hit"):
         item = {"context": content, "source": source}
         passage = search_passage(item, origin, release=release)
         reading.update(citation=passage["source"], **fields(passage, "location", "text"))
     else:
         reading["citation"] = {**fields(source, "work_id", "title", "authors", "year", "doi",
-                                     "document_id", "chapter"), "release": release}
+                                     "document_id", "chapter", "doi_conflict"),
+                                 **related_measurements(source),
+                             "release": source.get("release") or release}
         block = content or value
         location = {**(value.get("reading") or {}).get("location", {}),
                     **fields(block, "id", "unit_id", "anchor", "section_path", "page",
-                             "start", "end", "precision", "quote_mode", "continuous_source", "limitations")}
+                             "start", "end", "precision", "quote_mode",
+                             "continuous_source", "limitations")}
         if location:
             reading["location"] = location
         if text := block.get("source_text") or block.get("text"):
@@ -195,6 +238,8 @@ def bind_screen_selection(ctx, screen, readings):
     reading = readings[0]
     if reading.get("source") != "screen" or reading.get("status") == "unavailable":
         return None
+    if reading.get("selected_marks") and (issued := reading.get("request_read")):
+        return ctx.results[issued["arguments"]["result_ref"].partition("#")[0]]
     focus = screen.get("member_focus") or screen
     if all(compact_table(focus.get(key) or []) for key in ("row_indices", "reference_rows")):
         return None
@@ -236,6 +281,13 @@ def object_readings(service, ctx, screen):
                 reading = common_sample_locator("exploration.sample", value)
                 if focus and focus.get("member_index") is not None:
                     reading.update(sample_reading=focus, members=value["members"])
+            elif source == "screen" and ref["kind"] == "exploration" and ref.get("matrix_base"):
+                from grammosaic.assistant.workflows.sample_feedback import matrix_location
+
+                reading = {
+                    **matrix_location(ref, ref["query"]),
+                    **fields(ref, "selection_mode", "selection_label", "common_sample_ref"),
+                }
             elif ref["kind"] == "upload":
                 from grammosaic.research.files import read_file
 
@@ -252,7 +304,8 @@ def object_readings(service, ctx, screen):
                 if not any(m["id"] == material_id for m in ctx.research.get("materials", [])):
                     continue
                 reading = {"current_distribution_read": {
-                    "tool": "exploration.read", "arguments": {"query": {"variables": [material_id]}},
+                    "tool": "exploration.read",
+                    "arguments": {"query": {"variables": [material_id]}},
                 }}
             elif ref["kind"] == "code" and (ref.get("artifact_name") or "").endswith(".view.json"):
                 if captured and captured.get("scope") == "selection":
@@ -299,7 +352,8 @@ def object_readings(service, ctx, screen):
                     reading = selected_exploration_reading(snapshot)
                     if ref.get("missing_pattern") is not None:
                         args["missing_pattern"] = [
-                            {"column_id": key, "reason": reason} for key, reason in ref["missing_pattern"].items()
+                            {"column_id": key, "reason": reason}
+                            for key, reason in ref["missing_pattern"].items()
                         ]
                     if ref.get("missing_pattern") is not None or ref.get("coverage") is not None:
                         args.pop("object_keys", None)

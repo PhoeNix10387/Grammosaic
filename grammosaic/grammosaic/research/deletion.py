@@ -50,11 +50,11 @@ def deletion_records():
 
 
 def delete_research(s, owner, record, body):
-    from grammosaic.assistant.tasks.store import ACTIVE
+    from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 
     if s.scalar(
         select(TaskRow.id)
-        .where(TaskRow.research_id == record.id, TaskRow.status.in_(ACTIVE))
+        .where(TaskRow.research_id == record.id, TaskRow.status.in_(ACTIVE_TASK_STATES))
         .limit(1)
     ) or s.scalar(
         select(CodeRunRow.id)

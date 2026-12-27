@@ -119,11 +119,14 @@ databases/dplace/
 | value_raw | 原 Value，按来源空值规则解析 |
 | code_id | 原 Code_ID，可为空 |
 | value_number | 依来源 Continuous／ColumnSpec 解析的数值；其他变量不强制转换 |
+| number_error | 数值转换或来源约束检查失败的原因，成功时为空 |
 | year、sub_case、source、comment 等 | 原字段内容，便于需要时直接取用 |
 
 dataset、社会集、编码标签和社会坐标通过索引联接读取。轻量长表默认提供观察身份、原值、编码标签和数值，详细备注与来源按列取用。
 
-`value_number` 是便于计算的数值表示，`value_raw` 保留来源文字精度。消费者有高精度需求时可按原 ColumnSpec 读取 Decimal。解析失败应显式返回记录及原因，保留原值，不伪装成来源缺失。
+`value_number` 是便于计算的数值表示，`value_raw` 保留来源文字精度。高精度计算可按原 ColumnSpec 读取 Decimal。若原值为 `0001.2300` 且来源规定上限为 1，长表保留原文并在 `number_error` 中记录越界，`value_number` 和宽表自动数值均为空。宽表的 `issues` 可回查记录和原因，指定 `representation="raw"` 可读原值。不能仅因原文能转成浮点数就把它计为有效观测。
+
+若 Continuous 变量的 ColumnSpec 无法解析为 JSON，`variables()`、`describe()` 和 `wide()` 的变量说明保留 `column_spec_raw` 原文及 `column_spec_error` 诊断，`column_spec` 为空。对应的非空观察仍可读取，来源缺失与约束错误分别记录。
 
 ### 3.3 缺失和覆盖
 

@@ -177,7 +177,7 @@ def validation_page(value, query: ValidationRead):
 
 
 def read_validation(service, owner, research_id, query):
-    from grammosaic.app.evidence.references import read_saved_evidence
+    from grammosaic.research.evidence_readings import read_saved_evidence
 
     saved = read_saved_evidence(service, owner, research_id, query.result_ref)
     return validation_page(validation_value(saved, research_id, query.result_ref), query)

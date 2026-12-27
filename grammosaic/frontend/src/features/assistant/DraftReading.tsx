@@ -8,15 +8,29 @@ import type { ResearchObjectReference } from "../../shared/api/workspace";
 /** The implicit reading belongs to the draft. Explicit citations stay independently editable. */
 export type DraftReading = {
   parentTaskId: string | null;
+  /** Local only. The task list was still loading when this draft started. */
+  pendingParent?: boolean;
+  /** An explicit choice survives even before the first character is typed. */
+  explicitParent?: boolean;
+  parentEventId?: number;
   viewing?: ResearchObjectReference;
   caption?: ReadingCaption;
   inquiry_id?: string;
   reading_cleared?: boolean;
 };
 
+/** Editing the subject or undoing a citation must not change the discussion. */
+export function withDiscussion(subject: DraftReading, discussion: DraftReading): DraftReading {
+  const { parentTaskId, pendingParent, explicitParent, parentEventId } = discussion;
+  // Keep the graph position for "return to current". The send path only uses
+  // its inquiry when the researcher has not explicitly chosen a discussion.
+  return { ...subject, parentTaskId, pendingParent, explicitParent, parentEventId };
+}
+
 export function readingKey(reading: DraftReading) {
   return JSON.stringify([
     reading.parentTaskId,
+    ...(reading.parentEventId != null ? [reading.parentEventId] : []),
     reading.inquiry_id,
     reading.viewing && researchReferenceKey(reading.viewing),
     ...(reading.reading_cleared ? ["cleared"] : []),
@@ -53,7 +67,6 @@ export function changedScope(
 export function DraftReadingNotice({
   saved,
   current,
-  questionLabel,
   inquiryTitle,
   label,
   inspect,
@@ -63,7 +76,6 @@ export function DraftReadingNotice({
 }: {
   saved: DraftReading;
   current: DraftReading;
-  questionLabel: (id: string | null) => string | undefined;
   inquiryTitle?: (id: string) => string | undefined;
   label: (value: ResearchObjectReference) => string;
   inspect: (reference: ResearchObjectReference, label: string) => ReactNode;
@@ -72,22 +84,12 @@ export function DraftReadingNotice({
   cancel: () => void;
 }) {
   const [comparing, setComparing] = useState(false);
-  const differentDiscussion = saved.parentTaskId !== current.parentTaskId;
   function description(reading: DraftReading) {
-    const question = questionLabel(reading.parentTaskId);
-    const target = reading.viewing
+    return reading.viewing
       ? reading.caption?.label || label(reading.viewing)
       : reading.inquiry_id
         ? inquiryTitle?.(reading.inquiry_id) || "研究图中的问题"
         : "未指定阅读对象";
-    return differentDiscussion
-      ? [
-          (reading.viewing || reading.inquiry_id) && target,
-          question || (reading.parentTaskId ? "原讨论" : "新讨论"),
-        ]
-          .filter(Boolean)
-          .join("，")
-      : target;
   }
   const original = description(saved);
   const next = description(current);

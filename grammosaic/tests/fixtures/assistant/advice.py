@@ -64,5 +64,5 @@ def driver():
     )
     # This dispatch-only fixture has no store or execution workers. Real owned
     # pending work is covered by the isolated database integration checks.
-    agent.pending_background = lambda: []
+    agent.pending_background = lambda *, waiting_for_answer=False: []
     return agent

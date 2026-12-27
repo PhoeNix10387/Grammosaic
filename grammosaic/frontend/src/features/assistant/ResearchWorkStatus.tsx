@@ -646,7 +646,7 @@ export function ResearchWorkStatus({
     secondaryWarning ||
     stop?.error
   );
-  const waitingHere = waitingForExpert && !activeBackground && pending.some(question =>
+  const waitingHere = waitingForExpert && !activeBackground && pending.find(question =>
     question.origin.task_id === task?.id && question.origin.generation === task?.generation && question.blocking,
   );
   const showSummary = workUnknown || pendingSubmission || !!showQueue ||
@@ -659,6 +659,10 @@ export function ResearchWorkStatus({
       ? "阶段答复已发，研究报告待交付"
       : "阶段答复已发，正在继续研究"
     : undefined;
+  const discussionStatus = !showSummary && !stageStatus && foreground?.status === "running"
+    ? state === "waiting" ? "等待下一步进展" : "本轮处理中"
+    : undefined;
+  const startedAt = discussionStatus && foreground?.created_at;
   const openProduct = onOpenProduct && ((target: PathTarget) => {
     flushSync(() => closeDetails(false));
     onOpenProduct(target);
@@ -906,10 +910,10 @@ export function ResearchWorkStatus({
   return (
     <FloatingWorkHud
       state={state}
-      compactLabel={[primary, ...extraStatus].join("，")}
+      compactLabel={[stageStatus ?? discussionStatus ?? primary, ...extraStatus].join("，")}
       compactStatus={
         <>
-          {mainSummary}
+          {stageStatus ?? discussionStatus ?? mainSummary}
           {extraStatus.length > 0 && `，${extraStatus.join("，")}`}
         </>
       }
@@ -925,6 +929,15 @@ export function ResearchWorkStatus({
     >
       <div className="research-work-primary">
         <span className="research-work-dot" aria-hidden="true" />
+        {discussionStatus && <span className="research-work-summary">{discussionStatus}</span>}
+        {startedAt && Number.isFinite(Date.parse(startedAt)) && (
+          <time className="research-work-name" dateTime={startedAt}>
+            {new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 发起
+          </time>
+        )}
+        {!showSummary && waitingHere && (
+          <span className="research-work-name" title={waitingHere.question}>{waitingHere.question}</span>
+        )}
         {stageStatus && <span className="research-work-summary" role="status">{stageStatus}</span>}
         {showSummary && (
           <span className="research-work-summary" role="status">

@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 from time import monotonic
 from uuid import UUID
 
+from grammosaic.platform.codex_usage import USAGE_FIELDS
 from grammosaic.platform.codex_web import WebSearch
 from grammosaic.platform.codex_workbench import (
     WORKBENCH,
@@ -21,11 +22,6 @@ from grammosaic.platform.model_requests import ModelResponseError
 MODEL = "gpt-6.3-astra"
 REASONING_EFFORT = "high"
 
-_USAGE_FIELDS = {
-    "inputTokens": "input_tokens", "cachedInputTokens": "cached_input_tokens",
-    "cacheWriteInputTokens": "cache_write_input_tokens", "outputTokens": "output_tokens",
-    "reasoningOutputTokens": "reasoning_output_tokens",
-}
 _RESPONSE_DELTAS = {
     "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
 }
@@ -261,6 +257,9 @@ class CodexSession:
         if (expected or reused) and self.thread != expected:
             raise _failure("Thread identity mismatch")
 
+        # CLI startup/resume can outlast a permission edit. No turn has
+        # been submitted yet, so the caller can still reopen offline.
+        self.web.check_before_send()
         self.receipt.update(codex_thread_id=self.thread, codex_process_reused=reused,
                             codex_usage_incomplete=True)
         self.receipt.pop("codex_not_sent")
@@ -332,6 +331,7 @@ class CodexSession:
         idle = False
         seen_items = set()
         dispatched = set()
+        rejected = set()
         streams = defaultdict(_MessageProgress)
         stalled = False
         while True:
@@ -369,11 +369,20 @@ class CodexSession:
                     raise _failure("Unexpected native request")
                 params = event.get("params") or {}
                 identity = params.get("callId")
-                if (params.get("threadId") != self.thread or params.get("turnId") != turn
-                        or self.receipt.get("codex_interrupted")
-                        or not isinstance(identity, str) or not identity or identity in dispatched
+                current = (
+                    params.get("threadId") == self.thread and params.get("turnId") == turn
+                    and not self.receipt.get("codex_interrupted")
+                )
+                named = isinstance(identity, str) and bool(identity)
+                if (not current or not named or identity in dispatched
                         or not valid_invocation(params)):
                     await self._send({"id": event["id"], "result": declined(params)})
+                    # A first rejection can prompt a corrected response. It
+                    # neither dispatches the tool nor consumes a valid retry.
+                    key = identity if named else ("rpc", str(event["id"]))
+                    if current and key not in dispatched and key not in rejected:
+                        rejected.add(key)
+                        yield "item/tool/call", params, False
                     continue
                 dispatched.add(identity)
                 if check is not None:
@@ -398,6 +407,9 @@ class CodexSession:
                         self.receipt.get("codex_feedback_characters", 0)
                         + len(json.dumps(feedback, ensure_ascii=False, separators=(",", ":")))
                     )
+                    # Only a returned result can start another response. A
+                    # callback interrupted instead carries no such evidence.
+                    yield "item/tool/call", params, False
                 idle = False
                 deadline = monotonic() + interval
                 continue
@@ -474,6 +486,8 @@ class CodexSession:
 
     async def _completion(self, turn, early, timeout, *, on_progress=None, native=None):
         message = usage = None
+        before_operation = None
+        awaiting_response = False
         usage_complete = usage_after_stall = False
         retry_code = terminal_error = None
         receipt = getattr(self, "receipt", {})
@@ -515,6 +529,8 @@ class CodexSession:
             # retries or another turn's output as a response. Record at most one
             # additional activity notice per interval during a long response.
             if activity:
+                if method in _RESPONSE_DELTAS or p["item"]["type"] in {"agentMessage", "reasoning"}:
+                    awaiting_response = False
                 now = monotonic()
                 receipt.setdefault("codex_first_activity_ms", round((now - waiting) * 1000))
                 if retry_code:
@@ -528,10 +544,20 @@ class CodexSession:
                     if on_progress is not None:
                         on_progress("responding")
                     last_notice = now
+            # A final message can trail its own usage notification. Only a
+            # tool result requires a newer reading, not trailing text or a
+            # duplicate completion. Keep the previous reading for diagnostics.
+            if method == "item/tool/call":
+                before_operation = usage
+                awaiting_response = True
+                usage_complete = False
             if method in ("item/started", "item/completed"):
                 item = p["item"]
                 if item["type"] == "webSearch":
-                    self.web.observe(item, done=method == "item/completed")
+                    if self.web.observe(item, done=method == "item/completed"):
+                        before_operation = usage
+                        awaiting_response = True
+                        usage_complete = False
                 elif item["type"] == "dynamicToolCall" and native is not None:
                     continue
                 elif item["type"] not in ("userMessage", "reasoning", "contextCompaction", "agentMessage"):
@@ -549,17 +575,34 @@ class CodexSession:
                 total = counters.get("total") if isinstance(counters, dict) else None
                 if not isinstance(total, dict):
                     continue
-                reading = {name: total[key] for key, name in _USAGE_FIELDS.items() if key in total}
+                reading = {name: total[key] for key, name in USAGE_FIELDS.items() if key in total}
                 if ({"input_tokens", "cached_input_tokens", "output_tokens"} <= reading.keys()
                         and all(type(n) is int and n >= 0 for n in reading.values())
                         and reading["cached_input_tokens"] <= reading["input_tokens"]
                         and all(reading.get(key, 0) >= value for key, value in (usage or {}).items())):
                     if reading != usage:
                         receipt["codex_usage_updates"] = receipt.get("codex_usage_updates", 0) + 1
-                        usage_after_stall = bool(receipt.get("codex_padding_characters"))
+                        if receipt.get("codex_padding_characters") and (
+                            usage is None
+                            or any(
+                                reading[key] > usage[key]
+                                for key in ("input_tokens", "output_tokens")
+                            )
+                        ):
+                            usage_after_stall = True
                     usage = reading
-                    usage_complete = True
                     receipt["codex_thread_usage"] = usage
+                    # The CLI can queue the preceding usage while a tool is
+                    # running. Until new response activity it is only a baseline.
+                    if awaiting_response:
+                        before_operation = reading
+                        continue
+                    # Repeated totals (including optional breakdown changes)
+                    # do not close a gap after an operation.
+                    usage_complete = before_operation is None or any(
+                        reading[key] > before_operation[key]
+                        for key in ("input_tokens", "output_tokens")
+                    )
         body = json.loads(message)
         if not isinstance(body, dict):
             raise _failure("Invalid structured response")

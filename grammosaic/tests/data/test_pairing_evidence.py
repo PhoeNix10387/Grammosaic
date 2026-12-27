@@ -81,6 +81,35 @@ def test_missing_supplemental_sources_leave_time_and_classification_unknown(root
     assert evidence["society"]["time"]["value"] is None
 
 
+def test_unresolved_source_code_keeps_the_requested_language(tmp_path, monkeypatch):
+    from tests.fixtures.data import code_foundation
+
+    cldf = code_foundation.cldf
+
+    def unresolved(directory, tables):
+        if directory.name == "native-grambank":
+            fields, rows = tables["languages.csv"]
+            rows[-1][fields.index("Glottocode")] = "gone0001"
+        return cldf(directory, tables)
+
+    monkeypatch.setattr(code_foundation, "cldf", unresolved)
+    assets, _ = code_foundation.make_sources(tmp_path)
+    result = read_pairing_evidence(
+        assets.root, "grambank:sample", "dplace:sample:s1", language_object_ids=["grambank:l4"]
+    )
+    (alternative,) = result["candidates"]
+    assert result["selected_language"]["object_id"] == "grambank:l1"
+    assert alternative["language"]["glottocode"] == "gone0001"
+    assert alternative["language"]["exclusion_reason"] == "unresolved_glottocode"
+    assert alternative["classification"]["status"] == "unknown"
+    assert not alternative["fixed_adoption"]
+    with pytest.raises(ValueError, match="typo"):
+        read_pairing_evidence(
+            assets.root, "grambank:sample", "dplace:sample:s1",
+            language_object_ids=["grambank:l4", "grambank:typo"],
+        )
+
+
 def test_geographic_reading_preserves_both_coordinate_endpoints(root):
     if not (root / "associations/geographic-areas/prepared/data.sqlite").exists():
         pytest.skip("Area snapshot unavailable")

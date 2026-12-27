@@ -10,11 +10,11 @@ GPU 与付费模型步骤必须显式运行，下面的清单本身不授权重�
 | 工作 | 入口 | 行为 |
 |---|---|---|
 | WALS原生书籍导入 | `import_wals.py --cldf SOURCE --relations MAPPING --output NEW_DIRECTORY` | 完整章节直接提取，复用分块；不运行MinerU、不自动改安装库 |
-| 原生书籍增量接合 | `preparation.append_assets.append_book` | 追加新书向量与FTS行，原文献向量复用，生成独立候选库 |
+| 原生书籍增量接合 | `preparation.append_assets.encode_book`、`append_book` | [单卡编码后交接完整目录](production.md#原生html书籍与增量入库)，离线核对正文行与向量，复用既有资产生成独立候选库 |
 | 完整性、书目和分类投影 | `manage.py audit/classification/export` | 只读目录或导出，不加载 GPU |
 | 当前知识库审计 | `verify_knowledge_base.py --output REPORT` | 只读来源、parse、chunk、vector 和 index 身份 |
 | 封装候选馆藏 | `lock_knowledge_base.py --root WORKSPACE --output NEW_LIBRARY --id ID --chunks CHUNK_DIR --embeddings VECTOR_DIR` | 从独立生产目录构建、校验并选择新目录中的版本，现网保持原状 |
-| 资源恢复 | `recovery.py snapshot/verify/restore` | SQLite backup 与独立资源副本；不含账户和权重 |
+| 资源恢复 | `recovery.py snapshot/verify/restore` | [按发布清单核验新副本](maintenance.md#资源选择和恢复)。独立制作目录在副本中合并 WAL，不含账户和权重 |
 | 元数据事务 | `metadata_batch.py` | 校验、采纳和回滚，保留字段依据与历史 |
 | 在线元数据补证 | `enrich_metadata.py prepare/fetch/propose` | 只有 fetch 联网；缓存结果并保留歧义 |
 | 分类准备／维护 | `classification_batch.py`、`curation.py apply/export` | 结构校验与明确事务；不自动调用 Agent |
@@ -26,7 +26,7 @@ GPU 与付费模型步骤必须显式运行，下面的清单本身不授权重�
 | 全库分块 | `batch_chunking.py prepare/run/finalize` | 冻结输入、逐文档 shard、完整发布；读取在 reading 包 |
 | prose 候选检查 | `audit_prose_eligibility.py --chunks CHUNK_RELEASE --output NEW_DIRECTORY` | 只读标记，不自动排除来源 |
 | embedding 输入／执行 | `prepare_embeddings.py`、`run_embeddings.py` | 前者冻结行与模型身份，后者显式 CUDA 推断 |
-| 检索索引生产／校验 | `build_search_index.py --plan PLAN --embeddings EMBEDDINGS`、`verify_search_index.py` | 只生产新独立 release，不默认切换 |
+| 检索索引生产／校验 | `build_search_index.py --library WORKSPACE --plan PLAN --embeddings EMBEDDINGS --output INDEX`、`verify_search_index.py INDEX` | `INDEX` 须为 `WORKSPACE/search/releases/` 下的新目录，构建和核验均不切换正式版本 |
 | 检索核查 | `query_search_index.py QUERY [--lexical] [--literal] [--group-by passage\|chapter\|work] [--chapter-id ID] [--rerank]` | 精确地址和词法检索无需模型。`--literal` 在正文与编号例句中按原字符查找。开放混合查询按需编码，重排须另行指定 |
 
 各入口用 `--help` 查看参数。当前已锁定的 [KB release](reading.md)

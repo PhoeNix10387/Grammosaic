@@ -19,7 +19,7 @@ class ContextTools:
         }
 
     def history(self, ctx, request):
-        from grammosaic.assistant.tasks.session import read_history
+        from grammosaic.research.task_history import read_history
 
         return {
             "value": read_history(

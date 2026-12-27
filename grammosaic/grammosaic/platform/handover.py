@@ -1,17 +1,25 @@
-"""A single-host write barrier shared by the published API and its launcher."""
+"""Single-host coordination for the API, publication and workspace maintenance."""
 
 import fcntl
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from starlette.responses import JSONResponse
 
 
 @contextmanager
-def _lock(path, mode, timeout=0):
+def _lock(path, mode, timeout=0, *, create=True):
     # Never unlink a live lock file. Closing the descriptor (also on process
     # death) releases the lock without leaving a stale maintenance flag.
-    with path.open("a") as handle:
+    try:
+        stream = path.open("a" if create else "r")
+    except FileNotFoundError:
+        if create:
+            raise
+        # Inspection of a never-started store must not initialize lock files.
+        yield True
+        return
+    with stream as handle:
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -27,8 +35,8 @@ def _lock(path, mode, timeout=0):
 
 
 @contextmanager
-def publishing(root):
-    with _lock(root / "publish.lock", fcntl.LOCK_EX) as acquired:
+def publishing(root, *, create=True):
+    with _lock(root / "publish.lock", fcntl.LOCK_EX, create=create) as acquired:
         if not acquired:
             raise SystemExit("Another publication is in progress")
         yield
@@ -43,6 +51,25 @@ def pause_writes(root, *, timeout):
             if not drained:
                 raise SystemExit("Release deferred: active HTTP write")
             yield
+
+
+@contextmanager
+def service_lifetime(root, *, database=None, offline=False):
+    """Pin both the private files and the actual DB through worker shutdown."""
+    mode = fcntl.LOCK_EX if offline else fcntl.LOCK_SH
+    database = (database or root / "state/accounts.sqlite3").resolve()
+    locks = [root / "service.lock"]
+    # The DB can be outside the runtime or addressed by a SQLite file URI.
+    # Do not open a new DB descriptor here: closing it can drop SQLite's locks.
+    if database.parent.is_dir():
+        locks.append(database.with_name("." + database.name + ".service.lock"))
+    with ExitStack() as held:
+        for path in locks:
+            if not held.enter_context(_lock(path, mode)):
+                if offline:
+                    raise SystemExit("Stop the workspace API and its workers before maintenance")
+                raise RuntimeError("Offline workspace maintenance is in progress")
+        yield
 
 
 class PublishedRequests:

@@ -12,7 +12,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-FORMAT = "glottolog-prepared-v1"
+from ..source_catalog import SOURCE_FORMATS
+
+FORMAT = SOURCE_FORMATS["glottolog"]
 
 
 def prepare(upstream: str | Path, output: str | Path) -> dict:
@@ -133,7 +135,7 @@ def prepare(upstream: str | Path, output: str | Path) -> dict:
                 "INSERT INTO metadata VALUES (?, ?)",
                 [
                     (k, json.dumps(v))
-                    for k, v in {"tables": tables, "source": source}.items()
+                    for k, v in {"format": FORMAT, "tables": tables, "source": source}.items()
                 ],
             )
             db.commit()

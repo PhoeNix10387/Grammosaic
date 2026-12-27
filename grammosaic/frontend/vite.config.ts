@@ -7,6 +7,22 @@ export default defineConfig(({ mode }) => {
     "^/(api(?:/|$)|openapi\\.json$|docs(?:/|$)|redoc$)": { target, changeOrigin: false },
   };
   return {
+    build: {
+      rollupOptions: {
+        output: {
+          // Reserve the login and picker dependency graph first. Group shared
+          // workspace dependencies by their consumers, leaving readers dynamic.
+          manualChunks: {
+            shell: ["src/app/main.tsx"],
+            markdown: ["react-markdown", "remark-gfm", "remark-cjk-friendly"],
+            distribution: ["src/features/samples/SavedSampleDistribution.tsx"],
+            calculations: ["src/features/code/CodeRunsPanel.tsx"],
+            history: ["src/features/research-history/ResearchHistoryWindow.tsx"],
+            assistant: ["src/features/assistant/Assistant.tsx"],
+          },
+        },
+      },
+    },
     plugins: [react(), {
       name: "reader-retry-modules",
       transformIndexHtml: {

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from research_literature.catalog.source_store import SourceStore, encoded
+from research_literature.reading.identity import sha256
 
 
 def project_snapshot(root):
@@ -59,8 +60,10 @@ def classification_queue(root):
         }
 
 
-def audit(root):
+def audit(root, *, digest=sha256, include_coverage=True):
     store = SourceStore(root)
+    pointer_path = store.root / "current.json"
+    pointer = pointer_path.read_bytes() if pointer_path.is_file() else None
     errors = []
     with store.connect() as db:
         integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
@@ -70,7 +73,7 @@ def audit(root):
             errors.append("Foreign key errors")
         for row in db.execute("SELECT sha256,source_path FROM documents"):
             path = store.path(row["source_path"])
-            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+            if not path.is_file() or digest(path) != row["sha256"]:
                 errors.append("File identity: " + row["sha256"])
         documents = {
             r["document_id"]: dict(r)
@@ -107,12 +110,15 @@ def audit(root):
                 "source_passages",
             ]
         }
+    coverage = store.coverage() if include_coverage else None
+    if (pointer_path.read_bytes() if pointer_path.is_file() else None) != pointer:
+        raise ValueError("Catalogue selection changed during audit")
     return {
         "passed": not errors,
         "errors": errors,
         "counts": counts,
         "states": states,
-        "coverage": store.coverage(),
+        **({"coverage": coverage} if include_coverage else {}),
     }
 
 

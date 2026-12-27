@@ -47,6 +47,8 @@ def _index(root, rows):
                 "profile": PROFILE["id"],
                 "rows": len(rows),
                 "vector_dimension": 2,
+                "database_sha256": sha256(root / "index.sqlite"),
+                "vectors_sha256": sha256(root / "vectors.npy"),
             }
         )
     )
@@ -334,7 +336,7 @@ def test_index_filters_before_each_channel_top_k_and_reads_only_selected_vectors
                 accessed.extend(np.asarray(key).tolist())
                 return original[key]
 
-        index.vectors = SelectedVectors()
+        index._vectors = SelectedVectors()
         assert index.dense(vector, 1, work_ids=["target"])[0][0] == 130
         assert accessed == [130]
         assert index.lexical("kinship", 1, work_ids=["target"])[0][0] == 130

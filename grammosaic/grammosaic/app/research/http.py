@@ -12,11 +12,13 @@ from grammosaic.app.research.contracts import (
     SaveView,
 )
 from grammosaic.app.research.contracts.research import ResearchSummary
+from grammosaic.app.research.contracts.views import ProcessingDraftOut, SaveProcessingDraft
 from grammosaic.app.research.discussion_contracts import (
     ResearchObjectReference,
     ResearchObjectSnapshot,
 )
 from grammosaic.app.research.discussions import freeze_reference
+from grammosaic.app.research.processing_drafts import save_processing_draft
 from grammosaic.research.objects import AddLiterature
 
 COOKIE = "grammosaic_session"
@@ -66,12 +68,14 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
             # A retried create never replays a completed/failed paid query.
             if runtime.store.live(task["id"], task["generation"]):
                 runtime.submit(current.id, result["id"], task)
-            result = researches.get(current.id, result["id"])
-        return result
+            return researches.get(current.id, result["id"], include_processing=True)
+        # A newly opened study has an authoritative (initially empty) draft list.
+        # Keep that browser field out of the creation receipt and first revision.
+        return {**result, "processing_drafts": []}
 
     @app.get("/api/researches/{identity}", response_model=ResearchOut)
     def get(identity: str, current: CurrentUser):
-        return researches.get(current.id, identity)
+        return researches.get(current.id, identity, include_processing=True)
 
     @app.patch("/api/researches/{identity}", response_model=ResearchOut)
     def edit(identity: str, body: EditResearch, current: CurrentUser):
@@ -86,6 +90,10 @@ def install_routes(app, auth, researches, evidence, runtime, config, user):
     @app.put("/api/researches/{identity}/view", response_model=ResearchOut)
     def view(identity: str, body: SaveView, current: CurrentUser):
         return researches.command(current.id, "view", body, identity)
+
+    @app.put("/api/researches/{identity}/processing-drafts", response_model=ProcessingDraftOut)
+    def processing_draft(identity: str, body: SaveProcessingDraft, current: CurrentUser):
+        return save_processing_draft(researches, current.id, identity, body)
 
     @app.get("/api/researches/{identity}/revisions", response_model=list[RevisionOut])
     def revisions(identity: str, current: CurrentUser):

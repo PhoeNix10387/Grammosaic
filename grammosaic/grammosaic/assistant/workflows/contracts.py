@@ -162,9 +162,6 @@ class Candidate(Model):
     interpretation_refs: list[ContentReference] = Field(default_factory=list)
 
 
-PENDING_SCREENING_GAP = "Candidate screening not completed; these are recalled source cards"
-
-
 class CandidateGroup(Model):
     branch: QueryBranch
     candidates: list[Candidate]

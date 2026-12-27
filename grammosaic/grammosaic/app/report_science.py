@@ -7,10 +7,10 @@ from html import escape
 from pydantic import Field, JsonValue
 
 from grammosaic.platform.contracts import Model
-from grammosaic.research.bibliography import web_source
 from grammosaic.research.code_results import SUFFIX, ReadingIssue, ScientificItem, read_results
-from grammosaic.research.objects import RecordTarget
 from grammosaic.research.knowledge.report import EditionUse, freeze
+from grammosaic.research.objects import RecordTarget
+from grammosaic.research.source_locations import web_source
 
 
 class ReportedItem(Model):
@@ -179,11 +179,17 @@ _UNAVAILABLE = {
 
 
 def _issues(item):
-    for label, state in (("点估计", item.point_status), ("区间", item.interval_status)):
-        if state in _UNAVAILABLE:
-            yield f"{label}　{_UNAVAILABLE[state]}"
+    # A diagnostic-only failure already explains why no estimate was delivered.
+    failure_only = item.kind == "diagnostic" and not item.values and any(
+        d.affects == "calculation" and d.severity == "error" for d in item.diagnostics
+    )
+    if not failure_only:
+        for label, state in (("点估计", item.point_status), ("区间", item.interval_status)):
+            if state in _UNAVAILABLE:
+                yield "qualification", f"{label}　{_UNAVAILABLE[state]}"
     for issue in item.diagnostics:
-        yield _EFFECTS[issue.affects] + "　" + issue.message
+        style = "result-scope" if issue.severity == "note" else "qualification"
+        yield style, _EFFECTS[issue.affects] + "　" + issue.message
 
 
 def _location(part):
@@ -252,6 +258,14 @@ def at_use(science, path, link):
     context, parts = [], []
     if same_scope and first.scope:
         context.append(f'<p class="result-scope">{escape(first.scope)}</p>')
+    # A single fit can supply many estimates. State a common qualification
+    # once at the claim and keep each estimate linked to its own evidence.
+    shared = set(_issues(first))
+    for result in selected[1:]:
+        shared.intersection_update(_issues(result.item))
+    for style, message in dict.fromkeys(_issues(first)):
+        if (style, message) in shared:
+            context.append(f'<p class="{style}">{escape(message)}</p>')
     for result in selected:
         item = result.item
         target = RecordTarget(
@@ -263,8 +277,9 @@ def at_use(science, path, link):
         label = escape(item.label or item.target) + "　" if len(selected) > 1 else ""
         if not same_scope and item.scope:
             context.append(f'<p class="result-scope">{label}{escape(item.scope)}</p>')
-        for issue in _issues(item):
-            context.append(f'<p class="qualification">{label}{escape(issue)}</p>')
+        for style, message in _issues(item):
+            if (style, message) not in shared:
+                context.append(f'<p class="{style}">{label}{escape(message)}</p>')
         parts.append('<div class="reading-entry">')
         parts.append(f"<p>{escape(reading_text(item, include_values=False))}</p>")
         values = [
@@ -339,6 +354,7 @@ def cited_values(claim, evidence, records, link, linked):
         label = {
             "plotted_value": "对应图中选区",
             "sample_rate": "交叉表原格",
+            "sample_contrast":"组间比较与贡献",
             "table_cell": "原表单元格",
             "coding_contrast": "编码与样本比较",
         }[q.kind]

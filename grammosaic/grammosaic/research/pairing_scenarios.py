@@ -217,6 +217,33 @@ def _weight(members):
         row["weight"] = 1 / languages[row["language_key"]]
 
 
+def _review_members(baseline, scenario, positions):
+    """Only a changed language and its other societies can redistribute contributions.
+
+    Keep both position systems. A selected table row uses its index in that table,
+    while a contributor to an estimate always refers to the unrestricted parent.
+    """
+    changed = {language for language, _ in baseline.keys() ^ scenario.keys()}
+    exact = [
+        key for key, member in baseline.items() if member["qualification"] == "exact_glottocode"
+    ]
+    exact_positions = {key: i for i, key in enumerate(exact)}
+    for key in sorted(baseline.keys() | scenario.keys()):
+        if key[0] not in changed:
+            continue
+        member = baseline.get(key) or scenario[key]
+        yield {
+            "original_index": positions.get(key),
+            "exact_index": exact_positions.get(key),
+            "exact": member["qualification"] == "exact_glottocode",
+            "in_scenario": key in scenario,
+            **{
+                k: member[k]
+                for k in ("language_key", "society_key", "language_name", "society_name", "values")
+            },
+        }
+
+
 def _counts(members):
     rows = list(members)
     return dict(
@@ -639,17 +666,16 @@ def evaluate_scenario(service, owner, study, query):
 
     # Keep a compact filter index in the same immutable object. A live
     # judgment projection never needs to decompress source citations or raw values.
+    pages["review_members"] = list(_review_members(baseline, scenario, positions))
     pages["review"] = []
     for change in change_rows:
         raw = by_society[change["society_key"]]
-        revised = trial_candidate(raw,change,sample["columns"])
-        item = {k:change[k] for k in ("society_key","original_index","original_site_index")}
-        for name,candidate in (("before",raw),("after",revised)):
-            member = change[name]["member"]
-            item[name]=dict(
+        revised = trial_candidate(raw, change, sample["columns"])
+        item = {k: change[k] for k in ("society_key", "original_site_index")}
+        for name, candidate in (("before", raw), ("after", revised)):
+            item[name] = dict(
                 language=candidate["language_key"],
-                values=member["values"] if member is not None else None,
-                audit=review_facts(candidate,sample["columns"],endpoints.applicable),
+                audit=review_facts(candidate, sample["columns"], endpoints.applicable),
             )
         pages["review"].append(item)
     return _save(service, owner, study, overview, pages)

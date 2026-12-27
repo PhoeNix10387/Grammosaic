@@ -68,7 +68,7 @@ export function FileUpload({
       try {
         await study.refresh();
       } catch (cause) {
-        setError(`文件已上传，材料架刷新失败：${(cause as Error).message}`);
+        setError(`文件已上传，文件列表刷新失败。${(cause as Error).message}`);
       }
     } catch (cause) {
       setError((cause as Error).message);

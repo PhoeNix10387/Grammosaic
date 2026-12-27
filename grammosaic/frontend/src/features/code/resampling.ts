@@ -1,9 +1,39 @@
 import { csvRows } from "./csvRows";
 
+type Arm = {
+  group: string | number | boolean | null;
+  contributing_rows: number;
+  weight_denominator: number | null;
+  observations: number | null;
+  languages: number;
+  unknown_language_rows: number;
+  largest_language_share: number | null;
+  fixed: boolean;
+};
+
+type WeightScope = {
+  input_rows: number;
+  contributing_rows: number;
+  excluded: Record<string, { rows: number; shared_languages: number }>;
+};
+
+export type ResamplingInference = {
+  endpoint: "baseline" | "alternative" | "delta";
+  observed: number | null;
+  reference_mode: "resampled" | "fixed" | null;
+  support: Record<string, { arms: Arm[]; shared_languages: number | null; weight_scope: WeightScope }>;
+  confidence_level: number;
+  interval: [number, number] | null;
+  interpretation: "percentile" | "identity" | "insufficient_independent_units"
+    | "collapsed_percentiles" | "insufficient_estimable_replicates";
+};
+
 export type SamplingPlan = {
   scheme: string;
   target: string;
   design: {
+    unit?: string;
+    inference?: ResamplingInference;
     repeats: number;
     seed: number;
     replacement: boolean;
@@ -151,6 +181,7 @@ export function readResampling(
         plans.has(plan.scheme) ||
         !plan.design.allocation ||
         plan.summary.attempts !== attempts.length ||
+        (plan.design.inference && plan.summary.estimated !== attempts.filter(d => d.state === "estimated").length) ||
         plan.units.some(
           (u) =>
             !u.rows.length ||
@@ -161,7 +192,17 @@ export function readResampling(
       plans.set(plan.scheme, plan);
     }
   }
-  return { quantity, baseline, neutral, draws, fields, frame, plans };
+  // A paired contrast has three estimates per draw, but only one draw.
+  // Compare the actual ordered positions, including replacement and failed draws.
+  const series = [...plans.values()].map(plan => draws.filter(d => d.scheme === plan.scheme));
+  const first = series[0];
+  const sharedRounds = plans.size > 1 && [...plans.values()].every(p => p.design.inference) &&
+    series.reduce((n, s) => n + s.length, 0) === draws.length &&
+    series.slice(1).every(s => s.length === first.length && s.every((d, i) =>
+      d.label === first[i].label && d.members.length === first[i].members.length &&
+      d.members.every((j, k) => j === first[i].members[k])))
+    ? first.length : 0;
+  return { quantity, baseline, neutral, draws, fields, frame, plans, sharedRounds };
 }
 
 export type SamplingResult = ReturnType<typeof readResampling>;

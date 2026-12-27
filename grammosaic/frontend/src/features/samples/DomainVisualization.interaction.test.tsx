@@ -423,3 +423,19 @@ it("retains a human readable tree selection label in the discussion reference", 
     object_keys: ["L"],
   }));
 });
+
+it("filters only the saved observation table and keeps the exact highlighted society", () => {
+  const value = { ...fixture(), initial_object_keys: ["S1"] };
+  const changed = vi.fn();
+  render(<DomainVisualization value={value} initialView="sample" onSelection={changed} />);
+  expect(screen.getByText(/统计范围沿用保存时/)).toBeTruthy();
+  const disclosure = screen.getByText(/原观察与状态/);
+  fireEvent.click(disclosure);
+  const observations = within(disclosure.closest("details")!);
+  expect(observations.getAllByRole("row")).toHaveLength(6);
+  fireEvent.click(observations.getByRole("checkbox", {name: /仅所选对象/}));
+  expect(observations.getAllByRole("row")).toHaveLength(3);
+  expect(observations.getAllByText("Society one")).toHaveLength(2);
+  expect(observations.queryByText("Society two")).toBeNull();
+  expect(changed).not.toHaveBeenCalled();
+});

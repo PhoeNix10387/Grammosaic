@@ -79,6 +79,11 @@ def _area_assignments(stack, root, inputs, keys):
         return {}
     atlas = stack.enter_context(open_geographic_areas(path=path))
     sources = atlas.metadata["inputs"]
+    matching_sources = {
+        source for source in inputs.keys() & sources.keys()
+        if inputs[source]["source"] == sources[source]["source"]
+    }
+    compatible = [key for key in keys if key.partition(":")[0] in matching_sources]
     return {
         row["object_id"]: {
             "authority": "geographic-areas",
@@ -98,10 +103,7 @@ def _area_assignments(stack, root, inputs, keys):
                 )
             },
         }
-        for row in atlas.objects(object_ids=sorted(keys))
-        if row["source"] in inputs
-        and row["source"] in sources
-        and inputs[row["source"]]["source"] == sources[row["source"]]["source"]
+        for row in atlas.objects(object_ids=sorted(compatible))
     }
 
 
@@ -137,6 +139,7 @@ def read_pairing_evidence(
     society_object_id: str,
     *,
     language_object_ids: list[str] | None = None,
+    chosen_language_key: str | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> dict:
@@ -165,25 +168,30 @@ def read_pairing_evidence(
         recorded = {row["language_object_id"]: row for row in fixed["candidates"]}
         ids = list(recorded if language_object_ids is None else dict.fromkeys(language_object_ids))
         page = ids[offset : offset + limit]
+        needed = list(page if language_object_ids is None else ids)
+        if chosen_language_key is not None and chosen_language_key not in needed:
+            needed.append(chosen_language_key)
         objects = {
             row["object_id"]: row
-            for row in data.objects(
-                profile_id, side="language", object_ids=page if language_object_ids is None else ids
-            )
+            for row in data.objects(profile_id, side="language", object_ids=needed)
         }
+        chosen = objects[chosen_language_key] if chosen_language_key is not None else None
         inputs = data.metadata.get("inputs", {})
         glottolog = _matching_source(stack, root, inputs, "glottolog")
         dplace = _matching_source(stack, root, inputs, "dplace")
         codes = {
             row["glottocode"]
-            for row in [society, *(objects[key] for key in page), *([selected] if selected else [])]
+            for row in [society, *objects.values(), selected] if row
             if row["glottocode"]
         }
         nodes = (
             {
                 node["glottocode"]: node
-                for node in glottolog.nodes(
-                    glottocodes=sorted(codes),
+                # A source can cite a code absent from this Glottolog edition.
+                # Resolve the published text without discarding the endpoint.
+                for node in glottolog.table(
+                    "nodes",
+                    filters={"glottocode": sorted(codes)},
                     columns=["glottocode", "root_id", "ancestors", "level"],
                 )
             }
@@ -192,8 +200,13 @@ def read_pairing_evidence(
         )
         original = (
             next(
-                dplace.societies(
-                    collection_ids=[society["collection_id"]], society_ids=[society["source_id"]]
+                dplace.table(
+                    "societies",
+                    columns=[*dplace.schema("societies")["columns"], "_source_row"],
+                    filters={
+                        "society_collection_id": society["collection_id"],
+                        "society_id": society["source_id"],
+                    },
                 ),
                 None,
             )
@@ -207,6 +220,7 @@ def read_pairing_evidence(
             {
                 society["object_id"],
                 *page,
+                *([chosen_language_key] if chosen_language_key else []),
                 *([selected["object_id"]] if selected else []),
             },
         )
@@ -251,7 +265,12 @@ def read_pairing_evidence(
                     "matching_rule": data.metadata.get("matching_rule"),
                     "inputs": {key: item["source"] for key, item in inputs.items()},
                 },
-                "society_record": society_context(original),
+                "society_record": {
+                    **society_context(original),
+                    **({"_source_row": original["_source_row"]} if original else {}),
+                },
+                "chosen_language": _endpoint(chosen, nodes.get(chosen["glottocode"]), areas)
+                    if chosen else None,
                 "society": _endpoint(
                     society,
                     society_node,

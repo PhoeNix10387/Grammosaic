@@ -8,6 +8,8 @@ from grammosaic.app.report_contracts import ReportDiscussion
 from grammosaic.app.research.contracts import Measurement
 from grammosaic.data.exploration.types import (
     CoverageSelection,
+    DescriptiveCell,
+    DescriptiveDistribution,
     DescriptiveMissingPattern,
     DescriptiveSampleSite,
     ExplorationObservation,
@@ -49,6 +51,9 @@ class VariableReference(Model):
 class MaterialReference(Model):
     kind: Literal["material"] = "material"
     material_id: str = Field(min_length=1)
+    adoption_digest: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
     concept: str | None = None
 
 
@@ -69,6 +74,31 @@ class ActivityReference(Model):
     kind: Literal["activity"] = "activity"
     activity_id: str | None = Field(default=None, min_length=1)
     source: ActivitySourceRef | None = None
+    excerpt: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None,
+        description="Selected words of the cited message. Omit for the whole message.",
+    )
+
+    @model_validator(mode="after")
+    def check_excerpt(self):
+        if self.excerpt is not None and (
+            not self.excerpt.strip() or not self.source or self.source.kind != "message"
+        ):
+            raise ValueError("只能摘录原消息中的非空文字。")
+        return self
+
+
+def is_quotation(reference):
+    request = reference.get("request", reference)
+    return (
+        request.get("kind") == "activity"
+        and (request.get("source") or {}).get("kind") == "message"
+    )
+
+
+def evidence_references(references):
+    """Quoted speech never selects the speaker's original attachments."""
+    return [ref for ref in references if not is_quotation(ref)]
 
 
 class ActivityDiscussion(Model):
@@ -268,14 +298,39 @@ class CoverageSelectionDetail(Model):
     count: int = Field(ge=0)
 
 
+class SelectionMatrix(Model):
+    column_ids: list[str] = Field(min_length=2, max_length=2)
+    total_weight: float
+    row_totals: dict[str, float]
+    column_totals: dict[str, float]
+    cells: list[DescriptiveCell]
+
+
+class SelectionScope(Model):
+    matrix: SelectionMatrix | None = Field(default=None, exclude_if=lambda v: v is None)
+    candidate_units: int
+    common_units: int
+    variables: list[DescriptiveDistribution]
+
+
+class SelectionStatistics(Model):
+    full: SelectionScope
+    selected: SelectionScope
+    remainder: SelectionScope | None = Field(default=None, exclude_if=lambda v: v is None)
+    shared_objects: int
+
+
 class ExplorationSelection(Model):
     """Exact originals; variable coverage describes the full original query."""
 
+    statistics: SelectionStatistics | None = Field(default=None, exclude_if=lambda v: v is None)
     coverage: CoverageSelectionDetail | None = None
     missing_pattern: DescriptiveMissingPattern | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
-    missing_diagnosis: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda v: v is None)
+    missing_diagnosis: dict[str, JsonValue] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     coverage_scope: Literal["query"] = "query"
     read_assets_id: str
     object_keys: list[str]

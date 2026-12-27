@@ -1,6 +1,8 @@
 import { material } from "../test/materials";
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
+import { createElement } from "react";
+import { ContinuityControls } from "../features/analysis/ContinuityControls";
+import { act, fireEvent, render, screen, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStudy } from "./study";
 import { ApiError, request } from "./api/client";
@@ -79,7 +81,8 @@ describe("server-backed research saving", () => {
     const gesture = JSON.parse(mock.mock.calls[1][1]!.body as string);
     expect(gesture.expected_version).toBe(2);
     expect(gesture.view.analysis_scroll).toBe(72);
-    expect(gesture.view.continuity).toEqual(continuity);
+    expect(gesture.view).not.toHaveProperty("continuity");
+    expect(result.current.context.continuity).toEqual(continuity);
     expect(result.current.server.view_version).toBe(3);
     expect(result.current.server.version).toBe(1);
     unmount();
@@ -126,20 +129,17 @@ describe("server-backed research saving", () => {
       await result.current.saveContinuity(continuity).catch(() => {});
     });
     act(() => result.current.updateContext({ analysis_scroll: 91 }));
-    await act(async () => {
-      await expect(result.current.flush()).rejects.toMatchObject({ status: 0 });
-    });
+    expect(result.current.errorKind).toBe("continuity");
     expect(mock).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await result.current.saveContinuity(continuity);
-      await result.current.flush();
-    });
+    // The original source reader is gone. Only the global action is left.
+    await act(() => result.current.flush());
     expect(mock.mock.calls[1][0]).toBe("/researches/research/continuity");
     expect(mock.mock.calls[1][1]!.body).toBe(mock.mock.calls[0][1]!.body);
     const gesture = JSON.parse(mock.mock.calls[2][1]!.body as string);
     expect(gesture.expected_version).toBe(2);
     expect(gesture.view.analysis_scroll).toBe(91);
-    expect(gesture.view.continuity).toEqual(continuity);
+    expect(gesture.view).not.toHaveProperty("continuity");
+    expect(result.current.context.continuity).toEqual(continuity);
     expect(result.current.server.view_version).toBe(3);
     unmount();
   });
@@ -469,7 +469,7 @@ it("keeps a manual bookmark and the discussion when the canvas changes in the sa
   unmount();
 });
 
-it("acknowledges a late view receipt without rolling back a refreshed view", async () => {
+it("acknowledges our own late receipt without adopting another window's scroll or rolling back the server", async () => {
   const receipt = deferred<Research>();
   const saved = {
     ...initial,
@@ -479,7 +479,7 @@ it("acknowledges a late view receipt without rolling back a refreshed view", asy
   const newer = {
     ...saved,
     view_version: 3,
-    view: { ...saved.view, analysis_scroll: 180 },
+    view: { ...saved.view, analysis_scroll: 180, continuity },
   };
   mock.mockReturnValueOnce(receipt.promise).mockResolvedValueOnce(newer);
   const { result, unmount } = renderHook(() => useStudy(initial));
@@ -496,7 +496,117 @@ it("acknowledges a late view receipt without rolling back a refreshed view", asy
 
   expect(mock).toHaveBeenCalledTimes(2);
   expect(result.current.server).toEqual(newer);
-  expect(result.current.context).toEqual(newer.view);
+  expect(result.current.context).toEqual({...saved.view, continuity});
   expect(result.current.viewPending).toBe(false);
+  unmount();
+});
+
+it("polls shared content without switching rows or silently overwriting the other window", async () => {
+  const reading = { run_id: "run", artifact_name: "data.csv", row_indices: [0] };
+  const original = { ...initial, view: { ...initial.view, code_reading: reading } };
+  const other = {
+    ...original, notes: "New note", version: 2, view_version: 2,
+    view: { ...original.view, continuity, code_reading: { ...reading, row_indices: [0, 1] } },
+  };
+  const saved = { ...original.view, continuity, inspector_collapsed: true };
+  mock.mockResolvedValueOnce(other)
+    .mockRejectedValueOnce(new ApiError(409, "conflict"))
+    .mockResolvedValueOnce(other)
+    .mockResolvedValueOnce({ ...other, view_version: 3, view: saved });
+  const { result, unmount } = renderHook(() => useStudy(original));
+  await act(() => result.current.refresh());
+  await act(() => result.current.flush());
+  expect(result.current.draft.notes).toBe("New note");
+  expect(result.current.context).toEqual({...original.view, continuity});
+  expect(result.current.viewPending).toBe(false);
+  expect(mock).toHaveBeenCalledTimes(1);
+  act(() => result.current.updateContext({ inspector_collapsed: true }));
+  await act(async () => { await expect(result.current.flush()).rejects.toMatchObject({ status: 409 }); });
+  expect(JSON.parse(String(mock.mock.calls[1][1]?.body)).expected_version).toBe(2);
+  await act(() => result.current.resolveView());
+  const { continuity: _bookmark, ...position } = saved;
+  expect(JSON.parse(String(mock.mock.calls[3][1]?.body))).toMatchObject({ expected_version: 2, view: position });
+  expect(JSON.parse(String(mock.mock.calls[3][1]?.body)).view).not.toHaveProperty("continuity");
+  expect(result.current.context).toEqual(saved);
+  unmount();
+});
+
+it("keeps the local rows after returning to the original view during conflict resolution", async () => {
+  const reading = { run_id: "run", artifact_name: "data.csv", row_indices: [0] };
+  const original = { ...initial, view: { ...initial.view, code_reading: reading, inspector_collapsed: true } };
+  const other = { ...original, view_version: 2, view: {
+    ...original.view, code_reading: { ...reading, row_indices: [0, 1] },
+  } };
+  const refresh = deferred<Research>();
+  mock.mockRejectedValueOnce(new ApiError(409, "conflict"))
+    .mockReturnValueOnce(refresh.promise)
+    .mockRejectedValueOnce(new ApiError(409, "second conflict"))
+    .mockResolvedValueOnce({ ...other, view_version: 3 })
+    .mockResolvedValueOnce({ ...original, view_version: 4 });
+  const { result, unmount } = renderHook(() => useStudy(original));
+  act(() => result.current.updateContext({ inspector_collapsed: false }));
+  await act(async () => { await result.current.flush().catch(() => {}); });
+  let resolving!: Promise<void>;
+  act(() => {
+    resolving = result.current.resolveView();
+    result.current.updateContext({ inspector_collapsed: true });
+  });
+  await act(async () => {
+    refresh.resolve(other);
+    await expect(resolving).rejects.toMatchObject({ status: 409 });
+  });
+  expect(result.current.context).toEqual(original.view);
+  expect(result.current.errorKind).toBe("view");
+  await act(() => result.current.resolveView());
+  expect(result.current.context).toEqual(original.view);
+  expect(result.current.error).toBeUndefined();
+  for (const [index, version] of [[2, 2], [4, 3]]) {
+    expect(JSON.parse(String(mock.mock.calls[index][1]?.body))).toMatchObject({
+      expected_version: version, view: original.view,
+    });
+  }
+  unmount();
+});
+
+it("retries only a stale reading position, never resubmitting a bookmark or an editor", async () => {
+  const current = { ...initial.view, continuity, analysis_scroll: 55 };
+  mock.mockRejectedValueOnce(new ApiError(409, "位置已变", "view_position_changed"))
+      .mockResolvedValueOnce({...initial,view_version:5,view:{...current,analysis_scroll:24}})
+      .mockResolvedValueOnce({...initial, view_version:6, view:current});
+  const {result}=renderHook(()=>useStudy(initial));
+  act(()=>result.current.updateContext({analysis_scroll:55}));
+  await act(async()=>result.current.flush());
+  expect(mock).toHaveBeenCalledTimes(3);
+  const retried = JSON.parse(mock.mock.calls[2][1]!.body as string);
+  expect(retried.expected_version).toBe(5);
+  expect(retried.view).toEqual({...initial.view,analysis_scroll:55});
+  expect(result.current.context).toEqual(current);
+  expect(result.current.error).toBeUndefined();
+});
+
+it("a bookmark retry with a newer study only saves the bookmark, never yesterday's notes or another tab's position", async () => {
+  const moved = {...initial, notes:"Revised after checking the source", version:2, view_version:8,
+    view:{...initial.view,analysis_scroll:180}};
+  mock.mockRejectedValueOnce(new ApiError(409,"阅读位置已更新"))
+    .mockResolvedValueOnce(moved)
+    .mockResolvedValueOnce(continuityReceipt(9));
+  let study!:ReturnType<typeof useStudy>;
+  function Bookmark(){
+    study=useStudy({...initial,view:{...initial.view,analysis_scroll:80}});
+    return createElement(ContinuityControls,{study,value:continuity});
+  }
+  const {unmount}=render(createElement(Bookmark));
+  fireEvent.click(screen.getByRole("button",{name:"保存阅读位置"}));
+  fireEvent.click(await screen.findByRole("button",{name:"重试保存此处"}));
+  await screen.findByText("已保存");
+  expect(mock.mock.calls.map(([url,opts])=>[url,opts?.method??"GET"])).toEqual([
+    ["/researches/research/continuity","PUT"],
+    ["/researches/research","GET"],
+    ["/researches/research/continuity","PUT"],
+  ]);
+  expect(JSON.parse(String(mock.mock.calls[2][1]?.body))).toMatchObject({expected_view_version:8, continuity});
+  expect(study.context.analysis_scroll).toBe(80);
+  expect(study.draft.notes).toBe(moved.notes);
+  expect(study.viewPending).toBe(false);
   unmount();
 });

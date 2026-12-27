@@ -75,10 +75,16 @@ def test_exact_vector_and_bm25_share_source_rows(tmp_path):
         verify_release(tmp_path)
 
 
-def test_scoped_search_reaches_late_ties_and_only_looks_up_actual_hits(tmp_path):
+def _seal_keywords(tmp_path, **spec):
     (tmp_path / "manifest.json").write_text(
-        json.dumps({"status": "complete_not_selected", "profile": "qwen3-4b-v1"})
+        json.dumps({
+            "status": "complete_not_selected", "profile": "qwen3-4b-v1",
+            "database_sha256": sha256(tmp_path / "index.sqlite"), **spec,
+        })
     )
+
+
+def test_scoped_search_reaches_late_ties_and_only_looks_up_actual_hits(tmp_path):
     with sqlite3.connect(tmp_path / "index.sqlite") as db:
         _schema(db)
         for i in range(197):
@@ -100,6 +106,7 @@ def test_scoped_search_reaches_late_ties_and_only_looks_up_actual_hits(tmp_path)
             )
             for channel in ("fts_words", "fts_trigrams"):
                 db.execute(f"INSERT INTO {channel}(rowid,text) VALUES (?,?)", (i, text))
+    _seal_keywords(tmp_path)
     with LiteratureSearchIndex(tmp_path) as index:
         for query in ["verb", "亲属制度"]:
             expected = index.lexical(query, 197)[194:]
@@ -122,9 +129,6 @@ def test_scoped_search_reaches_late_ties_and_only_looks_up_actual_hits(tmp_path)
 
 
 def test_lexical_uses_all_han_phrases(tmp_path):
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"status": "complete_not_selected", "profile": "qwen3-4b-v1"})
-    )
     with sqlite3.connect(tmp_path / "index.sqlite") as db:
         _schema(db)
         db.execute("INSERT INTO fts_words(rowid,text) VALUES (?,?)", (2, "婚姻"))
@@ -132,6 +136,7 @@ def test_lexical_uses_all_han_phrases(tmp_path):
             "INSERT INTO fts_trigrams(rowid,text) VALUES (?,?)",
             [(0, "亲属制度"), (1, "婚后居住")],
         )
+    _seal_keywords(tmp_path)
     with LiteratureSearchIndex(tmp_path) as index:
         results = index.lexical("亲属制度 婚后居住")
         assert [row for row, _ in results] == [0, 1]
@@ -143,9 +148,6 @@ def test_literal_and_short_han_preserve_spelling_scope_and_original_rows(tmp_pat
     from research_literature.preparation.structure_index import create_structures
     from research_literature.search.structure import field_matches
 
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"status": "complete_not_selected", "profile": "qwen3-4b-v1", "fields": 2})
-    )
     with sqlite3.connect(tmp_path / "index.sqlite") as db:
         _schema(db)
         create_structures(db)
@@ -176,6 +178,7 @@ def test_literal_and_short_han_preserve_spelling_scope_and_original_rows(tmp_pat
                 ("book", "doc", "1", str(i), "title", title, title, 5),
             )
             db.execute("INSERT INTO fts_fields(rowid,normal) VALUES (?,?)", (i + 1, title))
+    _seal_keywords(tmp_path, fields=2)
     with LiteratureSearchIndex(tmp_path) as index:
 
         def positions(text, **kwargs):

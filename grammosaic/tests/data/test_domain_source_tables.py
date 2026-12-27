@@ -44,6 +44,62 @@ def test_source_directory_and_original_row_projection(assets):
     assert empty["row_count"] == 0
 
 
+def test_record_kinds_survive_raw_column_projection_and_input_reuse(assets, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from grammosaic.assistant.workflows.code_feedback import code_run_feedback
+    from grammosaic.research import code
+    from grammosaic.research.code_inputs import FrozenRunInput, SourceTableInput, resolve_files
+
+    described = source_schema(assets, "wals", "languages")["tables"][0]
+    directory = source_schema(assets, "wals")["tables"]
+    schema = next(item for item in directory if item["table"] == "languages")
+    kind = schema["record_kind"]
+    assert described["record_kind"] == kind
+    assert kind["path"] == "rows[].record_kind"
+    assert "genus-" in kind["derived_from"]
+    assert "record_kind" not in described["field_definitions"]
+    assert "record_kind" not in source_schema(assets, "grambank", "languages")["tables"][0]
+
+    query = {"table": "languages", "columns": ["name"]}
+    result = read_source_table(assets, "wals", **query)
+    assert result["record_kind"] == {**kind, "counts": {"language": 1}}
+    assert result["rows"] == [
+        {"ordinal": 1, "source_id": "w1", "values": {"name": "Language one"},
+         "record_kind": "language"}
+    ]
+    filtered = read_source_table(
+        assets, "wals", **query, record_ids=["w1"], filters=[("record_kind", ["genus"])]
+    )
+    assert filtered["rows"] == [] and filtered["record_kind"]["counts"] == {}
+    with pytest.raises(KeyError, match=r"outside native columns"):
+        read_source_table(assets, "wals", table="languages", columns=["record_kind"])
+    with pytest.raises(KeyError, match="record_kind"):
+        read_source_table(assets, "grambank", **query, filters=[("record_kind", ["language"])])
+    with pytest.raises(KeyError, match="local_path"):
+        read_source_table(assets, "wals", table="media", filters=[("local_path", ["x"])])
+
+    service = SimpleNamespace(
+        exploration_assets=lambda: assets, config=SimpleNamespace(runtime_root=tmp_path)
+    )
+    request = SourceTableInput(name="names", kind="source_table", source="wals", **query)
+    saved = code._root(service, "study", "run")
+    saved.mkdir(parents=True)
+    (file,) = resolve_files(service, "owner", "study", [request], saved / "files")
+    original = {"resolved_files": [file.model_dump(mode="json")]}
+    monkeypatch.setattr(code, "read_run_fields", lambda *args: original)
+    request = FrozenRunInput(name="again", kind="run_input", run_id="run", input_name="names")
+    (again,) = resolve_files(service, "owner", "study", [request], tmp_path / "second")
+    assert (tmp_path / "second" / "again").read_bytes() == (saved / "files" / "names").read_bytes()
+    assert again.sha256 == file.sha256
+    value = {
+        "id": "second", "status": "succeeded", "resolved_files": [again.model_dump(mode="json")]
+    }
+    feedback = code_run_feedback({"result_ref": "E3"}, "code.execute", {"value": value}, value)
+    attached = feedback["data"]["value"]["resolved_files"][0]
+    assert attached["source_table"]["record_kind"] == result["record_kind"]
+
+
 def test_unkeyed_tables_select_by_original_ordinal_and_keep_source_fields(assets):
     selection = read_source_table(
         assets,
@@ -66,6 +122,68 @@ def test_unkeyed_tables_select_by_original_ordinal_and_keep_source_fields(assets
         columns=["LID", "Stock"],
     )
     assert register["rows"][0]["values"] == {"LID": "a", "Stock": ""}
+
+
+def test_ordinal_selectors_preserve_mount_strings_and_require_exact_positive_rows(assets):
+    query = {"table": "nodes", "columns": ["_source_row", "glottocode"]}
+    selected = read_source_table(
+        assets, "glottolog", **query, record_ids=["1", "2"],
+        filters=[("_source_row", ["2", "3"]), ("_source_row", [2])],
+    )
+    (row,) = selected["rows"]
+    assert row["ordinal"] == row["values"]["_source_row"] == 2
+    assert row["source_id"] == "2"
+    assert list(row["values"]) == query["columns"]
+    for invalid in (True, False, 1.0, "01", "1.0", "+1", " 1", "0", "١", str(2**63)):
+        with pytest.raises(ValueError, match="_source_row"):
+            read_source_table(assets, "glottolog", **query, filters=[("_source_row", [1, invalid])])
+    with pytest.raises(KeyError, match="Unknown record"):
+        read_source_table(assets, "glottolog", **query, record_ids=["02"])
+    with pytest.raises(KeyError, match="99999"):
+        read_source_table(
+            assets, "glottolog", **query, record_ids=["2", "99999"],
+            filters=[("_source_row", ["2"])],
+        )
+
+
+def test_mount_checks_declared_ids_without_requiring_a_matching_filter(assets):
+    query = {"table": "observations", "filters": [("language_id", ["not-present"])]}
+    empty = read_source_table(assets, "grambank", **query, record_ids=["zero"])
+    assert empty["rows"] == []
+    with pytest.raises(KeyError, match="unknown-id"):
+        read_source_table(assets, "grambank", **query, record_ids=["zero", "unknown-id"])
+    for fields in ([], ["value_raw", "value_raw"]):
+        with pytest.raises(ValueError, match="column|Column"):
+            read_source_table(assets, "grambank", **query, columns=fields)
+
+
+def test_ordinal_mount_and_public_knowledge_reread_share_the_same_row(assets, tmp_path):
+    from types import SimpleNamespace
+
+    from grammosaic.errors import ConflictError
+    from grammosaic.research.code_inputs import SourceTableInput, resolve_files
+    from grammosaic.research.knowledge.scope import public_record, reread
+
+    service = SimpleNamespace(exploration_assets=lambda: assets)
+    request = SourceTableInput(
+        name="nodes.json",
+        kind="source_table",
+        source="glottolog",
+        table="nodes",
+        record_ids=["1", "2"],
+        filters=[{"column": "_source_row", "values": ["2"]}],
+        columns=["glottocode"],
+    )
+    directory = tmp_path / "files"
+    (file,) = resolve_files(service, "owner", "study", [request], directory)
+    assert file.rows == 1
+    raw = (directory / file.name).read_bytes()
+    record = public_record(file, raw, "/rows/0/values/glottocode")
+    address = record["source_address"]
+    assert address["ordinal"] == 2 and address["record"] == "2"
+    assert reread(service, address)["value"] == {"glottocode": record["value"]}
+    with pytest.raises(ConflictError):
+        reread(service, {**address, "ordinal": True, "record": "1"})
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,7 @@
 """Scientific contracts for source-object geographic Area assignments."""
 
+import shutil
+import sqlite3
 from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -7,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from research_data.linking import geographic_areas as geography
+from research_data.snapshot import prepared_digest
 
 
 @pytest.fixture
@@ -114,7 +117,7 @@ def synthetic(tmp_path, monkeypatch):
         assert source in rows, "Geographic assignment must not consult Glottolog"
         return nullcontext(
             SimpleNamespace(
-                path=root / "databases" / source / "prepared/data.sqlite",
+                path=kwargs["root"] / "databases" / source / "prepared/data.sqlite",
                 metadata={"source": {"synthetic": True}},
                 languages=lambda **kwargs: iter(deepcopy(rows[source])),
                 societies=lambda **kwargs: iter(deepcopy(rows[source])),
@@ -157,9 +160,8 @@ def test_nearest_point_uses_its_own_area_and_preserves_source_objects(synthetic,
         assert list(reader.objects(object_ids=[east["object_id"]])) == [east]
         assert len(list(reader.objects(collection_ids=["collection"]))) == 2
         assert len(list(reader.objects(source="wals"))) == 1
-        assert list(reader.reference_points(reference_ids=[east["reference_id"]])) == [
-            detail["reference_point"]
-        ]
+        point, = reader.reference_points(reference_ids=[east["reference_id"]])
+        assert detail["reference_point"] == {**point, "distance_km": east["distance_km"]}
 
 
 def test_zero_missing_invalid_and_source_area(synthetic, tmp_path):
@@ -253,6 +255,30 @@ def test_explicit_root_and_path_are_mutually_exclusive(synthetic, tmp_path):
         geography.open_geographic_areas(root=root, path=path)
 
 
+def test_changing_default_installation_keeps_explicit_root_pinned(synthetic, tmp_path, monkeypatch):
+    root, _, _ = synthetic
+    first = geography.prepare(root, seed=12)
+    unchanged = first.read_bytes()
+    monkeypatch.setenv("RESEARCH_DATA_ROOT", str(root))
+    candidate = tmp_path / "independent"
+    shutil.copytree(root / "databases", candidate / "databases")
+    second = geography.prepare(candidate, seed=0)
+    with geography.open_geographic_areas() as reader:
+        assert reader.path == first
+        monkeypatch.setenv("RESEARCH_DATA_ROOT", str(candidate))
+        with geography.open_geographic_areas() as selected:
+            assert selected.path == second
+            assert selected.metadata["seed"] == 0
+            assert all(
+                Path(entry["path"]).is_relative_to(candidate)
+                for entry in selected.metadata["inputs"].values()
+            )
+        assert reader.metadata["seed"] == 12
+    with geography.open_geographic_areas(root=root) as pinned:
+        assert pinned.path == first
+    assert first.read_bytes() == unchanged
+
+
 def test_roundtrip_metadata_sources_unchanged_and_output_never_overwritten(synthetic, tmp_path):
     root, rows, _ = synthetic
     original_rows = deepcopy(rows)
@@ -275,3 +301,95 @@ def test_roundtrip_metadata_sources_unchanged_and_output_never_overwritten(synth
     assert Path(path).read_bytes() == saved
     assert rows == original_rows
     assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in files} == original
+
+
+@pytest.mark.parametrize("lat,lon_a,lon_b", [(0, -180, 180), (90, 0, 30), (-90, 0, 30)])
+def test_equivalent_positions_share_draw_but_preserve_source_coordinates(
+    synthetic, tmp_path, lat, lon_a, lon_b
+):
+    root, rows, _ = synthetic
+    for donor, target, lon in zip(
+        rows["autotyp"][:2], [rows["grambank"][1], rows["wals"][0]], [lon_a, lon_b],
+        strict=True,
+    ):
+        donor.update(latitude=lat, longitude=lon)
+        target.update(latitude=lat, longitude=lon)
+    path = geography.prepare(root, tmp_path / "equivalent", seed=0)
+    with geography.open_geographic_areas(path=path) as reader:
+        objects = _rows(reader)
+        a, b = objects["tie-a"], objects["tie-b"]
+        assert (a["longitude"], b["longitude"]) == (lon_a, lon_b)
+        assert a["distance_km"] == b["distance_km"] == 0
+        assert a["reference_id"] == b["reference_id"]
+        for row in (a, b):
+            tied = reader.assignment(row["object_id"])["tied_reference_points"]
+            assert {p["source_id"]: p["longitude"] for p in tied} == {
+                "west": lon_a, "east": lon_b,
+            }
+
+
+def test_close_distinct_donors_even_when_distances_round_to_same_float(synthetic, tmp_path):
+    root, rows, _ = synthetic
+    rows["autotyp"][0]["longitude"] = "-10.000000000000000001"
+    path = geography.prepare(root, tmp_path / "unequal", seed=0)
+    with geography.open_geographic_areas(path=path) as reader:
+        detail = reader.assignment("grambank:tie-a")
+        assert detail["object"]["tie_count"] == 1
+        assert detail["reference_point"]["source_id"] == "east"
+
+
+def test_stale_geo_rule_requires_rebuild(synthetic, tmp_path):
+    root, _, _ = synthetic
+    path = geography.prepare(root, tmp_path / "stale", seed=0)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE metadata SET value=? WHERE key='rule'", ('"old"',))
+    with pytest.raises(ValueError, match="Rebuild"):
+        geography.open_geographic_areas(path=path)
+
+
+def test_symmetric_donors_in_public_register(tmp_path):
+    from snapshot_paths import DATA_ROOT
+
+    if not all((DATA_ROOT / "databases" / source / "prepared/data.sqlite").exists()
+               for source in geography.SOURCES):
+        pytest.skip("Prepared geographic sources unavailable")
+    path = geography.prepare(DATA_ROOT, tmp_path / "real", seed=0)
+    installed = DATA_ROOT / "associations/geographic-areas/prepared/data.sqlite"
+    if installed.is_file():
+        with geography.open_geographic_areas(root=DATA_ROOT) as current:
+            if current.metadata["seed"] == 0:
+                assert prepared_digest(current.path) == prepared_digest(path)
+    ea = "dplace:dplace-dataset-ea:"
+    pairs = {
+        "wals:ass": {"638", "1327"},
+        "wals:pso": {"72", "1445"},
+        ea + "Sj1": {"648", "2951"},
+        ea + "Af28": {"892", "1673"},
+        ea + "Ab20": {"1903", "2042"},
+        ea + "Ah18": {"892", "1673"},
+        ea + "Eg13": {"1537", "1610"},
+        ea + "Ei8": {"540", "1070"},
+        ea + "Ie17": {"1835", "2486"},
+        ea + "Ie26": {"848", "2391"},
+        ea + "Ie31": {"1835", "2486"},
+        "dplace:dplace-dataset-wnai:WNAI50": {"72", "1445"},
+    }
+    with geography.open_geographic_areas(path=path) as reader:
+        assert sum(r["tie_count"] > 1 for r in reader.objects()) == 125
+        for key, expected in pairs.items():
+            detail = reader.assignment(key)
+            obj = detail["object"]
+            a, b = detail["tied_reference_points"]
+            assert {a["source_id"], b["source_id"]} == expected
+            assert detail["reference_point"] in (a, b)
+            assert a["distance_km"] == b["distance_km"] == obj["distance_km"]
+            assert (
+                a["longitude"] == b["longitude"] == obj["longitude"]
+                and a["latitude"] + b["latitude"] == 2 * obj["latitude"]
+            ) or (
+                a["latitude"] == b["latitude"]
+                and a["longitude"] + b["longitude"] == 2 * obj["longitude"]
+            )
+        example = reader.assignment(ea + "Ie26")
+        assert example["reference_point"]["source_id"] == "848"
+        assert example["object"]["distance_km"] == pytest.approx(18.925058166848)

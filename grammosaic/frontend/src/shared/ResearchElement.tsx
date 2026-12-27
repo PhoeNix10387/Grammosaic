@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ResearchObjectReference } from "./api/workspace";
+import type { components } from "./api/generated";
 import "./ResearchElement.css";
 
 /** Presentation stays local. The reference alone is valid on the wire. */
@@ -7,8 +8,15 @@ export type ReadingCaption = { label: string; fixed?: boolean };
 export type ShowReference = (reference: ResearchObjectReference | null, caption?: ReadingCaption) => void;
 
 /** Wire snapshots include null optional fields that UI-created references may omit. */
-export function researchReferenceKey(reference: ResearchObjectReference) {
-  return JSON.stringify(reference, (_key, value) => {
+export function researchReferenceKey(reference: ResearchObjectReference | components["schemas"]["RecordTarget"]) {
+  return JSON.stringify(reference, (name, value) => {
+    // Match EvidencePart.location_key across uploads, sources and saved outputs.
+    // Sort copies for comparison, leaving the displayed order intact.
+    if (Array.isArray(value)) {
+      if (name === "selection_ids") return [...value].sort();
+      if (name === "row_indices" || name === "reference_rows")
+        return [...value].sort((a, b) => a - b);
+    }
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort()
       .filter(key => value[key] != null)
@@ -22,9 +30,14 @@ export type ResearchAttachment = {
   researchId: string;
   references: ResearchObjectReference[];
   intent?: "ask";
+  /** Change only the discussion, leaving the ordinary draft's evidence intact. */
+  continueFrom?: { taskId: string; eventId?: number };
   /** Display name for the first selection in a local draft only. */
   selectionLabel?: string;
 };
+export function isMessageCitation(reference: ResearchObjectReference) {
+  return reference.kind === "activity" && reference.source?.kind === "message";
+}
 export const RESEARCH_ATTACHMENT_EVENT = "grammosaic:attach-research-object";
 export type ComposerTarget = "ordinary" | "edit" | "answer";
 export const AttachmentTarget = createContext<ComposerTarget>("ordinary");
@@ -74,13 +87,10 @@ export function askAboutSelection(
   options?: { context?: ResearchObjectReference; label?: string },
 ) {
   const references = options?.context ? [reference, options.context] : [reference];
-  window.dispatchEvent(new CustomEvent<ResearchAttachment>(
-    RESEARCH_ATTACHMENT_EVENT,
-    { detail: {
-      researchId, references: structuredClone(references), intent: "ask",
-      ...(options?.label && { selectionLabel: options.label }),
-    } },
-  ));
+  dispatchResearchAttachment({
+    researchId, references: structuredClone(references), intent: "ask",
+    ...(options?.label && { selectionLabel: options.label }),
+  });
 }
 
 export function requestResearchAttachment(
@@ -88,20 +98,26 @@ export function requestResearchAttachment(
   reference: ResearchObjectReference,
   ...context: ResearchObjectReference[]
 ) {
-  window.dispatchEvent(new CustomEvent<ResearchAttachment>(
-    RESEARCH_ATTACHMENT_EVENT,
-    { detail: { researchId, references: [reference, ...context] } },
-  ));
+  dispatchResearchAttachment({ researchId, references: [reference, ...context] });
+}
+
+export function dispatchResearchAttachment(detail: ResearchAttachment) {
+  window.dispatchEvent(new CustomEvent<ResearchAttachment>(RESEARCH_ATTACHMENT_EVENT, { detail }));
 }
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown): value is string =>
   typeof value === "string" && !!value.trim();
 const strings = (value: unknown) => Array.isArray(value) && value.every(text);
-const selectedRows = (value: unknown) =>
-  Array.isArray(value) && value.length > 0 &&
+const selectedRows = (value: unknown, empty = false) =>
+  Array.isArray(value) && (empty || value.length > 0) &&
   value.every((index) => Number.isInteger(index) && index >= 0) &&
   new Set(value).size === value.length;
+const memberFocus = (value: unknown) =>
+  record(value) && text(value.run_id) && text(value.artifact_name) &&
+  text(value.role) && ["records", "numerator", "denominator", "remainder", "excluded"].includes(value.role) &&
+  selectedRows(value.row_indices, value.role === "numerator" || value.role === "remainder") &&
+  (value.reference_rows == null || selectedRows(value.reference_rows));
 const selectedMembers = (value: unknown) =>
   value == null ||
   (Array.isArray(value) &&
@@ -165,6 +181,8 @@ export function isResearchReference(value: unknown): value is ResearchObjectRefe
           (text(value.artifact_name) &&
             selectedMembers(value.selection_ids))) &&
         !(value.selection_ids != null && value.row_indices != null) &&
+        (value.member_focus == null ||
+          (value.selection_ids != null && memberFocus(value.member_focus))) &&
         (value.row_indices == null ||
           (text(value.artifact_name) && selectedRows(value.row_indices)))
       );

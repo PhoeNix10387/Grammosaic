@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { workspaceApi, type HistorySource, type HistoryTurn } from "../../shared/api/workspace";
 import { ResearchHistoryView, type HistoryViewProps } from "./ResearchHistoryView";
 import { historyDateBounds } from "./researchHistoryProjection";
@@ -9,6 +9,7 @@ import type { Branch } from "./inquiryLayout";
 import { ReplyReading } from "../assistant/ReplyReading";
 import type { Task } from "../assistant/taskState";
 import { OriginalContent } from "./HistoryOriginal";
+import { useHistoryWindow } from "./useHistoryWindow";
 
 it("binds a saved reply to its own generation only and preserves original precision", async () => {
   vi.spyOn(workspaceApi,"historySource").mockResolvedValue({
@@ -98,6 +99,7 @@ function fixture() {
     research: "r",
     version: "1",
     onSelect: vi.fn(),
+    onContinue: vi.fn(),
     onDiscuss: vi.fn(),
     onOpen: vi.fn(),
     onLocate: vi.fn(),
@@ -123,7 +125,75 @@ runs:[],
   };
   return { view, history, originals };
 }
-const current = () => within(screen.getByLabelText("本轮讨论"));
+const current = () => within(screen.getByLabelText(/本轮讨论|研究工作详情/));
+it("reopens a manual save and the exact original now cited from that material", async () => {
+  const { view, history, originals } = fixture();
+  const target = { kind: "material", id: "m", version: "original-adoption" } as const;
+  const input = { kind: "material", id: "raw", version: "before-scope-change" } as const;
+  const location = {
+    kind: "observation",
+    id: "frozen-sample",
+    source_record: { column_id: "m", object_key: "language:eng", observation_id: "81A-eng", ordinal: 7 },
+  } as const;
+  const reading = { kind: "evidence", id: location.id, location } as const;
+  history.mockResolvedValue({ total: 1, turns: [{
+    id: "operation:save", at, sources: [{
+      ref: { kind: "material", id: "m" }, target, work_label: "保存衍生测量", title: "81A 主宾动",
+      read: "/saved", created_at: at, details: { operation_ref: "save" },
+      base_materials: [{ title: "WALS 81A 原测量", target: input }],
+      current_uses: [{
+        question_id: "a", purpose: "核对例外", role: "challenge", reading, title: "英语的原始观察",
+      }],
+    }],
+  }] });
+  render(<ResearchHistoryView {...view} />);
+  await screen.findByLabelText("研究工作详情");
+  expect(screen.queryByLabelText("本轮讨论")).toBeNull();
+  expect(current().getByText("保存衍生测量")).toBeTruthy();
+  fireEvent.click(current().getByRole("button", { name: "WALS 81A 原测量" }));
+  expect(view.onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ target: input }));
+  fireEvent.click(current().getByRole("button", { name: "81A 主宾动" }));
+  expect(view.onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ target }));
+  fireEvent.click(current().getByRole("button", { name: "英语的原始观察" }));
+  expect(view.onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ target: reading }));
+  fireEvent.click(current().getByRole("button", { name: "只计词缀？" }));
+  expect(view.onLocate).toHaveBeenCalledWith("a", undefined);
+  expect(originals).not.toHaveBeenCalled();
+});
+
+it("filters by a question, keeps a removed reading and distinguishes its remaining uses", async () => {
+  const { view, history } = fixture();
+  const { result } = renderHook(() => useHistoryWindow("r"));
+  act(() => result.current.openQuestion("a"));
+  expect(result.current.isOpen).toBe(true);
+  const target = { kind: "code" as const, id: "run", artifact_name: "表.csv", row_indices: [3] };
+  const edition = { kind: "inquiry" as const, id: "a", version: "4" };
+  history.mockResolvedValue({ total: 1, turns: [{
+    id: "a:4", at, notes: [{
+      id: "a:4", kind: "organization", question_id: "a", text: "只计词缀？", edition,
+      links: [{ removed: true, title: "表.csv", purpose: "检验例外", role: "challenge", target,
+        current_uses: [{ question_id: "b", analysis_id: "work", purpose: "总体计算", role: "support" }],
+      }],
+    }],
+  }] });
+  render(<ResearchHistoryView {...view} reader={result.current.reader} />);
+  await screen.findByLabelText("研究工作详情");
+  expect(history.mock.lastCall?.[1]?.question_id).toEqual("a");
+  expect(current().getByText("解除反例关联")).toBeTruthy();
+  fireEvent.click(current().getByRole("button", { name: /表.csv/ }));
+  expect(view.onOpen).toHaveBeenCalledWith(expect.objectContaining({ target }));
+  fireEvent.click(current().getByRole("button", { name: "总体如何？" }));
+  expect(view.onLocate).toHaveBeenCalledWith("b", "work");
+  fireEvent.click(current().getByRole("button", { name: /查看当时的问题/ }));
+  expect(view.onOpenFinding).toHaveBeenCalledWith({ kind: "evidence", target: edition });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "检验例外" } });
+  fireEvent.click(screen.getByRole("button", { name: "查找" }));
+  await waitFor(() => expect(history.mock.lastCall?.[1]).toMatchObject({ query: "检验例外", question_id: "a" }));
+  fireEvent.click(screen.getByRole("button", { name: "全部问题" }));
+  await waitFor(() => expect(history.mock.lastCall?.[1]?.question_id).toBeUndefined());
+  expect(history.mock.lastCall?.[1]?.query).toBe("检验例外");
+});
+
 it("locates a cited earlier answer across pages, independently of the last answer", async () => {
   const { view, history, originals } = fixture();
   history.mockResolvedValueOnce({
@@ -198,7 +268,7 @@ it("links by saved analysis, and identifies the cited picture by run plus artifa
 it("opens a whole turn, keeps the literal question, and continues from the exact chosen reply", async () => {
   const { view, originals } = fixture();
   render(<ResearchHistoryView {...view} />);
-  await screen.findByLabelText("按讨论轮次阅读");
+  await screen.findByLabelText("按时间阅读研究记录");
   await screen.findByLabelText("本轮讨论");
   expect(screen.queryByText("研究脉络")).toBeNull();
   expect(screen.queryByText("活动与成果")).toBeNull();
@@ -216,12 +286,15 @@ it("opens a whole turn, keeps the literal question, and continues from the exact
   expect(current().getByText("已不再采用")).toBeTruthy();
   expect(current().getByText("仍作依据")).toBeTruthy();
   fireEvent.click(
-    within(current().getByLabelText("助手原回复")).getByRole("button", { name: "从这里继续讨论" }),
+    within(current().getByLabelText("助手原回复")).getByRole("button", { name: "引用这句话" }),
   );
   expect(view.onDiscuss).toHaveBeenCalledWith(
-    { kind: "activity", source: { kind: "message", id: "3" }, activity_id: null },
-    expect.stringContaining("助手原回复"),
+    { kind: "activity", source: { kind: "message", id: "3" } }, expect.stringMatching(/^助手原话/),
   );
+  expect(view.onContinue).not.toHaveBeenCalled();
+  fireEvent.click(within(current().getByLabelText("助手原回复")).getByRole("button", { name: "接着这轮问" }));
+  expect(view.onContinue).toHaveBeenCalledExactlyOnceWith("task", 3);
+  expect(view.onDiscuss).toHaveBeenCalledOnce();
   fireEvent.click(current().getByText("过程说明"));
   await current().findByText("过程要点");
   expect(originals).toHaveBeenCalledTimes(3);
@@ -369,7 +442,7 @@ it("keeps revisions, expert corrections and replacements distinct from the unaff
     ],
   });
   render(<ResearchHistoryView {...view} />);
-  await screen.findByLabelText("本轮讨论");
+  await screen.findByLabelText("研究工作详情");
   fireEvent.click(current().getByText("查看原始记录"));
   fireEvent.click(current().getByText("查看纠正后的记录"));
   expect(view.onOpenFinding).toHaveBeenNthCalledWith(1, { kind: "evidence", target: from });
@@ -430,7 +503,7 @@ it.each(["replacement", turn.id])(
     const { view, history } = fixture();
     const ui = render(<ResearchHistoryView {...view} />);
     await screen.findByLabelText("本轮讨论");
-    fireEvent.click(within(screen.getByLabelText("讨论时间索引")).getByRole("button"));
+    fireEvent.click(within(screen.getByLabelText("研究时间索引")).getByRole("button"));
     const selection = { source: turn.sources![0].ref };
     expect(view.onSelect).toHaveBeenLastCalledWith(expect.objectContaining(selection));
     history.mockResolvedValue({
@@ -456,12 +529,12 @@ it("keeps the original discussion and its scroll position until the reader reque
     ],
   });
   page.rerender(<ResearchHistoryView {...view} version="2" replyKey="fresh" />);
-  const notice = await screen.findByRole("button", { name: /1 轮讨论有更新/ });
+  const notice = await screen.findByRole("button", { name: /1 条记录有更新/ });
   expect(screen.getByLabelText("本轮讨论")).toBe(article);
   expect(article.scrollTop).toBe(260);
   fireEvent.click(notice);
-  expect(screen.getByLabelText("本轮讨论")).not.toBe(article);
-  expect(screen.queryByRole("button", { name: /轮讨论有更新/ })).toBeNull();
+  expect(screen.getByLabelText("研究工作详情")).not.toBe(article);
+  expect(screen.queryByRole("button", { name: /条记录有更新/ })).toBeNull();
 });
 
 it("keeps the last selected turn when a new head displaces it beyond the page boundary", async () => {
@@ -472,7 +545,7 @@ it("keeps the last selected turn when a new head displaces it beyond the page bo
     .mockResolvedValueOnce({ total: 2, turns: [{ id: "extra", at, sources: [] }], next_offset: 1 })
     .mockResolvedValueOnce({ total: 2, turns: [turn] });
   page.rerender(<ResearchHistoryView {...view} version="2" />);
-  await screen.findByRole("button", { name: /1 轮讨论有更新/ });
+  await screen.findByRole("button", { name: /1 条记录有更新/ });
   expect(history.mock.calls.at(-1)?.[1]).toMatchObject({ offset: 1, limit: 1 });
   expect(screen.getByLabelText("本轮讨论")).toBe(article);
 });
@@ -486,8 +559,8 @@ it("notices an additional answer in an existing turn only once", async () => {
     turns: [{ ...turn, sources: [...(turn.sources ?? []), message("12", "result")] }],
   });
   page.rerender(<ResearchHistoryView {...view} version="2" />);
-  fireEvent.click(await screen.findByRole("button", { name: /1 轮讨论有更新/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /1 条记录有更新/ }));
   page.rerender(<ResearchHistoryView {...view} version="3" />);
   await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
-  expect(screen.queryByRole("button", { name: /轮讨论有更新/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /条记录有更新/ })).toBeNull();
 });

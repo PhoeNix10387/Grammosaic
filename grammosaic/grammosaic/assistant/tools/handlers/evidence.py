@@ -1,8 +1,8 @@
 """Host-injected ownership, frozen inputs, validated dispatch and reusable result identities."""
 
-from grammosaic.app.evidence.references import original_evidence_location, resolve, resolve_owned
 from grammosaic.assistant.tools.types import IssuedObservation, ToolFailure
 from grammosaic.errors import NotFoundError
+from grammosaic.research.evidence_readings import original_evidence_location, resolve, resolve_owned
 
 
 class EvidenceTools:
@@ -28,9 +28,9 @@ class EvidenceTools:
         def load(reference):
             if reference in ctx.results:
                 return ctx.results[reference]
-            from grammosaic.assistant.tasks.session import saved_evidence
+            from grammosaic.research.evidence_readings import read_saved_evidence
 
-            return saved_evidence(self.service, ctx.owner, ctx.research_id, reference)
+            return read_saved_evidence(self.service, ctx.owner, ctx.research_id, reference)
 
         artifact = load(root)
         scope = ctx.worker_scope

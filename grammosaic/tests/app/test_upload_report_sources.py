@@ -109,8 +109,8 @@ def test_upload_bibliography_keeps_distinct_papers_with_the_same_filename():
 
 
 def test_source_claim_and_bibliographic_pointer_remain_distinct_on_the_same_pdf():
-    from grammosaic.app.evidence.references import selected_source_observation
     from grammosaic.app.report_narrative import report_source_reading
+    from grammosaic.research.evidence_readings import selected_source_observation
 
     original = receipt()
     for pointer, scope in (("", "uploaded_preview"), ("/data/value/text", "uploaded_preview"),

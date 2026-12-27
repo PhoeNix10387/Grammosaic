@@ -33,6 +33,7 @@ from grammosaic.research.choices import (
 )
 from grammosaic.research.claims import ClaimBasis
 from grammosaic.research.delegations import StartResearchDelegation
+from grammosaic.research.inquiry import QuestionReading
 from grammosaic.research.inquiry import SaveInquiry as SaveInquiry
 from grammosaic.research.judgment_state import DecideJudgment
 from grammosaic.research.key_comparisons import ComparisonRef
@@ -69,6 +70,10 @@ class MaterialRename(RenameMaterial):
 
 class MeasurementReadingRequest(Model):
     material_id: str = Field(min_length=1)
+    adoption_digest: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$",
+        description="Use adoption.digest to reopen this exact saved version, scope and codes.",
+    )
 
 
 class MeasurementInterpretationRequest(SaveMeasurementInterpretation):
@@ -96,7 +101,17 @@ class WorkspaceRead(Model):
     part: Literal["overview", "inquiry", "evidence", "judgments"] = "overview"
     question_id: str | None = None
     mode: Literal["current", "history", "changes"] = "current"
-    target: RecordTarget | None = Field(default=None, description="For evidence, use one exact saved location.")
+    target: RecordTarget | QuestionReading | None = Field(
+        default=None,
+        description=(
+            "For evidence, use an original location or copy the issued question_use target."
+        ),
+    )
+    member_offset: int = Field(
+        default=0, ge=0,
+        description="For evidence on selected output rows, use member_page.next_offset to "
+        "read the next linked common-sample members without changing the target.",
+    )
 
 
 class AnalysisSave(Operation):
@@ -174,7 +189,10 @@ class ReportCitationEdit(Model):
     comparison_refs: list[ComparisonRef] | None = None
     result_refs: list[str] | None = None
     judgment_uses: list[ReportJudgmentUse] | None = None
-    source_use: SourceUse | None = None
+    source_use: SourceUse | None = Field(
+        default=None,
+        description="Prose only. Omit to retain the source's role or send null to clear it.",
+    )
     source_refs: list[str] | None = Field(
         default=None, description="Replace this claim's source readings. Omit to retain."
     )
@@ -729,7 +747,13 @@ class WorkspaceTools:
 
             if not args.target:
                 raise ToolFailure("invalid_input", "Choose one saved evidence target.")
-            trace = read_trace(self.service, ctx.owner, ctx.research_id, args.target)
+            target = args.target
+            if isinstance(target, QuestionReading):
+                target = target.target(self.service, ctx.owner, ctx.research_id)
+            trace = read_trace(
+                self.service, ctx.owner, ctx.research_id, target,
+                member_offset=args.member_offset,
+            )
             return {"evidence": trace.model_dump(mode="json", exclude_none=True)}
 
         if args and args.part == "inquiry":
@@ -775,7 +799,7 @@ class WorkspaceTools:
 
     def _report_evidence(self, ctx, reference, *, record_sources=None):
         """Follow the same original and fragment as research records and the generic reader."""
-        from grammosaic.app.evidence.references import (
+        from grammosaic.research.evidence_readings import (
             citation_location,
             resolve,
             resolve_owned,
@@ -1145,7 +1169,7 @@ class WorkspaceTools:
     def measurement_reading(self, ctx, args):
         return {
             "value": self.service.measurement_reading(
-                ctx.owner, ctx.research_id, args.material_id
+                ctx.owner, ctx.research_id, args.material_id, adoption_digest=args.adoption_digest
             ).model_dump(mode="json")
         }
 

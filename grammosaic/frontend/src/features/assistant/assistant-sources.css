@@ -69,6 +69,10 @@
   font-size: var(--text-small);
 }
 
+.assistant-source-pages > li[draggable="true"] > button:not(:disabled) {
+  cursor: grab;
+}
+
 .assistant-source-pages small[role="status"] {
   display: block;
 }

@@ -2,7 +2,8 @@
 
 from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
-from grammosaic.assistant.tasks.session import HistoryRead, read_history, recent_history
+from grammosaic.assistant.tasks.session import recent_history
+from grammosaic.research.task_history import HistoryRead, read_history
 from tests.fixtures.assistant.tools import create, start
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

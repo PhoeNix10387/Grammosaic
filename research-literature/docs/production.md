@@ -30,7 +30,7 @@ heading 输出按原 candidate ID 核对 role/level/evidence，section level 为
 
 `batch_chunking.py prepare/run/finalize` 冻结输入、逐文档生成 SQLite shard 并发布 manifest。prose、source unit、overlap 和 context 契约见[读取](reading.md)。源角色修正需要新的来源绑定，不在索引中悄悄增删 object text。
 
-固定编码与重排定义见 [retrieval_profile.py](../research_literature/search/profile.py)：Qwen3-Embedding-4B，2560 维，BF16 CUDA／SDPA、left padding、last nonpadding token pooling、float32 L2 normalization；document 使用无前缀 semantic_text，query 使用原 profile instruction 的 `Instruct: …\nQuery: …`。Qwen3-Reranker-4B 使用其 yes/no logits。token 上限 32768，不截断、不下载权重、不回退 CPU；精确 model revision 以该代码为准。
+固定编码与重排定义见 [profile.py](../research_literature/search/profile.py)：Qwen3-Embedding-4B，2560 维，BF16 CUDA／SDPA、left padding、last nonpadding token pooling、float32 L2 normalization；document 使用无前缀 semantic_text，query 使用原 profile instruction 的 `Instruct: …\nQuery: …`。Qwen3-Reranker-4B 使用其 yes/no logits。token 上限 32768，不截断、不下载权重、不回退 CPU；精确 model revision 以该代码为准。
 
 `prepare_embeddings.py` 只读冻结 catalogue/chunks，核对 selected/search-allowed 集合、PDF／shard hash、三个检索字段同值及空 context text，并以固定本地 tokenizer 检查真实长度。它不执行模型 forward。输出 plan/profile/weight hashes 和 rows.sqlite；过长、空值或变化输入阻止执行。
 
@@ -58,6 +58,23 @@ WALS 的 CLDF 快照和原始章节由 `research-data` 保存。先在数据项�
 
 导出只含测量、章节、分节、适用范围、版本及输入摘要。导入核对 152 份章节、地图编号、编码和观测表的来源，生成可独立阅读的 HTML 整书、阅读表示、分块与导入记录。章节保留贡献者、标题、出版网址和原锚点，表格及例句取自原生结构。无需解析 PDF 或调用语言模型，原始 CLDF 文件不复制到正式馆藏。
 
-将新书可检索正文块按 SQLite `ORDER BY id` 顺序交给 `QwenEncoder.documents()`，保存与当前配置匹配的向量。调用 `preparation.append_assets.append_book(root, imported, vectors_path, output, release_id)` 在独立目标组装候选馆藏。原书目快照和既有文档的阅读、编码资产可复用，新目录建立本版索引和双向关系。组合后全量核验再安装。重复导入同一书籍会被拒绝。
+导入记录 `import.json` 的 `broken_fragments` 列出在原章节中找不到目标 `id` 或 `name` 的本地链接，包括章号和原片段。计数按出现次数统计。原文照录，断链另行复核，不能借相近名称推断测量归属。
+
+增量入库分两步。先在已授权的单卡编码环境中调用 `encode_book`，再将完整的编码目录交给 `append_book`。两步可以在不同机器上运行。`imported` 指向上一步的导入目录，`embeddings` 和 `output` 各用一个新目录，`root` 指向已有馆藏。
+
+```python
+from pathlib import Path
+from research_literature.preparation.append_assets import append_book, encode_book
+from research_literature.search.qwen import QwenEncoder
+
+encode_book(imported, embeddings, QwenEncoder(Path(model_cache)))
+append_book(root, imported, embeddings, output, release_id)
+```
+
+`encode_book` 核对原件和分片，按 SQLite `ORDER BY id` 的顺序逐批编码可检索正文。它沿用批生产的 `rows.jsonl`、`vectors.npy`、`record.json` 和 `manifest.json`。行号在本次单书编码中从 0 开始，行映射记录块 ID 和实际输入文字的 SHA-256。编码计划摘要绑定检索配置及源分片信息。
+
+`append_book` 无需模型。它先核对编码计划、记录及向量摘要，再把每个编码行与实际入库的正文块逐一比对。若向量被换序、行号不连续或文字与分片不符，程序会拒绝生成候选库。单独的矩阵没有来源和行映射，不能用于增量入库。若只保留了旧矩阵，请从对应导入目录重新编码。完整性核验能发现编码后数据与记录的差异，无法独立证明模型对每段文字的输出正确。
+
+候选库复用既有文档的阅读、编码资产，建立本版索引和双向关系并全量核验。重复导入同一书籍会被拒绝。安装和切换仍由维护者另行执行。
 
 正式运行时仅需文献库即可阅读、检索和引用。名称相似、正文中偶然提及的变量或另一版数据都不能替代显式绑定。工作台按测量绑定的来源版本决定能否附加原文入口。

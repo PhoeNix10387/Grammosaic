@@ -1,6 +1,6 @@
 # Saveable measurements from open code
 
-A shelf measurement assigns one value or an explicit missing value to each included language or society. For records, repeated observations and many-to-many links, keep a reusable table in `outputs/` with the source record IDs or positions. No measurement declaration is needed to analyze or reuse it.
+A registered measurement assigns one value or an explicit missing value to each included language or society. For records, repeated observations and many-to-many links, keep a reusable table in `outputs/` with the source record IDs or positions. No measurement declaration is needed to analyze or reuse it.
 
 Use frozen materials, observations, uploads and saved artifacts as inputs. Preserve the matching basis across sources. Use existing libraries or implement an appropriate method. For the current shared PCA/MCA/FAMD implementation, import `fit_reduction_values(columns, numeric, algorithm=...)` and `project_reduction_values(values, parameters)` from `research_methods.reduction`. The independent `research_methods.descriptive` and `research_methods.transforms` modules also expose weighted descriptions and fixed arithmetic transforms. For those reduction functions, align the columns in the same object order and supply numeric flags in column order. Save fitted parameters, axes, and estimation object keys for reuse in projection.
 
@@ -85,7 +85,8 @@ For further detail on the saved definition, coverage or input bindings, use `wor
 
 For a requested code-generated measurement, pass its current delivery item ID
 and version as shelf_item to code.save_measurement. The host saves and reads back
-the exact ordinary shelf adoption in the same operation. For an already saved
+the exact registered adoption in the same operation. For an already saved
 measurement, use its exact material ID and measurement identity with
 workspace.delegation.materials. Check the scientific definition and scope against
-the request. A CSV or registered declaration alone is not a shelf material.
+the request. Unpinning a saved material leaves its adoption available. A CSV,
+candidate or discussion snapshot alone cannot fulfill the request.

@@ -10,7 +10,9 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-FORMAT = "autotyp-register-prepared-v1"
+from ..source_catalog import SOURCE_FORMATS
+
+FORMAT = SOURCE_FORMATS["autotyp"]
 
 
 def _quote(name: str) -> str:

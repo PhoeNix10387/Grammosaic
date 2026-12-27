@@ -91,3 +91,68 @@ def command(**patch):
         ],
         **patch,
     )
+
+
+def add_csv(service, run, name, raw):
+    outputs = _root(service, run.research_id, run.id) / "work" / "outputs"
+    outputs.mkdir(parents=True, exist_ok=True)
+    (outputs / name).write_bytes(raw)
+    artifact = CodeArtifact(
+        name=name,
+        media_type="text/csv",
+        size=len(raw),
+        sha256=hashlib.sha256(raw).hexdigest(),
+        url="/fixture",
+    )
+    run.artifacts.append(artifact)
+    with service.database.session() as session:
+        row = session.get(CodeRunRow, run.id)
+        if row is None:
+            record_invocation(service, run)
+            row = CodeRunRow(id=run.id, operation_id=run.operation_id, research_id=run.research_id)
+            session.add(row)
+        row.payload = run.model_dump(mode="json")
+        session.commit()
+
+
+def weighted_chart(fixture, extra=b""):
+    _, service, owner, research, run, _ = fixture
+    raw = (
+        b"design,id,lang,group,outcome,wt\n"
+        b"A,1,shared,a,z,1\nA,1,shared,b,z,1\nA,2,other,a,y,3\n"
+        b"B,2,other,b,y,1\nB,1,shared,a,z,1\n" + extra
+    )
+    name = "members.csv"
+    add_csv(service, run, name, raw)
+    command = SaveChart(
+        operation_id="weighted",
+        title="任意标题",
+        chart=dict(
+            kind="bar",
+            source=dict(artifact_name="data.csv"),
+            x="key",
+            y="answer",
+            contributions=dict(
+                artifact_name=name,
+                scenario="design",
+                key="id",
+                label="lang",
+                group="group",
+                groups={"b": "对照", "a": "比较"},
+                focal="a",
+                category="outcome",
+                target="y",
+                weight="wt",
+                scale="percent",
+            ),
+        ),
+        selections=[
+            dict(
+                id="a",
+                label="A",
+                unit="差值",
+                sources=[dict(artifact_name="data.csv", row_indices=[0])],
+            )
+        ],
+    )
+    return (service, owner, research, run.id), command

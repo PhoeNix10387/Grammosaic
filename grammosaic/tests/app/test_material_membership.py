@@ -66,5 +66,5 @@ def test_saved_research_and_owned_products_remain_available_after_shelf_removal(
     ResearchService.require_adopted_variables(
         None, record, {"shelf", "derived", "trial"}
     )
-    with pytest.raises(ConflictError, match="材料架"):
+    with pytest.raises(ConflictError, match="保存到本研究"):
         ResearchService.require_adopted_variables(None, record, {"candidate"})

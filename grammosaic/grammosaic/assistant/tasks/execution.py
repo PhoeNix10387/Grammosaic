@@ -9,10 +9,46 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from uuid import uuid4
 
-from grammosaic.app.evidence.references import reading_target
 from grammosaic.assistant.retrieval_metrics import measure
 from grammosaic.assistant.tools.dispatcher import ResearchTools, ToolFailure
 from grammosaic.assistant.tools.types import IssuedObservation, tool_effect
+from grammosaic.research.evidence_readings import reading_target
+
+
+def web_allowed(database, owner, research_id, row):
+    """A new request may grant web access. A retry or a host handoff cannot."""
+    from sqlalchemy import select
+
+    from grammosaic.app.storage import AttemptRow, ResearchRecord, RevisionRecord, TaskRow
+
+    snapshot = row["input"]
+    if snapshot.get("web_search_enabled") is not True:
+        return False
+    version = snapshot["version"]
+    with database.session() as session:
+        # An automatic child has a new study snapshot. Preserve the ceiling
+        # from the actual request even after a service restart.
+        if row.get("origin") == "host_continuation" and (source := row.get("delegated_request")):
+            original = AttemptRow.payload["input"]
+            version = session.scalar(
+                select(original["version"].as_integer()).join(TaskRow).where(
+                    TaskRow.research_id == research_id, AttemptRow.task_id == source["task_id"],
+                    AttemptRow.generation == source["generation"],
+                    original["web_search_enabled"].as_boolean().is_(True),
+                )
+            )
+            if version is None:
+                return False
+        # The switch can be turned off and back on between two sends.
+        revoked = select(RevisionRecord.id).where(
+            RevisionRecord.research_id == research_id, RevisionRecord.version > version,
+            RevisionRecord.payload["research"]["web_search_enabled"].as_boolean().is_(False),
+        ).exists()
+        return session.scalar(
+            select(ResearchRecord.payload["web_search_enabled"].as_boolean()).where(
+                ResearchRecord.id == research_id, ResearchRecord.owner_id == owner, ~revoked
+            )
+        ) is True
 
 
 class DurableTools(ResearchTools):
@@ -79,20 +115,12 @@ class DurableTools(ResearchTools):
 
     def execute_handler(self, ctx, name, arguments, handler, parsed, *, timing):
         if name in {"web.fetch", "web.import_data"}:
-            from sqlalchemy import select
-
-            from grammosaic.app.storage import ResearchRecord
-
             # A queued request may have lost web access. Already saved local
             # readings have returned before this point and incur no new transfer.
-            with self.service.database.session() as session:
-                allowed = session.scalar(
-                    select(ResearchRecord.payload["web_search_enabled"].as_boolean()).where(
-                        ResearchRecord.id == ctx.research_id, ResearchRecord.owner_id == ctx.owner
-                    )
+            if not web_allowed(self.service.database, ctx.owner, ctx.research_id, self.row):
+                raise ToolFailure(
+                    "invalid_authorization", "This request no longer permits web access"
                 )
-            if allowed is not True:
-                raise ToolFailure("invalid_authorization", "This study no longer permits web access")
             timing["web_attempt"] = uuid4().hex
         # A deliberate second read can return the same immutable result.
         timing["invocation_id"] = uuid4().hex
@@ -161,14 +189,14 @@ class DurableTools(ResearchTools):
                 )
         if (getattr(self, "yield_to_question", False)
                 and tool_effect(self.tools[name], arguments) != "read"):
-            from grammosaic.assistant.tasks.interjections import foreground_action
+            from grammosaic.research.task_admission import foreground_action
 
             with foreground_action(self.row["id"], self.generation):
                 return handler(ctx, parsed)
         return handler(ctx, parsed)
 
     def on_tool_completed(self, ctx, name, arguments, result, started, *, timing):
-        from grammosaic.app.evidence.references import storable_selection
+        from grammosaic.research.evidence_readings import storable_selection
 
         if result.error and result.error.code == "cancelled" and ctx.cancelled.is_set():
             raise ToolFailure("cancelled", "Task stopped; late output discarded")
@@ -301,6 +329,7 @@ class LoggedClient:
         self, client, emit, cancelled, *, slots=None, research_id=None, receipt_deadline=None
     ):
         self.client, self.emit, self.cancelled = client, emit, cancelled
+        self.thread = None
 
         self.slots = slots
         self.receipt_deadline = receipt_deadline
@@ -315,7 +344,16 @@ class LoggedClient:
         ):
             return await self._respond(**kwargs)
 
-    async def _respond(self, **kwargs):
+    async def respond_with_state(self, remember, **kwargs):
+        """Commit the visible CLI definitions, prompt cursor and reply together."""
+        if self.thread is None:
+            result = await self.respond(**kwargs)
+            remember(*result)
+            return result
+        with self.thread.with_receipt():
+            return await self.respond(remember=remember, **kwargs)
+
+    async def _respond(self, *, remember=None, **kwargs):
         if self.cancelled.is_set():
             raise RuntimeError("Task stopped before provider dispatch")
         # Log the effective CLI policy even for callers requesting a different effort.
@@ -381,6 +419,7 @@ class LoggedClient:
             })
 
         reports_progress = hasattr(self.client, "on_progress")
+        checkpoint = {"thread_checkpoint": self.thread.write_receipt} if remember else {}
         if reports_progress:
             self.client.on_progress = on_progress
         try:
@@ -401,17 +440,6 @@ class LoggedClient:
                     await asyncio.gather(call, return_exceptions=True)
                     raise RuntimeError("Provider outcome unknown after cancellation")
             result = await call
-            accepted = self.emit(
-                "model_completed",
-                {
-                    "call_id": call_id,
-                    "response": result[0],
-                    "tool_narration_public": False,
-                    "metrics": result[1],
-                },
-            )
-            # The original response and usage are already durable. Decisions reference that
-            # call instead of storing a second copy, including rejected native responses.
         except BaseException as exc:
             if "call" in locals() and not call.done():
                 call.cancel()
@@ -429,9 +457,28 @@ class LoggedClient:
             }
             if isinstance(exc, ModelResponseError) and exc.response_body is not None:
                 failure["response_body"] = exc.response_body
-            self.emit("model_failed", failure)
+            self.emit("model_failed", failure, **checkpoint)
             raise
         else:
+            # A projection failure after receipt is not a provider failure. Keep
+            # the original reply and usage even when the local update fails.
+            try:
+                if remember:
+                    remember(*result)
+            except Exception:
+                self.thread.discard_projection()
+                raise
+            finally:
+                accepted = self.emit(
+                    "model_completed",
+                    {
+                        "call_id": call_id,
+                        "response": result[0],
+                        "tool_narration_public": False,
+                        "metrics": result[1],
+                    },
+                    **checkpoint,
+                )
             if self.cancelled.is_set() and self.receipt_deadline and self.receipt_deadline():
                 # The receipt is durable but this attempt no longer owns delivery.
                 # Keep this outside the failure handler so it is accounted once.

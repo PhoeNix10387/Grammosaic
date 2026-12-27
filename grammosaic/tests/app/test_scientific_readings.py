@@ -294,8 +294,9 @@ json.dump(dict(title="Slopes by group", items=[dict(
     item = result["results"]["items"][0]
     assert item["values"]["point"] == 1
     assert "method" in result["comparison"]["shared"][0]["definitions_changed"]
-    from grammosaic.app.evidence.references import EvidenceHandles, resolve
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
     from grammosaic.research.cited_objects import cited_objects
+    from grammosaic.research.evidence_readings import resolve
 
     receipt = {
         "tool": "code.artifact",

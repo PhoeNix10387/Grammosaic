@@ -105,6 +105,60 @@ def test_overview_preview_full_and_empty_selection(tool_database):
     assert empty_wide["rows"] == []
 
 
+@pytest.mark.parametrize(
+    "selection,field",
+    [
+        ({"form": "long"}, "code_label"),
+        ({"form": "wide", "variable_ids": ["Bird"]}, "Bird"),
+        ({"form": "table", "table": "societies"}, "society_id"),
+        ({"form": "coverage"}, "variable_id"),
+    ],
+)
+def test_projection_requires_nonempty_unique_fields(tool_database, selection, field):
+    _, path = tool_database
+    for names in ([], [field, field], [""], [field, "typo"]):
+        with pytest.raises(ValueError):
+            tools.data_read(path=path, **selection, columns=names)
+        rejected = invoke(path, "data_read", **selection, columns=names)
+        assert rejected["error"]["code"] == "invalid_request"
+
+
+def test_catalog_checks_dataset_and_society_collection_independently(tool_database):
+    _, path = tool_database
+    for kind, field in [
+        ("variables", "society_collection_id"), ("societies", "society_collection_id"),
+        ("datasets", "dataset_id"), ("variables", "dataset_id"),
+    ]:
+        rejected = invoke(path, "data_catalog", kind=kind, **{field: "typo"})
+        assert rejected["error"]["code"] == "invalid_request"
+    with access.open_database("dplace", path=path) as db:
+        with pytest.raises(KeyError, match="typo"):
+            list(db.societies(collection_ids=["ea", "typo"]))
+        with pytest.raises(KeyError, match="typo"):
+            list(db.societies(collection_ids=[], society_ids=["s1", "typo"]))
+        assert list(db.table("societies", filters={"society_id": "typo"})) == []
+
+
+@pytest.mark.parametrize("fmt", ["csv", "jsonl"])
+def test_mismatched_record_cannot_publish_partial_export(tool_database, tmp_path, monkeypatch, fmt):
+    _, path = tool_database
+    target = tmp_path / "work" / f"data.{fmt}"
+    original = tools.source_rows
+
+    def malformed(data, query):
+        rows, fields, details = original(data, query)
+        return [next(rows), {"other": "unexpected"}], fields, details
+
+    monkeypatch.setattr(tools, "source_rows", malformed)
+    response = invoke(
+        path, "data_read", form="long", columns=["value_raw"], mode="export",
+        output_path=str(target), output_format=fmt,
+    )
+    assert response["error"]["code"] == "invalid_request"
+    assert "Row fields" in response["error"]["message"]
+    assert not list(target.parent.iterdir())
+
+
 def test_projection_filters_source_precision_and_raw(tool_database):
     _, path = tool_database
     selected = read(
@@ -192,6 +246,62 @@ def test_missing_prepared_store_is_unavailable(tmp_path):
     assert result["error"]["code"] == "unavailable"
 
 
+def test_export_in_a_host_project_uses_the_source_manifest(tool_database, tmp_path):
+    source, path = tool_database
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "analysis"\n')
+    consumer = tmp_path / "consumer"
+    target = consumer / "selection.jsonl"
+    args = {"form": "table", "table": "observations", "mode": "export"}
+    result = read(path, **args, output_path=str(target))
+    assert len(target.read_text().splitlines()) == result["row_count"] == 4
+    assert json.loads(Path(result["artifact"]["metadata_path"]).read_text()) == result
+
+    # The host mounts the original elsewhere after preparation.
+    mounted = source.parent.rename(tmp_path / "external")
+    source.parent.symlink_to(mounted, target_is_directory=True)
+    (mounted / "out").symlink_to(consumer, target_is_directory=True)
+    (consumer / "in").symlink_to(mounted, target_is_directory=True)
+    for parent in (mounted, source.parent / "out", consumer / "in"):
+        forbidden = parent / "denied.jsonl"
+        response = invoke(path, "data_read", **args, output_path=str(forbidden))
+        assert response["error"]["code"] == "invalid_request"
+        assert not forbidden.exists() and not Path(str(forbidden) + ".metadata.json").exists()
+
+    sidecar = consumer / "new.jsonl.metadata.json"
+    sidecar.symlink_to(mounted / "new.metadata.json")
+    refused = invoke(path, "data_read", **args, output_path=str(consumer / "new.jsonl"))
+    assert refused["error"]["code"] == "invalid_request"
+    assert sidecar.is_symlink() and not sidecar.exists()
+    assert not (consumer / "new.jsonl").exists()
+
+
+@pytest.mark.parametrize("selection", ["root", "path", "environment"])
+def test_direct_and_mounted_installations_protect_the_entire_root(
+    tool_database, tmp_path, monkeypatch, selection
+):
+    _, external = tool_database
+    install = tmp_path / "installation"
+    path = install / "databases" / "dplace" / "prepared" / "data.sqlite"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(external)
+    kwargs = {}
+    if selection == "environment":
+        monkeypatch.setenv("RESEARCH_DATA_ROOT", str(install))
+    else:
+        kwargs[selection] = path if selection == "path" else install
+    args = {"form": "table", "table": "observations", "mode": "export"}
+    for parent in (install / "databases" / "wals", external.parent, path.parent):
+        target = parent / "denied.jsonl"
+        result = tools.call_tool("data_read", dict(args, output_path=str(target)), **kwargs)
+        assert result["error"]["code"] == "invalid_request"
+        assert not target.exists()
+    assert not (install / "databases" / "wals").exists()
+    result = tools.call_tool(
+        "data_read", dict(args, output_path=str(tmp_path / "consumer" / "ok.jsonl")), **kwargs
+    )
+    assert result["ok"], result
+
+
 def test_export_cannot_cross_source_boundary_using_a_symlink(tool_database, tmp_path):
     _, path = tool_database
     outside = tmp_path / "work"
@@ -214,14 +324,14 @@ def test_complete_exports_sidecars_and_readonly(tool_database, tmp_path, output_
     source, path = tool_database
     before = hashlib.sha256(path.read_bytes()).hexdigest()
     target = tmp_path / f"selection.{output_format}"
-    arguments = dict(
-        form="table",
-        table="observations",
-        mode="export",
-        limit=1,
-        output_path=str(target),
-        output_format=output_format,
-    )
+    arguments = {
+        "form": "table",
+        "table": "observations",
+        "mode": "export",
+        "limit": 1,
+        "output_path": str(target),
+        "output_format": output_format,
+    }
     result = read(path, **arguments)
     assert result["row_count"] == 4
     artifact = result["artifact"]

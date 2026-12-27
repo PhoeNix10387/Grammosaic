@@ -124,7 +124,7 @@ def _unit(object_key, *records, reasons=()):
 
 
 def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
-    observed = _record("lang:obs", 0)
+    observed = dict(_record("lang:obs", 0), raw_code=0)
     society_one = _record("soc:1", 1)
     society_two = _record("soc:2", 2)
     matching = [
@@ -143,7 +143,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
     structural = _record("lang:struct", None, status="not_applicable")
     undefined = _record("lang:undefined", None, status="transform_undefined")
     scope = _record("lang:scope", None)
-    category = _record("lang:category", 3, eligible=False)
+    category = dict(_record("lang:category", 3, eligible=False), raw_code=3)
     ledger = {
         ("enumerated_population", "y"): [
             _unit("lang:obs", observed),
@@ -162,7 +162,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
         ("candidate_pairs", None): matching,
     }
     columns = {
-        col: dict(measurement_id=col, definition={"id": col}, unit=grain, name=col)
+        col: dict(measurement_id=col, definition={"id": col}, unit=grain, name=col, kind="nominal")
         for col, grain in (("y", LANGUAGE), ("x", SOCIETY))
     }
     sample = dict(
@@ -195,6 +195,7 @@ def test_exclusions_and_disagreeing_paired_auxiliaries(monkeypatch):
         "transform_undefined": 1,
     }
     assert [row["target"] for row in result.rows] == [None, 0]
+    assert result.details["source_observed_codes"] == [0, 3]
     observed_coverage = result.summary["auxiliary_coverage"]["x"]["observed"]
     assert observed_coverage == dict(
         denominator=1,

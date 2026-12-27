@@ -16,6 +16,11 @@ import {
 } from "./ScientificDetail";
 import { TraceButton } from "../evidence/EvidenceReader";
 import { CodeArtifactPreview } from "./CodeArtifactPreview";
+import { CsvSessionNotice } from "./CsvSessionNotice";
+import { CsvSourceDownload } from "./CsvSourceDownload";
+import { SamplingResultView } from "./SamplingResultView";
+import { AuxiliaryEvidence } from "./AuxiliaryEvidence";
+import { CompletionEvidence, canShowCompletionEvidence } from "./CompletionEvidence";
 import "./scientific-reading.css";
 import {
   CompletionComparison,
@@ -23,6 +28,21 @@ import {
 } from "./CompletionComparison";
 
 type Item = ScientificReading["items"][number];
+
+function matchesResult(item: Item, query: string) {
+  const text = query.trim().toLowerCase();
+  if (!text || [item.label, item.key, item.contrast].some((v) => v?.toLowerCase().includes(text)))
+    return true;
+  const { point, numerator, denominator } = item.values;
+  if (numerator != null && denominator != null && text.replace(/\s/g, "") === numerator + "/" + denominator)
+    return true;
+  if (point == null || (item.point_status && item.point_status !== "reported")) return false;
+  if (String(point) === text) return true;
+  // Match a rounded percentage only for explicitly fractional quantities.
+  const percent = text.match(/^-?\d+(?:\.(\d{1,8}))?[%％]$/);
+  return !!percent && typeof point === "number" && (item.unit === "比例" || item.unit === "proportion") &&
+    (100 * point).toFixed(percent[1]?.length ?? 0) === text.slice(0, -1);
+}
 type Reference = (reference: ResearchObjectReference | null) => void;
 const roles: Record<string, string> = {
   original: "原始结果",
@@ -35,11 +55,32 @@ const roles: Record<string, string> = {
   diagnostic: "核查依据",
   score: "预测评分",
   draws: "抽样结果",
+  fixed_reference: "固定参照组的原记录",
+  inclusion: "成员入样机会",
+  calibration: "预测与实测的对照",
+  training: "留出与训练范围",
+  scenario: "样本与来源",
+  excluded: "未进入检验的记录",
+  holdouts: "遮盖检验",
+  imputations: "补全情景",
   design: "计算设计",
   fit: "拟合结果",
   prior: "此前的结果",
   figure: "对应图形",
 };
+
+function samplingSource(item: Item, run: string, siblings?: CodeArtifact[]) {
+  if (item.kind !== "resampling" || !siblings) return;
+  const source = (role: string) => item.relations.find(r => r.role === role && r.run_id === run);
+  const file = (link?: ResultSource) => {
+    if (link && !link.row_indices)
+      return siblings.find(a => a.name === link.artifact_name && a.sha256 === link.sha256);
+  };
+  const draws = source("draws");
+  const artifact = file(draws), members = file(source("members")), design = file(source("design"));
+  if (artifact && members && design && artifact.name.endsWith(".draws.csv"))
+    return { draws, view: { artifact, members, design, scheme: item.key } };
+}
 
 function Original({
   source,
@@ -83,9 +124,13 @@ function Original({
         <button type="button" className="text-button" autoFocus onClick={close}>
           返回逐项结果
         </button>
-        <a href={url} download={name}>
-          下载 {name}
-        </a>
+        <span className="csv-download-pair">
+          <a href={url} download={name}>
+            下载 {name}
+          </a>
+          <CsvSourceDownload file={{url, name}} />
+          <CsvSessionNotice research={research} run={id} name={name} />
+        </span>
       </div>
       {error ? (
         <p role="alert">未能打开原件。</p>
@@ -119,6 +164,8 @@ function Detail({
   name,
   run,
   open,
+  compare,
+  draws,
 }: {
   item: Item;
   title: string;
@@ -126,6 +173,8 @@ function Detail({
   name: string;
   run: string;
   open: (source: ResultSource) => void;
+  compare: () => void;
+  draws?: ResultSource;
 }) {
   const related = [item.source, ...item.relations];
   const grouped = related.length > 3 || item.kind === "validation";
@@ -138,7 +187,8 @@ function Detail({
             onClick={() => open(src)}
             title={src.artifact_name}
           >
-            {src.label ?? roles[src.role] ?? src.role}
+            {item.kind === "resampling" && src.role === "draws"
+              ? "逐轮抽样记录" : src.label ?? roles[src.role] ?? src.role}
             {src.row_indices &&
               src.row_indices.length > 1 &&
               "（" + src.row_indices.length + " 条）"}
@@ -157,7 +207,17 @@ function Detail({
   );
   return (
     <ScientificDetail item={item} title={title} open={open} sources={grouped ? sources : null}>
+      {item.kind === "resampling" && item.relations.filter(src => src.role === "draws").map(src => (
+        <button type="button" className="text-button" key={src.artifact_name} onClick={() => open(src)}>
+          {src === draws ? "查看抽样轮次与成员" : "查看抽样原表"}
+        </button>
+      ))}
       {!grouped && sources}
+      {canShowCompletionEvidence(item) && (
+        <button type="button" className="text-button" onClick={compare}>
+          {item.relations.some(r => r.role === "imputations") ? "对照原表与补全" : "查看实测与缺口"}
+        </button>
+      )}
       {item.kind === "source_check" && (
         <SourceCheck research={research} item={item} open={open} />
       )}
@@ -169,6 +229,7 @@ export function ScientificReadingPanel({
   researchId,
   runId,
   artifact,
+  siblings,
   onReference,
   onOpenArtifact,
 }: {
@@ -176,16 +237,17 @@ export function ScientificReadingPanel({
   researchId: string;
   runId: string;
   artifact: CodeArtifact;
+  siblings?: CodeArtifact[];
   onReference?: Reference;
 }) {
   const [record, setRecord] = useState<ScientificReading>();
   const [error, setError] = useState(false);
   const [withIntervals, setWithIntervals] = useState(false);
   const [chosen, setChosen] = useState<string>();
-  const [opened, setOpened] = useState<ResultSource>();
+  const [opened, setOpened] = useState<ResultSource | "completion">();
   const [query, setQuery] = useState("");
   const trigger = useRef<HTMLElement | null>(null);
-  const inspect = (source: ResultSource) => {
+  const inspect = (source: ResultSource | "completion") => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpened(source);
   };
@@ -211,33 +273,40 @@ export function ScientificReadingPanel({
       </p>
     );
   if (!record) return <p role="status">正在核对逐项结果…</p>;
-  const original = opened && (
-      <Original
-        source={opened}
-        research={researchId}
-        close={() => {
-          setOpened(undefined);
-          requestAnimationFrame(() => trigger.current?.focus());
-          onReference?.({
-            kind: "code",
-            run_id: runId,
-            artifact_name: artifact.name,
-          });
-        }}
-        onReference={onReference}
-      />
+  const filtered = record.items.filter((item) => matchesResult(item, query));
+  const item = filtered.find((row) => row.key === chosen) ?? filtered[0];
+  const sampling = item && samplingSource(item, runId, siblings);
+  function closeOriginal() {
+    setOpened(undefined);
+    requestAnimationFrame(() => trigger.current?.focus());
+    onReference?.({ kind: "code", run_id: runId, artifact_name: artifact.name });
+  }
+  function originalReading() {
+    if (!opened) return null;
+    if (opened === "completion") {
+      return item && <CompletionEvidence researchId={researchId} item={item}
+        close={closeOriginal} onReference={onReference} />;
+    }
+    if (item?.kind === "auxiliary_prediction" &&
+        ["members", "training", "scenario", "predictions", "calibration", "excluded"].includes(opened.role)) {
+      return <AuxiliaryEvidence key={opened.role} researchId={researchId} item={item} source={opened}
+        close={closeOriginal} onReference={onReference} />;
+    }
+    if (sampling && opened === sampling.draws) return (
+      <>
+        <div className="scientific-toolbar">
+          <button type="button" className="text-button" autoFocus onClick={closeOriginal}>返回逐项结果</button>
+        </div>
+        <SamplingResultView researchId={researchId} runId={runId} {...sampling.view} onReference={onReference} />
+      </>
     );
-  const filtered = record.items.filter((item) =>
-    [item.label, item.key, item.contrast].some((value) =>
-      value?.toLowerCase().includes(query.trim().toLowerCase()),
-    ),
-  );
+    return <Original source={opened} research={researchId} close={closeOriginal} onReference={onReference} />;
+  }
   const scale = rangeScale(record.items);
   const axis = predictionAxis(record.items);
-  const item = filtered.find((row) => row.key === chosen) ?? filtered[0];
   return (
     <>
-    {original}
+    {originalReading()}
     <section className="scientific-reading" aria-label="逐项结果" hidden={!!opened}>
       <header className="scientific-toolbar">
         <h3>{record.title}</h3>
@@ -246,7 +315,7 @@ export function ScientificReadingPanel({
         </a>
       </header>
       {record.unassigned.map((d, i) => (
-        <p className="scientific-limitation" key={i}>
+        <p className={d.severity === "note" ? "scientific-note" : "scientific-limitation"} key={i}>
           <strong>尚未定位到具体项目的提示</strong> {d.message}
           {d.source && (
             <button
@@ -269,7 +338,7 @@ export function ScientificReadingPanel({
             <input
               type="search"
               aria-label="查找结果"
-              placeholder={"查找 " + record.items.length + " 项结果"}
+              placeholder={`查找 ${record.items.length} 项结果的名称、估计或分数`}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -304,7 +373,7 @@ export function ScientificReadingPanel({
                   {axis ? <PredictionComparison item={row} limit={axis.limit}/> : row.kind === "source_check" ? (
                     <CheckGain item={row} />
                   ) : (
-                    <ResultNumbers item={row} scale={scale} />
+                    <ResultNumbers item={row} scale={scale} summary />
                   )}
                 </button>
               ))}
@@ -319,6 +388,8 @@ export function ScientificReadingPanel({
             research={researchId}
             name={record.name}
             run={runId}
+            draws={sampling?.draws}
+            compare={() => inspect("completion")}
             open={(src) => {
               if (
                 src.role === "figure" &&

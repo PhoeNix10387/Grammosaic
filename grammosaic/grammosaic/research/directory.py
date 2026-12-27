@@ -9,10 +9,10 @@ from typing import NamedTuple
 
 from sqlalchemy import LargeBinary, case, func, select
 
-from grammosaic.app.reports import visible_report
 from grammosaic.app.storage import InquiryRevisionRow, ReportRow, ResearchRecord
 from grammosaic.errors import ResearchReadInterrupted, UnreadableResearchError
 from grammosaic.research.inquiry import visible_revision
+from grammosaic.research.report_evidence import visible_report
 
 
 class _Entry(NamedTuple):

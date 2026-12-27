@@ -9,7 +9,8 @@ import pytest
 from grammosaic.assistant.tasks.context import model_research_state, worker_context
 from grammosaic.assistant.tasks.session import SessionPrompt
 from grammosaic.assistant.tools.types import Invocation, ToolFailure
-from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles, resolve
+from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
 
@@ -844,8 +845,7 @@ def test_existing_memory_directory_uses_readable_first_statement_and_omits_empty
 
 
 def test_history_preserves_unscreened_recall_and_reviewed_partial_group():
-    from grammosaic.assistant.tasks.session import event_view
-    from grammosaic.assistant.workflows.contracts import PENDING_SCREENING_GAP
+    from grammosaic.research.task_history import PENDING_SCREENING_GAP, event_view
 
     card = {"measurement": {"id": "source:A"}, "name": "A", "evidence_refs": ["source:A"]}
     group = {"branch": {"concept": "C"}, "status": "partial", "candidates": [card]}

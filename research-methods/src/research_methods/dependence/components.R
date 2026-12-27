@@ -32,13 +32,17 @@ project_spherical_points <- function(mesh, latitude, longitude) {
 
 spherical_spde <- function(row_keys, latitude, longitude, mesh_globe, range_km,
                            range_probability, sigma, sigma_probability, point_role=NULL) {
-  if (length(row_keys) != length(latitude) || anyNA(row_keys) || anyDuplicated(row_keys))
+  if (length(row_keys) != length(latitude) || anyNA(row_keys) ||
+      any(!nzchar(trimws(row_keys))) || anyDuplicated(row_keys))
     stop("Each coordinate row needs a distinct key")
   mesh <- fmesher::fm_rcdt_2d_inla(globe=mesh_globe)
   spde <- INLA::inla.spde2.pcmatern(mesh, alpha=2, constr=TRUE,
     prior.range=c(range_km/6371.0088, range_probability), prior.sigma=c(sigma,sigma_probability))
-  list(mesh=mesh, spde=spde, A=project_spherical_points(mesh, latitude, longitude),
-       row_keys=row_keys, point_role=point_role)
+  A <- project_spherical_points(mesh, latitude, longitude)
+  rownames(A) <- as.character(row_keys)
+  list(mesh=mesh, spde=spde, A=A,
+       row_keys=row_keys, point_role=point_role, latitude=latitude, longitude=longitude,
+       mesh_globe=mesh_globe)
 }
 
 
@@ -138,6 +142,73 @@ spherical_constraints <- function(spde) {
   result
 }
 
+# Sparse solves shared by position-level checks and aggregated model geometry.
+.spherical_kernel <- function(spde, A, range_km, sigma) {
+  if (length(range_km)!=1L || !is.finite(range_km) || range_km<=0)
+    stop("Supply one positive range in km")
+  if (length(sigma)!=1L || !is.finite(sigma) || sigma<=0)
+    stop("Supply one positive field SD")
+  Q <- INLA::inla.spde2.precision(spde, theta=log(c(range_km/6371.0088,sigma)))
+  C <- as.matrix(spherical_constraints(spde)$A)
+  factor <- Matrix::Cholesky(Matrix::forceSymmetric(Q), LDL=FALSE)
+  inverse <- function(v) as.matrix(Matrix::solve(factor, v, system="A"))
+  W <- inverse(t(C))
+  # Conditional covariance Q^-1 - W (C W)^-1 W', projected to the actual sites.
+  AW <- as.matrix(A %*% W)
+  constrained <- AW %*% solve(C %*% W)
+  function(i) {
+    VA <- inverse(Matrix::t(A[i,,drop=FALSE]))
+    t(as.matrix(A %*% VA)) - tcrossprod(constrained[i,,drop=FALSE],AW)
+  }
+}
+
+# Conditional at specified parameters. Diagnostics follow the supplied points,
+# including repeated locations, before aggregation to observation units.
+spherical_diagnostics <- function(spatial, range_km, sigma, pairs=NULL) {
+  keys <- spatial$row_keys
+  n <- length(keys)
+  if (!n || length(spatial$latitude)!=n || length(spatial$longitude)!=n ||
+      !identical(rownames(spatial$A), as.character(keys)) || anyNA(keys) || anyDuplicated(keys))
+    stop("Expected the keyed coordinates and projection from spherical_spde")
+  expected <- project_spherical_points(spatial$mesh, spatial$latitude, spatial$longitude)
+  if (!identical(dim(expected),dim(spatial$A)) || max(abs(expected-spatial$A)) > 1e-10)
+    stop("Projection rows disagree with the supplied coordinates")
+  if (is.null(pairs)) {
+    ij <- if(n>1) t(utils::combn(n,2)) else matrix(integer(),0,2)
+  } else {
+    pairs <- as.matrix(pairs)
+    if(ncol(pairs)!=2L) stop("Supply two columns of position keys")
+    ij <- matrix(match(pairs,keys), ncol=2L)
+    if(anyNA(ij)) stop("Unknown position key")
+  }
+  kernel <- .spherical_kernel(spatial$spde, spatial$A, range_km, sigma)
+  variance <- numeric(n)
+  covariance <- numeric(nrow(ij))
+  from <- ij[,1]
+  to <- ij[,2]
+  for (first in seq.int(1L,n,by=128L)) {
+    i <- first:min(n,first+127L)
+    K <- kernel(i)
+    variance[i] <- K[cbind(seq_along(i),i)]
+    use <- which(from>=first & from<=max(i))
+    covariance[use] <- K[cbind(from[use]-first+1L,to[use])]
+  }
+  if(any(!is.finite(variance)) || any(variance<=0) || any(!is.finite(covariance)))
+    stop("Invalid conditional field covariance")
+  lat <- spatial$latitude*pi/180
+  lon <- spatial$longitude*pi/180
+  h <- sin((lat[from]-lat[to])/2)^2 +
+       cos(lat[from])*cos(lat[to])*sin((lon[from]-lon[to])/2)^2
+  distance <- 2*6371.0088*asin(sqrt(pmin(h,1)))
+  list(mesh_globe=spatial$mesh_globe, nodes=ncol(spatial$A), range_km=range_km,
+       sigma=sigma, point_role=spatial$point_role,
+       sites=data.frame(row_key=keys, latitude=spatial$latitude,
+                        longitude=spatial$longitude, variance=variance),
+       pairs=data.frame(from=keys[from], to=keys[to], distance_km=distance,
+                        covariance=covariance,
+                        correlation=covariance/sqrt(variance[from]*variance[to])))
+}
+
 # Geometry conditional on one proposed range of the actual constrained mesh.
 # No outcome values, hyperparameter estimation or component selection is involved.
 relationship_alignment <- function(input, range_km) {
@@ -148,21 +219,7 @@ relationship_alignment <- function(input, range_km) {
   if (is.null(keys) || anyNA(keys) || anyDuplicated(keys) || is.null(A) || is.null(B) ||
       !identical(rownames(B), keys) || !identical(rownames(A), keys))
     stop("Match tree, language location projection and design by observation key")
-  if (length(range_km)!=1L || !is.finite(range_km) || range_km<=0)
-    stop("Supply one positive range in km")
-  spde <- z$spatial$spde
-  Q <- INLA::inla.spde2.precision(spde, theta=log(c(range_km/6371.0088,1)))
-  C <- as.matrix(spherical_constraints(spde)$A)
-  factor <- Matrix::Cholesky(Matrix::forceSymmetric(Q), LDL=FALSE)
-  inverse <- function(v) as.matrix(Matrix::solve(factor, v, system="A"))
-  W <- inverse(t(C))
-  # Conditional covariance Q^-1 - W (C W)^-1 W', projected to the actual sites.
-  AW <- as.matrix(A %*% W)
-  constrained <- AW %*% solve(C %*% W)
-  spatial_rows <- function(i) {
-    VA <- inverse(Matrix::t(A[i,,drop=FALSE]))
-    t(as.matrix(A %*% VA)) - tcrossprod(constrained[i,,drop=FALSE],AW)
-  }
+  spatial_rows <- .spherical_kernel(z$spatial$spde, A, range_km, 1)
   branch_rows <- function(i) as.matrix(Matrix::tcrossprod(B[i,,drop=FALSE], B))
   out <- .relationship_geometry(z$X, branch_rows, spatial_rows)
   out$range_km <- range_km

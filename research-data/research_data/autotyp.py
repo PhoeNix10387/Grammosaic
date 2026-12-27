@@ -11,21 +11,17 @@ from .access import _TableReader
 class AutotypReader(_TableReader):
     """Use source LID identities; Glottocodes never collapse Register objects."""
 
+    database = "autotyp"
+
     def languages(
         self,
         language_ids: Iterable[str] | None = None,
         columns: Sequence[str] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Read convenient attributes; use table('register') for every source field."""
-        filters = (
-            {}
-            if language_ids is None
-            else {
-                "language_id": [language_ids]
-                if isinstance(language_ids, str)
-                else list(language_ids)
-            }
-        )
+        filters = {}
+        if language_ids is not None:
+            filters["language_id"] = self._selection(language_ids, "languages", "language_id")
         return self.table("languages", columns, filters)
 
     def areas(self) -> list[dict[str, Any]]:

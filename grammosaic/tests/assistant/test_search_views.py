@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.tools.handlers.evidence import EvidenceTools
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.evidence_readings import resolve
 from tests.fixtures.assistant.tools import begin, call
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 
@@ -116,7 +116,7 @@ def test_saved_variable_definition_collection_reread_keeps_item_refs_and_explici
 
     for suffix, path in [("", ("data", "items")), ("#/data", ("items",)), ("#/data/items", ())]:
         reread = call(tools, ctx, "evidence.result", result_ref=root + suffix).model_dump()
-        view = compact(reread, candidate_read=True)["data"]
+        view = compact(reread, candidate_read=True, result_lookup=ctx.results.__getitem__)["data"]
         summaries = view["value"]
         for key in path:
             summaries = summaries[key]

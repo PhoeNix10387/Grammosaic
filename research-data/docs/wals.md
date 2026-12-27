@@ -47,7 +47,9 @@
 
 分类节点用于表达 WALS 分类，不应进入宽表样本总体。这是来源表结构的区分，不是研究纳入限制。原表仍完整保存，语言目录默认返回 2,662 条语言对象，完整原表和分类节点继续可读。
 
-观察身份使用 WALS 的 ID，如 eng；Glottocode 是对应属性。93 个非空 Glottocode 各关联多个 WALS 记录，例如 Arabic (Beirut)、Arabic (Lebanese) 等共享 nort3139。读取不据此去重、汇总或替换 ID。17 条语言对象没有 Glottocode，仍完整开放；全部 2,662 条语言对象都有来源坐标。
+按原表读取 `languages` 时，`summary.record_kind` 给出分类字段和派生依据。只需要语言目录时，按 `record_kind=language` 筛选。即使只选名称或 Glottocode，筛选仍在选列之前完成。要核对缺码，分母用此目录中的语言条目。本次快照中 17 条语言记录缺码，另有 911 个分类节点也未填该字段。两者混算会把缺码数从 17 误报为 928。缺少标识、没有变量记录和变量记录明确标为未知需分别统计。
+
+语言条目用 WALS 自身的 ID（如 `eng`）标识，Glottocode 是对应属性。93 个非空 Glottocode 各关联多个 WALS 记录，例如 Arabic (Beirut)、Arabic (Lebanese) 等共享 `nort3139`。读取时保留每个 ID，是否合并另由研究问题决定。全部 2,662 条语言对象都有来源坐标。
 
 Family、Subfamily、Genus 和 genealogy.nex 表达本来源分类。它们与独立 Glottolog、EDGE 各有来源身份，后续跨库对应另行处理。Samples_100、Samples_200 保留为来源属性，不用作默认筛选。
 

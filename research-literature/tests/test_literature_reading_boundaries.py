@@ -109,7 +109,10 @@ def test_text_and_material_available_without_parse_or_search_production_files(in
         with pytest.raises(FileNotFoundError, match="search index is not installed"):
             library.lexical("kinship")
         assert library.contents("document")["units"] == [unit]
-    assert material_metadata(root, "paper", version)["readable"] is True
+    saved = material_metadata(root, "paper", version)
+    assert saved["reading_id"] == READING["reading_id"] and saved["canonical_work_id"] == "paper"
+    assert saved["file_available"] and saved["readable"]
+    assert not saved["keyword_searchable"] and not saved["semantic_searchable"]
     assert material_metadata(root, "metadata", version)["readable"] is False
 
 
@@ -123,7 +126,9 @@ def test_pdf_and_catalogue_remain_available_without_text(installed):
         assert library.document_source("document")["pdf_path"] == str(root / "paper.pdf")
         with pytest.raises(FileNotFoundError, match="text is not installed"):
             library.contents("document")
-    assert material_metadata(root, "paper", version)["readable"] is False
+    saved = material_metadata(root, "paper", version)
+    assert saved["file_available"] and not saved["readable"]
+    assert not saved["keyword_searchable"] and not saved["semantic_searchable"]
 
 
 def test_native_book_uses_same_reader_with_chapter_source(installed):
@@ -233,3 +238,47 @@ def test_unselected_document_cannot_be_opened_as_current_source(installed):
         pytest.raises(LiteratureDocumentNotFound, match="not selected"),
     ):
         library.document_source("other-document")
+
+
+def test_catalogue_paging_reads_only_requested_file_states_and_reuses_order(installed, monkeypatch):
+    from research_literature.search.catalogue import catalogue_keys
+
+    root, _, _ = installed
+    calls = []
+    original = LiteratureKnowledgeBase.availability
+
+    def counted(library, did):
+        calls.append(did)
+        return original(library, did)
+
+    monkeypatch.setattr(LiteratureKnowledgeBase, "availability", counted)
+    with LiteratureKnowledgeBase(root) as library:
+        assert not library.catalogue("title")
+        assert not library.hybrid("test", None, work_ids=["metadata"], trace=(trace := {}))
+        assert trace == {"channels": [], "status": "no_selected_text"}
+        page = library.catalogue_page(query="a", limit=1)
+        assert page["total"] == 2 and page["items"][0]["work_id"] == "metadata"
+        hits = catalogue_keys.cache_info().hits
+    with LiteratureKnowledgeBase(root) as library:
+        page = library.catalogue_page(query="a", limit=1, offset=1)
+        assert page["total"] == 2 and page["items"][0]["work_id"] == "paper"
+        assert calls == [None, "document"]
+        assert catalogue_keys.cache_info().hits == hits + 1
+        assert library.holdings()["availability_counts"]["readable"] == 1
+        assert library.holdings()["work_count"] == 2
+
+
+def test_selected_coverage_uses_installed_paths_without_claiming_verification(installed):
+    from research_literature.catalog.source_store import SourceStore, build_lexical
+
+    root, _, _ = installed
+    store = SourceStore(root)
+    coverage = store.coverage()
+    assert coverage["readable_documents"] == 1
+    assert not coverage["hybrid_artifacts_present"] and coverage["lexical_documents"] == 0
+    assert not coverage["index_verified"] and not coverage["hybrid_runtime_checked"]
+    with pytest.raises(ValueError, match="selected release"):
+        store.lexical("kinship")
+    with pytest.raises(ValueError, match="published library"):
+        build_lexical(root)
+    assert not (root / "search").exists()

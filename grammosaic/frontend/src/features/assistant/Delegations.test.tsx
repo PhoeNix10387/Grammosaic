@@ -13,6 +13,30 @@ vi.mock("../../shared/api/client", async () => ({
   request: vi.fn(),
 }));
 
+it("counts requested versions by delivery status even if the displayed list changes", () => {
+  const show = (visible: string[], pending: string[]) => {
+    const study = { server: {
+      id: "r", bag: visible, pending_shelf_item_ids: pending,
+      delegations: [{
+        id: "d", request: "保存两项可复用材料", targets: [], status: "waiting",
+        shelf_delivery: [
+          { id: "a", label: "双数标记" }, { id: "b", label: "继承规则" },
+          { id: "c", label: "原判读", withdrawn: true },
+        ],
+      }],
+    } } as unknown as Study;
+    return <Delegations study={study} openTask={vi.fn()} />;
+  };
+  const view = render(show(["a", "b"], ["b"]));
+  const status = "已备妥 1/2 项可复用材料，继承规则待补充或更新";
+  expect(screen.getByText(status)).toBeTruthy();
+  view.rerender(show([], ["b"]));
+  expect(screen.getByText(status)).toBeTruthy();
+  view.rerender(show([], []));
+  expect(screen.getByText("已备妥 2/2 项可复用材料")).toBeTruthy();
+  view.unmount();
+});
+
 it("opens the actual follow-up and exact table instead of the interrupted parent", () => {
   const open = vi.fn(), product = vi.fn();
   const target = { kind: "code", id: "run-1", artifact_name: "comparison.csv" };

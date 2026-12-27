@@ -54,8 +54,8 @@ def test_parallel_meanings_keep_two_columns_and_exact_frozen_reading(journey):
         {"query": {"variables": pair["column_ids"]}},
     )
     assert response.status == "ok", response
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.tool_feedback import compact, evidence_reading
+    from grammosaic.research.evidence_readings import resolve
 
     receipt = response.model_dump(mode="json")
     projected = compact(receipt)

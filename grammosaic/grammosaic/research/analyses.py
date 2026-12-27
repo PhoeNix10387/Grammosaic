@@ -3,11 +3,12 @@
 from uuid import uuid4
 
 from pydantic import ConfigDict, Field, field_validator
-from sqlalchemy import select, text
+from sqlalchemy import text
 
-from grammosaic.app.storage import CodeRunRow, CommonSampleRow, VisualizationRow
+from grammosaic.app.storage import CodeRunRow, VisualizationRow
 from grammosaic.errors import ConflictError, NotFoundError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.common_samples import sample_summaries
 from grammosaic.research.objects import Operation
 
 
@@ -102,15 +103,9 @@ def save(service, owner, research_id, command, analysis_id=None, *, task_context
         value.update(title=command.title, question=command.question)
         if command.common_sample_refs:
             refs = list(dict.fromkeys([*value["common_sample_refs"], *command.common_sample_refs]))
-            existing = set(
-                session.scalars(
-                    select(CommonSampleRow.ref).where(
-                        CommonSampleRow.research_id == research_id,
-                        CommonSampleRow.ref.in_(command.common_sample_refs),
-                    )
-                )
-            )
-            if existing != set(command.common_sample_refs):
+            # A restricted sample is a view of its frozen parent, never a second stored row.
+            existing = sample_summaries(session, research_id, command.common_sample_refs)
+            if existing.keys() != set(command.common_sample_refs):
                 raise NotFoundError("样本不属于本研究")
             value["common_sample_refs"] = refs
         record.payload = {

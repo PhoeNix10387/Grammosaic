@@ -8,6 +8,9 @@ from math import sqrt
 
 import numpy as np
 
+from .centering import fit_center
+from .measurement_values import _identifier
+
 
 def fit_reduction_values(columns, numeric, *, algorithm, names=None, category_labels=None):
     """Fit ordered columns; return JSON-compatible fixed features, axes and inertia.
@@ -44,33 +47,36 @@ def fit_reduction_values(columns, numeric, *, algorithm, names=None, category_la
             a = np.asarray(values, dtype=float)
             if not np.isfinite(a).all():
                 raise ValueError(f"Continuous input {i} is constant or nonfinite in fitting scope")
-            mean, scale = float(a.mean()), float(a.std(ddof=0))
-            if not np.isfinite(scale) or scale == 0:
+            fitted = fit_center(a)
+            if fitted.sd == 0:
                 raise ValueError(f"Continuous input {i} is constant or nonfinite in fitting scope")
             specs.append(
                 dict(
                     variable_id=i,
                     category=None,
                     label=names.get(i, i),
-                    center=mean,
-                    scale=scale,
+                    center=fitted.mean,
+                    origin=fitted.origin,
+                    offset=fitted.offset,
+                    scale=fitted.sd,
                 )
             )
-            features.append((a - mean) / scale)
+            features.append(fitted.center(a) / fitted.sd)
         else:
-            categories = sorted({str(v) for v in values})
+            codes = list(map(_identifier, values))
+            categories = sorted(set(codes))
             if len(categories) < 2:
                 raise ValueError(f"Categorical input {i} has fewer than two fitted categories")
-            labels = category_labels.get(i, {})
+            labels = {_identifier(k): str(v) for k, v in category_labels.get(i, {}).items()}
             for category in categories:
-                a = np.asarray([str(v) == category for v in values], dtype=float)
+                a = np.asarray([v == category for v in codes], dtype=float)
                 p = float(a.mean())
                 scale = sqrt(p * (q if algorithm == "mca" else 1))
                 specs.append(
                     dict(
                         variable_id=i,
-                        category=category,
-                        label=labels.get(category, category),
+                        category=category[1],
+                        label=labels.get(category, str(category[1])),
                         center=p,
                         scale=scale,
                     )
@@ -108,19 +114,23 @@ def project_reduction_values(values, parameters):
     projections are undefined and raise ValueError.
     """
     specs = parameters["features"]
-    for identifier in dict.fromkeys(s["variable_id"] for s in specs):
-        categories = {s["category"] for s in specs if s["variable_id"] == identifier}
-        if None not in categories and str(values[identifier]) not in categories:
-            raise ValueError("unseen_category:" + identifier + ":" + str(values[identifier]))
+    observed, matched = {}, set()
     encoded = []
     for feature in specs:
-        value = values[feature["variable_id"]]
-        x = (
-            float(value)
-            if feature["category"] is None
-            else float(str(value) == feature["category"])
-        )
-        encoded.append((x - feature["center"]) / feature["scale"])
+        identifier = feature["variable_id"]
+        value = values[identifier]
+        if feature["category"] is None:
+            deviation = (float(value) - feature["origin"]) - feature["offset"]
+        else:
+            observed[identifier] = _identifier(value)
+            present = observed[identifier] == _identifier(feature["category"])
+            if present:
+                matched.add(identifier)
+            deviation = float(present) - feature["center"]
+        encoded.append(deviation / feature["scale"])
+    for identifier in observed:
+        if identifier not in matched:
+            raise ValueError("unseen_category:" + identifier + ":" + str(values[identifier]))
     with np.errstate(over="ignore", invalid="ignore"):
         projected = np.asarray(encoded) @ np.asarray(parameters["components"]).T
     if not np.isfinite(projected).all():

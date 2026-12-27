@@ -5,11 +5,12 @@ import json
 
 from sqlalchemy import select, text
 
-from grammosaic import assistant
+from grammosaic import policy
 from grammosaic.app.storage import ReceiptRecord, TaskRow
-from grammosaic.assistant.tasks.store import ACTIVE, task_output
+from grammosaic.assistant.tasks.store import task_output
 from grammosaic.errors import ConflictError, StaleVersionError
 from grammosaic.research.operation_receipts import read_receipt, scoped_result
+from grammosaic.research.task_admission import ACTIVE_TASK_STATES
 from grammosaic.research.workspace import now
 
 
@@ -66,7 +67,7 @@ def start(runtime, ctx, args, *, review=None):
     from grammosaic.assistant.tasks.session import initialize_turn, new_turn
     from grammosaic.assistant.tools.worker_scope import allowed_worker_tools
 
-    if not assistant.MULTI_AGENT_ENABLED:
+    if not policy.MULTI_AGENT_ENABLED:
         raise ConflictError("Independent assistant tasks are disabled.")
     digest = _digest(ctx, "worker.start", args)
     with runtime.store.database.session() as session:
@@ -98,7 +99,7 @@ def start(runtime, ctx, args, *, review=None):
         active = list(
             session.scalars(
                 select(TaskRow).where(
-                    TaskRow.research_id == ctx.research_id, TaskRow.status.in_(ACTIVE)
+                    TaskRow.research_id == ctx.research_id, TaskRow.status.in_(ACTIVE_TASK_STATES)
                 )
             )
         )
@@ -234,7 +235,7 @@ def read(runtime, ctx, args):
     completion = _report_review_completion(result, review, artifacts)
     if completion:
         result["report_review_completion"] = completion
-    if result["status"] not in ACTIVE and result["disposition"] != "wait_background":
+    if result["status"] not in ACTIVE_TASK_STATES and result["disposition"] != "wait_background":
         _record_completion_read(runtime, ctx, result)
     return result
 
@@ -300,7 +301,7 @@ def stop(runtime, ctx, args):
             )
         from grammosaic.research.background_work import _status
 
-        if _status("worker", row) in ACTIVE:
+        if _status("worker", row) in ACTIVE_TASK_STATES:
             from grammosaic.research.background_work import stop_for_task
 
             research = runtime.store.service.owned(session, ctx.owner, ctx.research_id)

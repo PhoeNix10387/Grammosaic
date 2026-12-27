@@ -1,6 +1,7 @@
 import type { FindingOriginal } from "../research-history/ResearchHistoryView";
 import { isResearchReference } from "../../shared/ResearchElement";
 import type { ProgressReport } from "../../shared/api/report";
+import { codePart } from "../evidence/codeLocator";
 
 export function reportAddress() {
   const params = new URLSearchParams(window.location.hash.slice(1));
@@ -46,8 +47,12 @@ export function linkReportOriginals(document: Document, report: ProgressReport) 
     runs.set(item.id, run);
     if (typeof item.artifact_name === "string" && item.artifact_name) {
       run.files.add(item.artifact_name);
-      if(Array.isArray(item.row_indices) && item.row_indices.length && link.textContent === "查看原表选区（"+item.row_indices.length+" 行）")
-        link.textContent=item.artifact_name+"（"+item.row_indices.length+" 行）";
+      if (Array.isArray(item.row_indices) && item.row_indices.length &&
+        link.textContent === "查看原表选区（" + item.row_indices.length + " 行）")
+        link.textContent = item.artifact_name + "（" +
+          (item.row_indices.length === 1 ? codePart(item) : item.row_indices.length + " 行") + "）";
+      if (item.member_focus && Array.isArray(item.member_focus.row_indices))
+        link.title = codePart(item);
       if (link.textContent === "打开工作台原件") link.textContent = "打开 " + item.artifact_name;
     } else if (link.textContent === "查看代码运行") {
       run.links.push(link);
@@ -83,7 +88,7 @@ export function originalAt(data: string | null | undefined): FindingOriginal {
     return {kind: "visualization", id: item.visualization_id, reading: item};
   if (item && typeof item.id === "string") {
     if (["record", "passage", "measurement", "observation", "message", "inquiry", "input", "upload"].includes(item.kind) ||
-      (item.kind === "code" && (item.column || item.pointer)))
+      (item.kind === "code" && (item.column || item.pointer || item.version)))
       return {kind: "evidence", target:item};
     if (item.kind === "code" && isResearchReference({...item, run_id: item.id})) return item;
     if (item.kind === "common_sample" && isResearchReference({...item, sample_ref: item.id})) return item;

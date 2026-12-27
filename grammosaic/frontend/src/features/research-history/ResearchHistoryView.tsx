@@ -3,19 +3,18 @@ import type { Catalog } from "./activityWork";
 import type { HistoryReader } from "./useHistoryWindow";
 import type { HistorySelection } from "./researchHistoryProjection";
 import type { Location as EvidenceLocation } from "../evidence/EvidenceReader";
+import type { CodeLocator } from "../evidence/codeLocator";
 import { ResearchTimeline } from "./ResearchTimeline";
 import { ActivityReader } from "./ActivityReader";
 import "./research-history.css";
 
 export type FindingOriginal =
   | { kind: "evidence"; target: EvidenceLocation }
-  | {
+  | (CodeLocator & {
       kind: "code";
       id: string;
       artifact_name?: string | null;
-      selection_ids?: string[] | null;
-      row_indices?: number[] | null;
-    }
+    })
   | { kind: "common_sample"; id: string; sample_reading?: EvidenceLocation["sample_reading"] }
   | {
       kind: "visualization";
@@ -36,6 +35,7 @@ export type HistoryViewProps = {
   onOpen: (node: PathNode) => void;
   onOpenFinding?: (target: FindingOriginal) => void;
   onOpenSource?: (source: { document_id: string; release: string }) => void;
+  onContinue?: (taskId: string, eventId?: number) => void;
   onDiscuss?: (reference: ResearchObjectReference, label?: string) => void;
 };
 

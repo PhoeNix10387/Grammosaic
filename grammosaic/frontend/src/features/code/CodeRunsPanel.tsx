@@ -1,17 +1,19 @@
 import type { ShowReference } from "../../shared/ResearchElement";
 import { SamplingResultView } from "./SamplingResultView";
 import type { FigureReference } from "./chartMemberTables";
-import { memberFile, samplingTableTitle } from "../../shared/samplingArtifacts";
+import { memberFile } from "../../shared/samplingArtifacts";
+import { isTable, outputRoles, published, runReading, runResult } from "./runOutputs";
+import { RunProducts } from "./RunProducts";
+import { useObjectRead } from "../../shared/useObjectRead";
 import { ScientificReadingPanel } from "./ScientificReadingPanel";
 import { ExecutionRecordPanel } from "./ExecutionRecordPanel";
 import { RunScripts } from "./RunScripts";
 import { StopCalculation } from "./StopCalculation";
-import type { ResearchObjectReference } from "../../shared/api/workspace";
 import {
   applicationDescription,
   estimationDescription,
 } from "../analysis/derivedCoverage";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import {
   codeApi,
   type CodeRun,
@@ -25,9 +27,11 @@ import type { components } from "../../shared/api/generated";
 import { Modal } from "../../shared/Modal";
 import { NativeChartEditor, type ChartSaved } from "./NativeChartEditor";
 import { CodeArtifactPreview } from "./CodeArtifactPreview";
+import { CsvSessionNotice } from "./CsvSessionNotice";
+import { CsvSourceDownload } from "./CsvSourceDownload";
 import "./code.css";
 import { FigureTitle, FigureTools } from "./FigureTools";
-import { NativeChartPreview, NativeCodeView } from "./NativeCodeView";
+import { NativeChartPreview, NativeCodeView } from "./LazyNativeCodeView";
 import { Icon } from "../../shared/Icon";
 import { calculationProgress, calculationState } from "./runStatus";
 import { CalculationInputs, CalculationChoices } from "./CalculationReading";
@@ -207,6 +211,7 @@ export function SavedCodeArtifact({
       <ScientificReadingPanel
         key={runId + "/" + artifact.name}
         artifact={artifact}
+        siblings={siblings}
         researchId={researchId}
         runId={runId}
         onReference={onReference}
@@ -249,9 +254,13 @@ export function SavedCodeArtifact({
           </FigureTools>
         </header>
       ) : (
-        <a className="code-source-download" href={artifact.url} download={artifact.name}>
-          {visibleRowIndices ? "下载完整原表" : "下载"} {artifact.name}
-        </a>
+        <>
+          <CsvSessionNotice file={artifact} />
+          <a className="code-source-download" href={artifact.url} download={artifact.name}>
+            {visibleRowIndices ? "下载完整原表" : "下载"} {artifact.name}
+          </a>
+          <CsvSourceDownload file={artifact} />
+        </>
       )}
       {artifact.view_error && (
         <p role="status">
@@ -270,6 +279,7 @@ export function SavedCodeArtifact({
       ) : (
         <CodeArtifactPreview
           name={artifact.name}
+          sha256={artifact.sha256}
           renderTableActions={
             onChartSaved && researchId && runId
               ? (columns, rows) => (
@@ -339,10 +349,220 @@ export function SavedCodeArtifact({
   );
 }
 
+function RunRecord({
+  run,
+  runs,
+  inDirectory,
+  executionHistory,
+  onInspectExecution,
+  onOpenArtifact,
+}: {
+  run: CodeRunSummary;
+  runs: CodeRunSummary[];
+  inDirectory?: boolean;
+  executionHistory?: ReactNode;
+  onInspectExecution?: () => void;
+  onOpenArtifact: (name: string) => void;
+}) {
+  const artifacts = run.artifacts ?? [];
+  const [inspectExecution, setInspectExecution] = useState(false);
+  const read = useObjectRead(
+    JSON.stringify([run.research_id, run.id, run.status]),
+    (signal) => codeApi.read(run.research_id, run.id, signal),
+    undefined,
+    { enabled: inspectExecution, reuseCompleted: true },
+  );
+  const execution = inspectExecution ? read.value : undefined;
+  const executionError = inspectExecution && read.error;
+  const role = inspectExecution && outputRoles(run, runs);
+  const provenance = (
+    <>
+      {execution?.source_refs
+        ?.filter(
+          (source) =>
+            (source.tool === "workspace.requirement.read" ||
+              source.tool === "workspace.requirement.save") &&
+            source.guidance,
+        )
+        .map((source, index) => {
+          const guidance = source.guidance as {
+            text: string;
+            references?: components["schemas"]["CodeReference"][];
+          };
+          return (
+            <details key={index} className="code-guidance">
+              <summary>按专业指导更新</summary>
+              <p>{guidance.text}</p>
+              {guidance.references?.map((reference, index) => (
+                <CodeSelectionSource
+                  key={index}
+                  researchId={run.research_id}
+                  reference={reference}
+                />
+              ))}
+            </details>
+          );
+        })}
+
+      <ResearchElement
+        researchId={run.research_id}
+        reference={{ kind: "code", run_id: run.id, artifact_name: null }}
+        label={run.title}
+        detail="代码执行"
+      />
+    </>
+  );
+  return (
+    <details
+      className="code-run-details"
+      onToggle={(event) => setInspectExecution(event.currentTarget.open)}
+    >
+      <summary onClick={onInspectExecution}>文件、代码与运行记录</summary>
+      {(!inDirectory || inspectExecution) && <RunTiming run={run} />}
+      {inspectExecution && (
+        <>
+          {executionHistory}
+          <p>
+            {run.title}（{run.language === "python" ? "Python" : "R"}，{calculationState(run)}）
+          </p>
+          {execution?.cases?.length ? (
+            <details className="calculation-cases">
+              <summary>查看 {execution.cases.length} 组计算的参数和结果</summary>
+              <ol>
+                {execution.cases.map((item) => {
+                  const result = run.case_results?.find((entry) => entry.key === item.key);
+                  return <li key={item.key}>
+                    <strong>{item.key}</strong>
+                    {result ? {succeeded: "已完成", failed: "失败", interrupted: "未完成", not_run: "未开始"}[result.status] : calculationState(run)}
+                    {result?.elapsed_ms != null && `，用时 ${(result.elapsed_ms / 1000).toFixed(1)} 秒`}
+                    {item.seed != null && `，随机种子 ${item.seed}`}
+                    <code>{item.parameters_json}</code>
+                  </li>;
+                })}
+              </ol>
+            </details>
+          ) : null}
+          {run.error && <p role="alert">{run.error}</p>}
+          {execution?.status === "failed" && execution.recovery_files?.length ? (
+            <details>
+              <summary>有 {execution.recovery_files.length} 个文件可供核验</summary>
+              <p>这些文件来自未完成的计算。助手可以先检查内容是否完整，再决定哪些步骤需要重算。</p>
+              <ul>
+                {execution.recovery_files.map((file) => <li key={file.name}>{file.name}</li>)}
+              </ul>
+            </details>
+          ) : null}
+          {executionError && <p role="alert">{executionError} <button onClick={read.retry}>重试</button></p>}
+          {!execution && !executionError && (
+            <p role="status">正在读取运行记录…</p>
+          )}
+          {provenance}
+          {artifacts.length > 0 && <h4>原始文件与下载</h4>}
+          <div className="code-artifact-list">
+            {role && artifacts.map((artifact) => (
+              <div key={artifact.name}>
+                <ResearchElement
+                  researchId={run.research_id}
+                  reference={{
+                    kind: "code",
+                    run_id: run.id,
+                    artifact_name: artifact.name,
+                  }}
+                  label={artifact.view?.title ?? artifact.science?.title ?? artifact.name}
+                  detail={
+                    artifact.view_error
+                      ? `${artifact.name.endsWith(".pairing.csv") ? "配对摘要不可用" : artifact.name.endsWith(".science.json") ? "结果说明不可用" : "图形声明未发布"}：${artifact.view_error}`
+                      : [role(artifact), (artifact.view || artifact.science) && artifact.name, artifact.size + " 字节"].filter(Boolean).join(" · ")
+                  }
+                  onOpen={() => onOpenArtifact(artifact.name)}
+                />
+                <a className="icon-button" href={artifact.url} download={artifact.name}
+                  aria-label={`下载原文件 ${artifact.name}`} title={`下载原文件 ${artifact.name}`}>
+                  <Icon name="download" size={15} />
+                </a>
+              </div>
+            ))}
+          </div>
+
+          <small>执行 ID {run.id}</small>
+          {execution && (
+            <>
+              <CalculationChoices run={execution} />
+              <h4>原代码</h4>
+              <RunScripts run={execution} />
+              <h4>冻结输入与来源</h4>
+              <CalculationInputs run={execution} />
+              <details>
+                <summary>完整输入、文件身份与来源</summary>
+                <pre>
+                  {JSON.stringify(
+                    {
+                      inputs: execution.inputs,
+                      input_manifest: execution.input_manifest,
+                      source_refs: execution.source_refs,
+                      files: execution.files,
+                      resolved_files: execution.resolved_files,
+                    },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </details>
+              <h4>标准输出</h4>
+              <pre>{execution.stdout || "无标准输出"}</pre>
+              <h4>错误输出</h4>
+              <pre>{execution.stderr || "无错误输出"}</pre>
+              <ExecutionRecordPanel key={execution.id} run={execution} />
+              <p>
+                退出码：{run.exit_code ?? "尚无"}
+                {execution.timeout_seconds != null && `，时限 ${execution.timeout_seconds} 秒`}
+              </p>
+            </>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
+
+export function RunDirectory({
+  runs,
+  links,
+  onOpen,
+  recordsOnly,
+}: {
+  runs: CodeRunSummary[];
+  links?: components["schemas"]["SampleLinks"];
+  onOpen: (id: string, name?: string) => void;
+  recordsOnly?: boolean;
+}) {
+  const sources = new Map(links?.runs?.map((item) => [item.run_id, item]));
+  return (
+    <section className="run-directory" aria-label={recordsOnly ? "运行记录" : "按计算查看成果"}>
+      {runs.map((run) => (
+        <article key={run.id}>
+          <h3>
+            <button type="button" onClick={() => onOpen(run.id)}>
+              <span>{run.title}</span>
+              <small>{calculationState(run)}</small>
+              <Icon name="arrow-right" size={15} />
+            </button>
+          </h3>
+          {!recordsOnly && <RunProducts run={run} runs={runs} linked={sources.get(run.id)}
+            onOpen={(name) => onOpen(run.id, name)} />}
+          <RunRecord run={run} runs={runs} inDirectory
+            onOpenArtifact={(name) => onOpen(run.id, name)} />
+        </article>
+      ))}
+    </section>
+  );
+}
+
 export function CodeRunReading({
   run,
+  runs = [run],
+  standalone,
   artifactName,
-  runOverview = false,
   rowIndices,
   selectionIds,
   memberFocus,
@@ -363,6 +583,8 @@ export function CodeRunReading({
   onReference,
 }: {
   run: CodeRunSummary;
+  runs?: CodeRunSummary[];
+  standalone?: boolean;
   linkedSelection?: ObjectSelection;
   onObjects?: (members: ObjectSelection[]) => void;
   onReference?: ShowReference;
@@ -375,7 +597,6 @@ export function CodeRunReading({
   onInspectExecution?: () => void;
   onSelectReading?: (position: FigureReference) => void;
   artifactName?: string | null;
-  runOverview?: boolean;
   rowIndices?: number[] | null;
   selectionIds?: string[] | null;
   memberFocus?: FigureReference["member_focus"];
@@ -385,51 +606,18 @@ export function CodeRunReading({
   measurementVersion?: string;
 }) {
   const artifacts = run.artifacts ?? [];
-  const replaced = new Set(
-    artifacts.flatMap((item) =>
-      item.view?.replaces?.run_id === run.id
-        ? [item.view.replaces.artifact_name]
-        : [],
-    ),
-  );
-  const currentViews = artifacts.filter((item) => !replaced.has(item.name));
+  const role = outputRoles(run, runs);
   const requested = artifactName
     ? artifacts.find((item) => item.name === artifactName)
-    : runOverview
-      ? null
-      : (currentViews.find((item) => item.view?.primary) ??
-        currentViews.find((item) => item.view) ??
-        currentViews.find((item) => item.science) ??
-        currentViews.find((item) =>
-          artifacts.some((other) => other.name === memberFile(item.name)),
-        ) ??
-        null);
+    : !onOpenArtifact ? runResult(run) : undefined;
   const figureReading =
     !!requested?.view || !!requested?.media_type.startsWith("image/");
-  const readingExecution = !artifactName && !requested;
+  const chooseFile = !figureReading && artifactName && onOpenArtifact &&
+    artifacts.length > (requested ? 1 : 0);
+  const tableRole = !chooseFile && requested && isTable(requested) ? role(requested) : undefined;
+  const readingExecution = !artifactName && (!requested || isTable(requested));
   const readingMeasurements =
     readingExecution || !!requested?.name.endsWith(".measurement.json");
-  const [inspectExecution, setInspectExecution] = useState(false);
-  const [execution, setExecution] = useState<CodeRun>();
-  const [executionError, setExecutionError] = useState("");
-  useEffect(() => {
-    setExecution(undefined);
-    setExecutionError("");
-    if (!inspectExecution || !readingExecution) return;
-    const controller = new AbortController();
-    codeApi
-      .read(run.research_id, run.id, controller.signal)
-      .then((value) => {
-        if (!controller.signal.aborted) setExecution(value);
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted)
-          setExecutionError(
-            cause instanceof Error ? cause.message : "运行记录读取失败",
-          );
-      });
-    return () => controller.abort();
-  }, [inspectExecution, readingExecution, run.research_id, run.id, run.status]);
   const [measurements, setMeasurements] = useState<CodeMeasurementPreview[]>(
     [],
   );
@@ -475,43 +663,11 @@ export function CodeRunReading({
     }
   }
   const [selected, setSelected] = useState<CodeArtifact | null>(null);
-  const provenance = (
-    <>
-      {execution?.source_refs
-        ?.filter(
-          (source) =>
-            (source.tool === "workspace.requirement.read" ||
-              source.tool === "workspace.requirement.save") &&
-            source.guidance,
-        )
-        .map((source, index) => {
-          const guidance = source.guidance as {
-            text: string;
-            references?: components["schemas"]["CodeReference"][];
-          };
-          return (
-            <details key={index} className="code-guidance">
-              <summary>按专业指导更新</summary>
-              <p>{guidance.text}</p>
-              {guidance.references?.map((reference, index) => (
-                <CodeSelectionSource
-                  key={index}
-                  researchId={run.research_id}
-                  reference={reference}
-                />
-              ))}
-            </details>
-          );
-        })}
-
-      <ResearchElement
-        researchId={run.research_id}
-        reference={{ kind: "code", run_id: run.id, artifact_name: null }}
-        label={run.title}
-        detail="代码执行"
-      />
-    </>
-  );
+  // A discussion opens its cited result in place. Related readings use
+  // their own dialog so closing them restores the original item and filter.
+  const otherResults = requested?.science && !onOpenArtifact
+    ? artifacts.filter((item) => item.science && item.name !== requested.name)
+    : [];
   return (
     <section
       className={
@@ -519,37 +675,60 @@ export function CodeRunReading({
       }
       aria-label="代码执行与原产物"
     >
-      {!figureReading &&
-        artifactName &&
-        onOpenArtifact &&
-        artifacts.length > 1 && (
-          <div className="artifact-picker">
+      {!!otherResults.length && (
+        <nav className="scientific-sources" aria-label="同次计算的其他结果">
+          <small>同次计算的其他结果</small>
+          {otherResults.map((item) => {
+            const title = item.science!.title;
+            const repeated = artifacts.some((a) => a.name !== item.name && a.science?.title === title);
+            return (
+              <button type="button" className="text-button" key={item.name}
+                onClick={() => setSelected(item)}>
+                {title}{repeated && "（" + item.name + "）"}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+      {readingExecution && !requested && (
+        <div className="run-choices">
+          {!standalone && <h3>{run.title}</h3>}
+          <RunProducts run={run} runs={runs}
+            onOpen={(name) => onOpenArtifact ? onOpenArtifact(name)
+              : setSelected(artifacts.find((file) => file.name === name) ?? null)} />
+        </div>
+      )}
+      {!standalone && requested && isTable(requested) && (
+        <h3 className="run-output-title">{run.title}</h3>
+      )}
+      {chooseFile && (
+        <div className="artifact-picker">
           <select
             aria-label="选择本次产物"
-            value={artifactName}
+            value={requested ? artifactName : ""}
             onChange={(e) => onOpenArtifact(e.target.value)}
           >
+            {!requested && <option disabled value="">另选本次运行的文件</option>}
             {artifacts.map((item) => {
               const label = item.science?.title ?? item.view?.title;
-              const kind = item.science ? "逐项结果" : "图表";
+              const kind = role(item);
               const duplicate = label && artifacts.some(other =>
                 other.name !== item.name && (item.science ? other.science?.title : other.view?.title) === label);
               return <option key={item.name} value={item.name}>
                 {label
                   ? (item.name === artifactName ? kind : kind + "　" + label) + (duplicate ? "（" + item.name + "）" : "")
-                  : samplingTableTitle(item.name, artifacts) ?? item.name}
+                  : kind + "　" + item.name}
               </option>;
             })}
           </select>
-          {!requested?.view && figureNavigation && <div className="figure-return">{figureNavigation}</div>}
-          </div>
-        )}
+        </div>
+      )}
       {measurementError && <p role="alert">{measurementError}</p>}
       {readingMeasurements && !!measurements.length && (
         <div className="code-measurement-list" aria-label="可保存的测量材料">
           {measurements
             .filter(
-              (item) => readingExecution || item.artifact_name === artifactName,
+              (item) => readingExecution || item.artifact_name === requested?.name,
             )
             .map((measurement) => (
               <article
@@ -611,12 +790,12 @@ export function CodeRunReading({
                     }
                   >
                     {measurement.in_bag
-                      ? "已在材料架"
+                      ? "已固定"
                       : saving === measurement.artifact_name
                         ? "正在保存…"
                         : measurement.material_id
-                          ? "重新加入材料架"
-                          : "保存到材料架"}
+                          ? "重新固定"
+                          : "保存到研究"}
                   </button>
                 )}
               </article>
@@ -628,12 +807,9 @@ export function CodeRunReading({
           原引用的文件 {artifactName} 已无法在本次运行中找到。
         </p>
       )}
-      {runOverview && <h4>{run.title}</h4>}
       {!artifacts.length && <p>这次执行尚无保存产物。</p>}
-      {!requested?.view && !figureReading && (!artifactName || !onOpenArtifact || artifacts.length <= 1) && figureNavigation && (
-        <div className="figure-return">{figureNavigation}</div>
-      )}
       <div className="code-artifact-viewport">
+        {tableRole && tableRole !== "数表" && <small className="run-table-role">{tableRole}</small>}
         {requested?.view ? (
           <NativeCodeView
             key={`${run.id}:${requested.name}`}
@@ -698,117 +874,21 @@ export function CodeRunReading({
       </div>
       {requested && figureFindings}
       {!readingExecution && run.error && <p role="alert">{run.error}</p>}
-      {readingExecution && (
-        <details
-          className="code-run-details"
-          onToggle={(event) => setInspectExecution(event.currentTarget.open)}
-        >
-          <summary onClick={onInspectExecution}>文件、代码与运行记录</summary>
-          {executionHistory}
-          <p>
-            {run.title}（{run.language === "python" ? "Python" : "R"}，{calculationState(run)}）
-          </p>
-          <RunTiming run={run} />
-          {execution?.cases?.length ? (
-            <details className="calculation-cases">
-              <summary>查看 {execution.cases.length} 组计算的参数和结果</summary>
-              <ol>
-                {execution.cases.map((item) => {
-                  const result = run.case_results?.find((entry) => entry.key === item.key);
-                  return <li key={item.key}>
-                    <strong>{item.key}</strong>
-                    {result ? {succeeded: "已完成", failed: "失败", interrupted: "未完成", not_run: "未开始"}[result.status] : calculationState(run)}
-                    {result?.elapsed_ms != null && `，用时 ${(result.elapsed_ms / 1000).toFixed(1)} 秒`}
-                    {item.seed != null && `，随机种子 ${item.seed}`}
-                    <code>{item.parameters_json}</code>
-                  </li>;
-                })}
-              </ol>
-            </details>
-          ) : null}
-          {run.error && <p role="alert">{run.error}</p>}
-          {execution?.status === "failed" && execution.recovery_files?.length ? (
-            <details>
-              <summary>有 {execution.recovery_files.length} 个文件可供核验</summary>
-              <p>这些文件来自未完成的计算。助手可以先检查内容是否完整，再决定哪些步骤需要重算。</p>
-              <ul>
-                {execution.recovery_files.map((file) => <li key={file.name}>{file.name}</li>)}
-              </ul>
-            </details>
-          ) : null}
-          {executionError && <p role="alert">{executionError}</p>}
-          {inspectExecution && !execution && !executionError && (
-            <p role="status">正在读取运行记录…</p>
-          )}
-          {provenance}
-          {artifacts.length > 0 && <h4>原始文件与下载</h4>}
-          <div className="code-artifact-list">
-            {artifacts.map((artifact) => (
-              <ResearchElement
-                key={artifact.name}
-                researchId={run.research_id}
-                reference={{
-                  kind: "code",
-                  run_id: run.id,
-                  artifact_name: artifact.name,
-                }}
-                label={artifact.science?.title ?? artifact.name}
-                selected={artifact.name === artifactName}
-                detail={
-                  artifact.view_error
-                    ? `${artifact.name.endsWith(".pairing.csv") ? "配对摘要不可用" : artifact.name.endsWith(".science.json") ? "结果说明不可用" : "图形声明未发布"}：${artifact.view_error}`
-                    : `${artifact.media_type} · ${artifact.size} 字节`
-                }
-                onOpen={() =>
-                  onOpenArtifact
-                    ? onOpenArtifact(artifact.name)
-                    : artifact.name.endsWith(".measurement.json")
-                      ? undefined
-                      : setSelected(artifact)
-                }
-              />
-            ))}
-          </div>
-
-          <small>执行 ID {run.id}</small>
-          {execution && (
-            <>
-              <CalculationChoices run={execution} />
-              <h4>原代码</h4>
-              <RunScripts run={execution} />
-              <h4>输入与来源</h4>
-              <CalculationInputs run={execution} />
-              <details>
-                <summary>完整输入、文件身份与来源</summary>
-                <pre>
-                  {JSON.stringify(
-                    {
-                      inputs: execution.inputs,
-                      source_refs: execution.source_refs,
-                      files: execution.files,
-                      resolved_files: execution.resolved_files,
-                    },
-                    null,
-                    2,
-                  )}
-                </pre>
-              </details>
-              <h4>标准输出</h4>
-              <pre>{execution.stdout || "无标准输出"}</pre>
-              <h4>错误输出</h4>
-              <pre>{execution.stderr || "无错误输出"}</pre>
-              <ExecutionRecordPanel key={execution.id} run={execution} />
-              <p>
-                退出码：{run.exit_code ?? "尚无"}
-                {execution.timeout_seconds != null && `，时限 ${execution.timeout_seconds} 秒`}
-              </p>
-            </>
-          )}
-        </details>
+      {(readingExecution || standalone) && (
+        <RunRecord
+          run={run}
+          runs={runs}
+          executionHistory={executionHistory}
+          onInspectExecution={onInspectExecution}
+          onOpenArtifact={(name) => {
+            if (onOpenArtifact) onOpenArtifact(name);
+            else setSelected(artifacts.find((file) => file.name === name) ?? null);
+          }}
+        />
       )}
       {selected && (
         <Modal
-          title={selected.name}
+          title={selected.science?.title ?? selected.name}
           layout="reading"
           className="code-artifact-reading"
           discussionReference={{
@@ -861,7 +941,9 @@ export function CodeRunsPanel({
   refresh,
   emptyAction,
   reading,
-  runOverview = false,
+  expectedDigest,
+  overview,
+  standalone,
   onSelectReading,
   onOpen,
   onSaved,
@@ -886,7 +968,10 @@ export function CodeRunsPanel({
   error: string;
   refresh: () => void;
   emptyAction?: ReactNode;
-  runOverview?: boolean;
+  overview?: ReactNode;
+  /** An independent result has its own heading and no analysis-level run directory. */
+  standalone?: boolean;
+  expectedDigest?: string;
   reading?: {
     run_id: string;
     artifact_name?: string | null;
@@ -914,7 +999,7 @@ export function CodeRunsPanel({
     if (active) setOpenedResearch(research);
   }, [active, research]);
   const availableFigures = runs.flatMap((candidate) =>
-    candidate.status === "succeeded" || candidate.case_results?.some((item) => item.status === "succeeded")
+    published(candidate)
       ? (candidate.artifacts ?? [])
           .filter(
             (artifact) =>
@@ -938,33 +1023,13 @@ export function CodeRunsPanel({
         ({ run, artifact }) => !replaced.has(`${run.id}:${artifact.name}`),
       )
     : availableFigures;
-  const defaultFigure = [...figures].sort((left, right) =>
-    (right.run.created_at ?? "").localeCompare(left.run.created_at ?? ""),
-  )[0];
-  const run =
-    runs.find((item) => item.id === reading?.run_id) ??
-    (!reading
-      ? (defaultFigure?.run ??
-        runs.find(
-          (item) => item.status === "succeeded" && item.artifacts?.length,
-        ) ??
-        runs[0])
-      : undefined);
-  const artifactName = runOverview
-    ? null
-    : (reading?.artifact_name ??
-      (!reading && defaultFigure && defaultFigure.run.id === run?.id
-        ? (figures.find(
-            (item) => item.run.id === run?.id && item.artifact.view?.primary,
-          )?.artifact.name ?? defaultFigure.artifact.name)
-        : undefined) ??
-      run?.artifacts?.find((item) => item.view?.primary)?.name ??
-      run?.artifacts?.find((item) => item.view)?.name ??
-      figures.find((item) => item.run.id === run?.id)?.artifact.name ??
-      run?.artifacts?.find((item) =>
-        run.artifacts?.some((other) => other.name === memberFile(item.name)),
-      )?.name ??
-      run?.artifacts?.[0]?.name);
+  const { run, artifactName, artifact } = runReading(runs, reading, !!overview);
+  const changed = !!(
+    expectedDigest &&
+    artifact &&
+    artifact.sha256 !== expectedDigest
+  );
+  const unavailable = changed || (!!artifactName && !artifact);
   const figureIndex = figures.findIndex(
     (item) => item.run.id === run?.id && item.artifact.name === artifactName,
   );
@@ -975,17 +1040,13 @@ export function CodeRunsPanel({
   // The workspace owns following. A reader only initializes its own selection;
   // new figures must not override a user who has paused the shared navigation.
   useEffect(() => {
-    if (active && run && (!reading || (!reading.artifact_name && artifactName)))
+    if (active && run && !unavailable && (!reading || (!reading.artifact_name && artifactName)))
       onOpen(run.id, artifactName ?? null);
-  }, [active, run?.id, artifactName, reading]);
+  }, [active, run?.id, artifactName, unavailable, reading]);
   useLayoutEffect(() => {
-    if (
-      !active ||
-      run?.artifacts?.some((item) => item.name === artifactName && item.view)
-    )
-      return;
+    if (!active || (artifact?.view && !unavailable)) return;
     onReference?.(
-      run
+      run && !unavailable
         ? {
             kind: "code",
             run_id: run.id,
@@ -996,8 +1057,16 @@ export function CodeRunsPanel({
           }
         : null,
     );
-  }, [active, run?.id, artifactName, JSON.stringify(reading)]);
+  }, [
+    active,
+    run?.id,
+    artifactName,
+    unavailable,
+    !!artifact?.view,
+    JSON.stringify(reading),
+  ]);
   const figureNavigation =
+    (artifact?.view || artifact?.media_type.startsWith("image/")) &&
     (figures.length > 1 ||
       (figures.length === 1 &&
         (figures[0].run.id !== run?.id ||
@@ -1013,9 +1082,14 @@ export function CodeRunsPanel({
             title={figureTitle(artifact)}
             onClick={() => openFigure(index)}
           >
-            {figures.length === 1
-              ? <strong>返回图表</strong>
-              : <><strong>图 {index + 1}</strong><span>{figureTitle(artifact)}</span></>}
+            {figures.length === 1 ? (
+              <strong>返回图表</strong>
+            ) : (
+              <>
+                <strong>图 {index + 1}</strong>
+                <span>{figureTitle(artifact)}</span>
+              </>
+            )}
           </button>
         ))}
       </nav>
@@ -1075,26 +1149,44 @@ export function CodeRunsPanel({
             <span role="status">
               <strong>{item.title}</strong>
               <span>{calculationProgress(item)}</span>
-              {item.progress?.program?.total != null && item.progress.program.completed != null && (
-                <progress
-                  aria-label={item.title}
-                  value={item.progress.program.completed}
-                  max={item.progress.program.total}
-                />
-              )}
+              {item.progress?.program?.total != null &&
+                item.progress.program.completed != null && (
+                  <progress
+                    aria-label={item.title}
+                    value={item.progress.program.completed}
+                    max={item.progress.program.total}
+                  />
+                )}
             </span>
-            <StopCalculation research={research} id={item.id} refresh={refresh} />
+            <StopCalculation
+              research={research}
+              id={item.id}
+              refresh={refresh}
+            />
           </div>
         ))}
       {error && <p role="alert">{error}</p>}
       {busy && !runs.length && <p role="status">正在读取研究产物…</p>}
-      {run && (active || openedResearch === research) ? (
+      {!reading && (overview || runs.length > 1) ? (
+        overview || <RunDirectory runs={runs} onOpen={(id, name) => onOpen(id, name ?? null)} />
+      ) : changed ? (
+        <div role="alert" className="analysis-start">
+          <p>
+            当前文件「{artifactName}
+            」与上次阅读的版本不一致。请刷新核对，或返回上一页。
+          </p>
+          <button className="text-button" disabled={busy} onClick={refresh}>
+            刷新产物
+          </button>
+        </div>
+      ) : run && (active || openedResearch === research) ? (
         <CodeRunReading
           key={run.id}
           run={run}
+          standalone={standalone}
           executionHistory={
             <div className="code-execution-history">
-              <label>
+              {runs.length > 1 && <label>
                 代码执行记录
                 <select
                   aria-label="代码执行记录"
@@ -1107,7 +1199,7 @@ export function CodeRunsPanel({
                     </option>
                   ))}
                 </select>
-              </label>
+              </label>}
               <button disabled={busy} onClick={refresh}>
                 刷新产物
               </button>
@@ -1125,7 +1217,7 @@ export function CodeRunsPanel({
           activeReader={active}
           onSelectReading={active ? onSelectReading : undefined}
           figureToolbar={figureToolbar}
-          runOverview={runOverview}
+          runs={runs}
           artifactName={artifactName}
           rowIndices={reading?.row_indices}
           selectionIds={reading?.selection_ids}

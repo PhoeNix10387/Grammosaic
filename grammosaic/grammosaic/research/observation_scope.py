@@ -196,7 +196,16 @@ def pairing_scope(service, study, root, sample, chosen):
         for column, material in candidate["materials"].items()
         for r in material["records"]
     ]
+    materials = {}
+    for column, material in candidate["materials"].items():
+        exclusions = [e["reason"] for e in candidate["exclusions"] if e["column_id"] == column]
+        materials[column] = {
+            "object_keys": material["object_keys"],
+            "status": exclusions[0] if exclusions else "usable",
+            "exclusions": exclusions,
+        }
     return {
+        "materials": materials,
         "candidate_read": {
             "tool": "exploration.sample",
             "arguments": query.model_dump(exclude_unset=True),

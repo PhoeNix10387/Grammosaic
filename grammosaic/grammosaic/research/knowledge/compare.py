@@ -11,7 +11,7 @@ from grammosaic.app.storage import StudyKnowledgeRow
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.knowledge import store, tables
-from grammosaic.research.knowledge.adoption import key_index
+from grammosaic.research.knowledge.identity import KeyAlignment, read_pair
 from grammosaic.research.knowledge.models import Index, Text
 
 
@@ -29,6 +29,9 @@ class CompareReadings(Model):
     left: Text = Field(description="First exact edition id.")
     right: Text = Field(
         description="Second exact edition id, possibly the same table with other fields."
+    )
+    key_alignment: KeyAlignment | None = Field(
+        default=None, description="Required for record comparisons across independent key spaces."
     )
     fields: list[Alignment] | None = Field(
         default=None,
@@ -64,11 +67,12 @@ def display(row):
     return result
 
 
-def cell(row, field):
+def cell(row, field, unavailable):
     return {
         "field": field,
         "meaning": row["fields"][field],
         "undetermined": row["unknown"].get(field, []),
+        "empty_string_is_category": not unavailable(field, ""),
     }
 
 
@@ -85,12 +89,12 @@ def unchecked(query, left, right):
     ]
 
 
-def compare_tables(session, query, rows):
-    (a, old), (b, new) = [tables.table_data(session, item) for item in rows]
-    if len(a["key"]) != len(b["key"]):
-        return {"alignment": "unresolved_key_dimensions", "records": []}
+def compare_tables(query, rows, sides, status):
+    (a, old, old_index), (b, new, new_index) = sides
     cols = unchecked(query, a, b)
-    old_index, new_index = key_index(a, old), key_index(b, new)
+    if status == "unresolved":
+        return {"alignment": "unresolved_identity", "records": []}
+    old_unknown, new_unknown = tables.undetermined_codes(a), tables.undetermined_codes(b)
     details = []
     counters = [Counter() for _ in cols]
     joint = Counter()
@@ -105,8 +109,8 @@ def compare_tables(session, query, rows):
         if role == "common":
             for rank, spec in enumerate(cols):
                 x, y = old[i][spec.left], new[j][spec.right]
-                missing_left = x in a["unknown"].get(spec.left, [])
-                missing_right = y in b["unknown"].get(spec.right, [])
+                missing_left = old_unknown(spec.left, x)
+                missing_right = new_unknown(spec.right, y)
                 count = counters[rank]
                 count["raw_equal" if x == y else "raw_different"] += 1
                 count[
@@ -135,12 +139,16 @@ def compare_tables(session, query, rows):
         matched += 1
         if not start < matched <= start + query.limit:
             continue
-        result = {"key": list(key), "membership": role, "changed_fields": changed}
-        for side, row, index, records in (("left", rows[0], i, old), ("right", rows[1], j, new)):
+        result = {"key": list(key[1:]), "membership": role, "changed_fields": changed}
+        for side, row, index, records, info in (
+            ("left", rows[0], i, old, a),
+            ("right", rows[1], j, new, b),
+        ):
             if index is None:
                 continue
             record = {
                 "index": index,
+                "key": [records[index][k] for k in info["key"]],
                 "values": {
                     getattr(spec, side): records[index][getattr(spec, side)] for spec in cols
                 },
@@ -153,8 +161,8 @@ def compare_tables(session, query, rows):
     for spec, count in zip(cols, counters, strict=True):
         checks.append(
             dict(
-                left=cell(a, spec.left),
-                right=cell(b, spec.right),
+                left=cell(a, spec.left, old_unknown),
+                right=cell(b, spec.right, new_unknown),
                 relation=spec.relation,
                 reason=spec.reason,
                 **{
@@ -171,8 +179,7 @@ def compare_tables(session, query, rows):
             )
         )
     return dict(
-        alignment="by_declared_keys_in_order",
-        unit_labels_equal=a["unit"] == b["unit"],
+        alignment="by_explicit_pairs" if status == "mapped" else "by_declared_keys_in_order",
         membership=dict(
             common=len(shared), left_only=len(old) - len(shared), right_only=len(new) - len(shared)
         ),
@@ -200,9 +207,15 @@ def compare(service, owner, study, query, *, assistant=False):
             "sources": compare_sources(*rows),
         }
         if all(r.payload.get("table") for r in rows):
-            result.update(compare_tables(session, query, rows))
+            sides, identity = read_pair(session, rows, query.key_alignment)
+            for name, (info, _, _) in zip(("left", "right"), sides, strict=True):
+                result[name]["table"].update(
+                    key_namespace=info["key_namespace"], key_meanings=info["key_meanings"]
+                )
+            result.update(identity, unit_labels_equal=sides[0][0]["unit"] == sides[1][0]["unit"])
+            result.update(compare_tables(query, rows, sides, identity["identity"]["status"]))
         else:
-            if query.fields:
+            if query.fields or query.key_alignment:
                 raise InvalidInputError("只有两边都有编码表时才能比较选定字段。")
             result["alignment"] = "readings_only"
         if assistant:

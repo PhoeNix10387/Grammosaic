@@ -1,0 +1,85 @@
+.table-browser {
+  container: sample-tables / inline-size;
+}
+.table-browser > article:has(> .table-uses-toggle) {
+  grid-template-columns: minmax(0, 1fr) minmax(11em, max-content) auto auto;
+}
+.table-uses-toggle {
+  justify-self: end;
+  white-space: nowrap;
+}
+.table-browser button.table-uses-toggle[aria-expanded="true"] {
+  background: var(--color-selected-surface);
+}
+.table-uses {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 6px 12px;
+  border-inline-start: 2px solid var(--color-primary);
+  background: var(--color-surface-soft);
+  font-size: var(--text-control);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  cursor: auto;
+}
+.table-uses[hidden] {
+  display: none;
+}
+.table-use-group,
+.table-uses > details {
+  border-block-start: 1px solid var(--color-border);
+  margin-block-start: 5px;
+  padding-block: 5px;
+}
+.table-uses summary {
+  cursor: pointer;
+  padding: 3px 5px;
+}
+.table-uses summary:hover {
+  color: var(--color-primary);
+}
+.table-use-line,
+.table-use-input {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+.table-uses button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.table-browser .table-uses .table-use-analysis {
+  font-weight: 600;
+  color: var(--color-text);
+}
+.table-use-note,
+.table-use-line > span,
+.table-use-input,
+.table-use-run summary span,
+.table-uses > p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.table-use-note {
+  padding-inline-start: 5px;
+}
+.table-use-run summary span {
+  margin-inline-start: 12px;
+}
+.table-use-run > div {
+  margin-inline-start: 1.4em;
+}
+.table-use-input + .table-use-input {
+  margin-block-start: 3px;
+}
+@container sample-tables (max-width: 900px) {
+  .table-browser > article:has(> .table-uses-toggle) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .table-browser > article:has(> .table-uses-toggle) .table-controls {
+    grid-column: 1;
+    justify-content: start;
+  }
+}

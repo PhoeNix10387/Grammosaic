@@ -7,6 +7,7 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | Saved tables, fits, draws or other artifacts | [Describe individual results, their provenance and scoped diagnostics](docs/results.md) |
 | Weighted observations or measurement columns | [Describe distributions, transform values and reduce dimensions](docs/measurements.md#description-transformation-and-dimension-reduction) |
 | Tree paths, coordinates or multiple contributions per observation | [Build dependence structures and align observations](docs/dependence.md#phylogeny-space-and-observation-mapping) |
+| Fixed study sites and a proposed spatial range | [Check site variances and correlations as the mesh changes](docs/dependence.md#check-spatial-resolution-at-the-analysis-sites) and [compare spatial and tree covariance](docs/dependence.md#overlap-of-tree-and-spatial-covariance) |
 | A target average or contrast under repeated, related observations | [Inspect group concentration, crossed scores and covariance sensitivity](docs/dependence.md#uncertainty-at-a-fixed-target) |
 | Posterior draws, thresholds or residual scales | [Calculate predictions, likelihoods and paired score differences](docs/prediction.md#posterior-draws-and-predictive-comparisons) |
 | Replicated observations or pointwise log likelihoods | [Check a feature of the observed data or evaluate held-out prediction](docs/prediction.md#predictive-checks-and-held-out-evaluation) |
@@ -14,13 +15,20 @@ Statistical tools for Python and R. Choose the sample, model and statistic to su
 | A numerical runner or saved artifact directory | [Run, seal and verify numerical jobs](docs/execution.md) |
 | An eligible population or estimates from multiple imputations | [Examine sample selection and sensitivity to missing data](docs/measurements.md#sample-selection-and-missing-data) |
 | A society-level gap or a sensitivity contrast | [Compare observed, reweighted and multiply completed estimates and check coverage](docs/completion.md) |
+| Entire groups missing a binary society measurement | [Find attainable shares and tipping counts, then assess supported group scenarios](docs/whole-groups.md) |
 | A partially recorded mean or category share | [Generate supported donor completions and pool a fixed estimate](docs/imputation.md), then [validate the same imputer on held-out units](docs/imputation-validation.md) |
-| Named samples with stable units, values and weights | [Compare estimates, support, replacement paths, repeated sampling and identification bounds](docs/sensitivity.md), then [compare joint source checks](docs/verification.md) |
+| Several records for one language, possibly in different groups | [Allocate contributions, restrict members and recover the rows behind a contrast](docs/sensitivity.md#allocating-contributions-and-estimating-a-contrast) |
+| Named samples with stable units, values and weights | [Compare estimates, support and replacement paths](docs/sensitivity.md#a-fixed-statistic-on-aligned-records) and [inspect paired bootstrap results](docs/sensitivity.md#paired-language-bootstrap) |
+| A sampling frame with repeated contributions | [Draw units, reuse selections across estimators and inspect unsuccessful draws](docs/sensitivity.md#stratified-random-draws) |
+| Competing links, incomplete observations or uncertain eligibility | [Propagate assignments](docs/sensitivity.md#linkage-with-incomplete-outcomes), [bound a quantity](docs/sensitivity.md#identification-with-unfinished-observations) and [compare joint source checks](docs/verification.md) |
 | Known targets, auxiliary values and group labels | [Compare predictions on masked observations within groups and across families and areas](docs/masked-validation.md) |
+| Alternative predictors for a specified event, with work identifiers | [Evaluate fixed, strict and fallback strategies on shared outer folds](docs/auxiliary-prediction.md) |
 
-Version 0.1.0 supports Python 3.12 and depends on NumPy, SciPy and Pydantic. For development, install with `pip install -e '.[dev]'` and run `pytest` and `ruff check .`. The R spatial routines use INLA, fmesher and Matrix. PSIS-LOO uses the R package loo.
+Version 0.1.0 supports Python 3.12 and depends on NumPy, SciPy and Pydantic. From the package directory, install with `python -m pip install -e '.[dev]'` and run `python -m pytest` and `ruff check .`. Install pandas to include the optional data frame and nullable value tests.
 
-Each scientific reference chapter identifies the published sources for its methods. In code, `research_methods.method_references.method_references(*keys)` returns the citation, canonical URL and supported methodological step for the requested entries in the [method reference catalogue](src/research_methods/method_references.json). Cite the applicable source beside the method in a research output and cite the study artifact for its empirical results.
+The R spatial routines use INLA, fmesher and Matrix. PSIS-LOO uses the R package loo. Install jsonlite in R to read frozen regressions and the reference catalogue or to write result manifests.
+
+Use the [method reference catalogue](src/research_methods/method_references.json) to cite published methods in [Python or R results](docs/results.md#method-references-in-python-and-r). Keep the evidence for study-specific assumptions and the empirical result with the analysis.
 
 ## Quick start
 

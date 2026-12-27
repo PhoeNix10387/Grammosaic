@@ -16,8 +16,20 @@ failed <- regression_numerics(list(ok=FALSE,misc=list(mode.status=2,warnings="ab
 stopifnot(failed$mode_status==2,!failed$solver_ok,failed$warnings=="aborted",
           is.na(regression_numerics(list())$mode_status),
           is.na(regression_numerics(list(mode=list(mode.status=1),misc=list(mode.status=0)))$mode_status))
+signal <- function(...) regression_solver_status(regression_numerics(list(...)))
+stopifnot(signal()=="unknown", signal(ok=FALSE)=="failed",
+          signal(ok=TRUE)=="unknown", signal(mode=list(mode.status=0))=="unknown",
+          signal(ok=TRUE,mode=list(mode.status=0),misc=list(mode.status=1))=="unknown",
+          signal(ok=TRUE,misc=list(mode.status=1))=="warning",
+          signal(ok=TRUE,warnings="precision",mode=list(mode.status=0))=="warning",
+          signal(ok=TRUE,mode=list(mode.status=0))=="ok",
+          regression_solver_status(NULL,"prior")=="not_applicable")
+bad <- list(numerics=failed,observed_design=X)
+stopifnot(regression_responses(bad)$solver_status=="failed",
+          grepl("Solver failed",try(regression_joint_draws(bad),silent=TRUE)))
 for (path in args[-(1:2)]) {
   z <- read_regression_input(path)
+  stopifnot(identical(z$input_sha256,unname(tools::sha256sum(path))))
   stopifnot(identical(rownames(z$B), names(z$y)), identical(rownames(z$spatial$language_A),names(z$y)),
     max(abs(z$spatial$language_A[2,] - (z$spatial$A[2,]+z$spatial$A[3,])/2)) < 1e-10,
     max(abs(Matrix::rowSums(z$B^2)-1)) < 1e-10,
@@ -27,8 +39,17 @@ for (path in args[-(1:2)]) {
     identical(names(prior$effects),c("phylogeny","space")),
     isTRUE(all.equal(unname(prior$eta),unname(prior$beta%*%t(z$X)+
       prior$effects$phylogeny+prior$effects$space))),
-    identical(regression_responses(prior)$origin,"prior"))
+    identical(regression_responses(prior)$origin,"prior"),
+    identical(regression_responses(prior)$solver_status,"not_applicable"),
+    identical(regression_responses(prior)$input_sha256,z$input_sha256))
   if(z$outcome$family == "gaussian") {
+    broken <- jsonlite::read_json(path)
+    invalid <- tempfile()
+    for (point in list(list(15,NULL),list(15),list(15,20,30),list(TRUE,15))) {
+      broken$spatial$points[[1]] <- point
+      jsonlite::write_json(broken,invalid,auto_unbox=TRUE,digits=NA)
+      stopifnot(grepl("frozen matrix",try(read_regression_input(invalid),silent=TRUE)))
+    }
     set.seed(991)
     # Known shared ancestry by parity, with one shared branch of length one.
     n <- length(z$y)
@@ -50,6 +71,14 @@ for (path in args[-(1:2)]) {
                                num.threads="1:1",logdens=FALSE,compute.mean=FALSE)
     A <- as.matrix(z$spatial$language_A)
     target <- A%*%Vc%*%t(A)
+    # The diagnostic follows individual sites before the language projection.
+    points <- as.matrix(z$spatial$A)
+    positions <- points%*%Vc%*%t(points)
+    diag_sites <- spherical_diagnostics(z$spatial,2000,.8)
+    ij <- as.matrix(diag_sites$pairs[c("from","to")])
+    stopifnot(max(abs(diag_sites$sites$variance-diag(positions)))<1e-10,
+              max(abs(diag_sites$pairs$covariance-positions[ij]))<1e-10,
+              max(abs(diag_sites$pairs$correlation-cov2cor(positions)[ij]))<1e-10)
     # Independent, dense projection of the two kernels on exactly this design.
     P <- diag(n)-z$X%*%solve(crossprod(z$X),t(z$X))
     partial <- function(x) {
@@ -81,6 +110,9 @@ for (path in args[-(1:2)]) {
   raised[,"beta:x"] <- raised[,"beta:x"] + 1
   result <- regression_responses(r, list(observed=NULL, raised=raised, identical=NULL),
                                  reference="observed", n=64L, seed=4L)
+  stopifnot(identical(result$numerics,r$numerics),
+            identical(result$solver_status,regression_solver_status(r$numerics)),
+            identical(result$seed,4L),identical(result$input_sha256,z$input_sha256))
   d <- result$differences
   stopifnot(all(result$estimates$lower <= result$estimates$median),
             all(result$estimates$median <= result$estimates$upper),

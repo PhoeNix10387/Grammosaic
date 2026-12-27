@@ -1,6 +1,7 @@
 """Native tool contracts bind issued scientific identities at the tool boundary."""
 
 import json
+from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid5
 
 from grammosaic.assistant.tools.capability_routes import OBJECT_READERS
@@ -45,6 +46,17 @@ def opening_tools(permitted, references=()):
     return sorted(names & set(permitted))
 
 
+def _record_inputs(reading):
+    # Only the chart projection can issue these controls. Never descend into
+    # arbitrary "items" arrays, which may be data from an uploaded document.
+    for key in ("visual_selection", "selected_marks"):
+        chart = reading.get(key)
+        if not isinstance(chart, dict):
+            continue
+        for mark in _views(chart.get("items")):
+            yield from _views(mark.get("record_inputs"))
+
+
 def computation_inputs(reading):
     """Only host-issued bindings on a current object. Never traverse document text or rows."""
     if not isinstance(reading, dict) or reading.get("status") in {"error", "unavailable"}:
@@ -79,6 +91,8 @@ def computation_inputs(reading):
             kinds.update(computation_inputs({"member_input": reading[key].get("member_input")}))
             denominator = ((reading[key].get("focus") or {}).get("denominator") or {})
             kinds.update(computation_inputs({"member_input": denominator.get("member_input")}))
+    for entry in _record_inputs(reading):
+        kinds.update(computation_inputs({"selected_file": entry.get("selected_file")}))
     if reading.get("workspace_import") and "artifact" in kinds:
         kinds.add("script")
     if any(
@@ -90,6 +104,13 @@ def computation_inputs(reading):
 
 
 def receipt_inputs(receipt):
+    if receipt.get("tool") == "workspace.read" and receipt.get("status") == "ok":
+        trace = (receipt.get("data") or {}).get("evidence") or {}
+        if (trace.get("target") or trace.get("position") or {}).get("kind") == "code":
+            kinds = computation_inputs(trace.get("original"))
+            for link in trace.get("inputs", ()):
+                kinds.update(computation_inputs(link))
+            return kinds
     if receipt.get("tool") not in {
         "workspace.reference", "code.artifact", "research.files", "code.read", "exploration.sample",
         "web.import_data",
@@ -101,91 +122,211 @@ def receipt_inputs(receipt):
     return kinds
 
 
+# Traverse only views that the host constructs. In particular, values supplied by an
+# artifact, table, knowledge edition or an arbitrary evidence pointer are not views.
+_VIEW_GROUPS = frozenset({
+    "artifacts", "saved_tables", "files", "resolved_files", "input_files",
+    "visual_selection", "selected_marks", "focus", "denominator", "missing_diagnosis",
+    "common_samples", "common_sample", "matched_sample", "descriptive", "diagnosis",
+    "left", "right", "selected_passages", "publication", "publications", "categories",
+    "priorities", "source_tables", "object_lookup", "objects", "candidates", "matches",
+    "card", "retrieval_paths", "targets", "background_status", "pairing_scenarios",
+    "source_details", "sections", "documents",
+    "active_work", "completed_code_runs", "current_work", "index", "references",
+    "memory", "workers", "reports", "readings", "analyses", "visualizations", "evidence_uses",
+})
+_ACTION_SLOTS = frozenset({
+    "read", "read_match", "next_search", "workspace_import", "other_saved_runs",
+    "all_matches", "outline", "expand", "public_source_directory",
+    "designs", "runs", "report", "details",
+})
+
+
+def _views(value):
+    if isinstance(value, dict):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        yield from (item for item in value if isinstance(item, dict))
+
+
+def _actions(view):
+    for field, item in view.items():
+        if (field == "records" and isinstance(item, dict)
+                and item.get("tool") == "exploration.diagnose"):
+            yield item
+        elif field.endswith("_reads") and isinstance(item, dict):
+            yield from (action for action in item.values() if isinstance(action, dict))
+        elif field in _ACTION_SLOTS or field.endswith(("_read", "_reads")):
+            yield from _views(item)
+
+
+def _receipt_views(receipt):
+    """Use the verified reader and the selected position, never fields inside raw content."""
+    data = receipt.get("data")
+    if not isinstance(data, dict):
+        return
+    tool = receipt.get("tool")
+    body = data.get("value")
+    if tool == "evidence.result":
+        reference = receipt.get("object_ref") or (receipt.get("input") or {}).get("result_ref")
+        if not isinstance(reference, str):
+            return
+        path = reference.partition("#")[2]
+        issuer = receipt.get("reading_tool")
+        if not path:
+            if (isinstance(body, dict) and body.get("result_ref") == reference
+                    and isinstance(body.get("data"), dict)):
+                yield body
+        elif issuer and issuer != tool:
+            if path == "/data" and isinstance(body, dict):
+                yield {"tool": issuer, "data": body}
+            elif path == "/data/value":
+                yield {"tool": issuer, "data": data}
+            elif (path == "/data/value/members"
+                  and issuer in ("workspace.reference", "workspace.visualization.read")):
+                yield from _views(body)
+        return
+    yield data
+    if isinstance(body, dict):
+        if (tool == "code.execute" and receipt.get("projection") == "code_execution_receipt"
+                and body.get("status") == "succeeded"):
+            # Show the computed preview before offering optional edits to its script.
+            body = {k: v for k, v in body.items() if k not in {"workspace_import", "saved_tables"}}
+        yield body
+        if tool == "data.connections" and body.get("kind") == "coverage":
+            yield from _views((body.get("summary") or {}).get("matched_sample"))
+        if tool == "research.memory":
+            yield from _views(body.get("entries"))
+    if tool in {
+        "code.list", "variables.read", "variables.source", "variables.keyword",
+        "variables.semantic", "literature.keyword", "literature.hybrid",
+        "literature.catalogue", "evidence.sources",
+    }:
+        yield from _views(data.get("items"))
+    if tool == "workspace.read" and isinstance(data.get("evidence"), dict):
+        yield from _views(data["evidence"].get("original"))
+
+
 def direct_readers(permitted, *projections):
-    """Expose permitted native readers advertised by host-projected receipts."""
-    remaining = set(permitted) & RECEIPT_READERS
+    """Resolve actions only in host navigation slots, never by searching document content."""
+    allowed = set(permitted) & RECEIPT_READERS
     names = set()
 
-    def add(name):
-        if name in remaining:
-            remaining.remove(name)
-            names.add(name)
+    def action(item):
+        tool = item.get("tool")
+        if isinstance(tool, str) and isinstance(item.get("arguments"), dict):
+            names.add(tool)
 
-    pending = list(projections)
-    while pending and remaining:
-        value = pending.pop()
-        if isinstance(value, (list, tuple)):
-            pending.extend(item for item in value if isinstance(item, dict))
+    pending = [view for projection in projections for view in _views(projection)]
+    while pending:
+        view = pending.pop()
+        tool = view.get("tool")
+        if isinstance(tool, str) and isinstance(view.get("arguments"), dict):
+            action(view)
             continue
-        if not isinstance(value, dict):
+        for item in _actions(view):
+            action(item)
+        for entry in _record_inputs(view):
+            if isinstance(entry.get("read"), dict):
+                action(entry["read"])
+        locator = view.get("locate_text")
+        if (isinstance(locator, dict) and locator.get("tool") == "evidence.find_passages"
+                and isinstance(locator.get("result_ref"), str)):
+            names.add("evidence.find_passages")
+        for field in _VIEW_GROUPS.intersection(view):
+            pending.extend(_views(view[field]))
+        if isinstance(view.get("sample_ref"), str):
+            names.update(("exploration.sample", "exploration.diagnose"))
+            if view.get("view") in ("quality", "evidence"):
+                names.update(("exploration.pairing", "exploration.pairing_compare"))
+            elif view.get("matching"):
+                names.add("exploration.pairing")
+        if view.get("design_ref") or view.get("design_refs") or view.get("formation_version"):
+            names.add("exploration.form")
+        if view.get("scenario_ref"):
+            names.add("exploration.pairing")
+        if not isinstance(tool, str):
             continue
-        if isinstance(value.get("sample_ref"), str):
-            add("exploration.sample")
-            add("exploration.diagnose")
-            if value.get("matching") or value.get("view") in {"quality", "evidence"}:
-                add("exploration.pairing")
-                if value.get("view") in {"quality", "evidence"}:
-                    add("exploration.pairing_compare")
-        if value.get("design_ref") or value.get("design_refs") or value.get("formation_version"):
-            add("exploration.form")
-        if value.get("scenario_ref"):
-            add("exploration.pairing")
-        tool = value.get("tool")
+        pending.extend(_receipt_views(view))
+        data = view.get("data") or {}
+        if not isinstance(data, dict):
+            continue
         if tool == "knowledge.find":
-            add("knowledge.read")
-        if tool == "knowledge.read" and ((value.get("data") or {}).get("value") or {}).get("table"):
-            add("knowledge.rows")
-        if isinstance(tool, str) and isinstance(value.get("arguments"), dict):
-            add(tool)
-            continue
-        if tool == "code.execute" and value.get("projection") == "code_execution_receipt":
-            run = (value.get("data") or {}).get("value") or {}
-            if run.get("status") == "succeeded":
-                # An execution already supplies the preview. Opening a specific
-                # artifact or its run exposes its basis or script authoring tools.
-                # A new fork is an optional edit, not a reader of the result.
-                run = {
-                    k: v for k, v in run.items() if k not in {"workspace_import", "saved_tables"}
-                }
-                value = {**value, "data": {"value": run}}
-        if isinstance(tool, str) and isinstance(value.get("result_ref"), str):
-            add("evidence.result")
+            names.add("knowledge.read")
+        if tool == "knowledge.read" and (data.get("value") or {}).get("table"):
+            names.add("knowledge.rows")
+        if isinstance(view.get("result_ref"), str):
+            names.add("evidence.result")
             if tool == "evidence.find_passages":
-                add(tool)
+                names.add(tool)
             if tool == "evidence.sources" and any(
-                item.get("available_for_writing") and item.get("tool") in {
+                item.get("available_for_writing") and item.get("tool") in (
                     "literature.contents", "literature.read", "web.fetch", "research.files"
-                }
-                for item in (value.get("data") or {}).get("items", [])
+                )
+                for item in _views(data.get("items"))
             ):
-                add("evidence.find_passages")
-            if tool == "literature.web" and not value.get("available_for_writing"):
-                add("web.fetch")
+                names.add("evidence.find_passages")
+            if tool == "literature.web" and not view.get("available_for_writing"):
+                names.add("web.fetch")
         if tool in ("literature.keyword", "literature.hybrid", "code.list"):
-            data = value.get("data") or {}
-            items = data.get("items") or []
+            items = data.get("items")
             if data.get("view") == "passage_matches" and any(
-                item.get("source_ref") for item in items
+                item.get("source_ref") for item in _views(items)
             ):
-                add("literature.read")
+                names.add("literature.read")
             if tool == "code.list":
-                if any(item.get("id") or item.get("run_id") for item in items):
-                    add("code.read")
-                if any(item.get("artifacts") or item.get("artifact_name") for item in items):
-                    add("code.artifact")
-        # Visit the projected navigation, skipping raw payload fields.
-        for key, item in value.items():
-            if key in {
-                "arguments", "input", "content", "rows", "draws", "columns", "units", "passages",
-            }:
-                continue
-            if isinstance(item, (dict, list, tuple)):
-                pending.append(item)
-    return sorted(names)
+                if any(item.get("id") or item.get("run_id") for item in _views(items)):
+                    names.add("code.read")
+                if any(i.get("artifacts") or i.get("artifact_name") for i in _views(items)):
+                    names.add("code.artifact")
+    return sorted(names & allowed)
 
 
 class NativeBindings:
     """Domain bindings shared by schema publication and validated host invocation."""
+
+    @property
+    def workspace_read_only(self):
+        return self.requirements.background_delivery or self.ctx.worker_scope is not None
+
+    def model_tool(self, name):
+        """Use the same role projection for the unopened index and the opened contract."""
+        tool = self.tools.tools[name]
+        if name != "code.workspace" or not self.workspace_read_only:
+            return tool
+        return replace(
+            tool,
+            discovery_summary="List, read, search or diff saved scripts.",
+            description=(
+                "Inspect saved files. List entries or supply name to read, search a literal "
+                "query or diff against a parent or from_name/from_revision. Use revision for "
+                "historical source and start_line/line_count to page."
+            ),
+        )
+
+    @staticmethod
+    def _worker_reference(reference, index):
+        path = f"references.{index}"
+        if not isinstance(reference, dict):
+            raise ValueError(f"{path}: supply a research object reference.")
+        pattern = reference.get("missing_pattern")
+        if pattern is None:
+            return reference
+        path += ".missing_pattern"
+        if not isinstance(pattern, list):
+            raise ValueError(f"{path}: supply an array of missingness reasons or null.")
+        reasons = {}
+        for position, item in enumerate(pattern):
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("column_id"), str)
+                or not isinstance(item.get("reason"), str)
+            ):
+                raise ValueError(f"{path}.{position}: supply a column_id and reason as strings.")
+            if item["column_id"] in reasons:
+                raise ValueError(f"{path}.{position}: give only one reason per column_id.")
+            reasons[item["column_id"]] = item["reason"]
+        return {**reference, "missing_pattern": reasons}
 
     def model_arguments(self, name, schema):
         if "operation_id" in schema.get("properties", {}) and self.tools.tools[name].effect in {
@@ -208,27 +349,26 @@ class NativeBindings:
             ]
         if name.startswith("knowledge."):
             from grammosaic.assistant.tools.knowledge_bindings import unbind
-            args = unbind(name,args)
+            args = unbind(name, args)
         if name == "research.worker.start" and "references" in args:
-            references = [dict(reference) for reference in args["references"]]
-            for reference in references:
-                pattern = reference.get("missing_pattern")
-                if isinstance(pattern, list):
-                    reasons = {item["column_id"]: item["reason"] for item in pattern}
-                    if len(reasons) != len(pattern):
-                        raise ValueError(
-                            "Each selected column must have a single missingness reason"
-                        )
-                    reference["missing_pattern"] = reasons
-            args["references"] = references
+            if not isinstance(args["references"], list):
+                raise ValueError("references: supply an array of research object references.")
+            args["references"] = [
+                self._worker_reference(reference, index)
+                for index, reference in enumerate(args["references"])
+            ]
         if name == "workspace.proposal.create":
+            measurements = args.get("measurements")
+            if not isinstance(measurements, list) or not measurements:
+                raise ValueError("measurements: supply a nonempty array of measurement IDs.")
             known = self.measurement_references()
-            if any(
-                not isinstance(identity, str) or identity not in known
-                for identity in args["measurements"]
-            ):
-                raise ValueError("Choose measurement IDs from read definitions or saved choices")
-            args["measurements"] = [known[identity] for identity in args["measurements"]]
+            for index, identity in enumerate(measurements):
+                if not isinstance(identity, str) or identity not in known:
+                    raise ValueError(
+                        f"measurements.{index}: choose measurement IDs from read definitions "
+                        "or saved choices."
+                    )
+            args["measurements"] = [known[identity] for identity in measurements]
         if (
             self.tools.tools[name].effect in {"research_action", "workspace_write"}
             and "operation_id" in self.tools.tools[name].input.model_fields
@@ -289,8 +429,8 @@ class NativeBindings:
         arguments = model_parameters(tool.input)
         if name.startswith("knowledge."):
             from grammosaic.assistant.tools.knowledge_bindings import bind
-            bind(name,arguments)
-        if name == "code.workspace" and (self.requirements.background_delivery or self.ctx.worker_scope is not None):
+            bind(name, arguments)
+        if name == "code.workspace" and self.workspace_read_only:
             arguments["properties"]["action"]["enum"] = list(CODE_WORKSPACE_READ_ACTIONS)
             for field in ("text", "from_run_id"):
                 arguments["properties"].pop(field)

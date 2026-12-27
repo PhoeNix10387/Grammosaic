@@ -91,3 +91,16 @@ it("reads units and precision independently of display labels and preserves rare
     chartReading({ ...view.chart, measure: { unit: "fraction" } }).mark(0.9),
   ).toBe("0.9");
 });
+
+it("keeps tenths of percentage points readable on a fractional bar axis", () => {
+  const chart = { ...view.chart, measure: { unit: "fraction" as const, decimals: 1 } };
+  const bar = chartReading(chart);
+  expect(bar.mark(442 / 473)).toBe("0.934");
+  expect(bar.mark(54 / 444)).toBe("0.122");
+  expect(bar.mark(0.99999)).toBe("<1");
+  expect(bar.mark(0.00001)).not.toBe("0");
+  expect(chartReading({ ...chart, measure: { unit: "fraction", decimals: 4 } })
+    .mark(442 / 473)).toBe("0.9345");
+  expect(chartReading({ ...chart, measure: { unit: "value", decimals: 1 } })
+    .mark(442 / 473)).toBe("0.9");
+});

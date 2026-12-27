@@ -1,5 +1,7 @@
 """Installed material scope choices and compilation for frozen scientific inputs."""
 
+import sqlite3
+
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.objects import MaterialScope
@@ -68,6 +70,22 @@ def research_scope_options(service):
         )
         foundation._material_scope_options = options
     return options
+
+
+def classification_labels(service, codes: set[str]) -> dict[str, str]:
+    """Read only requested display names. The saved codes remain authoritative."""
+    requested = codes - {UNKNOWN}
+    if not requested:
+        return {}
+    foundation = service.evidence.foundation
+    try:
+        foundation.check()
+        with foundation.open("glottolog") as reader:
+            rows = reader.table("nodes", ["glottocode", "name"], {"glottocode": sorted(requested)})
+            return {row["glottocode"]: row["name"] for row in rows if row["name"]}
+    except (OSError, ValueError, KeyError, sqlite3.Error):
+        # A detached source directory must not prevent reading an archived version.
+        return {}
 
 
 def normalize_scope(assets, scope: MaterialScope) -> MaterialScope:

@@ -218,6 +218,21 @@ def _records(reader, query):
     )
 
 
+def _record_fields(reader, kind):
+    """Read the schema even when a valid search has no matching records."""
+    if kind in {"measurements", "codes"}:
+        table = "variables" if kind == "measurements" else "codes"
+        fields = reader.source._columns(table, None, raw=False)
+        fields.extend(["source", "source_locator", "measurement_id"])
+        if kind == "measurements":
+            fields.append("object_kind")
+        return list(dict.fromkeys(fields))
+    fields = [r[1] for r in reader.connection.execute("SELECT * FROM pragma_table_info(?)", (kind,))]
+    if kind in {"documents", "sections"}:
+        fields.append("text")
+    return fields
+
+
 def rows(data, query):
     validate(query)
     reader = data._discovery_reader
@@ -233,22 +248,12 @@ def rows(data, query):
     else:
         records = iter(_records(reader, query))
     data._discovery_rows = records
-    first = next(records, None)
-    fields = list(first) if first is not None else []
-    if first is not None and kind in {"documents", "sections"} and "text" not in fields:
-        fields.append("text")
     definitions = [
         {"field": field, "type": "source value; nested objects retain JSON types"}
-        for field in fields
+        for field in _record_fields(reader, kind)
     ]
-
-    def complete():
-        if first is not None:
-            yield first
-        yield from records
-
     return (
-        complete(),
+        records,
         definitions,
         {
             "count_unit": kind,

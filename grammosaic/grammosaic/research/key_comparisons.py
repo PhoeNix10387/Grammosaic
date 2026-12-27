@@ -1,13 +1,14 @@
 """Opt-in proportions and contrasts backed by exact saved CSV records."""
 
 import re
-from decimal import ROUND_HALF_UP, Decimal, DecimalException, Inexact, localcontext
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, StringConstraints, model_validator
 
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
+from grammosaic.research.comparison_members import check_total, read_members, sum_weights
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -99,7 +100,7 @@ class ComparisonMemberSource(_RowFilters):
         description=(
             "Other disjoint subset. Rows matching neither group are out of scope. Omit for an "
             "overall baseline."
-        )
+        ),
     )
     weight_column: Label | None = Field(default=None, description="Original contribution per unit.")
     assignment_column: Label | None = Field(
@@ -125,7 +126,8 @@ class KeyComparison(Model):
         default=None,
         exclude_if=lambda value: value is None,
         description=(
-            "Optional saved unit table for checking membership, contributions and revisions."
+            "Calculate from these eligible units when supplied. Saved summary cells are "
+            "checked against the original counts or weights and retained for inspection."
         ),
     )
     kind: Literal["proportion", "baseline_shift", "group_contrast"] = Field(
@@ -174,6 +176,17 @@ def percent_text(rate: float, *, signed=False) -> str:
     return f"{rounded:+.1f}" if signed else f"{rounded:.1f}"
 
 
+def weight_text(value: Decimal) -> str:
+    """Round only the label. Rates and the cited cells retain the original precision."""
+    compact = format(value, ".6g")
+    if value == Decimal(compact):
+        return compact
+    mantissa, mark, exponent = compact.partition("e")
+    if "." in mantissa:
+        mantissa = mantissa.rstrip("0").rstrip(".")
+    return "≈" + mantissa + mark + exponent
+
+
 class ResolvedComparisonGroup(ComparisonGroup):
     numerator_count: int
     denominator_count: int
@@ -185,7 +198,7 @@ class ResolvedComparisonGroup(ComparisonGroup):
 
 
 class ResolvedWeightCell(ComparisonCell):
-    value: str = Field(description="Original CSV text used in the weight sum.")
+    value: str = Field(description="Original CSV text, including any display rounding.")
 
 
 class ResolvedWeightedComparisonGroup(ComparisonGroup):
@@ -196,7 +209,7 @@ class ResolvedWeightedComparisonGroup(ComparisonGroup):
     rate: float
 
     def rate_text(self):
-        sums = f"{self.numerator_weight}/{self.denominator_weight}"
+        sums = f"{weight_text(self.numerator_weight)}/{weight_text(self.denominator_weight)}"
         return f"{self.label}的加权比例为 {percent_text(self.rate)}%（权重和 {sums}）"
 
 
@@ -237,12 +250,12 @@ def select_key_comparison(reference, record):
     return record.key_comparisons[reference.comparison_index]
 
 
-def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
+def resolve_key_comparisons(comparisons, read_table):
     """Read each table once. A None row selection requests all original records."""
     comparisons = list(comparisons)
     requests = {}
     for comparison in comparisons:
-        if verify_members and (source := comparison.member_source):
+        if source := comparison.member_source:
             requests[(source.run_id, source.artifact_name)] = None
         for group in (comparison.focal, comparison.reference):
             if group is not None:
@@ -306,25 +319,11 @@ def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
         if isinstance(source, ComparisonRowCount):
             return len(matching_rows(source))
         values = [cell_value(cell, weighted=weighted) for cell in source]
-        if len(values) == 1:
-            return values[0]
-        if not weighted:
-            return sum(values)
-        try:
-            with localcontext() as context:
-                lowest_place = min(v.as_tuple().exponent for v in values)
-                needed = (
-                    max(v.adjusted() for v in values) - lowest_place + 1 + len(str(len(values)))
-                )
-                context.prec = max(context.prec, min(context.Emax, needed))
-                context.traps[Inexact] = True
-                return sum(values)
-        except DecimalException as error:
-            raise InvalidInputError(
-                "Comparison weights exceed the supported exact decimal sum"
-            ) from error
+        return sum_weights(values) if weighted else sum(values)
 
-    def resolve(group, weighted):
+    def resolve(comparison, side, totals):
+        group = getattr(comparison, side)
+        weighted = comparison.weighting is not None
         numerator_source, denominator_source = group.numerator, group.denominator
         if (
             isinstance(numerator_source, ComparisonRowCount)
@@ -344,6 +343,18 @@ def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
                 total(numerator_source, weighted),
                 total(denominator_source, weighted),
             )
+        if source := comparison.member_source:
+            operands = totals[side]
+            for role, stated in (("numerator", numerator), ("denominator", denominator)):
+                check_total(
+                    source,
+                    side,
+                    role,
+                    operands[role],
+                    stated,
+                    single_cell=weighted and len(getattr(group, role)) == 1,
+                )
+            numerator, denominator = operands["numerator"], operands["denominator"]
         if not 0 <= numerator <= denominator or denominator == 0:
             raise InvalidInputError(
                 f"Comparison group {group.label!r} requires "
@@ -374,9 +385,17 @@ def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
     resolved = []
     for comparison in comparisons:
         weighted = comparison.weighting is not None
-        focal = resolve(comparison.focal, weighted)
+        totals = {}
+        if source := comparison.member_source:
+            _, totals = read_members(
+                source,
+                comparison.kind,
+                *tables[(source.run_id, source.artifact_name)],
+                weighted=weighted,
+            )
+        focal = resolve(comparison, "focal", totals)
         reference = (
-            resolve(comparison.reference, weighted) if comparison.reference is not None else None
+            resolve(comparison, "reference", totals) if comparison.reference is not None else None
         )
         difference = None
         scope = comparison.scope.rstrip()
@@ -384,10 +403,8 @@ def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
         if not scope.endswith(("。", "！", "？", "，", "；", "：")):
             scope += "。" if weighted else "，"
         if weighted:
-            caption = (
-                f"{scope}加权规则为“{comparison.weighting}”。"
-                f"{outcome}：{focal.rate_text()}"
-            )
+            rule = comparison.weighting.rstrip().rstrip("。，；：")
+            caption = f"{scope}加权规则为“{rule}”。{outcome}：{focal.rate_text()}"
         else:
             caption = f"{scope}{outcome}。{focal.rate_text()}"
         if reference is not None:
@@ -411,10 +428,6 @@ def resolve_key_comparisons(comparisons, read_table, *, verify_members=True):
                 caption=caption,
             )
         )
-        if verify_members and (source := comparison.member_source):
-            from grammosaic.research.comparison_members import checked_units
-
-            checked_units(resolved[-1], *tables[(source.run_id, source.artifact_name)])
     return resolved
 
 

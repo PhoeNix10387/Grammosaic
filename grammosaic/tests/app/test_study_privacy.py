@@ -31,9 +31,9 @@ from grammosaic.app.storage import (
 from grammosaic.assistant.tasks.surrogate_threads import ResearchThreadBinding
 from grammosaic.platform.codex_cli import cli_environment
 from grammosaic.research import code, code_workspace, privacy, private_files
-from scripts.ops.initialize_workspace import backup_sqlite
 from scripts.ops.maintain_privacy import maintain
 from scripts.ops.restore_workspace import restore, restore_runtime, snapshot_runtime
+from scripts.ops.workspace_maintenance import backup_sqlite
 from tests.fixtures.workspace import ORIGIN, create, op
 from tests.fixtures.workspace import clients as clients
 

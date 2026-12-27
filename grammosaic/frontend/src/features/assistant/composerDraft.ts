@@ -12,7 +12,6 @@ export type LocalComposer = {
   recommendation?: RecommendationDraft | null;
   reading?: DraftReading;
   newDiscussion?: boolean;
-  quotation?: { taskId: string; excerpt: string; references: Reference[] };
   revision?: QuestionDraft & { event_id: number };
   replies: Record<string, QuestionDraft>;
 };
@@ -37,7 +36,6 @@ export function readComposer(book: BrowserDrafts | undefined, research: string) 
       (d) => d && typeof d.text === "string" && refs(d.references),
     ) ||
     (value.recommendation && !refs(value.recommendation.references)) ||
-    (value.quotation && !refs(value.quotation.references)) ||
     (value.revision && !refs(value.revision.references))
   )
     return;
@@ -50,7 +48,7 @@ export function writeComposer(book: BrowserDrafts, research: string, value: Loca
     value.reading?.reading_cleared ||
     value.references.length ||
     value.recommendation ||
-    value.quotation ||
+    value.reading?.explicitParent ||
     value.revision ||
     Object.values(value.replies).some((d) => d.text || d.references.length);
   book.write("question", research, hasContent ? value : undefined);

@@ -20,6 +20,7 @@ PARTS = {
         "missingness",
         "sample-validation",
         "validation",
+        "auxiliary-prediction",
         "imputation",
         "uploads",
         "reuse",
@@ -59,8 +60,8 @@ def test_registry_exposes_verified_parts_with_readable_summaries():
 
 
 def test_owned_fact_aliases_preserve_envelope_locations():
-    from grammosaic.app.evidence.references import resolve
     from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.research.evidence_readings import resolve
 
     item = {
         "values": {"point": 7},
@@ -121,3 +122,28 @@ def test_measurement_format_examples_parse_with_the_current_declaration_contract
                 for entry in measurement.inputs
             )
         assert len({value.object_key for value in measurement.values}) == len(measurement.values)
+
+
+@pytest.mark.parametrize(
+    "package, part, methods",
+    [
+        ("materials", "sample-validation", ("bootstrap", "cluster-variance")),
+        ("analysis", "regression", ("phylogenetic-bm", "spde")),
+        ("materials", "auxiliary-prediction", ("nested-selection", "probability-score")),
+        (
+            "materials",
+            "imputation",
+            ("partial-identification", "beta-binomial", "whole-group-donor"),
+        ),
+    ],
+)
+def test_scientific_guides_link_from_entry_with_method_sources(package, part, methods):
+    from research_methods.method_references import method_references
+
+    registry = SkillRegistry()
+    assert f"{package}/{part}" in registry.load(package)["content"]
+    guide = registry.load(package, part)
+    assert all(ref in guide["method_references"] for ref in method_references(*methods))
+    assert all(
+        ref["citation"] and ref["url"] and ref["supports"] for ref in guide["method_references"]
+    )

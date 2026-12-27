@@ -1,6 +1,6 @@
 import {expect, it} from "vitest";
 import type {NativeView} from "../../shared/api/code";
-import {chartMemberTables, distributionGroups, memberScopes, relatedTables} from "./chartMemberTables";
+import {calculationTables, chartMemberTables, jointMemberTable, matchesMemberFocus, distributionGroups, memberScopes, relatedTables} from "./chartMemberTables";
 
 it("retains a separate denominator for each mark, unit and identity column on the same table", () => {
   const table = {artifact_name: "sample.csv", row_indices: [3, 9], glottocode_column: "glottocode", sample_members: true};
@@ -42,15 +42,12 @@ function groupedView(): NativeView {
   };
 }
 
-it("recovers a complete older outcome partition and a verified empty numerator by original row identity", () => {
+it("keeps the declared groups even when adjacent heights and counts fit a complete partition", () => {
   const view = groupedView();
   const tables = chartMemberTables(view.selections!, "run", view);
-  expect(tables.map(t => t.proportion)).toEqual([[12], [1,4,7], []].map(numerator => ({
-    numerator, denominator: [1,4,7,12],
-  })));
-  expect(tables[2].name).toBe("people.csv");
-  expect(tables[2].figureDenominators).toEqual([1,4,7,12]);
-  expect(memberScopes(tables[2]).map(s => [s.key, s.rows])).toEqual([["numerator", []], ["denominator", [1,4,7,12]]]);
+  expect(tables.map(t => t.rows)).toEqual([[12], [1, 4, 7]]);
+  expect(tables.map(t => t.proportion)).toEqual([undefined, undefined]);
+  expect(chartMemberTables([view.selections![2]], "run", view)).toEqual([]);
 });
 
 it.each(["overlap", "missing", "unrelated group", "different run", "different unit", "mismatched denominator",
@@ -166,4 +163,95 @@ it("opens an empty outcome only for an exact single-side contribution with the s
   expect(read([share])).toEqual({numerator:[],denominator:[12]});
   view.chart.contributions.run_id = "different";
   expect(read([share])?.numerator).toBeUndefined();
+});
+
+it("separates exclusion reasons from outcomes, even when the reason shares an outcome label", () => {
+  const mark = markFor("a", 0, [7]);
+  const source = mark.sources[1];
+  const [table] = chartMemberTables([{...mark, sources:[
+    {...source, member_role:"numerator"}, {...source, member_role:"denominator", row_indices:[3,7]},
+    {...source, member_role:"excluded", row_indices:[4]},
+    {...source, member_role:"excluded", member_group:"B", row_indices:[11]},
+  ]}], "r");
+  expect(table.rows).toEqual([3,7]);
+  expect(memberScopes(table).map(s=>[s.key,s.rows])).toEqual([
+    ["numerator",[7]],["remainder",[3]],["denominator",[3,7]],
+    ["excluded",[4,11]],["excluded:A",[4]],["excluded:B",[11]],
+  ]);
+});
+
+it("keeps distinct language–society keys on a shared table separate", () => {
+  const mark = markFor("a", 0, [7]);
+  const table = {...mark.sources[1], language_key_column:"language"};
+  const bound = chartMemberTables([{...mark, sources:[
+    {...table, society_key_column:"first"}, {...table, society_key_column:"other"},
+  ]}], "r");
+  expect(bound).toHaveLength(2);
+  expect(bound[0].identity).not.toBe(bound[1].identity);
+});
+
+it("keeps calculation columns and first-use row order without changing explicit members or companions", () => {
+  const view = groupedView();
+  const [a, b, c] = view.selections!;
+  a.sources.push({artifact_name:"evidence.csv",row_indices:[6]});
+  const input = {run_id:"run",artifact_name:"evidence.csv",source_rows_column:"positions"};
+  view.linked_rows = {
+    a: [{...input,row_indices:[9,3]}, {...input,source_rows_column:"more",row_indices:[3,4]}],
+    b: [{...input,row_indices:[9,1]}, {...input,run_id:"other",row_indices:[8]}],
+    c: [],
+  };
+  expect(calculationTables([a,b], view.linked_rows)).toEqual([
+    {calculation:true,runId:"run",name:"evidence.csv",sourceRowsColumn:"positions",rows:[9,3,1]},
+    {calculation:true,runId:"run",name:"evidence.csv",sourceRowsColumn:"more",rows:[3,4]},
+    {calculation:true,runId:"other",name:"evidence.csv",sourceRowsColumn:"positions",rows:[8]},
+  ]);
+  expect(calculationTables([c], view.linked_rows)).toEqual([]);
+  expect(calculationTables([a,b], undefined)).toEqual([]);
+  expect(chartMemberTables([a], "run", view)[0]).toMatchObject({
+    rows:[12], companion:{runId:"run",name:"evidence.csv",rows:[6]},
+  });
+  expect(chartMemberTables([b], "run", view)[0].companion).toBeUndefined();
+});
+
+it("matches confirmed empty roles only to the same run, file, unit and key columns", () => {
+  const view = groupedView();
+  const a = view.selections![0];
+  a.sources[1].member_role = "denominator";
+  const zero = {records:0 as const,run_id:"run",artifact_name:"people.csv",source_rows_column:"positive",
+    member_unit:"person",member_role:"numerator" as const};
+  for (const patch of [{run_id:"other"}, {artifact_name:"other.csv"}, {member_unit:"group"}, {language_key_column:"id"}]) {
+    view.empty_members = {a:[{...zero, ...patch}]};
+    const tables = chartMemberTables([a], "run", view);
+    expect(tables).toHaveLength(2);
+    expect(tables[0].proportion).toEqual({denominator:[12]});
+    expect(tables[1].proportion).toEqual({numerator:[]});
+  }
+  view.empty_members = {a:[zero]};
+  const [matched] = chartMemberTables([a], "run", view);
+  expect(matched.proportion).toEqual({numerator:[],denominator:[12]});
+  expect(a.sources).toHaveLength(2);
+});
+
+it("requires proof of zero for each operand, including on a partitioned chart", () => {
+  const view = groupedView();
+  const [a,b] = view.selections!;
+  for (const mark of [a,b]) {
+    mark.sources[1].member_role = "denominator";
+    mark.sources[1].row_indices = [1,3];
+  }
+  view.group_rates = {partition:true,scale:100,unit:"person",cells:[{count:0,total:2},{count:1,total:2},{count:0,total:3}]};
+  const [zero,unknown] = chartMemberTables([a,b], "run", view);
+  const focus = {run_id:"run",artifact_name:"people.csv",reference_rows:[1,3]};
+  const numerator = {...focus,role:"numerator" as const,row_indices:[]};
+  const remainder = {...focus,role:"remainder" as const,row_indices:[1,3]};
+  expect(matchesMemberFocus(zero,numerator)).toBe(true);
+  expect(matchesMemberFocus(zero,remainder)).toBe(true);
+  for (const table of [unknown, jointMemberTable([zero,unknown],2)!]) {
+    expect(memberScopes(table).map(s=>s.key)).toEqual(["denominator"]);
+    expect(matchesMemberFocus(table,numerator)).toBe(false);
+    expect(matchesMemberFocus(table,remainder)).toBe(false);
+    expect(matchesMemberFocus(table,{...remainder,role:"denominator"})).toBe(true);
+  }
+  view.group_rates.cells[1] = {count:0,total:3};
+  expect(chartMemberTables([b],"run",view)[0].proportion?.numerator).toBeUndefined();
 });

@@ -1,19 +1,16 @@
 """Assistant-facing audit of saved society decisions and their alternatives."""
 
-import json
-import zlib
 from collections import Counter
 from typing import Literal
 
 from pydantic import Field, model_validator
-from sqlalchemy import select
 
-from grammosaic.app.storage import SampleFormationPage
 from grammosaic.errors import ConflictError, InvalidInputError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.common_samples import materialize
 from grammosaic.research.observation_scope import pairing_scope
 from grammosaic.research.pairing_evidence import read_pairing_evidence
+from grammosaic.research.pairing_tables import decision_rows
 
 
 class PairingReview(Model):
@@ -76,17 +73,7 @@ class PairingReview(Model):
 
 def _societies(service, study, sample_ref):
     with service.database.session() as session:
-        pages = session.scalars(
-            select(SampleFormationPage.rows)
-            .where(
-                SampleFormationPage.research_id == study,
-                SampleFormationPage.sample_ref == sample_ref,
-                SampleFormationPage.stage == "pairing_societies",
-            )
-            .order_by(SampleFormationPage.start)
-        )
-        for page in pages:
-            yield from json.loads(zlib.decompress(page))
+        yield from decision_rows(session, study, sample_ref)
 
 
 def _sample_review(service, owner, study, query):
@@ -115,6 +102,7 @@ def _sample_review(service, owner, study, query):
                 match["matching_id"],
                 query.society_key,
                 language_object_ids=query.language_keys,
+                chosen_language_key=chosen["language_key"],
                 offset=query.offset,
                 limit=query.limit,
             )
@@ -244,12 +232,10 @@ def read_pairing(service, owner, study, query):
 
     overview, changes = scenario_data(service, owner, study, query.scenario_ref, "changes")
     args = (service, owner, study, overview["matching"]["matching_id"], changes)
-    _, weights = scenario_data(service, owner, study, query.scenario_ref, "reweighted")
     result = trace_impacts(
         *args,
         sample_ref=overview["sample_ref"],
         scenario_ref=query.scenario_ref,
-        reweighted=weights,
         offset=query.offset,
         limit=query.limit,
     )

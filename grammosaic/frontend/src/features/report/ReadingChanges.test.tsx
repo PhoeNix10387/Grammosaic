@@ -5,6 +5,7 @@ import type { Study } from "../../shared/study";
 import { changesFor, type ReadingUpdate } from "../../shared/api/report";
 import { ReadingChanges } from "./ReadingChanges";
 import { reviewSummary } from "./reportMargins";
+import { otherChanges, type GraphChange } from "../research-history/graphChanges";
 
 vi.mock("../../shared/api/report", () => ({ changesFor: vi.fn() }));
 beforeEach(() => {
@@ -31,6 +32,7 @@ const prior = {
 };
 const update: ReadingUpdate = {
   id: "update-one",
+  question_id: "q",
   question: "位置有差异吗？",
   reason: "分母范围改变",
   before: prior,
@@ -39,7 +41,11 @@ const update: ReadingUpdate = {
     record_id: "b",
     scope: "排除无主导顺序",
     report_id: "new",
-    chart: { run_id: "b", artifact_name: "position.view.json" },
+    chart: {
+      run_id: "b", artifact_name: "position.view.json", selection_ids: ["adposition"],
+      member_focus: { run_id: "source", artifact_name: "members.csv", role: "numerator",
+        row_indices: [1, 3], reference_rows: [1, 3, 5, 7] },
+    },
   },
 };
 const rate = (label: string, n: number, d: number) => ({
@@ -74,7 +80,7 @@ const detailed: ReadingUpdate = {
 const save = vi.fn(),
   openEdition = vi.fn(),
   openChart = vi.fn();
-const view = (reviewed: string[] = [], report_id = "old") => {
+const view = (reviewed: string[] = [], report_id = "old", notify?: (items: ReadingUpdate[] | undefined) => void) => {
   const study = {
     server: { id: "study" },
     context: { reading_place: { reviewed_changes: reviewed } },
@@ -85,11 +91,35 @@ const view = (reviewed: string[] = [], report_id = "old") => {
       study={study}
       revision="q-3"
       target={{ report_id }}
+      onComparisons={notify}
       openEdition={openEdition}
       openChart={openChart}
     />
   );
 };
+it("covers only the same question and original while its comparison is available to read", async () => {
+  const judgment: GraphChange = {
+    kind:"judgment",question:"q",title:update.question,label:"判断已修订",records:["b"],
+  };
+  const report: GraphChange = {kind:"report",title:"同名报告",label:"报告已完成",report:"new"};
+  const separate = [
+    {...judgment,question:"other"},
+    {...judgment,review:true},
+    {...judgment,records:["b","another"]},
+    {...judgment,records:[]},
+    {...report,report:"previous"},
+  ];
+  const changes = [judgment,report,...separate];
+  const notify = vi.fn();
+  check.mockResolvedValue([update]);
+  const ui = render(view([], "old", notify));
+  await waitFor(() => expect(notify).toHaveBeenLastCalledWith([update]));
+  expect(otherChanges(changes, notify.mock.calls.at(-1)![0])).toEqual(separate);
+  expect(check).toHaveBeenCalledOnce();
+  ui.unmount();
+  expect(notify).toHaveBeenLastCalledWith(undefined);
+  expect(otherChanges(changes, notify.mock.calls.at(-1)![0])).toEqual(changes);
+});
 it("reads detail only on demand and marks only the version the researcher opened", async () => {
   check.mockResolvedValueOnce([update]).mockResolvedValueOnce([detailed]).mockResolvedValue([]);
   const rendered = render(view());

@@ -3,6 +3,7 @@ import type { ScientificReading, ResultSource } from "../../shared/api/code";
 import { formatNumericText } from "../../shared/formatNumber";
 import "./scientific-reading.css";
 import { estimateText } from "./CompletionComparison";
+import { AuxiliaryReading, isAuxiliary } from "./AuxiliaryReading";
 
 type Item = ScientificReading["items"][number];
 const impact: Record<string, string> = {
@@ -78,10 +79,19 @@ export function rangeScale(items: Item[]) {
 export function ResultNumbers({
   item,
   scale,
+  summary = false,
 }: {
   item: Item;
   scale?: ReturnType<typeof rangeScale>;
+  summary?: boolean;
 }) {
+  if (
+    item.kind === "diagnostic" && !Object.keys(item.values).length &&
+    item.diagnostics.some(d => d.affects === "calculation" && d.severity === "error")
+  ) {
+    // The detail already shows the reason and its source.
+    return summary ? <div className="scientific-numbers"><strong>计算失败</strong></div> : null;
+  }
   const completion = item.kind === "society_completion";
   const number = (val: Item["values"][string]) =>
     typeof val === "number" && (completion || item.kind === "identification")
@@ -210,6 +220,24 @@ function PredictionReading({item, open}: {item: Item; open?: (source: ResultSour
   </div>;
 }
 
+function RosterLimits({item}: {item: Item}) {
+  const {observed, observed_events, observed_share, possible_min, possible_max,
+    threshold, to_reach, to_exceed} = item.values;
+  const share = (value: number) => estimateText(value, "比例");
+  return <div className="completion-limits">
+    {typeof observed_events === "number" && typeof observed === "number" &&
+      <p>实测　有记录的社会中，<strong>{observed_events} / {observed}</strong> 符合条件
+        {typeof observed_share === "number" && <>（{share(observed_share)}）</>}。</p>}
+    {typeof possible_min === "number" && typeof possible_max === "number" &&
+      <p>固定名单　只改变缺值，比例可在 <strong>{share(possible_min)} 至 {share(possible_max)}</strong> 之间。</p>}
+    {typeof threshold === "number" && <p>
+      以 <strong title={String(threshold)}>{threshold.toLocaleString("en-US", {style:"percent", minimumFractionDigits:2, maximumFractionDigits:12})}</strong> 为界
+      {typeof to_reach === "number" && <>，达到该比例还需 <strong>{to_reach} 例</strong></>}
+      {typeof to_exceed === "number" && <>，严格超过则还需 <strong>{to_exceed} 例</strong></>}。
+    </p>}
+  </div>;
+}
+
 export function ScientificDetail({
   item,
   open,
@@ -224,6 +252,8 @@ export function ScientificDetail({
   children?: ReactNode;
 }) {
   const completion = item.kind === "society_completion";
+  const limits = completion && typeof item.values.possible_min === "number" &&
+    typeof item.values.possible_max === "number";
   const values = Object.entries(item.values).filter(
     ([k]) =>
       !["point", "lower", "upper"].includes(k) &&
@@ -251,16 +281,21 @@ export function ScientificDetail({
     "observed_events",
   ]);
   const prediction = item.kind === "validation";
+  const auxiliary = isAuxiliary(item);
   const main = values.filter(([key, v]) => {
-    if (prediction) return false;
+    if (prediction || auxiliary) return false;
     if (item.kind === "source_check") return ["cost", "additional", "expected", "separated"].includes(key);
+    if (limits && ["eligible", "observed", "missing", "excluded", "unit_count", "numerator",
+      "denominator", "observed_events"].includes(key)) return false;
     if (completion) return primary.has(key) && (v !== 0 ||
       ["observed", "observed_events", "imputed_events", "numerator", "missing", "adjustable"].includes(key));
-    if (item.kind === "identification") return true;
+    if (item.kind === "identification" || item.kind === "holdout") return true;
     return values.length <= 4 || ["numerator", "denominator", "members", "unit_count", "weight"].includes(key) ||
       (v != null && v !== 0 && ["unsupported", "failed", "excluded", "extrapolated"].includes(key));
   });
-  const more = values.filter(pair => !main.includes(pair));
+  const more = values.filter(pair => !main.includes(pair) && !(auxiliary &&
+    ["held_out", "paired", "units", "fallback", "unsupported", "no_selection", "baseline", "alternative"]
+      .includes(pair[0])));
   const metrics = (entries: typeof main) =>
     !!entries.length && (
       <dl>
@@ -306,18 +341,20 @@ export function ScientificDetail({
     <article className="scientific-detail">
       <h4>{item.label}</h4>
       {item.target && item.target !== title && <p>{item.target}</p>}
+      {limits && <RosterLimits item={item}/>}
       {prediction && item.method && <p>{item.method}</p>}
-      {item.contrast && <p>{item.contrast}</p>}
+      {item.contrast && item.contrast !== item.label && <p>{item.contrast}</p>}
       {(item.focal || item.reference) && (
         <p>{[item.focal && "考察" + item.focal, item.reference && "参照为" + item.reference].filter(Boolean).join("，")}</p>
       )}
       {item.weighting && <p>权重规则为{item.weighting}</p>}
       {prediction && <PredictionReading item={item} open={open}/>}
+      {auxiliary && <AuxiliaryReading item={item} open={open}/>}
       {item.scope && <p>{item.scope}</p>}
-      {(!prediction || predictionScore(item) == null || item.interval_status) && <ResultNumbers item={item} />}
+      {!auxiliary && (!prediction || predictionScore(item) == null || item.interval_status) && <ResultNumbers item={item} />}
       {item.interval_status === "reported" && item.interval_method && <p>{item.interval_method}</p>}
       {item.diagnostics.map((d, i) => (
-        <p className="scientific-limitation" key={i}>
+        <p className={d.severity === "note" ? "scientific-note" : "scientific-limitation"} key={i}>
           {impact[d.affects] && (
             <span className="issue-impact">{impact[d.affects]}　</span>
           )}
@@ -333,10 +370,12 @@ export function ScientificDetail({
       {children}
       {(sources || more.length > 0 || (!prediction && item.method) || (item.interval_method && item.interval_status !== "reported") || references.length > 0) && (
         <details className="scientific-check">
-          <summary>核查{prediction ? "比较依据" : "计算依据"}</summary>
+          <summary>{auxiliary ? "核查训练范围、资料来源与概率校准" : prediction ? "核查比较依据" : "核查计算依据"}</summary>
           {sources}
           {!prediction && item.method && <p>{item.method}</p>}
           {item.interval_method && item.interval_status !== "reported" && <p>{item.interval_method}</p>}
+          {auxiliary && more.some(([key]) => key === "bias" || key === "base_bias") &&
+            <p>比例误差为平均预测概率减去实测比例。正值表示高估，负值表示低估。</p>}
           {metrics(more)}
           {references}
         </details>

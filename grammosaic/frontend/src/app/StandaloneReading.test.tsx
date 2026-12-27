@@ -15,6 +15,10 @@ return null;
 afterEach(cleanup);
 it("suspends a hidden independent result and keeps its own run, file and original reading on return",()=>{
   const onReference = vi.fn();
+  const member_focus = {
+    run_id: "other", artifact_name: "source.csv", role: "numerator",
+    row_indices: [7], reference_rows: [3, 5, 7],
+  };
   const props = {
     study: {
       server: { id: "study", analyses: [] },
@@ -24,7 +28,9 @@ it("suspends a hidden independent result and keeps its own run, file and origina
     position: {
       kind: "code",
       run_id: "original-run",
-      artifact_name: "original.csv",
+      artifact_name: "original.view.json",
+      selection_ids: ["a"],
+      member_focus,
     },
 code:{runs:[{id:"original-run"},{id:"other"}],error:"",busy:false,refresh:vi.fn()},
     onReference,
@@ -32,7 +38,7 @@ code:{runs:[{id:"original-run"},{id:"other"}],error:"",busy:false,refresh:vi.fn(
   } as unknown as ComponentProps<typeof StandaloneReading>;
   const view = render(<StandaloneReading {...props} active />);
 const local=observed.results.reading;
-expect(local).toMatchObject({run_id:"original-run",artifact_name:"original.csv"});
+expect(local).toMatchObject({run_id:"original-run",artifact_name:"original.view.json",selection_ids:["a"],member_focus});
 expect(observed.results.runs).toEqual([{id:"original-run"}]);
 expect(observed.results.analysisId).toBeUndefined();
   expect(observed.results.active).toBe(true);

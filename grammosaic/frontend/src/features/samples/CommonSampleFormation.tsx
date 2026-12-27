@@ -80,7 +80,7 @@ const unitNames: Record<string, string> = {
   external_record: "条外部记录",
   original_language: "条语言记录",
   original_society: "条社会记录",
-  fixed_link_or_unlinked_original: "个候选单位",
+  fixed_link_or_unlinked_original: "条记录（配对与未配对对象）",
   language_society_pair: "对语言与社会",
 };
 const pageSize = 20;
@@ -292,12 +292,18 @@ export function SourceRecords({
   );
 }
 
+import type {PairingReuse} from './PairingReview';
+
 export function CommonSampleFormation({
+  startWithPairing,
+  onReusePairing,
   research,
   sample,
   scenario,
   single = false,
 }: {
+  startWithPairing?:boolean;
+  onReusePairing?: (ref:PairingReuse) => void;
   research: string;
   sample: Sample;
   scenario?: string;
@@ -316,6 +322,7 @@ export function CommonSampleFormation({
   const readFormation = (body: string, signal: AbortSignal) =>
     request<FormationPage>(`/researches/${research}/samples/read`, {
       method: "POST",
+      readOnly: true,
       body,
       signal,
     });
@@ -365,6 +372,8 @@ export function CommonSampleFormation({
           <FormationSummary stages={stages} single={single} weighted={sample.weighting === "equal_language"} />
           {sample.unit === "language_society_pair" && (
             <PairingReview
+              startWithPairing={startWithPairing}
+              onReusePairing={onReusePairing}
               key={rootRef}
               columns={sample.columns}
               scenario={scenario}
@@ -404,7 +413,7 @@ export function CommonSampleFormation({
             {stageName(stage)}　{stage.count.toLocaleString()} {unitNames[stage.unit] ?? stage.unit}
             {stage.language_count > 0 && `，涉及 ${stage.language_count.toLocaleString()} 种语言`}
             {stage.society_count > 0 && `，涉及 ${stage.society_count.toLocaleString()} 个社会`}
-            {stage.unit === "fixed_link_or_unlinked_original" && "。包含未配对对象，不能用作配对总数。"}
+            {stage.unit === "fixed_link_or_unlinked_original" && "。候选记录数不能用作配对总数。"}
           </p>
           {stage.exclusion_counts &&
             Object.keys(stage.exclusion_counts).length > 0 && (

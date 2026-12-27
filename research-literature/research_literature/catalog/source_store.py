@@ -298,6 +298,8 @@ class SourceStore:
         return result
 
     def lexical(self, query, limit=20):
+        if (self.root / "current.json").is_file():
+            raise ValueError("Use LiteratureKnowledgeBase.lexical on a selected release")
         terms = re.findall(r"\w+", query)
         if not terms:
             return {"mode": "lexical", "hits": [], "coverage": self.coverage()}
@@ -337,6 +339,15 @@ class SourceStore:
             return bool(row and row[0] and row[1] == passage["representation_id"])
 
     def coverage(self):
+        """Describe installed components separately from the full verification command."""
+        if (self.root / "current.json").is_file():
+            from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+            with LiteratureKnowledgeBase(self.root) as library:
+                return library.installed_coverage()
+        return self._staging_coverage()
+
+    def _staging_coverage(self):
         lexical_path = self.root / "search/lexical.sqlite"
         hybrid_present = all(
             (self.root / "search" / name).is_file()
@@ -497,6 +508,7 @@ class SourceStore:
 
 
 def build_lexical(root):
+    catalog_path(root, write=True)
     target = root / "search/lexical.sqlite"
     if target.exists():
         raise FileExistsError(target)

@@ -76,6 +76,11 @@ def test_real_chart_to_exact_originals(study, reason, count):
         )
         assert len(diag["groups_with_most_selected_members"]) < diag["total_group_rows"]
         assert "exploration.missing_records" in direct_readers(tools.tools, reading)
+        selected = receipt["result_ref"] + "#/data/value/members"
+        original = tools.call(ctx, "evidence.result", {"result_ref": selected})
+        assert original.status == "ok", original.error
+        reopened = compact(original.model_dump(mode="json"), result_lookup=ctx.results.get)
+        assert "exploration.missing_records" in direct_readers(tools.tools, reopened)
         read = diag["original_records_read"]
         args = read["arguments"]
         page = tools.call(ctx, read["tool"], args)
@@ -120,5 +125,42 @@ def test_real_chart_to_exact_originals(study, reason, count):
             assert fractions == sorted(fractions, reverse=True)
             assert sum(g["selected_not_included"] for g in groups) == count
             assert sum(g["eligible"] for g in groups) == diag["counts"]["language"]["eligible"]
+    finally:
+        tools.close()
+
+
+def test_manual_comparison_receipt_preserves_three_scopes(foundation_app):
+    client, service = foundation_app
+    rid, _, owner, materials = setup_study(client, service, ["wals:81A"])
+    query = ResearchExplorationQuery(variables=[materials["wals:81A"]["id"]])
+    data = service.read_exploration(owner, rid, query, full_population=True)
+    keys = [row.object_key for row in data.observations if row.society_area == "Inner Asia"]
+    assert len(keys) == 98
+    request = ExplorationReference(
+        query=query, object_keys=keys, common_sample_ref=data.descriptive.sample_ref,
+        selection_mode="compare",
+    )
+    frozen = freeze_reference(service, owner, rid, request)
+    tools = ResearchTools(service, service.config)
+    try:
+        ctx = tools.begin(owner, rid)
+        ctx.references = [frozen]
+        (receipt,) = read_discussion(tools, ctx)
+        view = compact(receipt, candidate_read=True)["data"]
+        assert "raw_record" not in str(view)
+        assert view["common_sample_ref"] == data.descriptive.sample_ref
+        assert receipt["result_ref"] in view["reuse_selection"]
+        for name, sov, valid, missing in (
+            ("selected", 34, 44, 54),
+            ("remainder", 530, 1332, 1232),
+            ("full", 564, 1376, 1286),
+        ):
+            scope = view["statistics"][name]
+            (column,) = scope["variables"]
+            counts = {item["code"]: item["count"] for item in column["categories"]}
+            assert counts["81A-1"] == sov
+            assert sum(counts.values()) == column["valid_units"] == valid
+            assert column["exclusion_reasons"] == {"no_observation": missing}
+            assert scope["candidate_units"] == valid + missing
     finally:
         tools.close()

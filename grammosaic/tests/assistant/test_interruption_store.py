@@ -96,6 +96,38 @@ def test_multiple_questions_preserve_source_and_resolve_only_its_work(action_lab
     ].interrupted_work.model_dump() == link
 
 
+def test_reply_to_answered_interjection_keeps_work_separate_from_discussion(action_lab):
+    lab = action_lab
+    store = lab.runtime.store
+    history = start(lab, "旧讨论")
+    assert store.write(history["id"], 1, "result", {"text": "停止旧核查。"}, status="succeeded")
+    saved = next(
+        item for item in store.summaries(lab.owner, lab.research["id"]) if item.id == history["id"]
+    )
+    original = start(lab, "核对全表")
+    first = start(lab, "首图为什么缺了几种语言？", references=[{
+        "kind": "activity",
+        "source": {"kind": "message", "id": str(saved.assistant_message_event_id)},
+        "excerpt": "停止旧核查。",
+    }])
+    assert first["parent_id"] == original["id"]
+    assert first["interrupted_work"] == {"task_id": original["id"], "generation": 1}
+    assert store.write(
+        first["id"], 1, "result", {"disposition": "answer", "text": "这些语言缺少编码。"},
+        status="succeeded",
+    )
+    second = start(lab, "再按地区核查这些缺失。", parent_id=first["id"])
+    assert second["parent_id"] == first["id"]
+    assert second["interrupted_work"] == {"task_id": original["id"], "generation": 1}
+    unrelated = start(lab, "结束这一轮", parent_id=history["id"])
+    assert not unrelated.get("interrupted_work")
+    assert store.write(
+        unrelated["id"], 1, "result", {"interrupted_work_disposition": "stopped"},
+        status="succeeded",
+    )
+    assert store.live(original["id"], 1)
+
+
 def test_recovered_question_cannot_stop_a_resumed_parent(action_lab):
     lab = action_lab
     store = lab.runtime.store
@@ -198,7 +230,10 @@ def test_independently_delivered_parent_keeps_its_own_completion(action_lab):
     )
     assert store.write(
         question["id"], 1, "result",
-        {"disposition": "answer", "text": "分母已经核对", "interrupted_work_disposition": "fulfilled"},
+        {
+            "disposition": "answer", "text": "分母已经核对",
+            "interrupted_work_disposition": "fulfilled",
+        },
         status="succeeded",
     )
     original = task(lab, source["id"])

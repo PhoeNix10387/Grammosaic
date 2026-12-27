@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from functools import partial
 
 from jsonschema import Draft202012Validator
 
 from . import discovery_tools, pairing_tools
 from .access import DuplicateObservationError, open_database
 from .read_response import read_response
+from .selection import MAX_SOURCE_ROW
 from .source_rows import source_rows
 from .source_tools import (
     ASSOCIATIONS,
@@ -22,9 +22,7 @@ from .source_tools import (
     resource_source,
     row_summary,
 )
-from .tool_response import ENCODING as ENCODING
-from .tool_response import continuation, next_offset, validate_page
-from .tool_response import json_safe as json_safe
+from .tool_response import ENCODING, continuation, json_safe, next_offset, validate_page
 
 
 def data_catalog(
@@ -69,15 +67,15 @@ def data_catalog(
         )
     if variable_id is not None or document_id is not None:
         raise ValueError("variable_id/document_id require a discovery catalog kind")
-    request = dict(
-        database=database,
-        kind=kind,
-        query=query,
-        dataset_id=dataset_id,
-        society_collection_id=society_collection_id,
-        offset=offset,
-        limit=limit,
-    )
+    request = {
+        "database": database,
+        "kind": kind,
+        "query": query,
+        "dataset_id": dataset_id,
+        "society_collection_id": society_collection_id,
+        "offset": offset,
+        "limit": limit,
+    }
     if database == "language-society":
         return pairing_tools.catalog(
             kind,
@@ -238,38 +236,38 @@ def data_read(
     if output_format not in {"jsonl", "csv"}:
         raise ValueError("output_format must be jsonl or csv")
     search_query = query
-    query = dict(
-        database=database,
-        profile_id=profile_id,
-        side=side,
-        language_object_ids=language_object_ids,
-        society_object_ids=society_object_ids,
-        state=state,
-        source=source,
-        object_ids=object_ids,
-        reference_ids=reference_ids,
-        include_excluded=include_excluded,
-        form=form,
-        variable_ids=variable_ids,
-        collection_ids=collection_ids,
-        society_ids=society_ids,
-        language_ids=language_ids,
-        node_id=node_id,
-        tree_id=tree_id,
-        include_ancestors=include_ancestors,
-        table=table,
-        columns=columns,
-        filters=filters,
-        representation=representation,
-        raw=raw,
-    )
-    discovery_fields = dict(
-        discovery_kind=discovery_kind,
-        variable_id=variable_id,
-        document_id=document_id,
-        query=search_query,
-        dataset_id=dataset_id,
-    )
+    query = {
+        "database": database,
+        "profile_id": profile_id,
+        "side": side,
+        "language_object_ids": language_object_ids,
+        "society_object_ids": society_object_ids,
+        "state": state,
+        "source": source,
+        "object_ids": object_ids,
+        "reference_ids": reference_ids,
+        "include_excluded": include_excluded,
+        "form": form,
+        "variable_ids": variable_ids,
+        "collection_ids": collection_ids,
+        "society_ids": society_ids,
+        "language_ids": language_ids,
+        "node_id": node_id,
+        "tree_id": tree_id,
+        "include_ancestors": include_ancestors,
+        "table": table,
+        "columns": columns,
+        "filters": filters,
+        "representation": representation,
+        "raw": raw,
+    }
+    discovery_fields = {
+        "discovery_kind": discovery_kind,
+        "variable_id": variable_id,
+        "document_id": document_id,
+        "query": search_query,
+        "dataset_id": dataset_id,
+    }
     if form == "discovery":
         query.update(discovery_fields)
         discovery_tools.validate(query)
@@ -330,9 +328,7 @@ def data_read(
             limit=limit,
             output_path=output_path,
             output_format=output_format,
-            prepared_dir=data.path.parent,
-            protected_source_paths=partial(protected_source_paths, data),
-            root=root,
+            protected_paths=protected_source_paths(data, root=root, path=path),
         )
 
 
@@ -413,6 +409,7 @@ _STRING = {"type": "string"}
 _STRINGS = {"type": "array", "items": _STRING}
 _NULL_STRING = {"type": ["string", "null"]}
 _NULL_STRINGS = {"type": ["array", "null"], "items": _STRING}
+_SOURCE_ROW = {"type": "integer", "minimum": 1, "maximum": MAX_SOURCE_ROW}
 _BASE = {"database": {"type": "string", "enum": sorted(DATABASES), "default": "dplace"}}
 _PAGE = {
     "offset": {"type": "integer", "minimum": 0, "default": 0},
@@ -439,9 +436,21 @@ _QUERY_FIELDS = {
     "tree_id": _NULL_STRING,
     "include_ancestors": {"type": "boolean", "default": True},
     "table": _NULL_STRING,
-    "columns": _NULL_STRINGS,
+    "columns": {
+        "type": ["array", "null"],
+        "items": {"type": "string", "minLength": 1},
+        "minItems": 1,
+        "uniqueItems": True,
+        "description": "Distinct field names in output order. Omit for default fields. Discovery returns complete records.",
+    },
     "filters": {
         "type": ["object", "null"],
+        "properties": {
+            "_source_row": {
+                "anyOf": [_SOURCE_ROW, {"type": "array", "items": _SOURCE_ROW}],
+                "description": "One-based original row numbers. Use integers only.",
+            }
+        },
         "additionalProperties": {
             "anyOf": [
                 {"type": ["string", "number", "boolean", "null"]},

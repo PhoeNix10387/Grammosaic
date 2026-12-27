@@ -12,9 +12,10 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..source_catalog import SOURCE_FORMATS
 from .language_analysis import add_analysis
 
-FORMAT = "grambank-prepared-v2"
+FORMAT = SOURCE_FORMATS["grambank"]
 _TABLES = {
     "languages.csv": "languages",
     "parameters.csv": "variables",
@@ -311,7 +312,7 @@ def prepare(source: Path, output: Path) -> dict:
             "INSERT INTO metadata VALUES (?, ?)",
             [
                 (key, json.dumps(value, ensure_ascii=False))
-                for key, value in [("tables", table_info), ("source", source_info)]
+                for key, value in [("format", FORMAT), ("tables", table_info), ("source", source_info)]
             ],
         )
         connection.commit()

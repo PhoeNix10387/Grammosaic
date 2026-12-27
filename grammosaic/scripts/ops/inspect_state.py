@@ -1,16 +1,16 @@
 """Print account counts and table names without credentials."""
 
 import json
-import sqlite3
-from contextlib import closing
 
 from grammosaic.config import ResourceConfig
 from grammosaic.platform.database import sqlite_file
+from scripts.ops.workspace_maintenance import read_database
 
 
 def inspect():
     path = sqlite_file(ResourceConfig().database_url).path
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with read_database(path) as db:
+        db.execute("BEGIN")
         result = {
             "database": str(path),
         }

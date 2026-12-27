@@ -1,5 +1,6 @@
 import { formatNumber } from "../../shared/formatNumber";
-import { DomainVisualizationReading } from "../samples/DomainVisualization";
+import { memberFocusLabel } from "../code/chartMemberTables";
+import { DomainVisualizationReading } from "../samples/LazyDomainVisualization";
 import { CodeRunReading, CodeSelectionSource } from "../code/CodeRunsPanel";
 import { FileReferenceReading } from "../files/DiscussionFiles";
 import { OriginalSelection } from "../evidence/EvidenceReader";
@@ -12,7 +13,8 @@ import { ReductionResult } from "../analysis/ReductionResult";
 import { SavedTransformComparison } from "../analysis/SavedTransformComparison";
 import { useObjectRead } from "../../shared/useObjectRead";
 import { ReadFeedback } from "../../shared/ReadFeedback";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { ReplyReading } from "./ReplyReading";
 import type { components } from "../../shared/api/generated";
 import {
   workspaceApi,
@@ -113,11 +115,10 @@ function FocusedRows({snapshot}: {snapshot:Extract<ReferenceSnapshot,{kind:"code
     ? <SavedRows selection={{columns,row_indices:indices,rows:indices.map(i=>saved.get(i)!)}}/>
     : <p role="alert">这份引用的原行不完整。</p>;
   return <section className="reference-member-focus" aria-label="随问题带入的名单">
-    <h3>{{numerator:"这一档",remainder:"组内其余",denominator:"整组",records:"所选记录"}[focus.role]} {focus.row_indices.length} 条
-      {focus.reference_rows && "，参照 " + focus.reference_rows.length + " 条"}</h3>
+    <h3>{memberFocusLabel(focus, snapshot.visual_selection.items.length > 1)}</h3>
     <p>{snapshot.visual_selection.items.map(item=>item.label).join("，")}</p>
     {focus.row_indices.length>0 && records(focus.row_indices)}
-    {focus.reference_rows && <details><summary>查看这次比较的分母</summary>{records(focus.reference_rows)}</details>}
+    {focus.reference_rows && <details><summary>查看参照范围的原始记录</summary>{records(focus.reference_rows)}</details>}
   </section>;
 }
 
@@ -137,7 +138,6 @@ function OriginalSelectionRun({
   );
   return (
     <>
-      <FocusedRows snapshot={snapshot}/>
       {!read.value && snapshot.selection && <section>
         <h3>讨论时选中的 {snapshot.selection.rows.length} 条记录</h3>
         <SavedRows selection={snapshot.selection}/>
@@ -151,6 +151,7 @@ function OriginalSelectionRun({
           artifactName={artifact_name}
           rowIndices={row_indices}
           selectionIds={selection_ids}
+          memberFocus={snapshot.request.member_focus}
         />
       )}
     </>
@@ -510,7 +511,10 @@ export function ReferenceReading({
           ...snapshot.value.nodes,
         ]
       : [];
-  const activityData = snapshot.kind === "activity" ? snapshot.value.original_message?.data : null;
+  const reader = useContext(ReplyReading);
+  const original = snapshot.kind === "activity" ? snapshot.value.original_message : null;
+  const activityData = original?.data;
+  const openMessage = reader?.research === research ? reader.openMessage : undefined;
   const activityText = activityData && typeof activityData === "object" && "text" in activityData
     && typeof activityData.text === "string" ? activityData.text : "";
   const variableNames = {
@@ -572,7 +576,18 @@ export function ReferenceReading({
       {snapshot.kind === "activity" && (
         <section aria-label="讨论时的研究记录">
           {snapshot.value.activity?.title && <h4>{snapshot.value.activity.title}</h4>}
-          {activityText && <MarkdownReading text={activityText} />}
+          {snapshot.request.excerpt && <blockquote>{snapshot.request.excerpt}</blockquote>}
+          {activityText && (snapshot.request.excerpt ? (
+            <details>
+              <summary>查看整条原话</summary>
+              <MarkdownReading text={activityText} />
+            </details>
+          ) : <MarkdownReading text={activityText} />)}
+          {openMessage && original?.event_id != null && (
+            <button type="button" className="text-button" onClick={() => openMessage(String(original.event_id))}>
+              查看当时的讨论
+            </button>
+          )}
         </section>
       )}
       {snapshot.kind === "research_path" && (
@@ -629,13 +644,15 @@ export function ReferenceReading({
           />
         </>
       )}
+      {snapshot.kind === "code" && <FocusedRows snapshot={snapshot}/>}
       {snapshot.kind === "code" && (
         "scope" in snapshot.value
           ? <OriginalSelectionRun research={research} snapshot={snapshot}
               onResearchChanged={onResearchChanged} measurementVersion={measurementVersion} />
           : <CodeRunReading run={snapshot.value} onSaved={onResearchChanged}
               measurementVersion={measurementVersion} artifactName={snapshot.request.artifact_name}
-              rowIndices={snapshot.request.row_indices} selectionIds={snapshot.request.selection_ids} />
+              rowIndices={snapshot.request.row_indices} selectionIds={snapshot.request.selection_ids}
+              memberFocus={snapshot.request.member_focus} />
       )}
       {snapshot.kind === "code" && snapshot.visual_selection && (
         <details aria-label="讨论时所选图形对象">
@@ -750,7 +767,8 @@ export function ReferenceReading({
           {snapshot.value.year && <p>{snapshot.value.year}</p>}
           {snapshot.value.doi && <p>DOI: {snapshot.value.doi}</p>}
           {snapshot.value.readings?.length && !snapshot.request.identity ? (
-            <LiteratureLocations researchId={research} readings={snapshot.value.readings} openSource={openSource} />
+            <LiteratureLocations researchId={research} readings={snapshot.value.readings}
+              readable={snapshot.value.readable} openSource={openSource} />
           ) : snapshot.value.origin === "web" ? (
             <>
               <p>

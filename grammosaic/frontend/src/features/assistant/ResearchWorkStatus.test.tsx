@@ -170,6 +170,7 @@ it("keeps remaining work distinct from a readable stage and opens that stage's e
   const view = render(<ResearchWorkStatus {...values} activity={{ ...values.activity, events: [stage] }} />);
   await act(async () => {});
   expect(screen.getByRole("status").textContent).toBe("阶段答复已发，研究报告待交付");
+  expect(screen.queryByText("本轮处理中")).toBeNull();
   const details = openDetails();
   fireEvent.click(details.getByRole("button", { name: /先看表/ }));
   expect(onOpenProduct).toHaveBeenCalledWith(table);
@@ -275,6 +276,8 @@ it("leaves the live phase to the visible discussion and retains controls and unr
   );
   await act(async () => {});
   const hud = within(screen.getByRole("region", { name: "当前研究工作" }));
+  expect(hud.getByText("本轮处理中")).toBeTruthy();
+  expect(hud.getByText(/发起$/).getAttribute("datetime")).toBe("2026-10-24T10:00:00Z");
   expect(hud.queryByRole("status")).toBeNull();
   expect(hud.queryByText("核对实际材料并解释")).toBeNull();
   expect(hud.getByRole("button", { name: "工作详情" })).toBeTruthy();
@@ -298,6 +301,15 @@ it("leaves the live phase to the visible discussion and retains controls and unr
     />,
   );
   expect(screen.getByText("等待补充回答")).toBeTruthy();
+});
+
+it("pairs the blocking question with its answer control without a second announcement", async () => {
+  const current = task("original", "waiting_for_input", { generation: 2 });
+  questions.mockResolvedValue([question()]);
+  render(<ResearchWorkStatus {...props({ task: current, tasks: [current], visibleDiscussionId: current.id })} />);
+  await screen.findByRole("button", { name: "有 1 项待回答" });
+  expect(screen.getByText(question().question)).toBeTruthy();
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("keeps the failed discussion primary while its worker continues", async () => {

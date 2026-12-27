@@ -371,7 +371,7 @@ def test_current_memory_uses_targets_of_the_owned_turns_delegation(tools):
 
 
 def test_same_turn_memory_refresh_preserves_original_read_snapshot(tools):
-    from grammosaic.assistant.workflows.analysis_evidence import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     ctx = begin(tools)
     first = call(tools, ctx, "research.memory")

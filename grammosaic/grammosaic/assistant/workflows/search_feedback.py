@@ -3,8 +3,9 @@
 import json
 from hashlib import sha256
 
-from grammosaic.app.evidence.references import reading_target
+from research_literature.reading.chunks import navigation_kind
 
+from grammosaic.research.evidence_readings import reading_target
 
 _SEARCHES = {"literature.keyword", "literature.hybrid"}
 
@@ -83,6 +84,10 @@ class SearchOverlap:
         hit = content.get("hit", content) if isinstance(content, dict) else None
         if hit is not None and not isinstance(hit, dict):
             return
+        if navigation_kind(hit or value) or (value.get("reading") or {}).get("scope") in {
+            "citation_only", "catalogue"
+        }:
+            return
         location = hit or value.get("location") or {}
         text = (hit.get("source_text") or hit.get("text")) if hit else value.get("text")
         if isinstance(text, str) and text.strip() and isinstance(location, dict):
@@ -114,7 +119,7 @@ class SearchOverlap:
                 if rows is None:
                     rows = list(result["data"]["items"])
                 rows[index] = projected
-            if field == "excerpt":
+            if field == "excerpt" and not row.get("navigation"):
                 source = result["data"]["sources"][row["source_index"]]
                 passage = self._passage_key(source, row.get("passage_id"))
                 if passage:

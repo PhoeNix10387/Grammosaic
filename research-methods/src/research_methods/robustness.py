@@ -6,9 +6,16 @@ from dataclasses import asdict, dataclass
 from itertools import combinations, pairwise
 from math import fsum, isfinite
 
-from .contrast_support import observed_sides
-from .measurement_values import valid_cluster_label
-from .sensitivity import _difference, _estimate, _index_rows
+from .contributions import _allocated_rows, _positions
+from .measurement_values import _cluster_key, valid_cluster_label
+from .method_references import method_references
+from .sensitivity import (
+    _check_selected_types,
+    _contrast_members,
+    _difference,
+    _index_rows,
+    _validate_target,
+)
 
 
 @dataclass(frozen=True)
@@ -160,6 +167,21 @@ def _weighted_mean(items):
     return fsum(v * ((w / scale) / total) for v, w in items)
 
 
+def _exclusion_reason(result, support, minimum, mass):
+    counts = [side["contributing_units"] for side in result["groups"]]
+    if not any(counts):
+        return "no_contributing_rows"
+    if not all(counts):
+        return "missing_contrast_side"
+    if min(support["distinct_per_side"]) < minimum:
+        return "insufficient_observations_per_side"
+    if not support["supported"]:
+        return "insufficient_disjoint_observations"
+    if result["estimate"] is None:
+        return "unavailable_contrast"
+    return None if mass else "zero_target_mass"
+
+
 def group_contrasts(
     rows,
     *,
@@ -167,9 +189,12 @@ def group_contrasts(
     contrast,
     statistic="mean",
     category=None,
+    empty_string_is_category=False,
     minimum=1,
     weighting="size",
     observation=None,
+    require_disjoint=True,
+    positions=None,
 ):
     """Within-stratum estimates and original positions for an explicitly chosen summary.
 
@@ -178,25 +203,24 @@ def group_contrasts(
     A mapping declares fixed target masses. Absence of a target group is
     not permission to redistribute its mass. Optionally identify the original
     outcome by a separate observation column for the distinct-support check.
+    The distinct-observation requirement determines a stratum's eligibility.
+    It never removes shared observations from an eligible stratum. A result
+    of allocate_contributions keeps the original frame's row coordinates.
     """
     names = tuple(strata)
     if not names or len(set(names)) != len(names) or isinstance(strata, str):
         raise ValueError("Name one or more stratification columns")
     if type(minimum) is not int or minimum < 1:
         raise ValueError("The minimum counts positive-weight observed units on each side")
-    if (
-        len(contrast) != 2
-        or isinstance(contrast, str)
-        or len(set(contrast)) != 2
-        or not all(isinstance(k, str) and k.strip() for k in contrast)
-    ):
+    if contrast is None:
         raise ValueError("Supply distinct reference and comparison group codes")
-    if (
-        statistic not in ("mean", "proportion")
-        or (statistic == "proportion" and not (isinstance(category, str) and category))
-        or (statistic == "mean" and category is not None)
-    ):
-        raise ValueError("Choose mean or a fixed-code proportion")
+    _validate_target(statistic, category, contrast, empty_string_is_category)
+    if observation is None:
+        observation = "unit_key"
+    if not isinstance(observation, str) or not observation.strip():
+        raise ValueError("Specify an observation column")
+    if type(require_disjoint) is not bool:
+        raise ValueError("Choose whether the two sides need disjoint observations")
     if not isinstance(weighting, Mapping) and weighting not in ("size", "equal"):
         raise ValueError("Use size, equal or a map from stratum tuples to mass")
     fixed = isinstance(weighting, Mapping)
@@ -212,56 +236,74 @@ def group_contrasts(
         )
     ):
         raise ValueError("Supply nonnegative, finite stratum masses with a positive total")
-    rows = list(rows)
-    known = _index_rows(rows, statistic, category)
+    if isinstance(rows, Mapping):
+        records, scope = _allocated_rows(rows, positions)
+    else:
+        records = dict(enumerate(rows))
+        selected = _positions(positions, records)
+        scope = {
+            "selected_rows": selected,
+            "excluded_rows": {"outside_selection": sorted(records.keys() - set(selected))},
+        }
+    known = _index_rows(records.values(), statistic, category, empty_string_is_category)
+    _check_selected_types((known,), category, contrast)
 
-    def select(positions):
-        return [known[rows[i]["unit_key"]] for i in positions]
+    def summarize(indices):
+        return _contrast_members(
+            records,
+            known,
+            indices,
+            contrast,
+            proportion=statistic == "proportion",
+            observation=observation,
+            minimum=minimum,
+            require_disjoint=require_disjoint,
+        )
 
     indices = defaultdict(list)
+    strata_codes = {}
     unknown = []
-    for i, row in enumerate(rows):
+    for i in scope["selected_rows"]:
+        row = records[i]
         key = tuple(row[field] for field in names)
         if not valid_cluster_label(key):
             unknown.append(i)
         else:
-            indices[key].append(i)
+            identity = _cluster_key(key)
+            strata_codes[identity] = key
+            indices[identity].append(i)
     groups, masses, unresolved = [], [], []
     if fixed:
+        requested_masses = {_cluster_key(k): mass for k, mass in weighting.items()}
         for key, mass in weighting.items():
             if mass > 0:
-                indices.setdefault(key, [])
-    for key, positions in indices.items():
-        result = _estimate(select(positions), contrast, proportion=statistic == "proportion")
-        active = [
-            i
-            for i in positions
-            if (r := known[rows[i]["unit_key"]]).weight > 0
-            and r.value is not None
-            and r.group in contrast
-        ]
-        for side in result["groups"]:
-            side["rows"] = [i for i in active if known[rows[i]["unit_key"]].group == side["group"]]
-        support = observed_sides(
-            [rows[i]["group"] for i in active],
-            [rows[i][observation or "unit_key"] for i in active],
-            contrast=contrast,
-            minimum=minimum,
-        )
-        support["positions"] = [active[i] for i in support["positions"]]
+                identity = _cluster_key(key)
+                strata_codes[identity] = key
+                indices.setdefault(identity, [])
+    for identity, members in indices.items():
+        key = strata_codes[identity]
+        result, active, support, excluded = summarize(members)
         supported = support["supported"]
-        requested = float(weighting.get(key, 0)) if fixed else None
+        requested = float(requested_masses.get(identity, 0)) if fixed else None
         mass = 0.0
         if supported and result["estimate"] is not None:
             mass = requested if fixed else float(len(active) if weighting == "size" else 1)
         elif requested:
             unresolved.append(key)
+        reason = _exclusion_reason(result, support, minimum, mass)
+        if reason and active:
+            scope["excluded_rows"].setdefault(reason, []).extend(active)
+        for cause, omitted in excluded.items():
+            if omitted:
+                scope["excluded_rows"].setdefault(cause, []).extend(omitted)
         groups.append(
             dict(
                 stratum=key,
-                all_rows=positions,
+                all_rows=members,
                 rows=active,
+                excluded_rows=excluded,
                 supported=supported,
+                exclusion_reason=reason,
                 observations=support,
                 requested_mass=requested,
                 mass=mass,
@@ -271,15 +313,23 @@ def group_contrasts(
         if mass:
             masses.append((result["estimate"], mass))
     used = sorted(i for group in groups if group["mass"] > 0 for i in group["rows"])
+    scope["excluded_rows"]["unknown_stratum"] = unknown
+    scope["excluded_rows"] = {k: sorted(v) for k, v in scope["excluded_rows"].items()}
     return dict(
+        **scope,
         stratification=names,
         contrast=tuple(contrast),
+        direction="comparison_minus_reference",
         statistic=statistic,
         category=category,
+        **({"empty_string_is_category": True} if empty_string_is_category else {}),
         minimum=minimum,
+        observation=observation,
+        require_disjoint=require_disjoint,
+        method_references=method_references("direct-standardization"),
         weighting="supplied" if isinstance(weighting, Mapping) else weighting,
-        all=_estimate(known.values(), contrast, proportion=statistic == "proportion"),
-        pooled=_estimate(select(used), contrast, proportion=statistic == "proportion"),
+        all=summarize(scope["selected_rows"])[0],
+        pooled=summarize(used)[0],
         estimate=None if unresolved else _weighted_mean(masses),
         supported_estimate=_weighted_mean(masses),
         missing_strata=unresolved,

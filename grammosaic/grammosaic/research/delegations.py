@@ -459,7 +459,7 @@ def control(service, owner, research_id, identity, command, *, resume=False):
                 task = session.get(TaskRow, value["task_id"])
                 cancel_task = task.id if task else None
                 if cancel_task and task.status in {"queued", "running", "waiting_for_input"}:
-                    from grammosaic.assistant.tasks.session import preserve_user_request
+                    from grammosaic.app.research.user_messages import preserve_user_request
 
                     preserve_user_request(session, task)
                     task.status, task.generation, task.version = (

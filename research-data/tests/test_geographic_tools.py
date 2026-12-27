@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from research_data.cli import main
 from research_data.linking import geographic_areas as geography
-from research_data.tools import TOOL_DEFINITIONS, call_tool
+from research_data.tools import TOOL_DEFINITIONS, call_tool, data_read
 from test_geographic_areas import synthetic as synthetic
 
 DATABASE = "geographic-areas"
@@ -99,7 +99,9 @@ def test_object_status_assignment_detail_and_selected_overview(prepared):
     assert detail["object"] == rows["tie-a"]
     assert detail["reference_point"]["area"] == rows["tie-a"]["area"]
     assert {r["area"] for r in detail["tied_reference_points"]} == {"West", "East"}
-    reference = detail["reference_point"]
+    assert {r["distance_km"] for r in detail["tied_reference_points"]} == {rows["tie-a"]["distance_km"]}
+    reference = detail["reference_point"].copy()
+    assert reference.pop("distance_km") == rows["tie-a"]["distance_km"]
     assert (
         invoke(
             path,
@@ -144,6 +146,8 @@ def test_object_status_assignment_detail_and_selected_overview(prepared):
     "arguments",
     [
         {"form": "objects", "object_ids": ["missing-object"]},
+        {"form": "objects", "collection_ids": ["nonexistent"]},
+        {"form": "objects", "collection_ids": ["collection", "nonexistent"]},
         {"form": "reference_points", "reference_ids": ["missing-reference"]},
         {"form": "objects", "source": "edge"},
         {"form": "objects", "variable_ids": ["irrelevant"]},
@@ -163,7 +167,7 @@ def test_invalid_ids_and_irrelevant_filters_fail_explicitly(prepared, arguments)
 def test_empty_and_projected_results_keep_schema(prepared):
     path, _ = prepared
     populated = invoke(path, form="objects", mode="full")
-    empty = invoke(path, form="objects", collection_ids=["nonexistent"], mode="full")
+    empty = invoke(path, form="objects", collection_ids=[], mode="full")
     assert empty["rows"] == [] and empty["columns"] == populated["columns"]
     fields = ["object_id", "area", "latitude"]
     selected = invoke(path, form="objects", columns=fields, mode="full")
@@ -172,6 +176,29 @@ def test_empty_and_projected_results_keep_schema(prepared):
     assert invoke(path, form="areas", mode="full")["rows"] == [
         {"Area": a, "Definition": a + " definition"} for a in ["West", "East", "North"]
     ]
+
+
+def test_object_filters_validate_before_intersection_and_projection(prepared):
+    path, _ = prepared
+    catalog = call_tool(
+        "data_catalog",
+        {"database": DATABASE, "kind": "objects", "society_collection_id": "typo"},
+        path=path,
+    )
+    assert catalog["error"]["code"] == "invalid_request"
+    with geography.open_geographic_areas(path=path) as reader:
+        chosen = next(reader.objects(source="autotyp"))["object_id"]
+        assert list(reader.objects(object_ids=[chosen], collection_ids=["collection"])) == []
+        with pytest.raises(KeyError, match="typo"):
+            next(reader.objects(object_ids=[chosen, "typo"]))
+        with pytest.raises(KeyError, match="typo"):
+            list(reader.objects(object_ids=[], collection_ids=["collection", "typo"]))
+        ref = next(reader.reference_points())["reference_id"]
+        with pytest.raises(KeyError, match="typo"):
+            next(reader.reference_points([ref, "typo"]))
+    for columns in ([], ["area", "area"]):
+        with pytest.raises(ValueError, match="column|Column"):
+            data_read(DATABASE, form="objects", object_ids=[], columns=columns, path=path)
 
 
 @pytest.mark.parametrize("output_format", ["jsonl", "csv"])

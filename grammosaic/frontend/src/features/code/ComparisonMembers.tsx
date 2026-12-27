@@ -64,7 +64,7 @@ export function ComparisonMembers({ research, selection }: { research: string; s
     {selected.length > 0 && <CodeArtifactPreview
       key={JSON.stringify([run,name,where])}
       name={name} mediaType="text/csv" url={source.artifact.url} text={source.text}
-      review={{table: source.table, columnBasis: complete}}
+      review={{artifact: source.artifact, table: source.table, columnBasis: complete}}
       researchId={research} runId={run} memberUnit={unit}
       visibleRowIndices={selected} languageKeyColumn={source.table.columns.includes("language_key") ? "language_key" : undefined}
     />}

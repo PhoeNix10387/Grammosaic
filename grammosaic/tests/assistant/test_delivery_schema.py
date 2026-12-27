@@ -162,9 +162,8 @@ def test_conversational_finish_supports_citations_and_explicit_full_contract_dis
     mixed = open_names(["finish.report", "workspace.read", "code.execute"])
     assert mixed["unavailable_tools"] == ["code.execute"]
     assert "outside host task scope" in mixed["diagnostic"]
-    assert mixed["opened_tools"] == [
-        "workspace.read", "finish.report"
-    ]
+    # Sections of the delivery contract and tools share one ordered receipt.
+    assert mixed["opened_tools"] == ["finish.report", "workspace.read"]
     assert agent.requirements.allowed_tools == ["workspace.read"]
     assert "activity_update" not in native_finish()["properties"]
     assert native_finish()["properties"]["report"] == full["properties"]["report"]

@@ -12,9 +12,10 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..source_catalog import SOURCE_FORMATS
 from .dplace_analysis import add_analysis
 
-FORMAT = "dplace-prepared-v2"
+FORMAT = SOURCE_FORMATS["dplace"]
 _TABLES = {
     "contributions.csv": "contributions",
     "societies.csv": "societies",
@@ -266,7 +267,7 @@ def prepare(source: Path, output: Path) -> dict:
             "INSERT INTO metadata VALUES (?, ?)",
             [
                 (key, json.dumps(value, ensure_ascii=False))
-                for key, value in [("tables", table_info), ("source", source_info)]
+                for key, value in [("format", FORMAT), ("tables", table_info), ("source", source_info)]
             ],
         )
         connection.commit()

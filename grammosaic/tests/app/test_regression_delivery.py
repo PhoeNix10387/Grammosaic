@@ -1,6 +1,7 @@
 """An open R fit delivers a selectable outcome-scale figure from the original CSV."""
 
 import csv
+import hashlib
 import io
 
 import pytest
@@ -64,11 +65,20 @@ write_regression_views(result,"合成测量")
     run = response.json()
     assert run["status"] == "succeeded", run.get("stderr")
     artifacts = {a["name"]: a for a in run["artifacts"]}
+    status = client.get(artifacts["regression-diagnostics.json"]["url"]).json()
+    assert status["input_sha256"] == hashlib.sha256((path.read_text() + "\n").encode()).hexdigest()
+    assert status["seed"] == 1 and status["draws"] == 24
+    assert status["numerics"]["solver_ok"] is True
+    assert status["solver_status"] in {"ok", "warning", "unknown"}
     reading = client.get(root + "/code-runs/" + run["id"] + "/results/regression.science.json")
     assert reading.status_code == 200, reading.text
     assert not reading.json()["unreadable"]
     estimates = reading.json()["items"]
     assert len(estimates) == (9 if family == "ordinal" else 3)
+    assert all(
+        item["diagnostics"][0]["source"]["artifact_name"] == "regression-diagnostics.json"
+        for item in estimates
+    )
     assert all("地理相关性" not in entry["scope"] and "语系" not in entry["scope"]
                for entry in estimates)
     assert {len(e["references"]) for e in estimates} == ({2} if family == "ordinal" else {1})
@@ -84,6 +94,8 @@ write_regression_views(result,"合成测量")
         }
         assert list(dict.fromkeys(r["outcome_component"] for r in rows)) == expected[family]
         assert rows[0]["languages"] == "30"
+        assert rows[0]["solver_status"] == status["solver_status"]
+        assert rows[0]["diagnostics"] == "regression-diagnostics.json"
         assert ("mm" if family == "gaussian" else "%" if kind == "response" else "百分点") in rows[
             0
         ]["quantity"]

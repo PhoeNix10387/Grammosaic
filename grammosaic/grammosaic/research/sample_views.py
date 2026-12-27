@@ -11,6 +11,29 @@ from statistics import fmean
 from research_methods.results import save_results
 from research_methods.sampling import frame_records
 
+_DRAW_LABELS = {
+    "frame_rows": "原表记录",
+    "units": "独立抽取的单位数",
+    "strata": "抽样层数",
+    "attempts": "尝试次数",
+    "proposed": "成功抽出样本的次数",
+    "accepted": "符合条件的样本数",
+    "estimated": "能估计的轮次",
+    "rejected": "抽出后未通过条件的次数",
+    "not_estimable": "取得样本但无法估计的轮次",
+    "infeasible": "无法按设计抽取的次数",
+    "without_sample": "未取得合格样本的轮次",
+    "mandatory_in_proposal": "设计中每次必选的单位数",
+    "zero_chance_in_proposal": "设计中没有入样机会的单位数",
+    "never_in_accepted": "实际未进入任何合格样本的单位数",
+    "mean_among_estimated": "可估计轮次的均值",
+    "minimum": "可估计轮次的最小值",
+    "maximum": "可估计轮次的最大值",
+    "point": "原记录估计",
+    "lower": "区间下限",
+    "upper": "区间上限",
+}
+
 
 def _out(directory, prefix):
     if not re.fullmatch(r"[\w-]+", prefix):
@@ -40,6 +63,90 @@ def _json(path, value):
         json.dump(value, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
+def _weight_reading(info):
+    """Describe supplied weights, without inferring how the caller allocated them."""
+
+    def counts(scope):
+        return (
+            scope["input_rows"],
+            scope["contributing_rows"],
+            scope["contributing_languages"],
+            {
+                reason: (group["rows"], group["shared_languages"])
+                for reason, group in scope["excluded"].items()
+            },
+        )
+
+    def describe(name, scope, weights):
+        total, used = scope["input_rows"], scope["contributing_rows"]
+        part = (
+            f"{name}计入 {used} 条记录"
+            if total == used
+            else f"{name}从 {total} 条记录中计入 {used} 条"
+        )
+        outside = scope["excluded"]["other_group"]
+        part += weights
+        if outside["rows"]:
+            part += f"。另有 {outside['rows']} 条属于其他组"
+            if n := outside["shared_languages"]:
+                part += f"，其中 {n} 种语言也出现在本次比较中"
+        return part + "。"
+
+    scopes = {key: side["weight_scope"] for key, side in info["support"].items()}
+    if len(scopes) == 2:
+        before, after = scopes["baseline"], scopes["alternative"]
+        a, b = before["contributing_weight"], after["contributing_weight"]
+        if a is not None and b is not None and counts(before) == counts(after):
+            return describe("两种方案均", before, f"，原方案权重合计 {a:.6g}，对照方案为 {b:.6g}")
+    parts = []
+    for endpoint, scope in scopes.items():
+        name = "原方案" if endpoint == "baseline" else "对照方案"
+        weight = scope["contributing_weight"]
+        parts.append(
+            describe(name, scope, f"，权重合计 {weight:.6g}" if weight is not None else "")
+        )
+    return "".join(parts)
+
+
+def _inference_reading(design, summary, source):
+    """Use the stored calculation rather than deriving intervals from chart bins."""
+    if not (info := design.get("inference")):
+        return dict(scope="每轮成功得到的估计。范围反映给定设计下的变化。"), []
+    meaning = info["interpretation"]
+    direction = "对照方案减原方案。" if info["endpoint"] == "delta" else ""
+    conditions = (
+        "参照组沿用各方案的实测值，只重抽比较组。"
+        if info["reference_mode"] == "fixed"
+        else "同一语言的记录随该语言一同入样。"
+    )
+    summary["point"] = info["observed"]
+    level = f"{100 * info['confidence_level']:g}%"
+    fields = {
+        "weighting": "沿用每条记录的输入权重，选取两组后不重新分配。"
+        if info["contrast"] is not None
+        else "沿用每条记录的输入权重。",
+        "scope": f"{direction}{_weight_reading(info)}按语言重抽。{conditions}"
+        f"能比较的轮次占 {summary['estimated']}/{design['repeats']}。",
+        "interval_method": f"按语言配对重抽的 {level} 百分位区间",
+    }
+    if info["interval"] is not None:
+        summary["lower"], summary["upper"] = info["interval"]
+        fields["interval_status"] = "reported"
+        return fields, []
+    if meaning == "identity":
+        fields["interval_status"] = "not_requested"
+        fields.pop("interval_method")
+        fields["scope"] += " 两个方案的估计输入完全相同，相减必为零。"
+        return fields, []
+    message = {
+        "insufficient_independent_units": "至少一侧不足两种语言，无法估计语言间的波动。",
+        "collapsed_percentiles": "重抽的两个百分位相同，不能据此断定总体差异没有波动。",
+        "insufficient_estimable_replicates": "可估计的轮次不足两轮，无法形成重抽区间。",
+    }[meaning]
+    fields["interval_status"] = "unsupported"
+    return fields, [dict(affects="interval", message=message, source=source)]
+
+
 def write_draws(
     frame,
     series,
@@ -58,23 +165,28 @@ def write_draws(
     confidence intervals are inferred from the distribution across samples.
     """
     frame = frame_records(frame)
-    if not series or not frame or set(series) != set(targets):
+    if (
+        not series
+        or not frame
+        or set(series) != set(targets)
+        or any(
+            not isinstance(name, str) or not name.strip()
+            for name in (quantity, *targets, *targets.values())
+        )
+    ):
         raise ValueError("Name a target for each design on the supplied frame")
     out = _out(directory, prefix)
     table = f"{prefix}.draws.csv"
     members = f"{prefix}.members.csv"
     metadata = f"{prefix}.sampling.json"
     designs, items = [], []
+    references = list(references)
+    fixed = []
     for name, study in series.items():
         design = study.design
-        by_unit = {u["unit"]: u for u in study.units}
-        if len(frame) != study.summary["frame_rows"] or any(
-            frame[pos][design["unit"]] != key
-            or tuple(frame[pos][f] for f in design["strata"]) != u["stratum"]
-            for key, u in by_unit.items()
-            for pos in u["rows"]
-        ):
-            raise ValueError(f"Draw positions for {name} do not address this frame")
+        study.check_frame(frame)
+        if any(draw.state == "selected" for draw in study.draws):
+            raise ValueError(f"Apply estimate_draws to the selected units of {name} first.")
         index = len(designs)
         values = [d.estimate for d in study.draws if d.estimate is not None]
         summary = dict(
@@ -83,12 +195,28 @@ def write_draws(
             minimum=min(values, default=None),
             maximum=max(values, default=None),
         )
+        extra_relations = []
+        if "fixed_rows" in design:
+            design = dict(design)
+            records = design.pop("fixed_rows")
+            # Fixed references are never included among sampled positions.
+            key = len(fixed)
+            if fixed and records is fixed[-1]:
+                key -= 1
+            else:
+                fixed.append(records)
+            design["fixed_index"] = key
+            extra_relations.append(
+                dict(role="fixed_reference", source=dict(file=metadata, pointer=f"/fixed/{key}"))
+            )
         designs.append(
             dict(
                 scheme=name, target=targets[name], design=design, summary=summary, units=study.units
             )
         )
-        issue = []
+        fields, issue = _inference_reading(
+            design, summary, dict(file=metadata, pointer=f"/designs/{index}/design/inference")
+        )
         if summary["estimated"] < design["repeats"]:
             issue.append(
                 dict(
@@ -100,6 +228,7 @@ def write_draws(
                     source=dict(file=table),
                 )
             )
+        has_point = summary["point"] is not None if "point" in summary else bool(values)
         items.append(
             dict(
                 key=name,
@@ -107,10 +236,11 @@ def write_draws(
                 kind="resampling",
                 target=targets[name],
                 method=quantity,
-                scope="每轮成功得到的估计。范围反映给定设计下的变化。",
+                **fields,
                 source=dict(file=metadata, pointer=f"/designs/{index}/summary"),
                 fields={field: field for field in summary},
-                point_status=None if values else "not_estimable",
+                labels={field: _DRAW_LABELS[field] for field in summary if field in _DRAW_LABELS},
+                point_status=None if has_point else "not_estimable",
                 relations=[
                     dict(
                         role="design",
@@ -122,9 +252,13 @@ def write_draws(
                     ),
                     dict(role="draws", source=dict(file=table), note=name),
                     dict(role="members", source=dict(file=members)),
+                    *extra_relations,
                 ],
                 diagnostics=issue,
-                references=[*design["references"], *references],
+                references=[
+                    *design["references"],
+                    *(ref for ref in references if ref not in design["references"]),
+                ],
             )
         )
     _csv(out / members, frame)
@@ -148,7 +282,7 @@ def write_draws(
             for d in study.draws
         ),
     )
-    _json(out / metadata, dict(designs=designs))
+    _json(out / metadata, dict(designs=designs, **({"fixed": fixed} if fixed else {})))
     return save_results(out / f"{prefix}.science.json", title=quantity, items=items)
 
 
@@ -161,6 +295,10 @@ def write_trials(
     member_unit,
     member_role,
     scope,
+    excluded=False,
+    language_key_column=None,
+    society_key_column=None,
+    measure=None,
     prefix="checks",
     directory="outputs",
     references=(),
@@ -169,8 +307,20 @@ def write_trials(
 
     Each trial supplies a label, group, zero-based rows, estimate or reason,
     and optional scalar details. Quantity, scale and target must be common.
+    Use excluded=True for deletion trials. No denominator is inferred from
+    the remaining rows. A chart measure can state direction and weighting.
     """
     frame = frame_records(frame)
+    binding = {
+        name: key for name, key in (
+            ("language_key_column", language_key_column),
+            ("society_key_column", society_key_column),
+        ) if key is not None
+    }
+    if any(not key or not any(key in row for row in frame) for key in binding.values()):
+        raise ValueError("Identify the original object key columns in the supplied frame")
+    if excluded:
+        binding["member_role"] = "excluded"
     out = _out(directory, prefix)
     members = f"{prefix}.members.csv"
     table = f"{prefix}.csv"
@@ -228,6 +378,7 @@ def write_trials(
                     sample_members=True,
                     member_unit=member_unit,
                     member_group=member_role,
+                    **binding,
                 )
             )
         selections.append(dict(id=mark, label=trial["label"], unit=quantity, sources=sources))
@@ -256,6 +407,7 @@ def write_trials(
                     x_jitter=0.22,
                     x_label="比较条件",
                     row_unit="一次试算",
+                    measure=measure,
                     y_label=quantity,
                     category_order=[k for k, (_, v) in groups.items() if v],
                 ),

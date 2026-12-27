@@ -3,6 +3,7 @@
 import json
 from collections import defaultdict
 from contextlib import suppress
+from itertools import chain
 from typing import Literal
 
 from pydantic import Field, JsonValue
@@ -14,9 +15,17 @@ from grammosaic.platform.contracts import Model
 from grammosaic.research import code_basis, code_record_links, inquiry
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.judgment_state import ReviewCause
+from grammosaic.research.knowledge.projections import projections
 from grammosaic.research.objects import RecordTarget
+from grammosaic.research.passages import returned_passages
+from grammosaic.research.report_evidence import (
+    cited_passages,
+    published_link_labels,
+    visible_report,
+)
 from grammosaic.research.source_excerpts import SourceExcerpt, selected_excerpt
 from grammosaic.research.source_locations import SourceReference, located_source
+from grammosaic.research.table_locations import unique_column
 
 
 class EvidenceLink(Model):
@@ -24,6 +33,12 @@ class EvidenceLink(Model):
     label: str
     target: RecordTarget | None = None
     detail: str | None = None
+
+
+class MemberPage(Model):
+    offset: int
+    total: int
+    next_offset: int | None = None
 
 
 class EvidenceTrace(Model):
@@ -35,10 +50,20 @@ class EvidenceTrace(Model):
     inputs: list[EvidenceLink] = Field(default_factory=list)
     uses: list[EvidenceLink] = Field(default_factory=list)
     corrections: list[ReviewCause] = Field(default_factory=list, exclude_if=lambda v: not v)
+    member_page: MemberPage | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def _code(run, name=None, **kwargs):
     return RecordTarget(kind="code", id=run, artifact_name=name, **kwargs)
+
+
+def _projection_link(target, copied, label):
+    return EvidenceLink(
+        role="bound" if copied else "unknown",
+        target=target,
+        label=label,
+        detail="按原表行列保留" if copied else "可追溯到原件，需核对是否沿用原值。",
+    )
 
 
 def _measurement(ref):
@@ -88,6 +113,11 @@ def _code_inputs(run):
     for item in run.get("resolved_files") or ():
         label = item.get("upload_name") or item["name"]
         yield _code(run["id"]), _mount(run["id"], item), "available", label, None, None
+    for product, origin, label, key, use in _declared_inputs(run):
+        yield product, origin, "declared", label, use["output"], key
+
+
+def _declared_inputs(run):
     for item, use in code_basis.bound_inputs(run):
         product = (
             _code(run["id"], pointer="/stdout")
@@ -98,7 +128,7 @@ def _code_inputs(run):
         column = use.get("source_rows_column")
         key = (run["id"], use["output"], item["name"], column) if column else None
         label = item.get("upload_name") or item["name"]
-        yield product, origin, "declared", label, use["output"], key
+        yield product, origin, label, key, use
 
 
 def declared_products(session, research_id):
@@ -114,9 +144,8 @@ def declared_products(session, research_id):
     ).where(runs.research_id == research_id, runs.payload["status"].as_string() == "succeeded")
     for row in session.execute(query).mappings():
         run = {**row, "science_choices": {"calculation_inputs": row["calculation_inputs"]}}
-        for product, source, role, _, _, key in _code_inputs(run):
-            if role == "declared":
-                yield product, source, key
+        for product, source, _, key, use in _declared_inputs(run):
+            yield product, source, key, use.get("rowwise")
 
 
 def _comparisons(ctx, comparisons, requested=None):
@@ -171,12 +200,29 @@ def _chart_inputs(ctx, trace):
             *ctx, target.id, target.artifact_name, target.selection_ids
         )
         trace.original["marks"] = [mark.label for mark in selection.items]
+        if focus := target.member_focus:
+            selection.verify_focus(focus)
+            if focus.row_indices:
+                yield EvidenceLink(
+                    role="bound",
+                    label=focus.role_label(),
+                    target=_code(focus.run_id, focus.artifact_name, row_indices=focus.row_indices),
+                )
+            if focus.reference_rows:
+                yield EvidenceLink(
+                    role="bound", label="本次比较的分母",
+                    target=_code(
+                        focus.run_id, focus.artifact_name, row_indices=focus.reference_rows
+                    ),
+                )
         for mark in selection.items:
             for source in mark.sources:
                 ref = source.reference
-                role = {"numerator": "分子", "denominator": "完整分母"}.get(
+                role = {"numerator": "分子", "denominator": "完整分母", "excluded": "排除记录"}.get(
                     source.member_role, "原表"
                 )
+                if target.member_focus:
+                    role = "原图的" + role
                 yield EvidenceLink(
                     role="bound",
                     label=f"{mark.label} 的{role}" if len(selection.items) > 1 else role,
@@ -184,6 +230,17 @@ def _chart_inputs(ctx, trace):
                     # A plotted language may be backed by many contexts or examples.
                     # Its unit says nothing about the unit of an unlabelled source row.
                     detail=source.member_group or source.member_unit,
+                )
+            for link in mark.linked_rows:
+                if not link.row_indices:
+                    continue
+                yield EvidenceLink(
+                    role="bound",
+                    label=(
+                        f"{mark.label} 的计算原记录" if len(selection.items) > 1 else "计算原记录"
+                    ),
+                    target=_code(link.run_id, link.artifact_name, row_indices=link.row_indices),
+                    detail=f"按 {link.source_rows_column} 对应到原表，未指定样本角色。",
                 )
     else:
         view = read_view(*ctx, target.id, target.artifact_name)
@@ -201,18 +258,21 @@ def _chart_inputs(ctx, trace):
 
 def _cited(session, rid, replaced, *, reading_task=None):
     """Rely on selections sealed when writing. No model requests or entire reports."""
-    note=db.StudyKnowledgeRow
+    note = db.StudyKnowledgeRow
     for row in session.execute(
         select(
-            note.id, note.title, note.payload["sources"], note.payload["criterion_id"].as_string()
+            note.id, note.title, note.payload["sources"], note.payload["criterion_id"].as_string(),
+            note.payload["table_origin"],
         ).where(note.research_id == rid)
     ):
-        edition=RecordTarget(kind="knowledge",id=row[0])
+        edition = RecordTarget(kind="knowledge", id=row[0])
         for anchor in row[2] or ():
             if anchor.get("target"):
-                yield edition,RecordTarget.model_validate(anchor["target"]),"cited",row[1]
+                if anchor["target"] == row[4] and row[4]["kind"] in {"upload", "code", "knowledge"}:
+                    continue  # A coding projection has exact row and column links below.
+                yield edition, RecordTarget.model_validate(anchor["target"]), "cited", row[1]
         if row[3]:
-            yield edition,RecordTarget(kind="knowledge",id=row[3]),"declared",row[1]
+            yield edition, RecordTarget(kind="knowledge", id=row[3]), "declared", row[1]
     memory = db.MemoryRow
     for row in session.execute(
         select(
@@ -298,8 +358,6 @@ def _cited(session, rid, replaced, *, reading_task=None):
                     "cited",
                     answer,
                 )
-    from grammosaic.research.report_evidence import cited_passages
-
     for identity, title, _, _, sources in cited_passages(session, rid):
         product = RecordTarget(kind="report", id=identity)
         for source in sources:
@@ -318,14 +376,17 @@ def _inquiry_links(item):
             "研究原话",
         )
     if item.content.kind == "question":
-        for use in item.content.uses:
-            if use.table:
-                yield (
-                    subject,
-                    _code(use.table.run_id, use.table.artifact_name),
-                    "discusses",
-                    use.purpose,
-                )
+        # An original can be cited directly and through its analysis. Keep
+        # distinct explanations, but show the same link only once in the trace.
+        seen = set()
+        for target, purpose in chain(
+            ((use.target, use.purpose) for use in item.content.evidence_uses or ()),
+            ((use.table.target(), use.purpose) for use in item.content.uses if use.table),
+        ):
+            key = target.location_key(), purpose
+            if key not in seen:
+                seen.add(key)
+                yield subject, target, "discusses", purpose
     elif item.content.kind == "comparison":
         comparison = item.content
         question = RecordTarget(
@@ -333,10 +394,12 @@ def _inquiry_links(item):
         )
         yield subject, question, "discusses", comparison.reason
         if comparison.record_id:
-            yield subject, RecordTarget(kind="record", id=comparison.record_id), "discusses", "待核对的判断"
+            record = RecordTarget(kind="record", id=comparison.record_id)
+            yield subject, record, "discusses", "待核对的判断"
         for case in comparison.cases:
             for source in case.sources:
-                yield subject, RecordTarget.model_validate(source.model_dump()), "discusses", case.label
+                target = RecordTarget.model_validate(source.model_dump())
+                yield subject, target, "discusses", case.label
     else:
         for reading in item.content.readings:
             yield (
@@ -344,6 +407,31 @@ def _inquiry_links(item):
                 _measurement(reading.measurement.model_dump()),
                 "discusses",
                 reading.rationale,
+            )
+
+
+def _question_inputs(ctx, links):
+    """Resolve each distinct definition from the adopted content of this edition."""
+    from grammosaic.research.measurement_interpretations import store_for
+
+    service, owner, rid = ctx
+    seen = set()
+    with service.database.session() as session:
+        service.require_owner(session, owner, rid)
+        store = store_for(session)
+        for use in sorted(links, key=lambda item: item.role != "adopted"):
+            try:
+                ref = store.adoption_content(rid, use.adoption).measurement
+            except (KeyError, ValueError):
+                # Keep the versioned link visible. Never substitute today's material.
+                continue
+            if (ref.id, ref.digest) in seen:
+                continue
+            seen.add((ref.id, ref.digest))
+            yield EvidenceLink(
+                role="declared" if use.role == "adopted" else "discusses",
+                label=ref.id,
+                target=_measurement(ref.model_dump()),
             )
 
 
@@ -430,12 +518,15 @@ def replaced_entries(session, rid):
     ))
 
 
-def _trace_links(ctx, trace):
+def _trace_links(ctx, trace, *, member_offset=0):
     from grammosaic.research.judgment_evolution import correction_cause, correction_scopes
 
     service, owner, rid = ctx
     t = trace.target
     unlocated_rows = False
+    page_size = 20
+    member_total = 0
+    has_members = False
     with service.database.session() as session:
         service.require_owner(session, owner, rid)
         if t.kind in {"upload", "code", "common_sample", "measurement", "input","knowledge"}:
@@ -444,6 +535,7 @@ def _trace_links(ctx, trace):
                     trace.corrections.append(cause)
         replaced = replaced_entries(session, rid)
         reading_task = t.id if t.kind == "task" else None
+        report_label = published_link_labels(session, rid, t.id) if t.kind == "report" else None
         relations = _cited(session, rid, replaced, reading_task=reading_task)
         for product, source, role, label in relations:
             if (
@@ -455,12 +547,21 @@ def _trace_links(ctx, trace):
                     link = EvidenceLink(
                         target=source, role=role, label="助手答复", detail=label or None
                     )
+                elif report_label and role == "cited":
+                    link = EvidenceLink(
+                        target=source, role=role, label=label,
+                        detail=report_label(source).removeprefix("查看").strip(),
+                    )
                 else:
                     link = EvidenceLink(target=source, role=role, label=label)
                 _append(trace.inputs, link)
             if source.evidence_for(t):
                 _append(trace.uses, EvidenceLink(target=product, role=role, label=label))
         _identify_replies(session, rid, trace.uses)
+        if t.kind in {"upload", "code", "knowledge"}:
+            for link in projections(session, rid, source=t):
+                for projected, copied in link.locations(t):
+                    _append(trace.uses, _projection_link(projected, copied, link.title))
         for result in bound_results(session, ctx, t, replaced):
             _append(trace.uses, result)
         runs = db.CodeRunRow
@@ -489,6 +590,7 @@ def _trace_links(ctx, trace):
             )
         query = select(*projection).where(runs.research_id == rid)
         titles = {}
+        members = code_record_links.MountedMembers(session, rid)
         for row in session.execute(query).mappings():
             run = {**row, "science_choices": {"calculation_inputs": row.get("calculation_inputs")}}
             if t.kind == "code":
@@ -496,7 +598,27 @@ def _trace_links(ctx, trace):
                     if item.get("title"):
                         titles[run["id"], item["name"]] = item["title"]
             for product, source, role, name, detail, key in _code_inputs(run):
-                addressed = code_record_links.at_selection(session, product, source, key, t)
+                positions = code_record_links.member_positions(session, product, source, key, t)
+                if positions is not None:
+                    has_members = True
+                    first = max(0, member_offset - member_total)
+                    stop = max(0, member_offset + page_size - member_total)
+                    member_total += len(positions)
+                    # Keep the actual estimate and denominator visible on every page.
+                    _append(trace.inputs, EvidenceLink(
+                        role="declared", label=name, target=source,
+                        detail=f"挂载时的范围和权重，所选输出行对应 {len(positions)} 条成员。",
+                    ))
+                    for i in positions[first:stop]:
+                        _append(trace.inputs, EvidenceLink(
+                            role="declared", label=name,
+                            target=members.target(source, i),
+                            detail=f"挂载成员第 {i + 1} 条，按该输入的权重口径查看。",
+                        ))
+                    continue
+                addressed = code_record_links.at_selection(
+                    session, product, source, key, t, members
+                )
                 if addressed is None:
                     continue
                 product, source = addressed
@@ -537,6 +659,12 @@ def _trace_links(ctx, trace):
                     detail=None if certain else "已定位成员记录，尚未核实所选列的使用情况。",
                 ),
             )
+    if has_members:
+        end = member_offset + page_size
+        trace.member_page = MemberPage(
+            offset=member_offset, total=member_total,
+            next_offset=end if end < member_total else None,
+        )
     if t.kind == "code":
         if not any(link.role in {"declared", "bound"} for link in trace.inputs):
             trace.inputs.append(
@@ -626,8 +754,12 @@ def _trace_code(ctx, trace):
         raise InvalidInputError("这份文件没有可定位的图元。")
     elif t.row_indices:
         table = read_table_selection(path, t.row_indices)
-        if t.column and table.columns.count(t.column) != 1:
-            raise InvalidInputError("原表中没有唯一对应的列。")
+        if t.column:
+            if not unique_column(table.columns, t.column):
+                raise InvalidInputError("原表中没有唯一对应的列。")
+            column = table.columns.index(t.column)
+            if any(len(row) <= column for row in table.rows):
+                raise InvalidInputError("所选记录中缺少这一个数据格。")
         trace.original["table"] = table.model_dump(mode="json")
 
 
@@ -647,14 +779,20 @@ def _trace_sample(ctx, trace):
             "total_weight",
             "weighting",
             "selected_cell",
+            "estimate",
             "members",
             "match_filter",
             "read_assets_id",
         )
         if k in value
     }
+    if value.get("estimate"):
+        trace.title = t.sample_reading.title(exact=bool(value["match_filter"]))
+        trace.original["column_names"] = {
+            key: column["name"] for key, column in value["columns"].items()
+        }
     if value.get("diagnosis"):
-        trace.title = t.sample_reading.title()
+        trace.title = t.sample_reading.title(exact=bool(value["match_filter"]))
         trace.original["diagnosis"] = value["diagnosis"]
     if cell := value.get("selected_cell"):
         trace.original["cell_labels"] = [cell["row_label"], cell["column_label"]]
@@ -670,8 +808,53 @@ def _trace_sample(ctx, trace):
             )
 
 
+def _trace_frozen_record(ctx, trace):
+    from grammosaic.data.exploration.formation import source_record_id
+    from grammosaic.research.common_samples import materialize
+    from grammosaic.research.observation_scope import records_for_object, scope_evidence
+
+    service, _, study = ctx
+    target = trace.target
+    ref = target.source_record
+    sample = materialize(*ctx, target.id, include_members=False)
+    column = sample["columns"].get(ref.column_id)
+    if not column or not sample.get("formation"):
+        raise NotFoundError("这个样本没有保存所选列的来源记录。")
+    identity = source_record_id(ref.column_id, ref.object_key, ref.ordinal, ref.observation_id)
+    matches = [
+        row for row in records_for_object(service, study, sample, ref.column_id, ref.object_key)
+        if row["id"] == identity
+    ]
+    if not matches:
+        raise NotFoundError("所选原始观察不在这份样本的来源记录中。")
+    if len(matches) != 1:
+        raise ConflictError("这处引用对应多条原始观察，无法确定所选记录。")
+    row = matches[0]
+    details = scope_evidence(
+        service.exploration_assets().root, sample, [(ref.column_id, row)]
+    )
+    raw_code = row.get("raw_code")
+    observation = details["observations"][0]
+    observation.update(raw_code=raw_code, ordinal=ref.ordinal)
+    if raw_code is not None:
+        label = column.get("categories", {}).get(str(raw_code))
+        if label and label != str(raw_code):
+            observation["category_label"] = label
+    trace.original = {"value": dict(details, object_key=ref.object_key, label=row["label"])}
+    trace.title = f'{row["label"]}　{column["name"]}'
+    trace.inputs.append(EvidenceLink(
+        role="bound", label="形成样本时的来源记录",
+        target=RecordTarget(kind="common_sample", id=target.id),
+        detail="来源行可能未纳入最终样本。",
+    ))
+    if definition := column.get("definition"):
+        trace.inputs.append(
+            EvidenceLink(role="bound", label=column["name"], target=_measurement(definition))
+        )
+
+
 def _trace_source(ctx, trace, *, include_page):
-    from grammosaic.app.evidence.references import (
+    from grammosaic.research.evidence_readings import (
         read_saved_evidence,
         resolve_owned,
         saved_library_unit,
@@ -683,6 +866,24 @@ def _trace_source(ctx, trace, *, include_page):
     saved = read_saved_evidence(*ctx, t.id)
     if saved.get("research_id") != ctx[2] or saved.get("result_ref") != t.id:
         raise NotFoundError("原件与本研究中的读件不符。")
+    if excerpts := returned_passages(saved, t.pointer):
+        # Do not materialize a whole PDF to read a selection. Opening a block
+        # resolves its original through the usual study-scoped reader.
+        trace.title = "选读原文"
+        parts = []
+        for ref, where, text in excerpts:
+            root, _, pointer = ref.partition("#")
+            target = RecordTarget(kind="passage", id=root, pointer=pointer)
+            parts.append({
+                "text": text,
+                "page": where.get("page"),
+                "section": where.get("section"),
+                "start": where.get("start_line"),
+                "end": where.get("end_line"),
+                "target": target.model_dump(mode="json", exclude_none=True),
+            })
+        trace.original = {"passage_selection": parts}
+        return
     if (
         saved.get("tool") == "exploration.masked_prediction"
         and t.pointer == "/data/value"
@@ -778,7 +979,7 @@ def _read_other(ctx, trace):
             service.require_owner(session, owner, rid)
             row=local(session,rid,t.id)
             entry=reading(session,row)
-            origin=row.payload.get("table_origin")
+            projection = next(projections(session, rid, edition_id=t.id), None)
             if t.pointer or t.artifact_name or t.selection_ids or t.sample_reading:
                 raise InvalidInputError("请使用这版笔记或编码表中的具体位置。")
             if t.column and (not entry.table or t.column not in entry.table.fields):
@@ -800,15 +1001,13 @@ def _read_other(ctx, trace):
             trace.original["table"]=table.model_dump(mode="json")
         for source in entry.sources:
             if source.target:
-                target=source.target
-                if (t.row_indices and target.kind in {"upload","code","knowledge"} and
-                        target.model_dump(mode="json",exclude_none=True)==origin):
-                    positions=row.payload.get("base_positions")
-                    indices=[positions[i] for i in t.row_indices] if positions else t.row_indices
-                    target=target.model_copy(update={"row_indices":indices,"column":t.column})
-                trace.inputs.append(EvidenceLink(
-                    role="cited", target=target, label=source.citation or source.label,
-                ))
+                target = source.target
+                label = source.citation or source.label
+                if projection and projection.source == target:
+                    for original, copied in projection.locations(t, reverse=True):
+                        trace.inputs.append(_projection_link(original, copied, label))
+                    continue
+                trace.inputs.append(EvidenceLink(role="cited", target=target, label=label))
         return
     if t.kind == "message":
         from grammosaic.research.history_reading import read_message
@@ -829,8 +1028,13 @@ def _read_other(ctx, trace):
         item = next((v for v in inquiry.versions(*ctx, t.id) if str(v.version) == t.version), None)
         if not item:
             raise NotFoundError("没有这个版本的问题、概念或比较。")
-        trace.title = {"question": "研究问题", "comparison": "比较设计", "concept": "研究概念"}[item.content.kind]
+        names = {"question": "研究问题", "comparison": "比较设计", "concept": "研究概念"}
+        trace.title = names[item.content.kind]
         trace.original = {"text": getattr(item.content, "text", None) or item.content.name}
+        if item.content.kind == "question" and item.content.material_uses:
+            links = item.content.material_uses
+            trace.original["material_uses"] = [use.model_dump(mode="json") for use in links]
+            trace.inputs.extend(_question_inputs(ctx, links))
         if item.content.kind == "comparison":
             trace.original.update(item.content.model_dump(mode="json", exclude_none=True))
         for _, source, role, label in _inquiry_links(item):
@@ -928,7 +1132,7 @@ def _read_other(ctx, trace):
             value = definition.model_dump(mode="json")
             trace.title = value.get("name") or "测量定义"
             if t.pointer:
-                from grammosaic.app.evidence.references import resolve
+                from grammosaic.research.evidence_readings import resolve
 
                 try:
                     value = resolve(
@@ -949,8 +1153,6 @@ def _read_other(ctx, trace):
                 trace.original = {"text": row[0]}
                 return
         if t.kind == "report":
-            from grammosaic.app.reports import visible_report
-
             title = session.scalar(
                 select(db.ReportRow.payload["title"].as_string()).where(
                     db.ReportRow.id == t.id, db.ReportRow.research_id == rid, visible_report()
@@ -997,6 +1199,8 @@ def read_original(service, owner, research_id, target, *, include_page=False):
     ctx = service, owner, research_id
     if target.version and target.kind not in {"measurement", "inquiry", "upload"}:
         raise NotFoundError("此类原件由保存时的标识定位，无法确认指定的版本。")
+    if target.column and not target.column.strip():
+        raise InvalidInputError("请选择有明确列名的字段。")
     trace = EvidenceTrace(target=target.model_copy(), title="")
     if target.kind == "code":
         _trace_code(ctx, trace)
@@ -1004,6 +1208,8 @@ def read_original(service, owner, research_id, target, *, include_page=False):
         _trace_upload(ctx, trace)
     elif target.kind == "common_sample":
         _trace_sample(ctx, trace)
+    elif target.source_record:
+        _trace_frozen_record(ctx, trace)
     elif (
         target.kind in {"passage", "observation"}
         or target.kind == "measurement"
@@ -1015,10 +1221,12 @@ def read_original(service, owner, research_id, target, *, include_page=False):
     return trace
 
 
-def read_trace(service, owner, research_id, target, *, include_page=False):
+def read_trace(service, owner, research_id, target, *, include_page=False, member_offset=0):
     """Read a single hop. Only the address being opened may materialize original rows."""
     trace = read_original(service, owner, research_id, target, include_page=include_page)
-    _trace_links((service, owner, research_id), trace)
+    if member_offset and (target.kind != "code" or not target.row_indices or member_offset < 0):
+        raise InvalidInputError("请按选定的输出行翻查来源成员。")
+    _trace_links((service, owner, research_id), trace, member_offset=member_offset)
     for links in (trace.inputs, trace.uses):
         # Do not show the same relationship twice when its exact role is known.
         specific = [

@@ -170,3 +170,32 @@ def test_structured_extraction_never_inherits_public_retrieval(tmp_path, monkeyp
         client.respond(owner_id="x", input=[], schema={"type": "object"})
     )
     assert "web_calls" not in response and metrics["codex_web_mode"] == "disabled"
+
+
+def test_exec_rechecks_permission_before_writing_stdin(tmp_path, monkeypatch):
+    launches, sent = [], []
+
+    async def communicate(prompt):
+        sent.append(prompt)
+        return b"\n".join(json.dumps(event).encode() for event in [
+            {"type": "thread.started", "thread_id": str(uuid4())},
+            {"type": "item.completed", "item": {
+                "type": "agent_message", "text": '{"text":"ok","calls":[]}',
+            }},
+            {"type": "turn.completed"},
+        ]), b""
+
+    async def launch(*args, **kwargs):
+        launches.append(args)
+        return SimpleNamespace(returncode=0, wait=lambda: asyncio.sleep(0), communicate=communicate)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    client = CodexClient(codex_home=tmp_path, native_web=True)
+    client.web_allowed = lambda: not launches
+    client.executable = "offline"
+    _, metrics = asyncio.run(client.respond(owner_id="x", input=[], tools=[]))
+    first, second = launches
+    assert 'web_search="live"' in first and 'web_search="disabled"' in second
+    (prompt,) = sent
+    assert b"built-in web search" not in prompt and b"Web access is now disabled" in prompt
+    assert metrics["codex_web_mode"] == "disabled"

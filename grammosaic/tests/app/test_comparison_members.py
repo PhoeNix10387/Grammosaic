@@ -98,7 +98,8 @@ def detail(left, right, tables, *, old_targets=(), new_targets=()):
         )
 
     result = ReadingUpdate(
-        id="revision", question="问题", reason="核查", before=summary("a"), after=summary("b")
+        id="revision", question_id="q", question="问题", reason="核查",
+        before=summary("a"), after=summary("b"),
     )
     compare(result, record(left, old_targets), record(right, new_targets), None, read)
     return result

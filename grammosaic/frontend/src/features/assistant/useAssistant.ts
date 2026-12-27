@@ -1,3 +1,4 @@
+import { isMessageCitation } from "../../shared/ResearchElement";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { SessionPaused } from "../../shared/session";
 import { useBrowserDrafts } from "../../shared/browserDrafts";
@@ -451,6 +452,7 @@ export function useAssistant(
     {
       references = [],
       parentTaskId = null,
+      parentEventId,
       inquiry_id,
       recommendationIndex,
       requested_output,
@@ -458,11 +460,12 @@ export function useAssistant(
       reading_cleared,
     }: Partial<Pick<StartTask, "references" | "viewing" | "requested_output" | "inquiry_id" | "reading_cleared">> & {
       parentTaskId?: string | null;
+      parentEventId?: number;
       recommendationIndex?: number;
     } = {},
   ) =>
     perform(async () => {
-      const destinationKey = readingKey({ parentTaskId, inquiry_id: inquiry_id ?? undefined, viewing: viewing ?? undefined, reading_cleared });
+      const destinationKey = readingKey({ parentTaskId, parentEventId, inquiry_id: inquiry_id ?? undefined, viewing: viewing ?? undefined, reading_cleared });
       if (
         pending.current &&
         (pending.current.body.question !== question ||
@@ -491,10 +494,11 @@ export function useAssistant(
             kind: "assistant",
             origin: "user",
             parent_id: parentTaskId,
+            ...(parentEventId != null && { parent_message_event_id: parentEventId }),
             ...(inquiry_id ? { inquiry_id } : {}),
             recommendation_index: recommendationIndex,
             requested_output,
-            viewing: references.length || reading_cleared ? undefined : viewing,
+            viewing: reading_cleared || references.some(ref => !isMessageCitation(ref)) ? undefined : viewing,
             reading_cleared: !!reading_cleared,
             references,
           },
@@ -537,8 +541,10 @@ export function useAssistant(
     acceptedMessage,
     unconfirmed: unconfirmed && {
       question: unconfirmed.body.question,
-      references: unconfirmed.body.references?.length ? unconfirmed.body.references :
-        unconfirmed.body.viewing ? [unconfirmed.body.viewing] : [],
+      references: [
+        ...(unconfirmed.body.references ?? []),
+        ...(unconfirmed.body.viewing ? [unconfirmed.body.viewing] : []),
+      ],
       reconcile: () => perform(async () => {
         if (pending.current === unconfirmed) await postSubmission(unconfirmed, true);
       }, true),

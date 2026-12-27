@@ -271,6 +271,7 @@ def test_single_material_freezes_formation_without_reading_the_same_scope_twice(
     from grammosaic.data.exploration.formation import build_sample_formation
     from grammosaic.data.measurements.store import content_reference
     from grammosaic.research import material_description
+    from grammosaic.research.measurement_interpretations import ExplorationInputs
 
     variable = explore_data(*exploration, {"variables": ["grambank:Y1"]}).variables[0]
     measurement = content_reference(variable.measurement)
@@ -318,7 +319,11 @@ def test_single_material_freezes_formation_without_reading_the_same_scope_twice(
 
     monkeypatch.setattr(material_description, "read_observations", count_read)
     result = material_description.describe_materials(
-        *exploration, request, [(material, reading)], {}, save_sample=freeze
+        *exploration,
+        request,
+        ExplorationInputs([(material, reading)], None),
+        {},
+        save_sample=freeze,
     )
 
     assert result.descriptive.sample_ref == "sample:test"

@@ -2,12 +2,19 @@
 
 from typing import Literal
 
-from pydantic import Field, StrictInt
+from pydantic import Field, StrictBool, StrictInt
 from sqlalchemy import JSON, func, select
 
 from grammosaic.platform.contracts import Model
 
 RunStatus = Literal["queued", "running", "succeeded", "failed", "stopped", "timed_out"]
+
+
+class UnresolvedRowLink(Model):
+    """One unverified position column on the containing output artifact."""
+
+    name: str
+    source_rows_column: str
 
 
 class CalculationInput(Model):
@@ -20,8 +27,20 @@ class CalculationInput(Model):
         default=None, exclude_if=lambda value: value is None,
         description="Column in the output CSV. Required for an outputs/ source, optional for "
         "a mount. Each cell holds the contributing row index or JSON array of indices in "
-        "the source CSV or uploaded TSV, zero-based without the header. Use [] for a known "
-        "empty contribution. Omit the entire outputs/ link if correspondence is unknown.",
+        "the source CSV or uploaded TSV, zero-based without the header. For a common_sample "
+        "JSON mount use zero-based positions in the mounted members array, after any restriction. "
+        "Never substitute parent_index, source_positions or native ordinals. Audit rows are a "
+        "different population. Use [] for a known empty contribution. Omit the entire outputs/ "
+        "link if correspondence is unknown.",
+    )
+    rowwise: StrictBool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "With source_rows_column, set true only if each output record reads one fixed "
+            "source record independently of population size. Omit for aggregates, even "
+            "one-member groups, or if unsure."
+        ),
     )
     pairing_side: Literal["baseline", "scenario", "both"] | None = Field(
         default=None,
@@ -74,11 +93,13 @@ def sibling_csv(name, output, artifacts):
     return None
 
 
-def bound_inputs(run):
+def bound_inputs(run, output=None):
     """Resolve only explicit uses. A sibling CSV is not an additional mount."""
     mounted = {item["name"]: item for item in run.get("resolved_files") or ()}
     files = {item["name"] for item in run.get("artifacts") or ()}
     for use in declarations(run):
+        if output and use["output"] != output:
+            continue
         if item := mounted.get(use["name"]):
             yield item, use
         elif use.get("source_rows_column") and (
@@ -92,9 +113,8 @@ def bound_inputs(run):
 
 def inputs_for(run, output=None):
     """One dependency per known use. Preserve the side of a paired comparison."""
-    for item, use in bound_inputs(run):
-        if not output or output == use["output"]:
-            yield {**item, "pairing_side": use.get("pairing_side")}
+    for item, use in bound_inputs(run, output):
+        yield {**item, "pairing_side": use.get("pairing_side")}
 
 
 def validate_inputs(choices, files):
@@ -189,6 +209,8 @@ def mount_fields(model, *, include_materials=False):
         "scenario_ref": "provenance.scenario_ref",
         "sample_reading": "provenance.sample_reading",
         "weighting": "provenance.weighting",
+        "selections": "provenance.selection_ids",
+        "view": "provenance.artifact_name",
     }
     if include_materials:
         fields.update(
@@ -197,11 +219,5 @@ def mount_fields(model, *, include_materials=False):
             target_column="provenance.target_column",
             predictor_columns="provenance.predictor_columns",
             isolate_with="provenance.isolate_with",
-            view="provenance.artifact_name",
-        )
-    else:
-        fields.update(
-            view="provenance.artifact_name",
-            selections="provenance.selection_ids",
         )
     return array_fields(model, "resolved_files", fields)

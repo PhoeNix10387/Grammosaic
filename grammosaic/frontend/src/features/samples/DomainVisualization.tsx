@@ -1,3 +1,4 @@
+import { columnMembers } from "./explorationMembers";
 import {
   explorationColumnId,
   explorationCoverageColumnId,
@@ -13,7 +14,9 @@ import {
 import { CiteSelection, dragSelectedMark, ResearchElement } from "../../shared/ResearchElement";
 import { Modal } from "../../shared/Modal";
 import { CorrespondenceLens } from "./CorrespondenceLens";
-import { FrozenRecordMap, worldViewport } from "./FrozenRecordMap";
+import { FrozenRecordMap } from "./FrozenRecordMap";
+import { readerPlaceKey, useReaderControls } from "../../shared/readerPlace";
+import { useSpatialDisplay } from "./spatialPlace";
 import { CommonSampleDialog } from "./CommonSampleDialog";
 import { selectedSampleReading, selectedCoverageSites, spatialOverview } from "./spatialOverview";
 import { labelColumns, patternDimensions, patternFocus, type MissingScope } from "./patternComparison";
@@ -167,7 +170,15 @@ export function DomainVisualization({
   onSelection?: (keys: string[]) => void;
   onReference?: (reference: VisualizationReference | null) => void;
 }) {
-  const [view, setView] = useState<DomainView>(initialView ?? value.view);
+  const sampleKey = readerPlaceKey("visualization", value.research_id, value.id,
+    value.data.descriptive.sample_ref, value.materials.map(m =>
+      [m.id, m.measurement.sha256, m.adoption?.digest, m.scope, m.included_codes]));
+  const [{ view, observationMaterialId }, setReading] = useReaderControls<{
+    view: DomainView; observationMaterialId: string | null;
+  }>("domain:" + sampleKey, {
+    view: initialView ?? value.view,
+    observationMaterialId: initialObservationMaterialId ?? (initialPattern != null ? "__common__" : null),
+  }, initialView == null && initialObservationMaterialId == null && initialPattern == null);
   const [audit, setAudit] = useState<ReturnType<typeof selectedSampleReading>>();
   const [selectionName, setSelectionName] = useState<string>();
   const [scope, setScope] = useState(initialScope);
@@ -192,12 +203,13 @@ export function DomainVisualization({
     setSelectedCoverage(initialCoverage ?? null);
     setScope(initialScope);
   }, [JSON.stringify(openingKeys), JSON.stringify(initialCoverage), JSON.stringify(initialPattern), JSON.stringify(initialScope)]);
-  const [viewport, setViewport] = useState(worldViewport);
-  const [usableOnly, setUsableOnly] = useState(false);
-  const [mapSelectionMode, setMapSelectionMode] = useState<"dim" | "isolate">();
-  const [page, setPage] = useState(0);
+  const [{page}, setRecords] = useReaderControls("observations:" + sampleKey, {page:0});
   const [membersOpen, setMembersOpen] = useState(false);
-  const [memberPage, setMemberPage] = useState(0);
+  const [{selection, offset}, setMembers] = useReaderControls("members:" + sampleKey,
+    {selection:"", offset:0});
+  const memberKey = readerPlaceKey(selected);
+  const memberPage = selection === memberKey ? offset : 0;
+  const setMemberPage = (offset:number) => setMembers({selection:memberKey, offset});
   const [inspectedLanguage, setInspectedLanguage] = useState<string | null>(
     null,
   );
@@ -206,17 +218,21 @@ export function DomainVisualization({
     string
   > | null>(initialPattern ?? null);
   const data = value.data;
+  const columns = useMemo(() => columnMembers(data), [data]);
+  const [{onlySelected}, setFilter] = useReaderControls("recordFilter:" + sampleKey, {onlySelected:false});
+  const selectedSet = new Set(selected);
+  const filter = onlySelected && selectedSet.size > 0;
+  const visible = filter ? data.observations.filter(r => selectedSet.has(r.object_key)) : data.observations;
+  const visiblePage = Math.min(page, Math.max(0, Math.ceil(visible.length / 30) - 1));
   const sites = data.descriptive.sample_sites ?? [];
-  const [observationMaterialId, setObservationMaterialId] = useState(
-    initialObservationMaterialId ?? (initialPattern != null ? "__common__" : null),
-  );
   const showView = (next: DomainView) => {
     if (
       (view === "missing" || view === "sample") &&
       (next === "map" || next === "phylogeny" || next === "linked")
-    )
-      { setObservationMaterialId("__common__"); setUsableOnly(false); }
-    setView(next);
+    ) {
+      setReading({ view: next, observationMaterialId: "__common__" });
+      revealCommon();
+    } else setReading({ view: next });
   };
   const material = value.materials.find(
     (m) => m.id === (observationMaterialId ?? value.color_variable_id),
@@ -226,6 +242,8 @@ export function DomainVisualization({
       ? material.id
       : material.measurement.id
     : null;
+  const { spatialId, usableOnly, mapSelectionMode, setDisplay, linkSelection, revealCommon } =
+    useSpatialDisplay(sampleKey, material?.id, scope, selected);
   const continuousIds = new Set(
     data.descriptive.variables
       .filter((item) => item.kind === "continuous")
@@ -260,7 +278,7 @@ export function DomainVisualization({
   ) => {
     setSelectionName(undefined);
     const next = selectExplorationObjects(selected, keys, operation);
-    setMapSelectionMode(next.length ? mapMode : undefined);
+    linkSelection(next, mapMode);
     setSelected(next);
     setSelectedPattern(null);
     setScope(undefined);
@@ -326,13 +344,13 @@ export function DomainVisualization({
   const map = (
     <div className="domain-map">
       <FrozenRecordMap
+        key={spatialId}
+        placeKey={spatialId}
         points={points}
         selectionMode={mapSelectionMode}
         areaUnitLabel={spatialProjection.areaUnitLabel}
         areaWeightLabel={spatialProjection.areaWeightLabel}
         label={value.title}
-        viewport={viewport}
-        onViewport={setViewport}
         onChoose={(key) => choose(mapObjectKeys([key]))}
         onSelection={(keys, operation) =>
           choose(mapObjectKeys(keys), operation)
@@ -342,6 +360,8 @@ export function DomainVisualization({
   );
   const tree = (
     <ExplorationTopology
+      layoutKey={sampleKey}
+      placeKey={spatialId}
       topology={spatialProjection.topology}
       languageColorSegments={spatialProjection.languageColorSegments}
       measurements={data}
@@ -386,10 +406,10 @@ export function DomainVisualization({
         reference={currentSelection}
         summary={selectionLabel ?? `所选原对象 ${selected.length} 个`}
       />
+      <small>仅高亮 · 统计范围沿用保存时的样本</small>
       <button onClick={() => choose([])}>清除选择</button>
       <button
         onClick={() => {
-          setMemberPage(0);
           setMembersOpen(true);
         }}
       >
@@ -452,13 +472,13 @@ export function DomainVisualization({
             {selectionBar}
             <div className="spatial-canvas-controls">
               {spatialProjection.scopeLabel && <small>{spatialProjection.scopeLabel}</small>}
-              <label className="spatial-usable-only" title="仅显示当前读法下可用的记录"><input type="checkbox" checked={usableOnly} onChange={event => setUsableOnly(event.target.checked)} />隐藏缺失值</label>
+              <label className="spatial-usable-only" title="仅显示当前读法下可用的记录"><input type="checkbox" checked={usableOnly} onChange={event => setDisplay({ usableOnly: event.target.checked })} />隐藏缺失值</label>
               <select
                 aria-label="地图与谱系观察测量"
                 value={material?.id ?? "__common__"}
                 title={material?.name ?? "整组共同可用"}
                 onChange={(event) =>
-                  setObservationMaterialId(event.target.value)
+                  setReading({ observationMaterialId: event.target.value })
                 }
               >
                 <option value="__common__">整组共同可用</option>
@@ -483,6 +503,8 @@ export function DomainVisualization({
           value={data.descriptive}
           name={name}
           mode="missing"
+          members={columns}
+          onObjectSelection={choose}
           patternContext={{observations:data.observations, scope, change: (pattern, next, keys) => {
             choose(keys);
             setScope(next);
@@ -567,6 +589,10 @@ export function DomainVisualization({
           />
           <details>
             <summary>原观察与状态 · {data.observations.length} 条</summary>
+            <label><input type="checkbox" checked={filter} disabled={!selectedSet.size}
+              onChange={e => {setFilter({onlySelected:e.target.checked}); setRecords({page:0});}} />
+              仅所选对象（限本表）</label>
+            {filter && <span>　{visible.length} 行</span>}
             <table>
               <thead>
                 <tr>
@@ -577,8 +603,8 @@ export function DomainVisualization({
                 </tr>
               </thead>
               <tbody>
-                {data.observations
-                  .slice(page * 30, page * 30 + 30)
+                {visible
+                  .slice(visiblePage * 30, visiblePage * 30 + 30)
                   .map((r, index) => (
                     <tr
                       key={`${explorationColumnId(r)}:${r.object_key}:${index}`}
@@ -617,15 +643,15 @@ export function DomainVisualization({
                   ))}
               </tbody>
             </table>
-            {data.observations.length > 30 && (
+            {visible.length > 30 && (
               <div>
-                <button disabled={!page} onClick={() => setPage(page - 1)}>
+                <button disabled={!visiblePage} onClick={() => setRecords({page: visiblePage - 1})}>
                   上一页
                 </button>{" "}
-                {page + 1}/{Math.ceil(data.observations.length / 30)}{" "}
+                {visiblePage + 1}/{Math.ceil(visible.length / 30)}{" "}
                 <button
-                  disabled={(page + 1) * 30 >= data.observations.length}
-                  onClick={() => setPage(page + 1)}
+                  disabled={(visiblePage + 1) * 30 >= visible.length}
+                  onClick={() => setRecords({page: visiblePage + 1})}
                 >
                   下一页
                 </button>

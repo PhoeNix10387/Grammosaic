@@ -3,6 +3,7 @@
 from grammosaic.assistant.tools.types import ToolFailure, supports_read, tool_effect
 
 PRIVATE_READS = {
+    "exploration.lists",
     "knowledge.find",
     "knowledge.compare",
     "knowledge.contrast",

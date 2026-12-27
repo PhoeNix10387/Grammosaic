@@ -23,11 +23,11 @@ from tests.fixtures.assistant.actions import (
 from tests.fixtures.workspace import op
 
 
-def mandate(lab, *, report=True):
+def mandate(lab, *, report=True, **options):
     text = "委托你独立查完，先把表给我" + (
         "，随后写一份研究报告。" if report else "，简单解释即可。"
     )
-    source = start(lab, text)
+    source = start(lab, text, **options)
     assert lab.runtime.store.write(source["id"], 1, "progress", {}, status="running")
     registered = call(
         lab,
@@ -59,6 +59,76 @@ def mandate(lab, *, report=True):
 def saved(lab):
     (item,) = lab.service.get(lab.owner, lab.research["id"])["delegations"]
     return item
+
+
+def test_reading_another_upload_during_background_work_keeps_the_mandate(action_lab):
+    from grammosaic.research.discussion import discussion_frame
+    from tests.fixtures.inquiry import save
+    from tests.fixtures.knowledge import upload
+
+    lab = action_lab
+    rid = lab.research["id"]
+    first, other = [
+        save(lab.a, lab.root, {"kind": "question", "text": text})["id"]
+        for text in ("总体比例", "分区比例")
+    ]
+
+    def table(name):
+        f = upload(lab, f"group,n\n{name},1\n", name + ".csv")
+        return dict(kind="upload", file_id=f["id"], sha256=f["sha256"])
+
+    selected = table("original")
+    source = mandate(lab, inquiry_id=first, references=[selected])
+    before = saved(lab)
+    with lab.service.database.session() as session:
+        session.add(
+            CodeRunRow(
+                id="pending",
+                operation_id="pending",
+                research_id=rid,
+                payload={
+                    "status": "running",
+                    "background": True,
+                    "task_context": {"task_id": source["id"], "generation": 1},
+                },
+            )
+        )
+        session.commit()
+    assert lab.runtime.store.write(
+        source["id"],
+        1,
+        "result",
+        {
+            "disposition": "wait_background",
+            "delivery": {
+                "status": "partial",
+                "items": [
+                    {
+                        "state": "blocked",
+                        "id": "pending:pending",
+                        "expected_ids": ["pending"],
+                        "description": "computing",
+                    }
+                ],
+            },
+        },
+        status="succeeded",
+    )
+    current = saved(lab)
+    new = table("new")
+    question = start(
+        lab, "这份材料如何阅读？", inquiry_id=other, viewing=new, parent_id=source["id"]
+    )
+    assert question["viewing"]["file_id"] == new["file_id"]
+    assert question["inquiry_id"] == other and not question.get("delegation_id")
+    respond(lab, question, resolution="continue")
+    assert saved(lab) == current
+    assert current["request"] == before["request"] and current["task_id"] == source["id"]
+    with lab.service.database.session() as session:
+        study = lab.service.owned(session, lab.owner, rid)
+        assert discussion_frame(session, study, source["id"], [])["focus"] == first
+        assert session.get(CodeRunRow, "pending").payload["status"] == "running"
+    assert task(lab, source["id"])["references"][0]["request"]["file_id"] == selected["file_id"]
 
 
 def respond(lab, question, resolution="continue", change=None, disposition="answer"):

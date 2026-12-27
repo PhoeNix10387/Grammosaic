@@ -19,6 +19,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from ..access import open_database
+from ..selection import identifiers
 
 FORMAT = "language-society-v1"
 ALIGNMENT_RULE = "glottolog-primary-code-alignment-v1"
@@ -43,10 +44,6 @@ def _default_path(root):
 
 def _dump(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str, allow_nan=False)
-
-
-def _ids(values):
-    return [values] if isinstance(values, str) else list(dict.fromkeys(values))
 
 
 def _distance(first, second):
@@ -195,7 +192,7 @@ def prepare(root, output=None, *, seed, language_sources=None, collection_ids=No
         output /= "data.sqlite"
     if output.exists():
         raise FileExistsError(output)
-    sources = list(LANGUAGE_SOURCES) if language_sources is None else _ids(language_sources)
+    sources = list(LANGUAGE_SOURCES) if language_sources is None else identifiers(language_sources)
     unknown = set(sources) - set(LANGUAGE_SOURCES)
     if unknown:
         raise ValueError(f"Unknown language sources: {sorted(unknown)}; choose grambank, wals")
@@ -218,7 +215,7 @@ def prepare(root, output=None, *, seed, language_sources=None, collection_ids=No
         inputs["dplace"] = dict(path=str(reader.path), source=reader.metadata["source"])
         raw_societies = list(reader.societies())
     available = sorted({r["society_collection_id"] for r in raw_societies})
-    collections = available if collection_ids is None else _ids(collection_ids)
+    collections = available if collection_ids is None else identifiers(collection_ids)
     if set(collections) - set(available):
         raise ValueError(
             f"Unknown society collections: {sorted(set(collections) - set(available))}; "
@@ -401,7 +398,7 @@ class LanguageSocietyReader:
                 raise ValueError(f"Unknown language source {language_source!r}; inspect profiles()")
             rows = [r for r in rows if r["language_source"] == language_source]
         if collection_ids is not None:
-            ids = _ids(collection_ids)
+            ids = identifiers(collection_ids)
             available = {r["collection_id"] for r in self._rows("profiles")}
             if set(ids) - available:
                 raise ValueError(
@@ -422,7 +419,7 @@ class LanguageSocietyReader:
         if side not in (None, "language", "society"):
             raise ValueError("side must be 'language', 'society', or None")
         conditions, parameters = self._object_scope(profile, side)
-        selected = None if object_ids is None else _ids(object_ids)
+        selected = None if object_ids is None else identifiers(object_ids)
         if selected == []:
             return []
         if selected is not None:
@@ -458,7 +455,7 @@ class LanguageSocietyReader:
         conditions, parameters = ["profile_id=?"], [profile_id]
         for side, values in (("language", language_object_ids), ("society", society_object_ids)):
             if values is not None:
-                selected = _ids(values)
+                selected = identifiers(values)
                 if not selected:
                     conditions.append("0")
                     continue
@@ -503,7 +500,7 @@ class LanguageSocietyReader:
     def matches(self, profile_id, language_object_ids=None, society_object_ids=None, state=None):
         rows = self._filter(profile_id, "matches", language_object_ids, society_object_ids)
         if state is not None:
-            states = _ids(state)
+            states = identifiers(state)
             available = {
                 "matched",
                 "no_eligible_candidate",

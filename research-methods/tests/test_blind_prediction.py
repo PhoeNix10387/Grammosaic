@@ -1,4 +1,6 @@
 from copy import deepcopy
+from dataclasses import replace
+from random import Random
 
 import pytest
 
@@ -101,6 +103,56 @@ def test_training_and_forecast_views_do_not_change_for_different_heldout_answers
     with pytest.raises(ValueError, match="fixed"):
         release(plan(strategy="fixed"), records, p, seed=42, selected=selected)
     assert len(study.references) == 4
+
+
+def test_private_order_is_independent_of_file_sorting_and_worker_randomness():
+    study = plan(auxiliaries=[], audit=[], strategy="fixed")
+    records = [dict(key=str(i), outcome=study.levels[i // 10], region=i % 2) for i in range(20)]
+
+    def views(rows, seed, key):
+        split = split_records(rows, unit="key", target="outcome", design=study.designs[0])
+        for part in split.partitions:
+            for selected in (None, []):
+                order, request = release(
+                    study, rows, part, seed=seed, selected=selected, order_key=key
+                )
+                assert set(request) == {"seed", "rows", "phase", "task"}
+                assert request.pop("seed") == seed
+                yield [rows[i]["key"] for i in order], request
+
+    key = b"host-only"
+    original = list(views(records, 9, key))
+    assert original == list(views(records[::-1], 9, key))
+    assert original == list(views(records[1::2] + records[::2], 54, key))
+    assert original != list(views(records, 9, b"another host key"))
+    for keys, request in original:
+        if request["phase"] == "predict":
+            assert request["rows"] == [dict(id=str(i), x={}) for i in range(10)]
+            ranks = list(range(10))
+            Random(9).shuffle(ranks)
+            assert [int(k) // 10 for k in keys] != [i // 5 for i in ranks]
+
+
+def test_disjointness_is_checked_even_on_externally_supplied_partitions_and_orders():
+    study = plan()
+    records, p = setup(study)
+    for bad in (
+        replace(p, train=(*p.train, p.test[0])),
+        replace(p, test=(*p.test, p.test[0])),
+        replace(p, train=(-1,)),
+        replace(p, train=(True,)),
+        replace(p, test=(len(records),)),
+        replace(p, purged=p.test),
+    ):
+        with pytest.raises(ValueError):
+            release(study, records, bad, seed=0)
+        with pytest.raises(ValueError):
+            score_cases(study, records, bad, bad.test, {})
+    with pytest.raises(ValueError):
+        score_cases(study, records, p, list(map(float, p.test)), {})
+    records[p.test[0]]["key"] = records[p.train[0]]["key"]
+    with pytest.raises(ValueError, match="disjoint"):
+        release(study, records, p, seed=0)
 
 
 def test_partial_predictions_are_paired_against_the_right_baseline():

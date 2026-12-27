@@ -10,10 +10,9 @@ import json
 import os
 import shlex
 import shutil
-import sqlite3
 import subprocess
 import tempfile
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,8 +23,8 @@ import research_methods
 from grammosaic.assistant.skills.registry import SkillRegistry
 from grammosaic.config import PROJECT_ROOT, ResourceConfig, variable_search_root
 from grammosaic.platform.database import sqlite_file
-from grammosaic.platform.handover import pause_writes, publishing
-from scripts.ops.initialize_workspace import backup_sqlite, initialize_schema
+from grammosaic.platform.handover import pause_writes, publishing, service_lifetime
+from scripts.ops.initialize_workspace import initialize_schema
 from scripts.ops.service_processes import (
     APPS,
     FRONTEND,
@@ -36,29 +35,11 @@ from scripts.ops.service_processes import (
     check_endpoints,
     process_environment,
 )
+from scripts.ops.workspace_maintenance import backup_sqlite, live_database, require_idle
 
 FRONTEND_PORT = 9019
 BACKEND_PORT = 9020
 API_WORKERS = 1
-
-
-def require_idle(path, uploads):
-    """Check the same store used by the running release just before handover."""
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        row = db.execute(
-            """SELECT
-               EXISTS(SELECT 1 FROM workspace_tasks WHERE status IN ('queued','running','stopping')),
-               EXISTS(SELECT 1 FROM workspace_code_runs
-                      WHERE json_extract(payload,'$.status') IN ('queued','running'))"""
-        ).fetchone()
-    busy = [label for label, active in zip(
-        ("assistant", "code"), row, strict=True
-    ) if active]
-    if any(not all((marker.parent / f"{kind}.json").is_file() for kind in ("text", "metadata"))
-           for marker in uploads.glob("*/*/prepare")):
-        busy.append("document preparation")
-    if busy:
-        raise SystemExit("Release deferred: active " + ", ".join(busy))
 
 
 def retain_frontend_assets(release, directory):
@@ -447,7 +428,7 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
     with (
         pause_writes(config.runtime_root, timeout=0 if args.if_idle else 15),
         ExitStack() as switch,
-        closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as watcher,
+        live_database(path) as watcher,
     ):
         handover = replacing(
             services, existing, previous, previous_definition, scratch, args,
@@ -482,14 +463,15 @@ def activate(release, destination, config, args, hashes, assistant_runtime):
         prepared.rename(destination)
         point_to(current, destination)
         temporary.replace(definition)
-        initialize_schema(str(target_db.url))
-        if args.recovery_target:
-            from scripts.ops.restore_workspace import snapshot_runtime
+        with service_lifetime(config.runtime_root, database=path, offline=True):
+            initialize_schema(str(target_db.url), runtime_root=config.runtime_root)
+            if args.recovery_target:
+                from scripts.ops.restore_workspace import snapshot_stopped
 
-            snapshot_runtime(
-                config.runtime_root, args.recovery_target, database=path,
-                release=destination.name, foundation=checks["foundation"],
-            )
+                snapshot_stopped(
+                    config.runtime_root, args.recovery_target, database=path,
+                    release=destination.name, foundation=checks["foundation"],
+                )
         for name in existing:
             services.run("delete", name)
         for name in APPS:

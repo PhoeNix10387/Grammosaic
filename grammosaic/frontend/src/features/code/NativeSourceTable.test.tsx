@@ -141,7 +141,8 @@ it("distinguishes the selected denominator, the figure population and other reco
   await screen.findByText("Gamma");
   expect(screen.getByRole("columnheader",{name:"value"})).toBeTruthy();
   expect(screen.queryByText("Beta")).toBeNull();
-  fireEvent.click(screen.getByRole("button", {name:"图中分母外 1 条"}));
+  expect(screen.getByRole("option", {name:"各组参照记录（3 行）"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"图中参照范围外 1 行"}));
   expect(screen.getByText("not observed")).toBeTruthy();
   expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   expect(onReference).toHaveBeenLastCalledWith({kind:"code",run_id:"survey",artifact_name:"sample.csv",row_indices:[1]});
@@ -149,6 +150,7 @@ it("distinguishes the selected denominator, the figure population and other reco
   expect(screen.getByRole("columnheader",{name:"language_id"})).toBeTruthy();
   expect(screen.getByRole("button",{name:"查看第 2 条原行"})).toBeTruthy();
   fireEvent.change(selector,{target:{value:"union"}});
+  expect(screen.getByText(/同一原表行只列一次/)).toBeTruthy();
   expect(screen.queryByText("Beta")).toBeNull();
   expect(onReference).toHaveBeenLastCalledWith(expect.objectContaining({row_indices:[0,2,3]}));
   rerender(<NativeSourceTable {...props} member={{...member,key:"B",rows:[3]}}/>);
@@ -207,5 +209,45 @@ it("keeps a scoped member reference identical for discussion clicks and drags ac
     const expected = {researchId:"study",references:[{kind:"code",run_id:"subjects",artifact_name:"raw.csv",row_indices:scope.rows}]};
     expect(received.mock.calls[0][0].detail).toEqual(expected);
     expect(readResearchElementsDrop({types:[...transfer.keys()],getData:type=>transfer.get(type) ?? ""})).toEqual(expected);
+  }
+});
+
+it("keeps an empty calculation input distinct from the plotted records and the same file in another run", async () => {
+  const read = vi.spyOn(codeApi, "read").mockResolvedValue({
+    artifacts: [{name:"rates.csv", url:"/rates"}],
+  } as Awaited<ReturnType<typeof codeApi.read>>);
+  vi.spyOn(codeApi, "text").mockResolvedValue("category,count\nA,0");
+  const onReference = vi.fn();
+  render(<NativeSourceTable expanded researchId="study" runId="run" name="rates.csv" rowIndices={[0]}
+    onReference={onReference} related={[
+      {calculation:true,runId:"first",name:"rows.csv",rows:[]},
+      {calculation:true,runId:"second",name:"rows.csv",rows:[1]},
+    ]} />);
+  await screen.findByText("A");
+  const choice = screen.getByRole("option", {name:/计算原行.*rows.csv（0 条）.*first/}) as HTMLOptionElement;
+  fireEvent.change(screen.getByLabelText("核对的数表"), {target:{value:choice.value}});
+  expect(screen.getByText("该范围有 0 条原行。")).toBeTruthy();
+  expect(screen.queryByRole("button", {name:/^引用/})).toBeNull();
+  expect(onReference).toHaveBeenLastCalledWith(null);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("switches linked columns in the same file without borrowing rows or reordering the linked positions", async () => {
+  vi.spyOn(codeApi, "read").mockResolvedValue({
+    artifacts:[{name:"plot.csv",url:"/plot"},{name:"people.csv",url:"/people"}],
+  } as Awaited<ReturnType<typeof codeApi.read>>);
+  vi.spyOn(codeApi, "text").mockImplementation(async url => url === "/plot" ? "group,count\nA,2" : "name\nAlpha\nBeta\nGamma");
+  const onReference = vi.fn();
+  const file = {name:"people.csv",runId:"run",calculation:true};
+  const {container} = render(<NativeSourceTable researchId="study" runId="run" name="plot.csv"
+    rowIndices={[0]} expanded onReference={onReference} related={[
+      {...file,sourceRowsColumn:"left",rows:[2,0]}, {...file,sourceRowsColumn:"right",rows:[1,2]},
+    ]}/>);
+  await screen.findByText("A");
+  for (const [column,rows] of [["left",[2,0]],["right",[1,2]]] as const) {
+    const option = screen.getByRole("option",{name:new RegExp(column)}) as HTMLOptionElement;
+    fireEvent.change(screen.getByLabelText("核对的数表"),{target:{value:option.value}});
+    await waitFor(()=>expect([...container.querySelectorAll("tbody tr")].map(row=>Number(row.getAttribute("data-row-index")))).toEqual(rows));
+    expect(onReference.mock.lastCall?.[0]).toMatchObject({artifact_name:"people.csv",row_indices:rows});
   }
 });

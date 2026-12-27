@@ -155,6 +155,9 @@ def test_association_cli_and_three_tool_schema(reference_path, capsys):
     "arguments",
     [
         {"form": "objects", "object_ids": ["missing-object"]},
+        {"form": "objects", "collection_ids": ["typo"]},
+        {"form": "references", "collection_ids": ["dplace-dataset-ea", "typo"]},
+        {"form": "phylogeny", "collection_ids": ["typo"], "object_ids": []},
         {"form": "references", "reference_ids": ["missing-reference"]},
         {"form": "lineage", "node_id": "missing-code"},
         {"form": "objects", "source": "edge"},
@@ -336,6 +339,8 @@ def test_mixed_flat_references_csv_has_nullable_typed_fields(reference_path, tmp
         reference_path, form="references", reference_ids=selected, mode="full"
     )
     definitions = {column["field"]: column["datatype"] for column in full["columns"]}
+    assert all(list(row) == list(definitions) for row in full["rows"])
+    assert full["summary"]["null_cells"]["candidate_count"] == 3
     assert definitions["candidate_count"] == "integer"
     assert definitions["branch_length"] == "decimal"
     target = tmp_path / "mixed-references.csv"
@@ -366,6 +371,15 @@ def test_mixed_flat_references_csv_has_nullable_typed_fields(reference_path, tmp
     metadata = json.loads(Path(exported["artifact"]["metadata_path"]).read_text())
     assert metadata["columns"] == full["columns"]
 
+    names = ["candidate_count", "kind"]
+    projected = invoke(
+        reference_path, form="references", reference_ids=selected, mode="full", columns=names
+    )
+    assert [col["field"] for col in projected["columns"]] == names
+    assert projected["rows"] == [{k: row[k] for k in names} for row in full["rows"]]
+    empty = invoke(reference_path, form="references", reference_ids=[], mode="full", columns=names)
+    assert empty["columns"] == projected["columns"] and empty["rows"] == []
+
 
 def test_empty_direct_matches_keep_schema_and_validate_glottocode(reference_path):
     empty = invoke(reference_path, form="edge_matches", node_id="nama1265", mode="full")
@@ -388,3 +402,14 @@ def test_empty_direct_matches_keep_schema_and_validate_glottocode(reference_path
     )
     assert not unknown["ok"]
     assert unknown["error"]["code"] == "invalid_request"
+
+
+def test_description_exposes_path_and_distinguishes_inherited_original(reference_path):
+    with open_language_references(path=reference_path) as db:
+        inherited = next(r for r in db.objects() if r["inherited_from"])
+    detail = invoke(
+        reference_path, "data_describe", kind="object", identifier=inherited["object_id"]
+    )["data"]
+    assert detail["lineage"][-1]["glottocode"] == inherited["glottocode"]
+    assert detail["edge_matches"] == []
+    assert detail["reference"]["reference_id"] == inherited["reference_id"]

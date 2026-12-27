@@ -5,6 +5,10 @@ class LiteratureDocumentNotFound(KeyError):
     """The supplied identity does not name a selected library document."""
 
 
+class InvalidQuotation(ValueError):
+    """The quotation locator does not match the requested source unit."""
+
+
 class LiteratureUnavailableError(FileNotFoundError):
     """The requested reading or search asset is not installed."""
 

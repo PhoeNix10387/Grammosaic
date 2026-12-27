@@ -289,6 +289,167 @@ def test_revisiting_question_uses_only_selected_focus_and_never_opens_all_option
         assert len(inquiry.current_items(s, rid)) == 2
 
 
+def test_reporting_an_expert_decision_never_transfers_authority_to_another_use(study):
+    service, rid, _, _, answer = study
+    choice = "第一题只看有直接记录的语言"
+    first, _ = answer(
+        choice,
+        {"action": "open", "text": "总体有哪些记录？", "judgments": [
+            {"action": "apply", "finding": "claim:1", "reason": "限定分母。",
+             "instruction": choice},
+        ]},
+        claims=[dict(claim(choice), basis="researcher_decision")],
+    )
+    second, _ = answer(
+        "能否用这个口径研究组内差异？",
+        {"action": "branch", "text": "组内如何比较？", "judgments": [
+            {"action": "apply", "finding": f"task:{first.id}:claim:0",
+             "reason": "将第一题口径作为备选。"},
+        ]}, parent_id=first.id,
+    )
+    with service.database.session() as session:
+        graph = inquiry.overview(session, session.get(db.ResearchRecord, rid))
+        (finding,) = graph.findings
+        assert finding.basis == "researcher_decision"
+        assert {p.question_id: p.researcher_confirmed for p in finding.positions} == {
+            first.result.direction.id: True, second.result.direction.id: False,
+        }
+
+
+def test_choosing_an_existing_alternative_confirms_it_without_resetting_its_limits(study):
+    service, rid, _, _, answer = study
+    first, _ = answer(
+        "有哪些解释？",
+        {"action": "open", "text": "分布差异从何而来？", "judgments": [
+            {"action": "apply", "finding": "claim:1", "reason": "接触解释。"},
+            {"action": "apply", "finding": "claim:2", "reason": "共同来源解释。"},
+        ]},
+        claims=[claim("接触。"), claim("共同来源。")],
+    )
+    old, other = [f"task:{first.id}:claim:{i}" for i in range(2)]
+    limit = "仅限有历史记录的群体。"
+    narrowed, _ = answer(
+        "后一种解释有什么限制？",
+        {"action": "focus", "judgments": [
+            {"action": "narrow", "previous": other, "reason": limit},
+        ]}, parent_id=first.id,
+    )
+    choice = "用共同来源解释替换接触解释"
+    chosen, _ = answer(
+        choice,
+        {"action": "focus", "judgments": [
+            {"action": "revise", "previous": old, "finding": other,
+             "reason": "采用第二种解释。", "instruction": choice},
+        ]}, parent_id=narrowed.id,
+    )
+    with service.database.session() as session:
+        question_id = first.result.direction.id
+        study = session.get(db.ResearchRecord, rid)
+        view = judgment_evolution.reading(session, study, question_id, "changes")
+        uses = {a.record_id: a for a in view.answers}
+        assert uses[old].status == "history" and not uses[old].researcher_confirmed
+        use = uses[other]
+        assert use.status == "current" and use.researcher_confirmed
+        assert use.scope_limit == limit and use.scope_basis == "frozen"
+        assert use.origin.task_id == narrowed.id and use.finding_origin.task_id == first.id
+        assert view.changes[-1].origin.task_id == chosen.id
+        assert view.changes[-1].instruction == choice
+
+
+def test_organization_and_scoped_researcher_decisions_keep_the_original_author(study):
+    service, rid, _, _, answer = study
+    first, _ = answer(
+        "这两项次序有联系吗？",
+        {"action": "open", "text": "总体的联系如何？", "judgments": [
+            {"action": "apply", "finding": "claim:1", "reason": "比较样本内计数。"},
+            {"action": "apply", "finding": "claim:2", "reason": "一种可能的解释。"},
+        ]},
+        claims=[
+            dict(claim("同侧多于异侧。", "frozen"), basis="program_fact"),
+            claim("共同来源可能影响观察。"),
+        ],
+    )
+    original = f"task:{first.id}:claim:1"
+    second, _ = answer(
+        "同一语系内部呢？",
+        {"action": "branch", "text": "同一语系内有联系吗？", "judgments": [
+            {"action": "apply", "finding": original, "reason": "检验共同来源这一解释。"},
+        ]}, parent_id=first.id,
+    )
+    left, right = first.result.direction.id, second.result.direction.id
+
+    def positions():
+        with service.database.session() as session:
+            graph = inquiry.overview(session, session.get(db.ResearchRecord, rid))
+            found = {f.id: f for f in graph.findings}
+            factual = found[f"task:{first.id}:claim:0"]
+            assert factual.basis == "program_fact" and factual.positions[0].scope_basis == "frozen"
+            item = found[original]
+            assert item.basis == "inference" and item.origin.task_id == first.id
+            return {p.question_id: p for p in item.positions}
+
+    initial = positions()
+    assert set(initial) == {left, right}
+    assert not any(p.researcher_confirmed for p in initial.values())
+    organized, frame = answer("整理一下两题的依据。", {"action": "focus"}, parent_id=second.id)
+    assert positions() == initial
+    assert frame["inquiry"]["findings"][0]["by"] == "assistant"
+    instruction = "只在系内比较中采纳这个解释"
+    accepted, _ = answer(
+        instruction + "，总体问题保持原样。",
+        {"action": "focus", "judgments": [
+            {"action": "retain", "previous": original, "reason": "系内比较的解释。",
+             "instruction": instruction},
+        ]}, parent_id=organized.id,
+    )
+    after = positions()
+    assert after[left] == initial[left] and after[right].researcher_confirmed
+    assert after[right].origin.actor == "assistant" and after[right].origin.task_id == accepted.id
+    denied, frame = answer(
+        "前面我怎么说的？",
+        {"action": "focus", "judgments": [
+            {"action": "withdraw", "previous": original, "reason": "旧话不授权本轮。",
+             "instruction": instruction},
+        ]}, parent_id=accepted.id,
+    )
+    assert "本轮" in denied.result.direction_notice and positions() == after
+    (use,) = frame["inquiry"]["findings"]
+    assert use["by"] == "user" and use["proposed_by"] == "assistant"
+    correction = "仅限有对照的语系"
+    corrected, _ = answer(
+        "更正系内问题，" + correction + "。",
+        {"action": "focus", "judgments": [
+            {"action": "narrow", "previous": original, "reason": correction,
+             "instruction": correction},
+        ]}, parent_id=denied.id,
+    )
+    narrowed = positions()
+    assert narrowed[left] == initial[left] and narrowed[right].scope_limit == correction
+    with service.database.session() as session:
+        study = session.get(db.ResearchRecord, rid)
+        view = judgment_evolution.reading(session, study, right, "changes")
+        (finding,) = view.answers
+        assert finding.finding_origin.task_id == first.id and finding.basis == "inference"
+        assert view.changes[-1].instruction == correction
+        assert view.changes[-1].origin.task_id == corrected.id
+        assert view.changes[-1].origin.message_event_id
+    removed, _ = answer(
+        "撤回系内问题的解释。",
+        {"action": "focus", "judgments": [
+            {"action": "withdraw", "previous": original, "reason": "研究者撤回。",
+             "instruction": "撤回系内问题的解释"},
+        ]}, parent_id=corrected.id,
+    )
+    assert positions() == {left: initial[left]}
+    refused, _ = answer(
+        "回顾旧答复。",
+        {"action": "focus", "judgments": [
+            {"action": "apply", "finding": original, "reason": "仅需回看。"},
+        ]}, parent_id=removed.id,
+    )
+    assert "撤回" in refused.result.direction_notice and positions() == {left: initial[left]}
+
+
 def test_invalid_attachment_preserves_clarification_and_renaming_does_not_reapply_it(study):
     service, rid, _, _, answer = study
     first, _ = answer("考虑前缀。", {"action": "open", "text": "前缀是否消失？"})

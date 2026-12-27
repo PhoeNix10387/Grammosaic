@@ -1,4 +1,4 @@
-import { operationId, request, type Research } from "../shared/api/client";
+import { ApiError, operationId, request, type Research } from "../shared/api/client";
 import type { components } from "../shared/api/generated";
 import type { UploadPurpose } from "../shared/api/files";
 import {
@@ -39,6 +39,7 @@ export type ResearchStart = {
   };
   files: StagedFile[];
   id?: string;
+  retry?: { question: string; version?: number; web?: boolean };
   submission?: components["schemas"]["StartTask"];
 };
 
@@ -61,9 +62,14 @@ export async function beginResearch(
   start: ResearchStart,
   save: (step: ResearchStart) => void,
   status: (message: string) => void,
+  session?: AbortSignal,
 ) {
+  session?.throwIfAborted();
   let plan = start;
+  // A late upload receipt belongs to the account that initiated it. Never
+  // start a later upload or submit the first question under another login.
   const record = (patch: Partial<ResearchStart>) => {
+    session?.throwIfAborted();
     plan = { ...plan, ...patch };
     save(plan);
   };
@@ -75,10 +81,16 @@ export async function beginResearch(
       method: "POST",
       body: JSON.stringify(create),
     });
-    if (create.start_discussion) return study;
+    session?.throwIfAborted();
+    if (create.start_discussion || (!create.question && !start.files.length)) return study;
     record({ id: study.id });
   }
   const root = "/researches/" + plan.id;
+  const question = plan.retry?.question.trim() ?? create.question;
+  const review = (study: Research) => {
+    record({ retry: { question, version: study.version, web: study.web_search_enabled } });
+    throw new Error("研究已变化，问题尚未发送。请核对当前设置和材料后再提问。");
+  };
   if (!plan.submission) {
     let skipped = 0;
     for (const [i, file] of plan.files.entries()) {
@@ -105,25 +117,29 @@ export async function beginResearch(
     if (plan.files.some((f) => !f.saved && !f.file))
       throw new Error(
         "研究已创建。请重新选择待上传的文件，或移除不需要的文件。" +
-          (create.question ? "问题还没有发送。" : ""),
+          (question ? "问题还没有发送。" : ""),
       );
     if (plan.files.some((f) => !f.saved))
       throw new Error(
-        "研究已创建。请重试或移除未确认的文件。" + (create.question ? "问题还没有发送。" : ""),
+        "研究已创建。请重试或移除未确认的文件。" + (question ? "问题还没有发送。" : ""),
       );
-    if (skipped && create.question)
+    if (skipped && question)
       throw new Error("压缩包中有文件未能导入。请确认是否仅用已登记的材料提问。");
     status("正在确认已登记的材料");
     const study = await request<Research>(root);
+    session?.throwIfAborted();
     const refs = plan.files.flatMap((f) => f.saved ?? []);
     if (refs.some((ref) => !selectedFile(ref, study.files ?? [])))
-      throw new Error("这项研究的文件已变化，未发送问题。请在材料架核对原件。");
-    if (!create.question) return study;
+      throw new Error("这项研究的文件已变化，未发送问题。请在“全部材料”的“文件”中核对原件。");
+    if (!question) return study;
+    if ((plan.retry && plan.retry.version !== study.version) ||
+        study.web_search_enabled !== (plan.retry?.web ?? create.web_search_enabled))
+      review(study);
     record({
       submission: {
         operation_id: operationId(),
         expected_version: study.version,
-        question: create.question,
+        question,
         origin: "initial_question",
         kind: "assistant",
         references: refs,
@@ -132,6 +148,17 @@ export async function beginResearch(
     });
   }
   status("正在确认助手已收到问题");
-  await request(root + "/tasks", { method: "POST", body: JSON.stringify(plan.submission) });
+  try {
+    await request(root + "/tasks", { method: "POST", body: JSON.stringify(plan.submission) });
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 409 && error.code === "research_version_changed"))
+      throw error;
+    // The service checked the operation receipt before rejecting this version.
+    // Unlock even if the follow-up read is interrupted.
+    record({ submission: undefined, retry: { question } });
+    session?.throwIfAborted();
+    review(await request<Research>(root));
+  }
+  session?.throwIfAborted();
   return request<Research>(root);
 }

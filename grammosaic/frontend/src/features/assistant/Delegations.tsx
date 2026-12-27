@@ -75,12 +75,12 @@ export function Delegations({
       setBusy(undefined);
     }
   };
-  const shelfStatus = (value: Delegation) => {
+  const materialStatus = (value: Delegation) => {
     const wanted = (value.shelf_delivery ?? []).filter((item) => !item.withdrawn);
     if (!unfinished(value) || !wanted.length) return null;
     const pending = wanted.filter((item) => study.server.pending_shelf_item_ids?.includes(item.id));
-    return <p>可复用材料已入架 {wanted.length - pending.length}/{wanted.length}
-      {pending.length > 0 && `，${pending.map((item) => item.label).join("、")}待入架或更新`}
+    return <p>已备妥 {wanted.length - pending.length}/{wanted.length} 项可复用材料
+      {pending.length > 0 && `，${pending.map((item) => item.label).join("、")}待补充或更新`}
     </p>;
   };
   const render = (value: Delegation) => (
@@ -118,7 +118,7 @@ export function Delegations({
         </p>
       )}
 
-      {shelfStatus(value)}
+      {materialStatus(value)}
       {value.feedback && value.status !== "completed" && !hasActiveTask(value) && (
         <p className="delegation-feedback">{value.feedback}</p>
       )}

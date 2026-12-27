@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -11,6 +12,7 @@ from research_data.observation_context import observation_context
 
 from grammosaic.data.sources.foundation import snapshot_version
 from grammosaic.errors import ConflictError, InvalidInputError, NotFoundError
+from grammosaic.research.passages import split_span
 
 _PUBLIC_TABLE_ROW = re.compile(r"/rows/(0|[1-9]\d*)(?:/values(?:/([^/]+))?)?")
 
@@ -21,7 +23,8 @@ def _address(source, table, ordinal, field=None, record=None, works=None):
         or not source.get("source")
         or not source.get("version")
         or not table
-        or not ordinal
+        or type(ordinal) is not int
+        or ordinal < 1
     ):
         raise InvalidInputError("无法确定原数据库版本、表及记录位置。")
     address = {
@@ -37,6 +40,121 @@ def _address(source, table, ordinal, field=None, record=None, works=None):
         address["field"] = field
     if works:
         address["works"] = works
+    return address
+
+
+def feature_addresses(value, pointer):
+    """Enumerate only native observations under the selected object-feature reading."""
+    items = value.get("items") or []
+    root = "/data/value/items"
+    for i, item in enumerate(items):
+        path = f"{root}/{i}"
+        all_rows = pointer in ("/data", "/data/value", root, path, path + "/observations")
+        if not all_rows and not pointer.startswith(path + "/observations/"):
+            continue
+        observations = item.get("observations") or []
+        if not observations:
+            # No observation has been supplied for this measurement.
+            yield None
+        for j, observation in enumerate(observations):
+            prefix = f"{path}/observations/{j}"
+            if not all_rows and pointer != prefix and not pointer.startswith(prefix + "/"):
+                continue
+            location = observation.get("source_location") or {}
+            field = None
+            if pointer.startswith(prefix + "/raw_record/"):
+                field = pointer.removeprefix(prefix + "/raw_record/").split("/")[0]
+                field = field.replace("~1", "/").replace("~0", "~")
+            elif pointer == prefix + "/raw_code":
+                # Only the explicit measurement reading carries this native
+                # field. A general catalogue reading may expose a derived code.
+                record = observation.get("raw_record") or {}
+                if "code_id" in record and observation.get("raw_code") == record["code_id"]:
+                    field = "code_id"
+            elif pointer == prefix + "/raw_value":
+                fields = location.get("path")
+                if fields and len(fields) == 1 and isinstance(fields[0], str):
+                    field = fields[0]
+            try:
+                address = _address(
+                    location.get("source"), location.get("table"), location.get("ordinal"),
+                    field, observation.get("observation_id"),
+                )
+            except InvalidInputError:
+                yield None
+                continue
+            # A whole list is not the same coordinate as its first observation.
+            address["pointer"] = prefix if all_rows else pointer
+            yield address
+
+
+def _selected_document(items, path):
+    if not isinstance(items, list):
+        return None
+    match = re.fullmatch(
+        r"/data/items/(0|[1-9][0-9]{0,17})(?:/source_details(?:/(section|document)(?:/text)?)?)?",
+        path,
+    )
+    if match and int(match[1]) < len(items):
+        item = items[int(match[1])]
+    elif path in {"/data", "/data/items"} and len(items) == 1:
+        item = items[0]
+    else:
+        return None
+    details = item.get("source_details") if isinstance(item, dict) else None
+    if not isinstance(details, dict) or details.get("publication"):
+        return None
+    parts = [k for k in ("section", "document") if details.get(k)]
+    if len(parts) != 1 or (match and match[2] not in (None, parts[0])):
+        return None
+    return details, parts[0]
+
+
+def document_address(data, pointer):
+    """Identify returned source text, never a directory of potential readings."""
+    path, span = split_span(pointer or "")
+    selected = _selected_document(data.get("items"), path)
+    if not selected:
+        return None
+    details, kind = selected
+    part = details[kind]
+    source = details.get("source") or {}
+    if not isinstance(part, dict) or not isinstance(source, dict):
+        return None
+    text = part.get("text")
+    database, version = source.get("database"), source.get("version")
+    document = part.get("document_id")
+    if (
+        not all(isinstance(v, str) and v.strip() for v in (text, database, version, document))
+        or hashlib.sha256(text.encode()).hexdigest() != part.get("content_sha256")
+        or not re.fullmatch(r"[\w.-]+", database)
+        or not re.fullmatch(r"[\w.+-]+", version)
+        or not re.fullmatch(re.escape(database) + r":document:[\w.:%~-]+", document)
+    ):
+        return None
+    address = dict(
+        type="document", source=database, version=version, document_id=document,
+        record=document, content_sha256=part["content_sha256"],
+    )
+    if kind == "section":
+        section = part.get("section_id")
+        prefix = document.replace(":document:", ":section:", 1)
+        pattern = re.escape(prefix) + r":[0-9]+"
+        if not isinstance(section, str) or not re.fullmatch(pattern, section):
+            return None
+        address.update(record=section, section_id=section)
+    if span:
+        if not path.endswith("/text") or not 0 <= span[0] < span[1] <= len(text):
+            return None
+        if span != (0, len(text)):
+            address["text_range"] = list(span)
+    citation = details.get("bibliography")
+    url = citation.get("url") if isinstance(citation, dict) else None
+    if isinstance(url, str) and re.fullmatch(
+        r"https://(?:grambank\.clld\.org/parameters|d-place\.org/parameters|wals\.info/chapter)"
+        r"/[\w.%~-]+", url,
+    ):
+        address["url"] = url
     return address
 
 
@@ -77,6 +195,14 @@ def sample_address(value, pointer):
     return address
 
 
+def public_address(payload, record, *, field=None, works=None):
+    """A native row keeps its original ordinal under filtering, projection and reordering."""
+    source = {"source": payload["source"], "version": snapshot_version(payload["source_identity"])}
+    return _address(
+        source, payload["table"], record["ordinal"], field, record["source_id"], works
+    )
+
+
 def public_record(item, data, pointer):
     match = _PUBLIC_TABLE_ROW.fullmatch(pointer)
     if item.kind != "source_table" or not match:
@@ -91,15 +217,7 @@ def public_record(item, data, pointer):
     if field and field not in fields:
         raise InvalidInputError("该次输入没有所选字段。")
     evidence = observation_context(payload["source"], fields)
-    source = {"source": payload["source"], "version": snapshot_version(payload["source_identity"])}
-    address = _address(
-        source,
-        payload["table"],
-        record["ordinal"],
-        field,
-        record["source_id"],
-        evidence.get("source_works"),
-    )
+    address = public_address(payload, record, field=field, works=evidence.get("source_works"))
     return {
         "source_address": address,
         "value": fields[field] if field else fields,
@@ -109,6 +227,9 @@ def public_record(item, data, pointer):
 
 
 def native_identity(address):
+    if address["type"] == "document":
+        # The same source section can be reached from several measurement pages.
+        return {k: v for k, v in address.items() if k != "url"}
     if address["type"] == "public":
         return {
             k: address[k]
@@ -137,7 +258,7 @@ def reread(service, address):
             address["source"],
             table=address["table"],
             columns=[address["field"]] if address.get("field") else None,
-            filters=[("_source_row", [str(address["ordinal"])])],
+            filters=[("_source_row", [address["ordinal"]])],
         )
     except (KeyError, ValueError) as error:
         raise ConflictError("这版原表或对应字段已不可用。") from error

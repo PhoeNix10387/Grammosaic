@@ -10,6 +10,8 @@ from grammosaic.app.storage import CodeRunRow
 from grammosaic.errors import AssetChangedError, NotFoundError
 from grammosaic.platform.contracts import Model
 from grammosaic.research.analyses import owner_of
+from grammosaic.research.evidence_parts import SampleReading
+from grammosaic.research.pairing_dependencies import mounted_weights, review_rows
 
 
 class PairChange(Model):
@@ -45,8 +47,11 @@ class CodeMountImpact(Model):
     source: Literal["baseline_sample", "scenario"]
     reference: str
     status: Literal[
-        "changed_pairs_mounted", "changed_weights_mounted", "changed_links_mounted",
-        "scenario_mounted", "unreadable_archive"
+        "changed_pairs_mounted",
+        "changed_weights_mounted",
+        "changed_links_mounted",
+        "scenario_mounted",
+        "unreadable_archive",
     ]
     pair_changes: list[PairChange]
     reweighted: list[WeightChange]
@@ -80,27 +85,61 @@ def _present_changes(value, kind, changes):
             }
         else:
             links = {
-                (row["language"], row["society"]) for row in value["rows"]
+                (row["language"], row["society"])
+                for row in value["rows"]
                 if row.get("society") is not None
             }
     elif "rows" in value:
-        links = {(row["language_key"],row["society_key"]) for row in value["rows"]}
+        links = {(row["language_key"], row["society_key"]) for row in value["rows"]}
     else:
         links = {(row["language_key"], row["society_key"]) for row in value["members"]}
+        links.update(
+            (r["language_key"], r["society_key"]) for r in value.get("removed_members", ())
+        )
     return [
         change for change in changes if (change.before_language_key, change.society_key) in links
     ]
 
 
+def _changed_weights(value, members, exact):
+    """Compare the bytes of this mount to the same allocation on the revised peers."""
+    reading = SampleReading.model_validate(
+        value.get("sample_reading") or {"weighting": value["weighting"]}
+    )
+    for name in ("members", "removed_members"):
+        if not value.get(name):
+            continue
+        after = mounted_weights(members, reading, exact and name == "members")
+        for member in value[name]:
+            language, society = member["language_key"], member["society_key"]
+            weight = after.get((language, society))
+            if weight is not None and member["weight"] != weight:
+                yield WeightChange(
+                    language_key=language,
+                    society_key=society,
+                    before=member["weight"],
+                    after=weight,
+                )
+
+
 def _code_mount(
-    service, research_id, run_id, item, changes, matching_id, sample_ref, scenario_ref, weights, declared
+    service,
+    research_id,
+    run_id,
+    item,
+    changes,
+    matching_id,
+    sample_ref,
+    scenario_ref,
+    peers,
+    declared,
 ):
     from grammosaic.research.code import _root, _safe_file
 
     provenance = item.get("provenance") or {}
     matching = provenance.get("matching") or {}
     kind = item.get("kind")
-    if kind not in {"common_sample","phylogeny","prediction_frame","pairing_scenario"}:
+    if kind not in {"common_sample", "phylogeny", "prediction_frame", "pairing_scenario"}:
         return None
     frozen = provenance.get("sample_ref")
     if not frozen or frozen.removesuffix("/exact_glottocode") != sample_ref:
@@ -129,16 +168,18 @@ def _code_mount(
             raise ValueError("Saved mounted file checksum differs")
         value = json.loads(data)
         overview = value.get("overview", value)
-        if (overview["sample_ref"] != frozen or overview.get("scenario_ref") != trial
-                or (paired and overview["matching"]["matching_id"] != matching_id)):
+        if (
+            overview["sample_ref"] != frozen
+            or overview.get("scenario_ref") != trial
+            or (paired and overview["matching"]["matching_id"] != matching_id)
+        ):
             raise ValueError("Saved file and frozen sample or scenario binding differ")
         if source == "scenario":
             status = "scenario_mounted"
         else:
             mounted_pairs = _present_changes(value, kind, changes)
-            if value.get("weighting") == "equal_language":
-                keys = {(m["language_key"], m["society_key"]) for m in value["members"]}
-                reweighted = [w for w in weights if (w.language_key, w.society_key) in keys]
+            if value.get("weighting") in {"equal_language", "equal_language_within_group"}:
+                reweighted = list(_changed_weights(value, peers, frozen != sample_ref))
             if not mounted_pairs and not reweighted:
                 return None
             if not mounted_pairs:
@@ -170,7 +211,6 @@ def trace_impacts(
     *,
     sample_ref,
     scenario_ref,
-    reweighted=(),
     offset=0,
     limit=20,
 ):
@@ -178,16 +218,17 @@ def trace_impacts(
     from grammosaic.research.code_basis import declarations
 
     changes = _changes(changes)
-    weights = [
-        WeightChange.model_validate({k: row[k] for k in WeightChange.model_fields})
-        for row in reweighted
-    ]
     if not baseline_matching_id or not sample_ref or offset < 0 or limit < 1:
         raise ValueError(
             "Frozen matching and sample identities and a valid impact page are required"
         )
     with service.database.session() as session:
         record = service.owned(session, owner, research_id)
+        peers = [
+            row
+            for row in review_rows(session, research_id, scenario_ref, "review_members")
+            if row["in_scenario"]
+        ]
         candidates = [
             (
                 owner_of(record, "code_run_ids", run.id),
@@ -226,7 +267,7 @@ def trace_impacts(
                     baseline_matching_id,
                     sample_ref,
                     scenario_ref,
-                    weights,
+                    peers,
                     declared,
                 )
             )

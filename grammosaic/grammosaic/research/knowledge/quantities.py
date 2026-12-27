@@ -41,7 +41,7 @@ def readings(reference, artifact, data, pointer):
                 semantics=dict(
                     label=step["label"],
                     scope=step["scope"],
-                    unit=data["unit"],
+                    unit=frame.get("unit", data["unit"]),
                     estimate=data["contrast"],
                     outcome=spec["outcome"],
                     event=data["event"],
@@ -80,7 +80,8 @@ def describe(q, numbers):
             text += f"（按 {m['weight']} 加权为 {weights}）"
         return text
 
-    event = f"{m['outcome']}={m['event']}"
+    code = '""' if m["event"] == "" else m["event"]
+    event = f"{m['outcome']}={code}"
     if m.get("outcome_label"):
         event = f"{m['outcome_label']}（{event}）"
     label = f"{m['label']}（第 {ctx['revision']} 版，{m['scope']}，{ctx['units']} 个{m['unit']}"

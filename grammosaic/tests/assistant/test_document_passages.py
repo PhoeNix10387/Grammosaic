@@ -6,7 +6,6 @@ import socket
 import httpx
 import pytest
 
-from grammosaic.app.evidence.references import public_document_reading, resolve
 from grammosaic.assistant.tools.contracts import PassageLookup
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.assistant.tools.handlers import public_text
@@ -14,6 +13,7 @@ from grammosaic.assistant.tools.handlers.code import CodeExecute
 from grammosaic.assistant.tools.types import ToolFailure
 from grammosaic.assistant.workflows.tool_feedback import compact, review_feedback
 from grammosaic.research import code
+from grammosaic.research.evidence_readings import public_document_reading, resolve
 from grammosaic.research.passages import locate
 from tests.fixtures.assistant.tools import begin, call, tools  # noqa: F401
 
@@ -263,11 +263,11 @@ def test_plain_verification_notice_is_not_a_page_even_if_scripts_are_missing(mon
 def test_saved_verification_can_be_audited_but_not_reused(tools, monkeypatch):  # noqa: F811
     from sqlalchemy import select
 
-    from grammosaic.app.evidence.references import read_saved_evidence
     from grammosaic.app.storage import EventRow
     from grammosaic.assistant.tasks.source_history import project_access
     from grammosaic.assistant.tasks.store import TaskStore
     from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.research.evidence_readings import read_saved_evidence
     from grammosaic.research.web_readings import web_excerpt
     from tests.fixtures.assistant.source_receipts import source, task
 
@@ -399,7 +399,8 @@ def test_public_download_rechecks_redirects(monkeypatch):
 
 @pytest.mark.parametrize("method", ["literature.keyword", "literature.hybrid"])
 def test_long_search_hit_scopes_locate_and_preserves_source(method):
-    from grammosaic.app.evidence.references import EvidenceHandles, selected_source_observation
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
+    from grammosaic.research.evidence_readings import selected_source_observation
 
     text = "例" * 6000 + "词组" + "甲" * 3000
     items = [
@@ -487,7 +488,7 @@ def test_passages_share_only_identical_headings_and_preserve_full_locations():
 
 
 def test_thread_receives_one_directory_and_requested_text_in_batch():
-    from grammosaic.app.evidence.references import EvidenceHandles
+    from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
     from grammosaic.assistant.workflows.hosted_prompt import HostedPrompt
 
     record = saved(passages=["before\nmatching line\n" + "other\n" * 10000])
@@ -600,8 +601,8 @@ def test_large_outline_is_navigable_without_resending_it():
 
 
 def test_saved_document_selection_keeps_one_body_and_exact_reference(tools):  # noqa: F811
-    from grammosaic.app.evidence.references import read_saved_evidence, storable_selection
     from grammosaic.assistant.tasks.store import TaskStore
+    from grammosaic.research.evidence_readings import read_saved_evidence, storable_selection
     from tests.fixtures.assistant.source_receipts import keep, source, task
 
     ctx = begin(tools)
@@ -634,8 +635,8 @@ def test_saved_document_selection_keeps_one_body_and_exact_reference(tools):  # 
 
 @pytest.mark.parametrize("kind", ["section", "document"])
 def test_source_description_locator_follows_original_and_item_scope(tools, kind):  # noqa: F811
-    from grammosaic.app.evidence.references import selected_source_observation
     from grammosaic.app.report_narrative import report_evidence
+    from grammosaic.research.evidence_readings import selected_source_observation
 
     ctx = begin(tools)
     items = [
@@ -698,3 +699,35 @@ def test_source_description_locator_follows_original_and_item_scope(tools, kind)
         ).status
         == "error"
     )
+
+
+@pytest.mark.parametrize("abstract", [
+    '<div class="abstract">Summary.</div>',
+    '<meta name="citation_abstract" content="Summary.">',
+])
+def test_navigation_downloads_and_copyright_do_not_upgrade_an_abstract(abstract, monkeypatch):
+    body = (
+        '<title>Study</title><nav>Home</nav><div role="navigation">Search</div>'
+        + abstract + '<footer>Copyright</footer><a href="paper.pdf#page=3">Full text</a>'
+    )
+    monkeypatch.setattr(public_text, "download", lambda u, **kw: (u, "text/html", body.encode()))
+    doc = saved(**public_text.acquire(URL + "#abstract")["value"])
+    overview = compact(doc)["data"]["value"]
+    assert overview["url"] == URL + "#abstract"
+    assert overview["reading_scope"] == "abstract_only"
+    assert public_document_reading(doc, "")["reading"] == {"scope": "abstract_only"}
+    passage, = overview["passages"]
+    assert passage["text"].strip() == "Summary."
+    if abstract.startswith("<meta"):
+        assert passage["metadata"] == "citation_abstract"
+    assert overview["reading_links"][0]["download"] == "https://example.org/paper.pdf#page=3"
+
+
+def test_inline_pdf_label_stays_in_body_but_heading_alone_is_navigation(monkeypatch):
+    body = b'<h1>Title</h1><h2>Methods</h2><p>Read the <a href="a.pdf">article</a> here.</p>'
+    monkeypatch.setattr(public_text, "download", lambda u, **kw: (u, "text/html", body))
+    doc = saved(**public_text.acquire(URL)["value"])
+    assert doc["data"]["value"]["passages"][-1] == "Read the article here.\n"
+    assert public_document_reading(
+        doc, "/data/value/passages/1"
+    )["reading"]["scope"] == "title_only"

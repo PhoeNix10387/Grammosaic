@@ -1,3 +1,7 @@
+import { ReadingControls } from "./ReadingControls";
+import { ReaderChanges, ReaderPlaceProvider } from "../shared/readerPlace";
+import { cannotReopen, fileAt, savedDigest, type PageAddress, type Stop, type startReading } from "./readingTrail";
+import { useReadingTrail } from "./useReadingTrail";
 import { followingKey, useBrowserDrafts } from "../shared/browserDrafts";
 import { readComposer } from "../features/assistant/composerDraft";
 import { interruptedAnswer, pairedReadings } from "../features/assistant/pairedReadings";
@@ -5,15 +9,21 @@ import type { ReadingCaption, ShowReference } from "../shared/ResearchElement";
 import { useAssistantExpansion } from "../features/assistant/useAssistantExpansion";
 import { SelectionQuestion } from "../features/assistant/SelectionQuestion";
 import fieldJournal from "../assets/field-journal.svg";
-import { WorkPageTabs, type WorkPage } from "./WorkPageTabs";
+import {applyPairing,loadTables,type SavedSample,type PairingReference} from "./tableInputs";
+import type {TableActions} from "./TableBrowser";
+import { judgmentSource, selectedSource, type DeskSource } from "./DeskEvidence";
+import { useMaterialRelations } from "./materialRelations";
+import { MaterialDesk } from "./MaterialDesk";
+import { questionMaterials, useMaterialDesk, useMaterialReadings, type ResourceTab } from "./useMaterialDesk";
+import type { WorkPage } from "./WorkPageTabs";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
 import { LayoutMenu } from "./LayoutMenu";
 import { AssistantWindowBar, useAssistantWindow } from "./AssistantWindow";
 import { useWorkbenchLayout } from "./useWorkbenchLayout";
-import { ReadingStage, readingPin, useParallelReading, type ReadingPin } from "./ParallelReading";
-import { analysisPageTitles } from "./workPageTitles";
+import { ParallelSampleContext, ReadingStage, pinForVisit, readingPin, useParallelReading, type ReadingPin } from "./ParallelReading";
+import { analysisPageTitles, labelPages } from "./workPageTitles";
 import { useHistoryCatalog } from "../features/research-history/useHistoryCatalog";
-import { bagMaterials, databaseName, measurementExcluded } from "../shared/materials";
+import { bagMaterials, databaseName, materialExcluded, sourceMaterialState } from "../shared/materials";
 import { Icon } from "../shared/Icon";
 import { useAnalysisSessions } from "./useAnalysisSessions";
 import { AnalysisWorkspace } from "./AnalysisWorkspace";
@@ -21,13 +31,18 @@ import { graphOverview, ResearchOverview } from "./ResearchOverview";
 import { ResearchHistoryWindow } from "../features/research-history/ResearchHistoryWindow";
 import { GraphProgress } from "../features/research-history/GraphProgress";
 import {
+  otherChanges,
   useGraphChanges,
   type GraphChange,
 } from "../features/research-history/graphChanges";
 import { useResearchGraph } from "../features/research-history/useResearchGraph";
 import { InquiryEditor } from "../features/research-history/InquiryEditor";
+import { QuestionLinks } from "../features/research-history/QuestionLink";
+import { AnalysisPurposes } from "../features/research-history/AnalysisPurposes";
 import { useHistoryWindow } from "../features/research-history/useHistoryWindow";
 import {
+  codeLocator,
+  type CodeLocator,
   nodeDestination,
   originalDestination,
   pathDestination,
@@ -39,10 +54,12 @@ import { StandaloneReading } from "./StandaloneReading";
 import { VariableBag } from "../features/measurements/VariableBag";
 import { ExplorationWorkspace } from "./ExplorationWorkspace";
 import {
+  changeExplorationMaterials,
   explorationIdentity,
-  explorationNumber,
+  explorationLabel,
+  explorationTitle,
   materialExploration,
-  numberedExplorations,
+  pinnedSubject,
   type ExplorationReference,
 } from "./explorationPages";
 import { ResearchChoices } from "../features/analysis/ResearchChoices";
@@ -76,16 +93,20 @@ import {
   type MaterialProcessingDraft,
 } from "../features/analysis/MaterialProcessingWorkspace";
 import { SavedTransformComparison } from "../features/analysis/SavedTransformComparison";
-import { processingReference, resumeMaterialIds } from "./processingPages";
+import { editLabel, processingId, unfinished, type ProcessingPage } from "../shared/processingEdits";
+import { processingReference, resumeMaterialIds, productInputs } from "./processingPages";
+import { ArtifactRuns } from "../features/code/CsvSessionNotice";
 import { useCodeRuns } from "../features/code/useCodeRuns";
 import type { ProgressReport } from "../shared/api/report";
 import { ReadingChanges } from "../features/report/ReadingChanges";
+import type { ReadingUpdate } from "../shared/api/report";
 import { reportCaption } from "../features/report/reportEdition";
 import {
   researchReferenceKey,
   ResearchElement,
   RESEARCH_ATTACHMENT_EVENT,
   askAboutSelection,
+  dispatchResearchAttachment,
   requestResearchAttachment,
   allowResearchAttachmentDrop,
   dropResearchAttachment,
@@ -94,6 +115,7 @@ import {
 } from "../shared/ResearchElement";
 import {
   workspaceApi,
+  type Material,
   type ResearchObjectReference,
   type ResearchAnalysis,
   type PathNode,
@@ -159,21 +181,31 @@ import {
   ScriptRevisionReader,
 } from "../features/evidence/EvidenceReader";
 import { CommonSampleDialog } from "../features/samples/CommonSampleDialog";
+import { ChartOverlapProvider } from "../features/code/ChartOverlap";
+import { MemberListManager } from "./MemberListManager";
+import { useMemberListTitles } from "./useMemberListTitles";
 import { JointCoverageFigure } from "../features/samples/JointCoverageFigure";
 
+type GraphReturn = { kind: "graph"; questionId?: string };
+type ReaderExit = "returnable" | "close" | "keep" | GraphReturn;
+
 export function Workspace({
+  start,
   data,
   study,
   choose,
+  switching,
   logout,
   username,
   webSearchAvailable,
   initialOriginal,
   initialUpload,
 }: {
+  start?: ReturnType<typeof startReading>;
   data: WorkspaceData;
   study: Study;
   choose: (unsentMessage: boolean) => void;
+  switching?: boolean;
   logout: () => void;
   username: string;
   webSearchAvailable?: boolean;
@@ -182,19 +214,39 @@ export function Workspace({
 }) {
   const {book} = useBrowserDrafts();
   const restored = React.useMemo(() => readComposer(book,study.server.id),[book,study.server.id]);
-  const [coverageId, setCoverageId] = useState<string>();
-  const [openCoverageIds, setOpenCoverageIds] = useState<string[]>([]);
+  const saved = start?.saved;
+  const startingStop = saved?.pages.find((stop) => stop.id === saved.active);
+  const savedPage = (id?: string) =>
+    saved?.pages.find((stop) => stop.id === id)?.page;
+  const startingPage = startingStop?.page;
+  const startingGraph = savedPage("overview");
+  const startingReport = savedPage("report");
+  const startingIndependent = savedPage("reading");
+  const [resume, setResume] = useState(start?.resume);
+  const [coverageId, setCoverageId] = useState<string | undefined>(
+    startingPage?.kind === "coverage" ? startingPage.task : undefined,
+  );
+  const [openCoverageIds, setOpenCoverageIds] = useState<string[]>(
+    () =>
+      saved?.pages.flatMap((p) =>
+        p.page.kind === "coverage" ? [p.page.task] : [],
+      ) ?? [],
+  );
   const draftPausedFollow = useRef(false);
-  const [standalone, setStandalone] = useState<ReadingPosition>();
-  const [savedStandalone, setSavedStandalone] = useState<ReadingPosition>();
-  useEffect(() => {
-    if (standalone) setSavedStandalone(standalone);
-  }, [standalone]);
+  const [standaloneOpen, setStandaloneOpen] = useState(startingPage?.kind === "reading");
+  // The independent page owns its current file and selection even while hidden.
+  // Only opening an explicit location should replay a citation in the reader.
+  const [independent, setIndependent] = useState<{
+    position: ReadingPosition;
+    requested: boolean;
+  } | undefined>(() => startingIndependent?.kind === "reading"
+    ? { position: startingIndependent.position, requested: true } : undefined);
+  const savedStandalone = independent?.position;
   const [candidatePageOpen, setCandidatePageOpen] = useState(
-    study.context.center === "candidates",
+    study.context.center === "candidates" || !!savedPage("candidates"),
   );
   const [candidateVisited, setCandidateVisited] = useState(
-    study.context.center === "candidates",
+    study.context.center === "candidates" || !!savedPage("candidates"),
   );
   const [requestedCandidateGroup, setRequestedCandidateGroup] = useState<{
     id: string;
@@ -203,6 +255,8 @@ export function Workspace({
   const [reviewingOverview, setReviewingOverview] = useState(false);
   const [following, setFollowing] = useState(
     () => {
+      if (initialOriginal || initialUpload || start?.resume || saved ||
+          start && study.server.analyses?.length) return false;
       try { return !restored?.prompt && localStorage.getItem(followPreference) !== "paused"; }
       catch { return !restored?.prompt; }
     },
@@ -226,7 +280,7 @@ export function Workspace({
     if (
       event.target instanceof Element &&
       event.target.closest(
-        ".workspace-follow, .research-work-status, .research-page-tabs, [data-preserve-following]",
+        ".workspace-follow, .research-work-status, .directory-pages, [data-preserve-following]",
       )
     )
       return;
@@ -246,8 +300,9 @@ export function Workspace({
   const workStatusHome = useRef<HTMLDivElement>(null);
   const [graphToolbar, setGraphToolbar] = useState<HTMLDivElement | null>(null);
   const [pageTools, setPageTools] = useState<HTMLDivElement | null>(null);
-  const [commonSample, setCommonSample] =
-    useState<Extract<WorkspaceDestination, { kind: "common_sample" }>>();
+  const [commonSample, setCommonSample] = useState<Stop["sample"]>(
+    initialOriginal || initialUpload ? undefined : startingStop?.sample,
+  );
   const [evidence, setEvidence] = useState<{
     target: Extract<WorkspaceDestination, { kind: "evidence" }>["target"];
     reportId?: string;
@@ -256,7 +311,7 @@ export function Workspace({
   // intact, including a partially edited transformation or selected rows.
   const [reopen] = useState(() => initialOriginal || initialUpload ? null : study.context.reading_place);
   const [reportTab, setReportTab] = useState<"active" | "background" | "closed" | undefined>(
-    reopen?.report ? "active" : undefined,
+    reopen?.report ? "active" : startingReport ? "background" : undefined,
   );
   const reportOpen = reportTab === "active";
   const closeReportWindow = useRef<() => void>(null);
@@ -264,7 +319,7 @@ export function Workspace({
     reportId: string;
     pin: ReadingPin;
     target: FindingOriginal;
-  }>();
+  } | undefined>(startingPage?.kind==="report" ? startingPage.citation : undefined);
   const leaveReport = () => {
     if (reportOpen && study.context.reading_place?.report)
       study.updateContext({ reading_place: { report: null } });
@@ -272,13 +327,14 @@ export function Workspace({
     setInspection(undefined);
   };
   const [requestedEdition, setRequestedEdition] = useState<{manual: boolean; id?: string}>(
-    { manual: false, id: reopen?.report?.report_id },
+    { manual: false, id: reopen?.report?.report_id ?? (startingReport?.kind==="report" ? startingReport.report : undefined) },
   );
   const [reportReturn, setReportReturn] = useState<{
     id: string;
     title: string;
   }>();
   const openReport = (id?: string, manual = true) => {
+    if (manual) trail.begin();
     // The assistant can be opened inside the source reader. Only an explicit
     // navigation should dismiss it, without reopening its materials shelf.
     if (manual && card) setCard(undefined);
@@ -292,7 +348,10 @@ export function Workspace({
     null,
   );
   useEffect(() => {
-    setInspection(previous => previous?.reportId === displayedReport?.id ? previous : undefined);
+    // While an explicitly requested edition is loading, its original is
+    // already pinned. Only a different, loaded report invalidates that pin.
+    if (displayedReport)
+      setInspection(previous => previous?.reportId === displayedReport.id ? previous : undefined);
   }, [displayedReport?.id]);
   const [sourceFromShelf, setSourceFromShelf] = useState(false);
   const display = useRef<HTMLElement>(null);
@@ -305,17 +364,25 @@ export function Workspace({
   const [researchActionVersion, setResearchActionVersion] = useState(0);
   const [shelfFocus, setShelfFocus] = useState<string[]>();
   const [remote, setRemote] = useState<Research>();
-  const [commandError, setCommandError] = useState("");
+  const [commandError, setCommandError] = useState(start?.notice ?? "");
   const context = study.context;
   const latestContext = useRef(context);
   latestContext.current = context;
   const explorationPages = context.explorations ?? [];
+  const listTitles = useMemberListTitles(
+    study.server.id,
+    explorationPages.flatMap(({ reference: { query } }) => query.member_list_ref ?? []),
+  );
   const activeExploration = explorationPages.find(
     (page) => page.id === context.active_exploration_id,
   );
-  const processingPages = context.processing_pages ?? [];
+  const processing = study.processing;
+  const processingPages = processing.pages;
+  const draftPages = processingPages.filter(p => unfinished(p) && processing.edited(p.id));
+  const openedEditors = context.open_processing_ids ?? [];
+  const [discardPage, setDiscardPage] = useState<ProcessingPage>();
   const activeProcessing = processingPages.find(
-    (page) => page.open && page.id === context.active_processing_id,
+    (page) => openedEditors.includes(page.id) && page.id === context.active_processing_id,
   );
   const viewedCenter =
     context.center === "source" ? context.reader_return : context.center;
@@ -336,7 +403,7 @@ export function Workspace({
         : "overview"
       : viewedCenter === "candidates"
         ? "candidates"
-        : standalone
+        : standaloneOpen
           ? "reading"
           : viewedCenter === "analysis"
             ? (currentAnalysis?.id ?? "overview")
@@ -369,13 +436,15 @@ export function Workspace({
     detached,
     centralStage,
   );
-  const {
-    focused,
-    setFocused,
-    materialsOpen,
-    setMaterialsOpen,
-    assistantOpen,
-  } = layout;
+  const { focused, setFocused, assistantOpen } = layout;
+  const desk = useMaterialDesk();
+  const setMaterialsOpen = (open: boolean) => {
+    if (open) {
+      pauseFollowing();
+      if (layout.narrow) layout.show(false);
+      desk.full();
+    } else desk.leave();
+  };
   const [asking, setAsking] = useState<"short" | "full">();
   const [questionHost, setQuestionHost] = useState<HTMLDivElement | null>(null);
   const questionTrigger = useRef<HTMLElement | null>(null);
@@ -425,7 +494,7 @@ export function Workspace({
       return;
     }
     setAsking(undefined);
-    layout.show("assistant", open);
+    layout.show(open);
     if (!layout.narrow) study.updateContext({ inspector_collapsed: !open });
   };
   const setAssistantOpen = (open: boolean) => {
@@ -444,52 +513,39 @@ export function Workspace({
   };
   const placeAssistant = (position: typeof layout.assistant) => {
     assistantWindow.release(false);
-    layout.place("assistant", position);
+    layout.place(position);
     if (position !== "floating") setAssistantExpanded(false);
     showLocalAssistant(true);
   };
-  const priorShelf = useRef({
-    research: study.server.id,
-    ids: study.server.bag,
-  });
-  useEffect(() => {
-    const prior = priorShelf.current;
-    priorShelf.current = { research: study.server.id, ids: study.server.bag };
-    if (prior.research !== study.server.id) {
-      setShelfFocus(undefined);
-      return;
-    }
-    const added = study.server.bag.filter((id) => !prior.ids.includes(id));
-    if (following && added.length) {
-      setShelfFocus(added);
-      setMaterialsOpen(true);
-    }
-  }, [study.server.id, study.server.bag, following]);
-  const { openAnalyses, visibleAnalyses, readingForOpen, studyForAnalysis } =
-    useAnalysisSessions(study, currentAnalysis, activeTab);
+  const { openAnalyses, readingForOpen, studyForAnalysis } =
+    useAnalysisSessions(study, currentAnalysis, activeTab, saved?.pages);
   // Keep visited readers mounted so opening another page preserves its reading position.
   const run = (fn: () => Promise<unknown>) => {
     setCommandError("");
-    void fn().catch((e) => setCommandError(e.message));
+    void fn().catch((e) => {
+      // A draft with an uncertain receipt already has a specific retry action.
+      if (!processing.failures.some(({error}) => error === e)) setCommandError(e.message);
+    });
   };
   const navigateDisplay = (patch: Partial<ViewState>) => {
+    trail.begin();
     leaveReport();
     if (layout.narrow) {
-      layout.show("assistant", false);
+      layout.show(false);
       setAsking(undefined);
     }
     setCoverageId(undefined);
-    setStandalone(undefined);
+    setStandaloneOpen(false);
     if (centralStage.current) centralStage.current.scrollTop = 0;
-    study.updateContext({ card: null, card_material_id: null, ...patch });
+    study.updateContext({ card: null, card_material_id: null, card_adoption_digest: null, ...patch });
   };
   const openAnalysis = (
     analysis: ResearchAnalysis,
     patch: Partial<ViewState> = {},
   ) => {
-    const saved = readingForOpen(analysis);
+    const reading = readingForOpen(analysis);
     navigateDisplay({
-      ...saved,
+      ...reading,
       center: "analysis",
       active_analysis_id: analysis.id,
       open_analysis_ids: [
@@ -497,8 +553,9 @@ export function Workspace({
       ],
       ...patch,
     });
-    setStandalone(undefined);
-    setRequestedPosition(undefined);
+    const previous = trail.last(analysis.id)?.page;
+    setRequestedPosition(patch.code_reading === undefined && previous?.kind === "analysis"
+      ? previous.visualization : undefined);
   };
   const openExploration = (
     reference: ExplorationReference,
@@ -506,9 +563,7 @@ export function Workspace({
   ) => {
     if (!reference.query.variables.length) return;
     pauseFollowing();
-    const pages = numberedExplorations(
-      latestContext.current.explorations ?? [],
-    );
+    const pages = latestContext.current.explorations ?? [];
     const existing = pages.find(
       (page) =>
         explorationIdentity(page.reference) === explorationIdentity(reference),
@@ -522,7 +577,7 @@ export function Workspace({
         }
       : {
           id: `exploration:${operationId()}`,
-          title: `变量探索 ${Math.max(0, ...pages.map((item) => explorationNumber(item.title))) + 1}`,
+          title: explorationTitle(reference,study.snapshot().materials),
           reference,
         };
     navigateDisplay({
@@ -537,9 +592,7 @@ export function Workspace({
   const openMaterialsExploration = (ids: string[]) =>
     openExploration(materialExploration(ids), false);
   const updateExploration = (id: string, reference: ExplorationReference) => {
-    const pages = numberedExplorations(
-      latestContext.current.explorations ?? [],
-    );
+    const pages = latestContext.current.explorations ?? [];
     const current = pages.find((page) => page.id === id);
     if (
       !current ||
@@ -548,14 +601,12 @@ export function Workspace({
       return;
     study.updateContext({
       explorations: pages.map((page) =>
-        page.id === id ? { ...page, reference } : page,
+        page.id === id ? { ...page, reference, title: explorationTitle(reference,study.snapshot().materials) } : page,
       ),
     });
   };
   const closeExploration = (id: string) => {
-    const pages = numberedExplorations(
-      latestContext.current.explorations ?? [],
-    );
+    const pages = latestContext.current.explorations ?? [];
     // Removing a reader does not delete its scientific materials or a processing draft.
     const patch = {
       explorations: pages.filter((page) => page.id !== id),
@@ -590,7 +641,7 @@ export function Workspace({
       };
     }
     pauseFollowing();
-    const pages = latestContext.current.processing_pages ?? [];
+    const pages = processing.pages;
     const savedMaterials = study.snapshot().materials;
     const inputs =
       seed?.input_materials ??
@@ -598,7 +649,7 @@ export function Workspace({
         const material = savedMaterials.find((item) => item.id === id);
         return material ? [material] : [];
       });
-    const existing = pages.find(
+    const matches = pages.filter(
       (page) =>
         JSON.stringify(page.material_ids) === JSON.stringify(ids) &&
         (page.draft?.input_materials == null ||
@@ -606,6 +657,10 @@ export function Workspace({
             JSON.stringify(inputs)) &&
         (page.source_trial_id ?? null) === (sourceTrial ?? null),
     );
+    // Matching inputs may have several independent rules. Never choose a different
+    // window's rule by array order when the user has several versions.
+    const existing = matches.find(p => p.id === context.active_processing_id && openedEditors.includes(p.id))
+      ?? (matches.length === 1 ? matches[0] : undefined);
     const names = ids.map(
       (id) => inputs.find((item) => item.id === id)?.name ?? id,
     );
@@ -613,51 +668,42 @@ export function Workspace({
       ? {
           ...existing,
           mode,
-          open: true,
           source_exploration_id:
             sourceExploration ?? existing.source_exploration_id,
         }
       : {
-          id: `processing:${operationId()}`,
-          title: `加工 · ${names.join("、")}`,
+          id: processingId(),
+          revision: 0,
+          title: `加工 ${names.join("、")}`,
           material_ids: ids,
           mode,
           draft: { ...seed, input_materials: inputs },
-          open: true,
           source_trial_id: sourceTrial ?? null,
           source_exploration_id: sourceExploration ?? null,
         };
+    viewEditor(page);
+  };
+  const viewEditor = (page: ProcessingPage) => {
+    if (processing.removing(page.id)) {
+      setCommandError("正在确认是否已放弃这份草稿，请稍后再打开。");
+      return;
+    }
+    processing.open(page);
     navigateDisplay({
       center: "processing",
       active_processing_id: page.id,
-      processing_pages: existing
-        ? pages.map((item) => (item.id === page.id ? page : item))
-        : [...pages, page],
+      open_processing_ids: [...new Set([...(latestContext.current.open_processing_ids ?? []), page.id])],
     });
   };
-  const updateProcessing = (id: string, draft: MaterialProcessingDraft) => {
-    const pages = latestContext.current.processing_pages ?? [];
-    const current = pages.find((page) => page.id === id);
-    if (!current || JSON.stringify(current.draft) === JSON.stringify(draft))
-      return;
-    study.updateContext({
-      processing_pages: pages.map((page) =>
-        page.id === id ? { ...page, draft } : page,
-      ),
-    });
+  const changeProcessingMode = (id: string, mode: "transform" | "scope") => {
+    const page = processing.find(id);
+    if (page) processing.open({ ...page, mode });
   };
-  const changeProcessingMode = (id: string, mode: "transform" | "scope") =>
-    study.updateContext({
-      processing_pages: (latestContext.current.processing_pages ?? []).map(
-        (page) => (page.id === id ? { ...page, mode } : page),
-      ),
-    });
   const closeProcessing = (id: string, fallback: string) => {
-    const page = processingPages.find((item) => item.id === id);
+    const page = processing.find(id);
     study.updateContext({
-      processing_pages: (latestContext.current.processing_pages ?? []).map(
-        (page) => (page.id === id ? { ...page, open: false } : page),
-      ),
+      open_processing_ids: (latestContext.current.open_processing_ids ?? []).filter((key) => key !== id),
+      ...(latestContext.current.active_processing_id === id ? { active_processing_id: null } : {}),
     });
     if (activeTab !== id) return;
     if (fallback === "overview")
@@ -738,22 +784,12 @@ export function Workspace({
   const card = variableCards.find(
     (c) => c.id === context.card?.id && c.sha256 === context.card.sha256,
   );
+  const cardPositionKey = JSON.stringify([card?.id, context.card_material_id, context.card_adoption_digest]);
   const viewedMaterial = context.card_material_id
     ? study.server.materials.find(
         (item) => item.id === context.card_material_id,
       )
     : undefined;
-  const cardAction = card && !bagMaterials(study.server).some(
-    item => item.measurement.id === card.id && item.measurement.sha256 === card.sha256,
-  ) && (measurementExcluded(study.server, card.id) ? (
-    <small>已排除。可在材料架的「架外材料」中解除排除。</small>
-  ) : (
-    <button onClick={() => run(async () => {
-      await study.flush();
-      await workspaceApi.add(study.server.id, [{ id: card.id, sha256: card.sha256 }]);
-      await study.refresh();
-    })}>加入材料架</button>
-  ));
   const [comparisonReading, setComparisonReading] =
     useState<ResearchObjectReference | null>(null);
   const cardReference: ResearchObjectReference | undefined = card
@@ -761,6 +797,7 @@ export function Workspace({
       ? {
           kind: "material",
           material_id: context.card_material_id,
+          adoption_digest: context.card_adoption_digest ?? undefined,
           concept: study.draft.question,
         }
       : {
@@ -774,12 +811,12 @@ export function Workspace({
       value.measurement.id === card?.id &&
       value.measurement.sha256 === card.sha256,
   );
-  const setCard = (value?: CardRef, materialId?: string) => {
+  const setCard = (value?: CardRef, materialId?: string, adoptionDigest?: string) => {
     pauseFollowing();
-    if (centralStage.current) centralStage.current.scrollTop = 0;
     study.updateContext({
       card: value ? { id: value.id, sha256: value.sha256 } : null,
       card_material_id: value ? (materialId ?? null) : null,
+      card_adoption_digest: value && materialId ? (adoptionDigest ?? null) : null,
       ...(!value && context.center === "source" && context.card
         ? {
             center: context.reader_return ?? "overview",
@@ -787,6 +824,30 @@ export function Workspace({
           }
         : {}),
     });
+  };
+  const adjustProduct = async () => {
+    if (!product || !card) return;
+    const original = card;
+    const {command} = await workspaceApi.transformProduct(study.server.id, product.measurement.id);
+    if (latestContext.current.card?.id !== original.id ||
+        latestContext.current.card.sha256 !== original.sha256) return;
+    if (command.method.kind === "code") return;
+    const inputs = product.input_materials;
+    const source = productInputs(inputs, study.snapshot().materials);
+    const ids = source.map(item => item.id);
+    const inUse = processing.pages.find(page =>
+      page.draft?.output_material_id === viewedMaterial?.id && viewedMaterial);
+    const page:ProcessingPage = {
+      id: processingId(), revision: 0, mode: "transform", material_ids:ids,
+      title: "调整 " + product.name,
+      draft: {
+        input_materials: source, editor: inUse?.draft?.editor, layout: inUse?.draft?.layout,
+        transform: {method:command.method, estimation_basis:command.estimation_basis, name:command.name},
+      },
+    };
+    pauseFollowing();
+    setMaterialsOpen(false);
+    viewEditor(page);
   };
   const assistance = useAssistant(study);
   const { arrival, latestTurn, replyKey, turnKey, working, opened } =
@@ -809,18 +870,17 @@ export function Workspace({
     study.server.id,
     latestTurn?.result?.direction?.id,
     !following,
+    startingGraph?.kind==="graph" ? startingGraph.location : undefined,
   );
   const [inDirectory, setInDirectory] = useState(false);
+  const [inspected, setInspected] = useState<import("../features/research-history/InquiryDossier").Dossier>();
   const [editingInquiry, setEditingInquiry] = useState<string>();
   const [returnReader, setReturnReader] = useState<
-    "graph" | "records" | "detail"
-  >();
-  const history = useHistoryWindow(study.server.id);
-  const [graphOrigin, setGraphOrigin] = useState<
-    "records" | { page: string; fromReader?: "records" | "detail" }
-  >();
+    GraphReturn | "records" | "detail" | undefined
+  >(startingStop?.via ? {kind:"graph", questionId:startingStop.via} : undefined);
+  const history = useHistoryWindow(study.server.id,
+    initialOriginal || initialUpload ? undefined : startingStop?.records);
   const openRecords = () => {
-    setGraphOrigin(undefined);
     if (returnReader === "records") setReturnReader(undefined);
     history.open();
   };
@@ -957,16 +1017,38 @@ export function Workspace({
     JSON.stringify([researchActionVersion, replyKey, study.server.version]),
   );
   const inquiry = catalog.value?.inquiry;
-  const progress = useGraphChanges(study.server.id, inquiry, turnKey);
+  const questions = questionMaterials(inquiry);
+  const activeQuestion = activeTab === "overview" && (inspected?.question || graph.focus.explicit) && !inDirectory
+    ? questions.find(question => question.id === (inspected?.question ?? graph.focus.questionId))
+    : undefined;
+  const registered = study.server.materials.filter(material => !material.reference_only);
+  const available = registered.filter(material => !materialExcluded(study.server, material));
+  const readings = useMaterialReadings(study.server.id, registered, questions,
+    desk.mode !== "closed" || !!editingInquiry || activeTab === "candidates" || !!card,
+    explorationPages.flatMap(page => pinnedSubject(page.reference) ?? []));
+  const catalogueState = card ? sourceMaterialState(study.server,card,readings.values) : undefined;
+  const cardAction = card && !viewedMaterial && !readings.pending &&
+    catalogueState !== "pinned" && catalogueState !== "saved" &&
+    (catalogueState === "excluded" ? (
+    <small>已排除。可在全部材料的「已排除」中恢复。</small>
+  ) : (
+    <button onClick={() => run(async () => {
+      await study.flush();
+      await workspaceApi.add(study.server.id, [{ id: card.id, sha256: card.sha256 }]);
+      await study.refresh();
+    })}>加入研究</button>
+  ));
+
+
+  const progress = useGraphChanges(study.server.id, inquiry, turnKey, saved?.changes);
+  const [visibleComparisons, setVisibleComparisons] = useState<ReadingUpdate[]>();
+  const headerChanges = otherChanges(progress.changes, visibleComparisons);
   const savedTrial = study.server.trial?.variables.length
     ? study.server.trial
     : undefined;
-  const draftCount =
-    processingPages.length +
-    Number(
-      !!savedTrial &&
-        !processingPages.some((p) => p.source_trial_id === savedTrial.id),
-    );
+  const pendingTrial=savedTrial && !processingPages.some(p =>
+    p.source_trial_id === savedTrial.id && processing.edited(p.id));
+  const draftCount = draftPages.length + Number(!!pendingTrial);
   const overviewContent =
     draftCount ||
     (catalog.value && analyses.length) ||
@@ -991,28 +1073,29 @@ export function Workspace({
     return () => controller.abort();
   }, [study.server.id, workVersion]);
   // Only the reader that opened this destination owns the return action.
-  const leaveReader = (exit: "returnable" | "close" | "keep") => {
+  const leaveReader = (exit: ReaderExit) => {
     if (exit === "keep") return;
     setUpload(undefined);
-    if (exit === "returnable") {
+    if (exit === "returnable" || typeof exit === "object") {
       if (history.isOpen)
         setReturnReader(history.activityMode ? "detail" : "records");
       else if (activeTab === "overview") {
         graph.leaveForEvidence();
-        setReturnReader("graph");
+        setReturnReader(typeof exit === "object" ? exit : { kind: "graph" });
       }
     }
     if (history.isOpen) history.close();
   };
   const openWorkspaceDestination = (
     destination: WorkspaceDestination,
-    readerExit: "returnable" | "close" | "keep" = "close",
+    readerExit: ReaderExit = "close",
     fromReport?: string,
   ) => {
     if (destination.kind === "evidence") {
       setEvidence({ target: destination.target, reportId: fromReport });
       return;
     }
+    if (destination.kind !== "task" && destination.kind !== "common_sample") trail.begin();
     leaveReader(readerExit);
     pauseFollowing();
     if (destination.kind === "reading") {
@@ -1030,7 +1113,9 @@ export function Workspace({
         const analysis = study
           .snapshot()
           .analyses?.find((item) => item.id === id);
-        if (analysis) openAnalysis(analysis, { analysis_section: "results" });
+        if (analysis) openAnalysis(analysis, {
+          analysis_section: "results", code_reading: null, analysis_scroll: 0, continuity: null,
+        });
         else setCommandError("这项分析已无法打开。");
         break;
       }
@@ -1043,9 +1128,32 @@ export function Workspace({
       case "task":
         openDiscussion(id, destination.questionId);
         break;
-      case "material":
-        openMaterialsExploration([id]);
+      case "material": {
+        const material = study.snapshot().materials.find(m => m.id === id);
+        const {version} = destination;
+        if (material && !version) {
+          openMaterialsExploration([id]);
+        } else if (version) {
+          run(async () => {
+            let saved = material?.adoption?.digest === version
+              ? material : readings.values.get(version)?.material;
+            if (!saved) {
+              const loaded = await trail.whileCurrent(
+                workspaceApi.materialReadings(study.server.id, [{id, digest: version}]));
+              if (!loaded) return;
+              saved = loaded.value[0]?.material;
+            }
+            if (!saved || saved.id !== id || saved.adoption?.digest !== version)
+              throw new Error("无法读取这次保存的材料版本。");
+            const measurement = saved.measurement;
+            const variable = variableCards.find(c =>
+              c.id === measurement.id && c.sha256 === measurement.sha256);
+            if (!variable) throw new Error("无法读取这次保存的材料版本。");
+            setCard(variable, id, version);
+          });
+        } else setCommandError("找不到这份材料。");
         break;
+      }
     }
   };
   const initialOpened = useRef<FindingOriginal>(undefined);
@@ -1058,27 +1166,39 @@ export function Workspace({
   }, [initialOriginal]);
   const openPathTarget = (target: PathTarget) =>
     openWorkspaceDestination(pathDestination(target));
-  const openPathNode = (node: PathNode) => {
+  const openPathNode = (node: PathNode, questionId?: string) => {
     const destination = nodeDestination(node);
-    if (destination) openWorkspaceDestination(destination, "returnable");
+    if (destination) openWorkspaceDestination(
+      destination, questionId ? { kind: "graph", questionId } : "returnable",
+    );
   };
   const openFindingOriginal = (target: FindingOriginal) =>
     openWorkspaceDestination(originalDestination(target), "returnable");
-  const openCode = (runId: string, artifactName: string | null = null) =>
+  const openCode = (runId: string, artifactName: string | null = null, location: CodeLocator = {}) =>
     openWorkspaceDestination(
-      pathDestination({ kind: "code", id: runId, artifact_name: artifactName }),
+      pathDestination({ kind: "code", id: runId, artifact_name: artifactName, ...codeLocator(location) }),
       "keep",
     );
 
-  const [requestedPosition, setRequestedPosition] = useState<ReadingPosition>();
+  const [requestedPosition, setRequestedPosition] = useState<ReadingPosition | undefined>(
+    startingPage?.kind==="analysis" ? startingPage.visualization : undefined,
+  );
+  const openStandalone = (position: ReadingPosition, restore = false) => {
+    navigateDisplay({ center: "analysis", active_analysis_id: null });
+    // Returning to an unchanged page keeps its live filters and member table.
+    if (!restore || JSON.stringify(savedStandalone) !== JSON.stringify(position))
+      setIndependent({ position: { ...position }, requested: true });
+    setStandaloneOpen(true);
+  };
   const resumePosition = (position: ReadingPosition) =>
     run(async () => {
+      trail.begin();
       pauseFollowing();
       let owner = analysisForReading(study.snapshot().analyses ?? [], position);
       const product =
         position.kind === "code" || position.kind === "visualization";
       if (!owner && product) {
-        await study.refresh();
+        if (!await trail.whileCurrent(study.refresh())) return;
         owner = analysisForReading(study.snapshot().analyses ?? [], position);
       }
       if (owner)
@@ -1086,8 +1206,7 @@ export function Workspace({
           analysis_section: "results",
         });
       else if (product) {
-        navigateDisplay({ center: "analysis", active_analysis_id: null });
-        setStandalone(position);
+        openStandalone(position);
         return;
       }
       if (product || position.kind === "source") navigateDisplay({});
@@ -1106,19 +1225,20 @@ export function Workspace({
       (item) => item.id === context.candidates?.task_id,
     ) ?? latestCandidates,
   ) => {
+    trail.begin();
     leaveReport();
     setCoverageId(undefined);
     setRequestedCandidateGroup(undefined);
     setCandidatePageOpen(true);
     setCandidateVisited(true);
-    setStandalone(undefined);
+    setStandaloneOpen(false);
     const savedDraft = context.candidates;
     const taskId = task?.id ?? "";
     const sameTask = savedDraft?.task_id === taskId;
     study.updateContext({
       center: "candidates",
       card: null,
-      card_material_id: null,
+      card_material_id: null, card_adoption_digest: null,
       candidates: sameTask
         ? { ...savedDraft }
         : {
@@ -1194,8 +1314,7 @@ export function Workspace({
       applyReadingPosition(study, target.position);
       setRequestedPosition({ ...target.position });
     } else {
-      navigateDisplay({ center: "analysis", active_analysis_id: null });
-      setStandalone(target.position);
+      openStandalone(target.position);
     }
   };
   const followDelivery =
@@ -1294,8 +1413,9 @@ export function Workspace({
       return;
     if (activeTab === "overview" && graphOverview(catalog.value)) {
       graph.leaveForEvidence();
-      setReturnReader("graph");
+      setReturnReader({ kind: "graph" });
     }
+    trail.unchanged();
     showTarget(latestTarget);
   }, [
     autoReading,
@@ -1441,20 +1561,22 @@ export function Workspace({
     useState<ResearchObjectReference | null>(null);
   const [newDiscussion, setNewDiscussion] = useState(restored?.newDiscussion ?? false);
   const openDiscussion = (id: string, questionId?: string) => {
-    setNewDiscussion(false);
     setAttachmentRequest(undefined);
     setRequestedTask({ id, questionId });
     setAssistantOpen(true);
   };
+  const loadedStudy = useRef(study.server.id);
   useEffect(() => {
+    if (loadedStudy.current === study.server.id) return;
+    loadedStudy.current = study.server.id;
     setReferences(restored?.references ?? []);
     setAsking(undefined);
     setReadReply(undefined);
-    setGraphOrigin(undefined);
     setReportReturn(undefined);
     setInspection(undefined);
     setReviewingOverview(false);
     setEditingInquiry(undefined);
+    setShelfFocus(undefined);
     setReturnReader(undefined);
     setAttachmentRequest(undefined);
     setPrompt(restored?.prompt ?? "");
@@ -1465,6 +1587,7 @@ export function Workspace({
   const openSource = (source: WorkspaceSource) =>
     openWorkspaceDestination({ kind: "source", source }, "keep");
   const showSource = (source: WorkspaceSource) => {
+    trail.begin();
     study.updateContext({
       center: "source",
       inspector_collapsed: false,
@@ -1483,7 +1606,7 @@ export function Workspace({
         mode: "text",
         zoom: 1,
         scroll: 0,
-        offset: 0,
+        offset: source.offset ?? 0,
       },
     });
   };
@@ -1493,30 +1616,22 @@ export function Workspace({
       center: context.reader_return ?? "overview",
       reader: null,
     });
-    if (returnToShelf && sourceFromShelf) setMaterialsOpen(true);
+    if (returnToShelf && sourceFromShelf) desk.full("literature");
     setSourceFromShelf(false);
   };
   const openResearchGraph = (questionId?: string, analysisId?: string, judgment = false) => {
+    trail.begin();
+    desk.leave();
     setUpload(undefined);
     pauseFollowing();
     setReviewingOverview(true);
-    if (history.isOpen) {
-      setGraphOrigin(history.activityMode ? undefined : "records");
-      history.close();
-    } else if (questionId) setGraphOrigin(undefined);
+    if (history.isOpen) history.close();
     setReturnReader(undefined);
     if (questionId) graph.locate(questionId, analysisId, judgment);
     if (activeTab !== "overview" || context.center !== "overview")
       navigateDisplay({ center: "overview" });
   };
-  const visitGraphFromPage = () => {
-    openResearchGraph();
-    if (activeTab !== "overview" && !history.isOpen)
-      setGraphOrigin({
-        page: activeTab,
-        fromReader: returnReader === "graph" ? undefined : returnReader,
-      });
-  };
+  const visitGraphFromPage = () => openResearchGraph();
   const revealChange = (change: GraphChange) => {
     if (change.report) {
       pauseFollowing();
@@ -1676,29 +1791,23 @@ export function Workspace({
           setSourceFromShelf(false);
           study.updateContext({
             card: { id: measurement.id, sha256: measurement.sha256 },
-            card_material_id: null,
+            card_material_id: null, card_adoption_digest: null,
             center: context.reader_return ?? "overview",
             reader: null,
           });
         }}
         embedded={!!card}
-        returnLabel={sourceFromShelf ? "文献材料架" : reportOpen ? "报告" : undefined}
+        returnLabel={sourceFromShelf ? "文献资料" : reportOpen ? "报告" : undefined}
         onReturn={sourceFromShelf ? closeSourceReading : undefined}
       />
     ) : undefined;
-  const sourceLiterature =
-    context.reader &&
-    study.server.literature?.find(
-      (item) =>
-        item.document_id === context.reader?.document_id &&
-        item.release === context.reader?.release,
-    );
   function readingTitle(analysis: ResearchAnalysis) {
     const reading = readingForOpen(analysis);
     const chart = reading.code_reading;
     if (
       !chart?.artifact_name ||
       reading.analysis_section !== "results" ||
+      analysis.code_run_ids.length !== 1 ||
       analysis.question
     )
       return analysis.title;
@@ -1713,32 +1822,53 @@ export function Workspace({
     );
   }
   const titles = analysisPageTitles(study.server, codeRuns.runs, readingTitle);
-  const navigationItems: WorkPage[] = [
+  function sourceFile(ref: ViewState["code_reading"]) {
+    if (!ref?.artifact_name) return;
+    return codeRuns.runs
+      .find((run) => run.id === ref.run_id)
+      ?.artifacts?.find((file) => file.name === ref.artifact_name);
+  }
+  function sourceLabel(id: string, ref: ViewState["code_reading"]) {
+    const file = sourceFile(ref);
+    const prior = savedPage(id);
+    const digest = savedDigest(prior, ref);
+    const original =
+      digest && prior && "original" in prior ? prior.original : undefined;
+    return {
+      original: original ?? file?.science?.title ?? file?.view?.title,
+      digest: digest ?? file?.sha256,
+    };
+  }
+  const independentTitle =
+    savedStandalone?.kind === "visualization"
+      ? (visualizations.find((v) => v.id === savedStandalone.visualization_id)
+          ?.title ?? "分析视图")
+      : savedStandalone?.kind === "code"
+        ? sourceLabel("reading", savedStandalone).original ||
+          savedStandalone.artifact_name ||
+          codeRuns.runs.find((run) => run.id === savedStandalone.run_id)?.title
+        : undefined;
+  const entries: WorkPage[] = [
     ...openCoverageIds.map((id) => ({
       id: "coverage:" + id,
-      title: "共同样本",
-      tooltip: assistance.tasks.find((t) => t.id === id)?.question,
+      title: assistance.tasks.find((t) => t.id === id)?.question?.trim() || "共同样本",
+      tooltip: "共同样本",
       group: "materials" as const,
     })),
-    ...numberedExplorations(explorationPages).map((page) => ({
+    ...explorationPages.map((page) => ({
       id: page.id,
-      title: page.title,
-      tooltip: page.reference.query.variables
-        .map(
-          (id) =>
-            page.reference.query.input_materials?.find((item) => item.id === id)
-              ?.name ??
-            study.server.materials.find((item) => item.id === id)?.name ??
-            id,
-        )
-        .join("、"),
+      ...explorationLabel(
+        page.reference, study.server.materials, readings.values,
+        listTitles.get(page.reference.query.member_list_ref),
+      ),
       group: "materials" as const,
     })),
     ...processingPages
-      .filter((page) => page.open)
+      .filter((page) => openedEditors.includes(page.id))
       .map((page) => ({
         id: page.id,
-        title: page.title,
+        title: page.draft?.transform?.name?.trim() ? "加工 "+editLabel(page) : page.title,
+        tooltip: page.title,
         group: "processing" as const,
       })),
     ...(candidatePageOpen
@@ -1763,7 +1893,7 @@ export function Workspace({
       ? [
           {
             id: "reading",
-            title: "研究产物",
+            title: independentTitle || "研究产物",
             group: "analyses" as const,
           },
         ]
@@ -1772,59 +1902,29 @@ export function Workspace({
       ? [{ id: "report", title: "研究报告", tooltip: displayedReport?.title, group: "reports" as const }]
       : []),
   ];
+  const pageNames=useRef(new Map(saved?.pages.map(stop=>[stop.id,stop.title])));
+  const navigationItems=labelPages(entries,pageNames.current);
+  React.useLayoutEffect(()=>{
+    pageNames.current=new Map(navigationItems.map(page=>[page.id,page.title]));
+  });
   const selectWorkPage = (id: string) => {
+    trail.begin();
+    desk.leave();
     if (id === "overview") return openResearchGraph();
-    setReturnReader(undefined);
+    const via = trail.last(id)?.via;
+    setReturnReader(via ? {kind: "graph", questionId: via} : undefined);
     pauseFollowing();
     if (id === "report") openReport();
     else if (reportOpen && id === workTab) leaveReport();
     else if (id.startsWith("coverage:")) openCoverage(id.slice(9));
-    else if (processingPages.some((page) => page.id === id))
-      navigateDisplay({ center: "processing", active_processing_id: id });
+    else if (processing.find(id)) viewEditor(processing.find(id)!);
     else if (explorationPages.some((page) => page.id === id))
       navigateDisplay({ center: "exploration", active_exploration_id: id });
     else if (id === "candidates") openCandidates();
     else if (id === "reading") {
-      navigateDisplay({ center: "analysis" });
-      setStandalone(savedStandalone);
+      if (savedStandalone) openStandalone(savedStandalone, true);
     } else openAnalysis(openAnalyses.find((page) => page.id === id)!);
   };
-  const originPage =
-    activeTab === "overview" &&
-    graphOrigin &&
-    graphOrigin !== "records" &&
-    navigationItems.find((item) => item.id === graphOrigin.page);
-  const back =
-    !history.isOpen &&
-    (returnReader === "detail"
-      ? {
-          label: "返回" + history.detailLabel,
-          open: () => {
-            setReturnReader("graph");
-            history.openAt();
-          },
-        }
-      : returnReader === "records" ||
-          (activeTab === "overview" && graphOrigin === "records")
-        ? { label: "返回研究记录", open: openRecords }
-        : originPage
-          ? {
-              label:
-                "返回" + (originPage.group === "analyses" ? "分析" : "原页面"),
-              open: () => {
-                setGraphOrigin(undefined);
-                selectWorkPage(originPage.id);
-                if (graphOrigin.fromReader)
-                  setReturnReader(graphOrigin.fromReader);
-              },
-            }
-          : returnReader === "graph" && activeTab !== "overview"
-            ? {
-                label: graph.reader.directory ? "返回成果目录" : "返回研究图",
-                open: () => openResearchGraph(),
-              }
-            : undefined);
-
   const resultReference =
     activeTab === activeExploration?.id
       ? activeExploration.reference
@@ -1848,11 +1948,12 @@ export function Workspace({
     const reference: ResearchObjectReference | null =
       target.kind === "code" && target.artifact_name
         ? { kind: "code", run_id: target.id, artifact_name: target.artifact_name,
-            selection_ids: target.selection_ids, row_indices: target.row_indices }
+            ...codeLocator(target) }
         : target.kind === "visualization" && destination.kind === "reading" && destination.position.kind === "visualization"
           ? destination.position : null;
     const pin = !enter && readingPin(study.server.id, reference, codeRuns.runs);
     if (pin) {
+      trail.begin();
       setInspection({ reportId: report.id, pin, target });
       return;
     }
@@ -1869,7 +1970,7 @@ export function Workspace({
         open: (reading: ResearchObjectReference) => {
           const target: FindingOriginal = reading.kind === "code"
             ? { kind: "code", id: reading.run_id, artifact_name: reading.artifact_name,
-                selection_ids: reading.selection_ids, row_indices: reading.row_indices }
+                ...codeLocator(reading) }
             : reading.kind === "visualization"
               ? { kind: "visualization", id: reading.visualization_id, reading }
               : inspection.target;
@@ -1882,13 +1983,220 @@ export function Workspace({
     runs: codeRuns.runs,
     cards: data.manifest.cards,
     openMaterials: () => setMaterialsOpen(true),
-  }, layout.sideBySide, citation, activeTab);
+  }, layout.sideBySide, citation, activeTab, saved?.pages.find(p=>p.id===saved.active)?.pin);
+  function stopAt(id: string): Stop | undefined {
+    const title =
+      navigationItems.find((page) => page.id === id)?.title ?? "研究图";
+    const at = id === activeTab;
+    const analysis = analyses.find((a) => a.id === id);
+    const exploration = explorationPages.find((p) => p.id === id);
+    const editor = processing.find(id);
+    const visible = at ? visibleReferences[id]?.reference : undefined;
+    let page: PageAddress;
+    if (id === "overview")
+      page = {
+        kind: "graph",
+        location: {
+          question: graph.focus.questionId,
+          explicit: graph.focus.explicit,
+          reader: graph.reader,
+        },
+      };
+    else if (id === "report") {
+      const place = context.reading_place?.report;
+      const report =
+        place?.report_id ?? displayedReport?.id ?? requestedEdition.id;
+      page = { kind: "report", report, place, citation: inspection };
+    } else if (exploration) page = { kind: "exploration", page: exploration };
+    else if (editor)
+      page = {
+        kind: "processing",
+        mode: editor.mode,
+        from: editor.source_exploration_id,
+      };
+    else if (id.startsWith("coverage:"))
+      page = { kind: "coverage", task: id.slice(9) };
+    else if (id === "candidates")
+      page = { kind: "candidates", position: context.candidates };
+    else if (id === "reading" && savedStandalone) {
+      const position: ReadingPosition =
+        savedStandalone.kind === "visualization" && visible?.kind === "visualization" &&
+        savedStandalone.visualization_id === visible.visualization_id
+          ? { ...visible, scroll: 0 }
+          : savedStandalone;
+      page = {
+        kind: "reading",
+        position,
+        ...sourceLabel(id, position.kind === "code" ? position : null),
+      };
+    } else if (analysis) {
+      const { analysis_section, code_reading, analysis_scroll } = at
+        ? context
+        : readingForOpen(analysis);
+      const visualization: ReadingPosition | undefined =
+        visible?.kind === "visualization"
+          ? { ...visible, scroll: 0 }
+          : at && !code_reading && requestedPosition?.kind === "visualization"
+            ? requestedPosition
+            : undefined;
+      page = {
+        kind: "analysis",
+        reading: { analysis_section, code_reading, analysis_scroll },
+        visualization,
+        ...sourceLabel(id, code_reading),
+      };
+    } else return;
+    return {
+      id,
+      title,
+      page,
+      source: at && context.center === "source" ? context.reader : undefined,
+      sample: at ? commonSample : undefined,
+      pin: comparison.pin,
+      via:
+        at && typeof returnReader === "object"
+          ? returnReader.questionId
+          : undefined,
+    };
+  }
+  const here = stopAt(activeTab) ?? stopAt("overview")!;
+  const trail = useReadingTrail({
+    book,
+    research: study.server.id,
+    view: context,
+    current: here,
+    processing,
+    initial: saved,
+    changes: progress.stamp,
+    opened: navigationItems.map((page) => page.id),
+    waiting: (target) => {
+      const ref = fileAt(target.page);
+      if (!ref || !ref.artifact_name || sourceFile(ref)) return;
+      if (codeRuns.busy) return "正在读取原件目录，请稍后再试。";
+      if (codeRuns.error) return "暂时无法读取原件目录，请稍后重试。";
+    },
+    unavailable: (target) =>
+      cannotReopen(
+        target,
+        study.snapshot(),
+        codeRuns.runs,
+        !!processing.find(target.id),
+      ),
+    captureRecords: () =>
+      history.isOpen
+        ? {
+            selection: history.selection,
+            detail: history.activityMode,
+            place: history.reader.capture?.() ?? history.reader.place,
+          }
+        : undefined,
+    restore: restoreStop,
+    warn: setCommandError,
+  });
+  React.useLayoutEffect(() =>
+    processing.onDiscard((id) => {
+      trail.discard(id);
+      setDiscardPage((page) => (page?.id === id ? undefined : page));
+      if (openedEditors.includes(id)) closeProcessing(id, "overview");
+    }),
+  );
+  function restoreStop(target: Stop, reopen: boolean) {
+    const { page, id } = target;
+    setCommandError("");
+    setReturnReader(
+      target.via ? { kind: "graph", questionId: target.via } : undefined,
+    );
+    setReportReturn(undefined);
+    setUpload(undefined);
+    setEvidence(undefined);
+    setCommonSample(target.sample);
+    setRequestedPosition(undefined);
+    desk.leave();
+    pauseFollowing();
+    if (history.isOpen) history.close();
+    const fixed = pinForVisit(comparison.pin, target.pin, reopen);
+    if (fixed !== comparison.pin) comparison.restorePin(fixed);
+    switch (page.kind) {
+      case "graph":
+        graph.restore(page.location);
+        setReviewingOverview(true);
+        navigateDisplay({ center: "overview" });
+        break;
+      case "analysis": {
+        const reading = page.reading;
+        navigateDisplay({
+          ...reading,
+          center: "analysis",
+          active_analysis_id: id,
+          open_analysis_ids: [
+            ...new Set([...(context.open_analysis_ids ?? []), id]),
+          ],
+        });
+        setRequestedPosition(
+          page.visualization ??
+            (reading.code_reading
+              ? {
+                  kind: "code",
+                  ...reading.code_reading,
+                  scroll: reading.analysis_scroll ?? 0,
+                }
+              : undefined),
+        );
+        break;
+      }
+      case "reading":
+        openStandalone(page.position, true);
+        break;
+      case "processing":
+        viewEditor({
+          ...processing.find(id)!,
+          mode: page.mode,
+          source_exploration_id: page.from,
+        });
+        break;
+      case "exploration":
+        navigateDisplay({
+          center: "exploration",
+          active_exploration_id: id,
+          explorations: explorationPages.some((p) => p.id === id)
+            ? explorationPages.map((p) => (p.id === id ? page.page : p))
+            : [...explorationPages, page.page],
+        });
+        break;
+      case "report":
+        openReport(page.report);
+        setInspection(page.citation);
+        study.updateContext({ reading_place: { report: page.place ?? null } });
+        break;
+      case "candidates":
+        navigateDisplay({ center: "candidates", candidates: page.position });
+        setCandidatePageOpen(true);
+        break;
+      case "coverage":
+        openCoverage(page.task);
+        break;
+    }
+    if (target.source)
+      study.updateContext({
+        center: "source",
+        reader: target.source,
+        reader_return:
+          page.kind === "reading"
+            ? "analysis"
+            : page.kind === "graph" ||
+                page.kind === "coverage" ||
+                page.kind === "report"
+              ? "overview"
+              : page.kind,
+      });
+    if (target.records) history.restore(target.records);
+  }
   const recentPages = useRef<string[]>([]);
   const graphNavigation =
     activeTab === "overview" && !!graphOverview(catalog.value);
-  // Closed readers stay mounted. In focus mode even the active tab is hidden.
+  // In focus mode even the active tab is hidden, but its panel still needs a label.
   const hiddenLabels = new Map(
-    [...processingPages, ...visibleAnalyses, { id: "candidates", title: "查找变量" }]
+    [...processingPages, ...openAnalyses, { id: "candidates", title: "查找变量" }]
       .map((page) => [page.id, page.title] as const),
   );
   if (reportTab) hiddenLabels.set("report", "研究报告");
@@ -1896,69 +2204,154 @@ export function Workspace({
     if (focused) hiddenLabels.set(page.id, page.title);
     else hiddenLabels.delete(page.id);
   }
+  const openResource = (kind: ResourceTab | "all") => {
+    pauseFollowing();
+    setShelfFocus(undefined);
+    if (layout.narrow) layout.show(false);
+    if (kind === "variables") {
+      desk.leave();
+      openCandidates();
+    } else desk.full(kind === "all" ? "variables" : kind);
+  };
+  const tableHere = activeExploration?.id === activeTab ? activeExploration : undefined;
+  const addToExploration = (materials: Material[]) => {
+    if (!tableHere) return;
+    const current = latestContext.current.explorations?.find((page) => page.id === tableHere.id);
+    if (!current || explorationIdentity(current.reference) !== explorationIdentity(tableHere.reference))
+      throw new Error("原探索已变化，请回到工作页核对后再加入。");
+    const ref = current.reference;
+    const variables = [...new Set([...ref.query.variables, ...materials.map((item) => item.id)])];
+    const next = changeExplorationMaterials(ref, variables, study.server.materials, materials);
+    if (next !== ref) updateExploration(tableHere.id, next);
+    setCommandError("");
+    if (desk.mode === "full") desk.leave();
+  };
+  const applyTable = (sample: SavedSample, ref: PairingReference, here: boolean) => {
+    try {
+      if (here && (!tableHere || !latestContext.current.explorations?.some(
+        (p) => p.id === tableHere.id && explorationIdentity(p.reference) === explorationIdentity(tableHere.reference)
+      ))) return;
+      const next = applyPairing(sample, ref, available, here ? tableHere?.reference : undefined);
+      setCommandError("");
+      setCommonSample(undefined);
+      if (here && tableHere) {
+        setMaterialsOpen(false);
+        updateExploration(tableHere.id, next);
+      } else openExploration(next, false);
+    } catch (e) {
+      setCommandError((e as Error).message);
+    }
+  };
+  const reuseTable = async (ref: PairingReference, here: boolean) => {
+    try {
+      const {samples} = await loadTables(study.server.id);
+      const sample = samples?.find(s=>s.sample_ref === ref.sample_ref);
+      if (!sample) throw new Error("在这项研究中没有找到原配对表。");
+      applyTable(sample,ref,here);
+    } catch (e) {
+      setCommandError((e as Error).message);
+    }
+  };
+  // Only the visible page can name the run. Reopening an analysis from
+  // the directory does not inherit yesterday's question about the same table.
+  const materialReading = comparison.visibleReference ?? (reportOpen ? undefined : resultReference);
+  const graphVisible = !reportOpen && activeTab === "overview" && !inDirectory && !history.isOpen;
+  const deskSource: DeskSource | undefined =
+    selectedSource(materialReading, !!citation) ??
+    (reportOpen && displayedReport
+      ? { title: "报告依据", target: { kind: "report", id: displayedReport.id } }
+      : graphVisible ? judgmentSource(inspected, inquiry) : undefined);
+  const materialRun = materialReading?.kind === "code" ? materialReading.run_id : undefined;
+  const materialAnalysis = graphVisible ? inspected?.analysis
+    : !reportOpen && activeTab === currentAnalysis?.id && !comparison.visibleReference
+      ? currentAnalysis.id : undefined;
+  const materialQuestion = activeQuestion?.id ??
+    (typeof returnReader === "object" && materialAnalysis ? returnReader.questionId : undefined);
+  const materialInput = materialRun || materialAnalysis ? {
+    analysisId: materialAnalysis, runId: materialRun, questionId:materialQuestion,
+    title: analyses.find(a=>a.id===materialAnalysis)?.title ??
+      codeRuns.runs.find(r=>r.id===materialRun)?.title,
+  } : undefined;
+  const materialRefresh = JSON.stringify([study.server.version, researchActionVersion, replyKey]);
+  const { relations, inputs } = useMaterialRelations(desk, questions, study.server.id, materialRefresh);
+  const locateMaterial = (material: Material) => {
+    openResearchGraph();
+    if (focused) setFocused(false);
+    desk.reveal(material);
+  };
+  const tableActions:TableActions = {
+    research:study.server.id, refresh:materialRefresh, inputs,
+    locate:(sample)=>{
+      openResearchGraph();
+      if (focused) setFocused(false);
+      desk.revealTable(sample);
+    },
+    canApply:!!tableHere,
+    browse:({kind,id,artifact,questionId,reading,scenario,...location})=>{
+      if(kind==="sample") return openWorkspaceDestination({kind:"common_sample",id,sample_reading:reading,scenario_ref:scenario});
+      desk.leave();
+      if(kind==="question") return openResearchGraph(id);
+      if(kind==="run") return openCode(id,artifact,location);
+      if (questionId) return openResearchGraph(questionId, id);
+      openWorkspaceDestination({kind:"analysis",id});
+    },
+    open:(sample,formation)=>setCommonSample({kind:"common_sample",id:sample.sample_ref,formation}),
+    apply:(sample,here)=>applyTable(sample,{sample_ref:sample.sample_ref},here),
+  };
+  const closeWorkPage = (id:string, fallback:string) => {
+    trail.close(id,stopAt(id));
+    if (activeTab === id) pauseFollowing();
+    if (id === "report") {
+      leaveReport();
+      setReportTab("closed");
+      setInspection(undefined);
+      setReportReturn(undefined);
+      if (returnReader === "records") history.open();
+      if (returnReader === "detail") history.openAt();
+      setReturnReader(undefined);
+      return;
+    }
+    if (processingPages.some((page) => page.id === id)) {
+      closeProcessing(id, fallback);
+      return;
+    } else if (id.startsWith("coverage:")) {
+      setOpenCoverageIds((ids) =>
+        ids.filter((key) => "coverage:" + key !== id),
+      );
+    } else if (explorationPages.some((page) => page.id === id))
+      closeExploration(id);
+    else if (id === "candidates") setCandidatePageOpen(false);
+    else if (id === "reading") {
+      setIndependent(undefined);
+      setStandaloneOpen(false);
+    } else {
+      const remaining = openAnalyses.filter((page) => page.id !== id);
+      const openIds = remaining.map((page) => page.id);
+      const next = remaining.find((page) => page.id === fallback);
+      if (activeTab === id && next) {
+        openAnalysis(next, { open_analysis_ids: openIds });
+        return;
+      }
+      study.updateContext({
+        open_analysis_ids: openIds,
+        ...(currentAnalysis?.id === id
+          ? { active_analysis_id: null }
+          : {}),
+      });
+    }
+    if (activeTab === id) selectWorkPage(fallback);
+  };
+  const currentPage = navigationItems.find(page => page.id === activeTab);
   const tabNavigation = (
     <div
       className="research-page-navigation"
-      hidden={(focused || !navigationItems.length) && !back}
+      hidden={focused || graphNavigation || !currentPage}
     >
       {Array.from(hiddenLabels, ([id, title]) => (
         <span hidden key={id} id={`workspace-tab-${id}`}>{title}</span>
       ))}
-      {back && (
-        <button className="history-return" onClick={back.open}>
-          <Icon name="arrow-left" size={15} />
-          {back.label}
-        </button>
-      )}
-      {!focused && (
-        <WorkPageTabs
-          pages={navigationItems}
-          recentPages={recentPages}
-          active={activeTab}
-          onSelect={selectWorkPage}
-          onClose={(id, fallback) => {
-            if (activeTab === id) pauseFollowing();
-            if (id === "report") {
-              leaveReport();
-              setReportTab("closed");
-              setInspection(undefined);
-              setReportReturn(undefined);
-              if (returnReader === "records") history.open();
-              if (returnReader === "detail") history.openAt();
-              setReturnReader(undefined);
-              return;
-            }
-            if (processingPages.some((page) => page.id === id)) {
-              closeProcessing(id, fallback);
-              return;
-            } else if (id.startsWith("coverage:")) {
-              setOpenCoverageIds((ids) =>
-                ids.filter((key) => "coverage:" + key !== id),
-              );
-            } else if (explorationPages.some((page) => page.id === id))
-              closeExploration(id);
-            else if (id === "candidates") setCandidatePageOpen(false);
-            else if (id === "reading") {
-              setSavedStandalone(undefined);
-              setStandalone(undefined);
-            } else {
-              const remaining = openAnalyses.filter((page) => page.id !== id);
-              const openIds = remaining.map((page) => page.id);
-              const next = remaining.find((page) => page.id === fallback);
-              if (activeTab === id && next) {
-                openAnalysis(next, { open_analysis_ids: openIds });
-                return;
-              }
-              study.updateContext({
-                open_analysis_ids: openIds,
-                ...(currentAnalysis?.id === id
-                  ? { active_analysis_id: null }
-                  : {}),
-              });
-            }
-            if (activeTab === id) selectWorkPage(fallback);
-          }}
-        />
+      {!focused && !graphNavigation && currentPage && (
+        <span className="work-page-place" title={currentPage.tooltip}>{currentPage.title}</span>
       )}
       {!focused && !graphNavigation && !comparison.primaryHidden && (
         <div className="work-page-tools" ref={setPageTools} />
@@ -1969,6 +2362,36 @@ export function Workspace({
     assistance.tasks.find((task) => task.id === context.candidates?.task_id) ??
     latestCandidates;
   return (
+    <QuestionLinks.Provider value={{
+      research: study.server.id, inquiry, refresh: catalog.retry,
+      saved: (item) => {
+        catalog.saved(item);
+        setResearchActionVersion(v => v + 1);
+      },
+      open: id => {
+        setEvidence(undefined);
+        setCommonSample(undefined);
+        openResearchGraph(id);
+      },
+      history: id => {
+        pauseFollowing();
+        setReviewingOverview(true);
+        setReturnReader(undefined);
+        history.openQuestion(id);
+      },
+    }}>
+    <MemberListManager key={study.server.id} research={study.server.id}
+      active={tableHere?.reference} available={available}
+      sample={ref => setCommonSample({kind:"common_sample",id:ref})}
+      open={(source, list) => {
+        if (list) listTitles.remember(list);
+        desk.leave();
+        setCommonSample(undefined);
+        if (source.kind === "exploration") openExploration(source);
+        else openCode(source.run_id, source.artifact_name, source);
+      }}>
+    <ChartOverlapProvider>
+    <ParallelSampleContext.Provider value={comparison.samples}>
     <VisitOriginal.Provider
       value={(target, source) => {
         setCommonSample(undefined);
@@ -1992,13 +2415,14 @@ export function Workspace({
           openWorkspaceDestination({ kind: target.kind, id: target.id });
       }}
     >
+      <ReaderChanges.Provider value={trail.saveSoon}>
+      <ArtifactRuns.Provider value={codeRuns.runs}>
       <ReplyReading.Provider value={{
         research: study.server.id, files: study.server.files, tasks: assistance.tasks, inquiry,
         openTarget: openReplyTarget,
         openMessage: (id) => {
           pauseFollowing();
-          setGraphOrigin(undefined);
-          setReturnReader(undefined);
+                setReturnReader(undefined);
           history.openMessage(id);
           window.focus();
         },
@@ -2066,15 +2490,16 @@ export function Workspace({
             onResult={seeResult}
           />
         )}
+        {switching && <div className="save-warning" role="status">正在保存当前工作…</div>}
         <div
           className="app-shell research-shell"
+          inert={switching}
+          aria-busy={switching || undefined}
           data-focused={focused || undefined}
           data-view-saving={study.viewPending || undefined}
           onPointerDownCapture={(event) => {
             if (
-              (event.target as HTMLElement).closest(
-                "#workspace-materials .bag-item",
-              )
+              (event.target as HTMLElement).closest("#workspace-materials .bag-item, #workspace-materials .desk-row")
             )
               pauseFollowing();
           }}
@@ -2110,7 +2535,7 @@ export function Workspace({
               );
               setChoicesOpen(false);
               setShelfFocus(selected.map((m) => m.id));
-              setMaterialsOpen(true);
+              desk.full("variables");
             }}
             beforeAdopt={study.flush}
           />
@@ -2125,6 +2550,8 @@ export function Workspace({
                 research={study.server.id}
                 overview={inquiry}
                 initial={editingInquiry}
+                materials={available}
+                readings={readings.values}
                 onRefresh={catalog.retry}
                 onClose={() => setEditingInquiry(undefined)}
                 onSaved={(item) => {
@@ -2166,8 +2593,10 @@ export function Workspace({
                   "returnable",
                 );
               }}
+              onContinue={(taskId, eventId) => dispatchResearchAttachment({
+                researchId: study.server.id, intent: "ask", references: [], continueFrom: { taskId, eventId },
+              })}
               onDiscuss={(reference, label) => {
-                setNewDiscussion(false);
                 if (label)
                   askAboutSelection(study.server.id, reference, { label });
                 else requestResearchAttachment(study.server.id, reference);
@@ -2178,6 +2607,9 @@ export function Workspace({
             title={study.server.title || study.server.question || "新研究"}
             active={activeTab}
             pages={navigationItems}
+            readingTools={<ReadingControls trail={trail} resume={resume && activeTab === "overview" && !trail.back ? () => {
+              if (trail.reopen(resume)) setResume(undefined);
+            } : undefined}/>}
             username={username}
             statusRef={workStatusHome}
             graphToolbarRef={
@@ -2187,6 +2619,7 @@ export function Workspace({
             }
             focused={focused}
             onFocus={() => {
+              desk.leave();
               if (!focused) pauseFollowing();
               setFocused(!focused);
             }}
@@ -2212,9 +2645,9 @@ export function Workspace({
               })
             }
             onSelect={(id) => {
-              layout.show("materials", false);
+              desk.leave();
               if (id === "overview") visitGraphFromPage();
-              else selectWorkPage(id);
+              else if (id !== activeTab) selectWorkPage(id);
             }}
             historyOpen={history.isOpen && !history.activityMode}
             onHistory={openRecords}
@@ -2228,16 +2661,22 @@ export function Workspace({
               }
             }
             onReport={() => {
+              desk.leave();
               pauseFollowing();
               openReport();
             }}
-            materialsOpen={materialsOpen}
-            onMaterials={setMaterialsOpen}
+            questions={questions}
+            activeQuestion={activeQuestion?.id}
+            onQuestion={id => openResearchGraph(id)}
+            onResource={openResource}
+            recentPages={recentPages}
+            onClosePage={closeWorkPage}
+            running={working ? {label: working.question || "助手正在处理", open: () => openDiscussion(working.id)} : undefined}
             assistantOpen={assistantOpen || !!asking}
             progress={
-              progress.changes.length > 0 && (
+              headerChanges.length > 0 && (
                 <GraphProgress
-                  changes={progress.changes}
+                  changes={headerChanges}
                   clear={progress.clear}
                   onGraph={activeTab === "overview"}
                   visit={revealChange}
@@ -2288,46 +2727,11 @@ export function Workspace({
                   : undefined
             }
           >
-            <WorkspacePanel
-              id="workspace-materials"
-              title="材料架"
-              icon="panel-left"
-              side="left"
-              open={materialsOpen}
-              placement={layout.shelf}
-              onPlacementChange={(position) =>
-                layout.place("materials", position)
-              }
-              fullPage={layout.narrow}
-              launcherId="workspace-materials-toggle"
-              onOpenChange={setMaterialsOpen}
-            >
-              <VariableBag
-                onExplore={openMaterialsExploration}
-                onProcess={(ids) => {
-                  setMaterialsOpen(false);
-                  openProcessing(ids);
-                }}
-                embedded
-                study={study}
-                focusMaterials={shelfFocus}
-                cards={variableCards}
-                openCard={setCard}
-                discover={() => {
-                  pauseFollowing();
-                  setMaterialsOpen(false);
-                  openCandidates();
-                }}
-                openSource={(source) => {
-                  setSourceFromShelf(true);
-                  setMaterialsOpen(false);
-                  openSource(source);
-                }}
-              />
-            </WorkspacePanel>
+            <div className="canvas-desk">
             <main
               ref={centralStage}
               className="central-stage"
+              inert={desk.mode === "full"}
               onPointerDownCapture={pauseForReading}
               onWheelCapture={pauseForReading}
               onChangeCapture={pauseForReading}
@@ -2367,7 +2771,7 @@ export function Workspace({
               )}
               {(currentReference?.kind === "report" ||
                 (currentReference?.kind === "code" && currentReference.artifact_name)) &&
-                <ReadingChanges study={study} revision={findingVersion} target={
+                <ReadingChanges study={study} revision={findingVersion} onComparisons={setVisibleComparisons} target={
                   currentReference.kind === "report" ? {report_id: currentReference.report_id}
                   : {run_id: currentReference.run_id, artifact_name: currentReference.artifact_name!}
                 } openEdition={openReport} openChart={chart => {
@@ -2378,7 +2782,9 @@ export function Workspace({
                   <section className="workspace-page report-reading" role="tabpanel"
                     id="workspace-panel-report" aria-labelledby="workspace-tab-report" hidden={!reportOpen}>
                     <ReportPanel
+                      key={trail.version("report")}
                       study={study}
+                      initialPlace={startingReport?.kind === "report" ? startingReport.place : undefined}
                       closeWindowRef={closeReportWindow}
                       active={reportOpen}
                       findingVersion={findingVersion}
@@ -2434,6 +2840,10 @@ export function Workspace({
                       version={pathVersion}
                       analyses={analyses}
                       onDirectoryChange={setInDirectory}
+                      materialHighlights={relations?.highlights}
+                      locateMaterial={relations && (desk.located ?? desk.locatedTable)}
+                      onNavigate={desk.clearLocation}
+                      onInspect={setInspected}
                       drafts={
                         draftCount
                           ? {
@@ -2443,38 +2853,37 @@ export function Workspace({
                                   aria-label="材料加工草稿"
                                   className="directory-list"
                                 >
-                                  {processingPages.map((page) => (
-                                    <button
-                                      type="button"
-                                      key={page.id}
-                                      className="directory-row"
-                                      data-evidence={page.id}
-                                      onClick={() => {
-                                        pauseFollowing();
-                                        leaveReader("returnable");
-                                        navigateDisplay({
-                                          center: "processing",
-                                          active_processing_id: page.id,
-                                          processing_pages: processingPages.map(
-                                            (p) =>
-                                              p.id === page.id
-                                                ? { ...p, open: true }
-                                                : p,
-                                          ),
-                                        });
-                                      }}
-                                    >
-                                      <span>
-                                        <strong>{page.title}</strong>
-                                      </span>
-                                      <Icon name="arrow-right" size={17} />
-                                    </button>
+                                  {draftPages.map((page) => (
+                                    <div className="processing-draft-row" key={page.id}>
+                                      <button
+                                        type="button"
+                                        className="directory-row"
+                                        data-evidence={page.id}
+                                        disabled={processing.removing(page.id)}
+                                        onClick={() => {
+                                          pauseFollowing();
+                                          leaveReader("returnable");
+                                          viewEditor(page);
+                                        }}
+                                      >
+                                        <span>
+                                          <strong>{editLabel(page)}</strong>
+                                          {editLabel(page) !== page.title && (
+                                            <small>{page.material_ids.map(id =>
+                                              page.draft?.input_materials?.find(m=>m.id===id)?.name ??
+                                              study.server.materials.find(m=>m.id===id)?.name,
+                                            ).filter(Boolean).join("、")}</small>
+                                          )}
+                                        </span>
+                                        <Icon name="arrow-right" size={17} />
+                                      </button>
+                                      <button className="text-button" type="button"
+                                        aria-label={"放弃草稿 " + editLabel(page)}
+                                        disabled={processing.removing(page.id)}
+                                        onClick={() => setDiscardPage(page)}>{processing.removing(page.id) ? "确认中" : "放弃"}</button>
+                                    </div>
                                   ))}
-                                  {savedTrial &&
-                                    !processingPages.some(
-                                      (p) =>
-                                        p.source_trial_id === savedTrial.id,
-                                    ) && (
+                                  {pendingTrial && (
                                       <button
                                         type="button"
                                         className="directory-row"
@@ -2490,7 +2899,7 @@ export function Workspace({
                                       className="directory-row"
                                       onClick={saveRemainingDraftMaterials}
                                     >
-                                      将原草稿中的全部材料保存到材料架{" "}
+                                      保存原草稿中的全部材料{" "}
                                       <Icon name="folder" size={17} />
                                     </button>
                                   )}
@@ -2625,7 +3034,11 @@ export function Workspace({
                     aria-labelledby={`workspace-tab-${page.id}`}
                     hidden={activeTab !== page.id}
                   >
+                    <ReaderPlaceProvider value={trail.cursors(page.id)}>
                     <ExplorationWorkspace
+                      key={trail.version(page.id)}
+                      onReusePairing={(ref,here)=>void reuseTable(ref,here)}
+                      readings={readings.values}
                       study={study}
                       cards={data.manifest.cards}
                       reference={page.reference}
@@ -2663,11 +3076,12 @@ export function Workspace({
                       }
                       openMaterials={() => setMaterialsOpen(true)}
                     />
+                    </ReaderPlaceProvider>
                   </section>
                 ))}
-                {processingPages.map((page) => (
+                {processingPages.filter(page => openedEditors.includes(page.id)).map((page) => (
                   <section
-                    key={page.id}
+                    key={processing.editorKey(page.id)}
                     className="workspace-page material-processing-page"
                     role="tabpanel"
                     id={`workspace-panel-${page.id}`}
@@ -2695,6 +3109,7 @@ export function Workspace({
                       >
                         <button
                           aria-pressed={page.mode !== "scope"}
+                          disabled={processing.removing(page.id)}
                           onClick={() =>
                             changeProcessingMode(page.id, "transform")
                           }
@@ -2703,13 +3118,19 @@ export function Workspace({
                         </button>
                         <button
                           aria-pressed={page.mode === "scope"}
+                          disabled={processing.removing(page.id)}
                           onClick={() => changeProcessingMode(page.id, "scope")}
                         >
                           范围
                         </button>
                       </div>
+                      {unfinished(page) && <span className="editor-save-status" role="status">
+                        {processing.state(page.id)}
+                      </span>}
                     </header>
-                    {page.material_ids.every((id) =>
+                    {processing.removing(page.id) ? (
+                      <p role="status">放弃草稿的结果尚未确认。确认前暂停编辑，原材料仍可查看。</p>
+                    ) : page.material_ids.every((id) =>
                       study.server.materials.some((m) => m.id === id),
                     ) ? (
                       <MaterialProcessingWorkspace
@@ -2721,25 +3142,21 @@ export function Workspace({
                         mode={page.mode}
                         draft={page.draft}
                         active={activeTab === page.id}
-                        onDraftChange={(draft) =>
-                          updateProcessing(page.id, draft)
-                        }
+                        onDraftChange={processing.writer(page.id)}
                         onDiscussionReference={showReference(page.id)}
                         onOpenMaterials={(ids) => {
                           if (
                             latestContext.current.center === "processing" &&
                             latestContext.current.active_processing_id ===
                               page.id &&
-                            latestContext.current.processing_pages?.find(
-                              (p) => p.id === page.id,
-                            )?.open
+                            latestContext.current.open_processing_ids?.includes(page.id)
                           )
                             openMaterialsExploration(ids);
                         }}
                       />
                     ) : (
                       <p role="alert">
-                        这次加工的原输入材料已不可取用，请从材料架重新选择。
+                        这次加工的原输入材料已不可取用，请从全部材料重新选择。
                       </p>
                     )}
                   </section>
@@ -2753,6 +3170,7 @@ export function Workspace({
                     hidden={activeTab !== "candidates"}
                   >
                     <Candidates
+                      readings={readings.values}
                       openCard={setCard}
                       requestedGroup={requestedCandidateGroup}
                       onDiscussionReference={setCandidateReference}
@@ -2774,12 +3192,7 @@ export function Workspace({
                       }}
                       save={async (measurements) => {
                         const added = measurements.filter(
-                          (value) =>
-                            !bagMaterials(study.server).some(
-                              (item) =>
-                                item.measurement.id === value.id &&
-                                item.measurement.sha256 === value.sha256,
-                            ) && !measurementExcluded(study.server, value.id),
+                          value => !sourceMaterialState(study.server, value, readings.values)
                         );
                         if (added.length) {
                           await study.flush();
@@ -2799,7 +3212,7 @@ export function Workspace({
                               )
                               .map((m) => m.id),
                           );
-                          setMaterialsOpen(true);
+                          desk.full("variables");
                         }
                       }}
                       retry={async (description, supplement) => {
@@ -2829,7 +3242,7 @@ export function Workspace({
                     />
                   </section>
                 )}
-                {savedStandalone && (
+                {independent && (
                   <section
                     className="workspace-page independent-page"
                     role="tabpanel"
@@ -2837,11 +3250,29 @@ export function Workspace({
                     hidden={activeTab !== "reading"}
                     aria-labelledby="workspace-tab-reading"
                   >
+                    <ReaderPlaceProvider value={trail.cursors("reading")}>
                     <StandaloneReading
-                      key={JSON.stringify(savedStandalone)}
+                      key={trail.version("reading")}
                       study={study}
                       toolbarHome={pageTools}
-                      position={savedStandalone}
+                      position={independent.position}
+                      requested={independent.requested}
+                      onOpen={(run_id, artifact_name = null) => {
+                        if (activeTab !== "reading" || savedStandalone?.kind !== "code" ||
+                            savedStandalone.run_id !== run_id) return;
+                        if (savedStandalone.artifact_name) trail.begin();
+                        setIndependent({
+                          position: { kind: "code", run_id, artifact_name, scroll: 0 },
+                          requested: false,
+                        });
+                      }}
+                      onSelectReading={(position) => {
+                        if (activeTab !== "reading" || savedStandalone?.kind !== "code" ||
+                            savedStandalone.run_id !== position.run_id ||
+                            savedStandalone.artifact_name !== position.artifact_name) return;
+                        setIndependent({ position: { ...position, scroll: 0 }, requested: false });
+                      }}
+                      savedPage={startingIndependent}
                       interpretationTargets={interpretationTargets}
                       findingVersion={findingVersion}
                       active={activeTab === "reading"}
@@ -2851,17 +3282,23 @@ export function Workspace({
                       visualizationError={visualizationError}
                       onDiscussion={openDiscussion}
                     />
+                    </ReaderPlaceProvider>
                   </section>
                 )}
-                {visibleAnalyses.map((analysis) => {
+                {openAnalyses.map((analysis) => {
                   const active = activeTab === analysis.id;
                   const scopedStudy = studyForAnalysis(analysis, active);
                   const reading = scopedStudy.context;
                   return (
+                    <ReaderPlaceProvider key={analysis.id} value={trail.cursors(analysis.id)}>
                     <AnalysisWorkspace
-                      key={analysis.id}
+                      key={trail.version(analysis.id)}
                       analysis={analysis}
                       readingTitle={titles.get(analysis.id)}
+                      tableActions={tableActions}
+                      purposes={inquiry && <AnalysisPurposes overview={inquiry} analysisId={analysis.id}
+                        onQuestion={id => openResearchGraph(id, analysis.id)}
+                        visit={target => openWorkspaceDestination(pathDestination(target), "returnable")} />}
                       study={scopedStudy}
                       active={active}
                       onReference={showReference(analysis.id)}
@@ -2890,6 +3327,7 @@ export function Workspace({
                         onSaved: () => study.refresh(),
                         measurementVersion: study.server.updated_at,
                         reading: reading.code_reading,
+                        expectedDigest: savedDigest(savedPage(analysis.id), reading.code_reading),
                         onSelectReading: ({kind: _kind, ...position}) => {
                           const current = reading.code_reading;
                           if (active && current?.run_id === position.run_id &&
@@ -2897,17 +3335,74 @@ export function Workspace({
                             scopedStudy.updateContext({code_reading: position});
                           }
                         },
-                        onOpen: (run_id, artifact_name = null) =>
-                          scopedStudy.updateContext({
-                            code_reading: { run_id, artifact_name },
-                          }),
+                        onOpen: (run_id, artifact_name = null) => {
+                          if (active) {
+                            trail.begin();
+                            setRequestedPosition(undefined);
+                          }
+                          scopedStudy.updateContext({code_reading:{run_id,artifact_name}, analysis_scroll:0, continuity:null});
+                        },
                         onDiscussion: openDiscussion,
                       }}
                     />
+                    </ReaderPlaceProvider>
                   );
                 })}
               </ReadingStage>
             </main>
+            <MaterialDesk
+              evidence={deskSource && { source: deskSource, inspect: target => setEvidence({target}) }}
+              relations={relations} onLocate={locateMaterial} inputs={materialInput} tableActions={tableActions} research={study.server.id} desk={desk} questions={questions} active={activeQuestion}
+              registered={registered} available={available} readings={readings} focused={focused}
+              onEdit={setEditingInquiry} onOpen={id => openResearchGraph(id)}
+              currentExploration={activeExploration?.id === activeTab ? activeExploration.reference : undefined}
+              onAdd={material => {
+                try {
+                  addToExploration([material]);
+                } catch (e) {
+                  setCommandError((e as Error).message);
+                }
+              }}
+              onRead={material => {
+                const card = variableCards.find(c => c.id === material.measurement.id && c.sha256 === material.measurement.sha256);
+                if (card) setCard(card, material.id, material.adoption?.digest);
+                else setCommandError("这份材料的测量定义暂时无法打开。");
+              }}
+              onExplore={materials => {
+                const ref = materialExploration(materials.map(m => m.id));
+                openExploration({...ref, query:{...ref.query,input_materials:materials}},false);
+              }}
+              onSearch={() => openResource("variables")}>
+              <VariableBag
+                tableActions={tableActions}
+                entry={desk.entry}
+                visible={desk.mode === "full"}
+                readings={readings.values}
+                onLocate={locateMaterial}
+                onAddToExploration={tableHere ? addToExploration : undefined}
+                onExplore={openMaterialsExploration}
+                onProcess={(ids) => {
+                  setMaterialsOpen(false);
+                  openProcessing(ids);
+                }}
+                embedded
+                study={study}
+                focusMaterials={shelfFocus}
+                cards={variableCards}
+                openCard={(card, id) => setCard(card, id, registered.find(m => m.id === id)?.adoption?.digest)}
+                discover={() => {
+                  pauseFollowing();
+                  setMaterialsOpen(false);
+                  openCandidates();
+                }}
+                openSource={(source) => {
+                  setSourceFromShelf(true);
+                  setMaterialsOpen(false);
+                  openSource(source);
+                }}
+              />
+            </MaterialDesk>
+            </div>
             {quick && <SelectionQuestion trigger={questionTrigger.current}
               mount={setQuestionHost} close={closeQuestion} expand={toggleQuestion} />}
             <WorkspacePanel
@@ -2979,19 +3474,24 @@ export function Workspace({
             />
           )}
           {commonSample && (
+            <ReaderPlaceProvider value={trail.cursors(activeTab)}>
             <CommonSampleDialog
               key={JSON.stringify([study.server.id, commonSample])}
               research={study.server.id}
               sampleRef={commonSample.id}
+              startWithFormation={commonSample.formation}
+              startWithPairing={commonSample.formation}
+              onReusePairing={ref=>void reuseTable(ref,false)}
               focus={commonSample.sample_reading}
               scenarioRef={commonSample.scenario_ref}
               designRef={commonSample.design_ref}
               close={() => setCommonSample(undefined)}
             />
+            </ReaderPlaceProvider>
           )}
           {card && (
             <Modal
-              title={viewedMaterial?.name ?? card.name}
+              title={context.card_adoption_digest ? card.name : viewedMaterial?.name ?? card.name}
               className="measurement-definition-window"
               discussionReference={
                 reader ? passage : comparisonReading?.kind === "transform" &&
@@ -3013,6 +3513,11 @@ export function Workspace({
                     />
                   </header>
                 )}
+                {product && product.method.kind !== "code" && (
+                  <button className="text-button" type="button" onClick={() => run(adjustProduct)}>
+                    调整加工
+                  </button>
+                )}
                 {product && !context.card_material_id && cardAction}
                 {product && !context.card_material_id ? (
                   <TransformProvenance
@@ -3024,14 +3529,19 @@ export function Workspace({
                   />
                 ) : (
                   <Card
-                    key={card.id}
+                    key={cardPositionKey}
                     materialAction={cardAction}
+                    exploreSaved={saved => {
+                      const page = materialExploration([saved.id]);
+                      openExploration({ ...page, query: { ...page.query, input_materials: [saved] } });
+                    }}
                     reference={card}
                     materialReading={
                       context.card_material_id
                         ? {
                             research: study.server.id,
                             id: context.card_material_id,
+                            digest: context.card_adoption_digest,
                             revision: JSON.stringify([
                               viewedMaterial,
                               study.server.measurement_readings?.[
@@ -3074,12 +3584,12 @@ export function Workspace({
                             ? operationLabel[product.method.kind]
                             : `${databaseName(card.database)} ${card.id.split(":").pop()}`
                         }
-                        detail={viewedMaterial && viewedMaterial.name !== card.name ? card.name : undefined}
+                        detail={!context.card_adoption_digest && viewedMaterial && viewedMaterial.name !== card.name ? card.name : undefined}
                       />
                     }
-                    position={cardPositions.current[card.id] ?? 0}
+                    position={cardPositions.current[cardPositionKey] ?? 0}
                     savePosition={(position) => {
-                      cardPositions.current[card.id] = position;
+                      cardPositions.current[cardPositionKey] = position;
                     }}
                     openSource={openSource}
                     sourcePreview={reader}
@@ -3094,19 +3604,12 @@ export function Workspace({
               title="来源阅读"
               layout="reading"
               close={closeSourceReading}
-              discussionReference={
-                passage ?? (sourceLiterature
-                  ? {
-                      kind: "literature",
-                      work_id: sourceLiterature.work_id,
-                      release: sourceLiterature.release,
-                    }
-                  : null)
-              }
+              discussionReference={passage}
             >
               {reader}
             </Modal>
           )}
+          <div className="study-notices">
           {context.card &&
             !variableCards.some(
               (value) =>
@@ -3124,8 +3627,36 @@ export function Workspace({
               <button onClick={() => setCommandError("")}>关闭</button>
             </div>
           )}
+          {discardPage && (
+            <Modal title="放弃这份草稿？" close={() => setDiscardPage(undefined)}>
+              <p>将移除「{editLabel(discardPage)}」的未完成编辑。已保存的材料和计算结果仍可查看。</p>
+              <button type="button" onClick={() => setDiscardPage(undefined)}>保留草稿</button>
+              <button type="button" onClick={() => run(async () => {
+                setDiscardPage(undefined);
+                await processing.discard(discardPage);
+              })}>放弃草稿</button>
+            </Modal>
+          )}
+          {processing.conflicts.map(item => (
+            <div className="save-warning" role="status" key={item.current}>
+              {item.message}
+              {[item.current, item.original].map((id, index) => {
+                const page = id && processing.find(id);
+                return page && <button key={id} onClick={() => viewEditor(page)}>
+                  {index ? "另一版" : "查看"}「{editLabel(page)}」
+                </button>;
+              })}
+              <button onClick={() => processing.dismiss(item)}>知道了</button>
+            </div>
+          ))}
+          {processing.failures.map(({page,error}) => (
+            <div className="save-warning" role="alert" key={page.id}>
+              「{editLabel(page)}」{processing.removing(page.id) ? "尚未放弃" : "尚未保存"}。{error?.message}
+              <button onClick={() => run(() => processing.flush())}>重试</button>
+            </div>
+          ))}
           {study.error && study.errorKind === "view" && (
-            <div className="save-warning view-save-warning" role="status">
+            <div className="save-warning" role="status">
               {study.error.status === 409
                 ? "浏览位置有冲突。当前图形与选择已保留，确认后将更新保存的位置。"
                 : "浏览位置暂未保存，当前图形与选择已保留。"}
@@ -3138,7 +3669,13 @@ export function Workspace({
               )}
             </div>
           )}
-          {study.error && study.errorKind !== "view" && (
+          {study.error && study.errorKind === "continuity" && study.error.status !== 409 && (
+            <div className="save-warning" role="alert">
+              阅读位置暂未保存。{study.error.message}
+              <button disabled={study.commandBusy} onClick={() => run(() => study.flush())}>重试保存阅读位置</button>
+            </div>
+          )}
+          {study.error && study.errorKind === "edit" && (
             <div className="save-warning" role="alert">
               {study.error.status === 409
                 ? "服务器已有更新；当前编辑已保留"
@@ -3169,6 +3706,7 @@ export function Workspace({
               )}
             </div>
           )}
+          </div>
           {remote && (
             <Modal
               title="服务器版本"
@@ -3199,6 +3737,12 @@ export function Workspace({
       </ModalAssistantProvider>
       </AttachmentTarget.Provider>
       </ReplyReading.Provider>
+      </ArtifactRuns.Provider>
+      </ReaderChanges.Provider>
     </VisitOriginal.Provider>
+    </ParallelSampleContext.Provider>
+    </ChartOverlapProvider>
+    </MemberListManager>
+    </QuestionLinks.Provider>
   );
 }

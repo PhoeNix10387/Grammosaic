@@ -10,6 +10,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .selection import column_names, identifiers, source_row_number
+from .source_catalog import SOURCE_FORMATS, source_format
+
 
 def association_root(path: Path, name: str) -> Path | None:
     """Infer a data installation only for an association in the standard layout."""
@@ -80,6 +83,7 @@ class DuplicateObservationError(ValueError):
 class _TableReader:
     """Shared read-only prepared-table access; consume iterators before closing."""
 
+    database: str
     _code_fields = {
         "code_label": "name",
         "code_description": "description",
@@ -95,6 +99,12 @@ class _TableReader:
                 row["key"]: json.loads(row["value"])
                 for row in self.connection.execute("SELECT key, value FROM metadata")
             }
+            actual = source_format(self.metadata)
+            if actual != SOURCE_FORMATS[self.database]:
+                raise ValueError(
+                    f"Expected {self.database} prepared source, found {actual!r} at {self.path}"
+                )
+            self.metadata["format"] = actual
             self._tables = self.metadata["tables"]
             self._decoding = {}
             inherited_keys = ("datatype", "null", "separator")
@@ -143,15 +153,7 @@ class _TableReader:
         source_columns = list(schema["columns"])
         available = [*source_columns, *schema.get("derived_columns", {}), "_source_row"]
         default = [*source_columns, "_source_row"] if raw else available[:-1]
-        selected = list(columns) if columns is not None else default
-        if not selected:
-            raise ValueError("Select at least one column")
-        unknown = set(selected) - set(available)
-        if unknown:
-            raise ValueError(
-                f"Unknown columns for {name}: {', '.join(sorted(unknown))}"
-            )
-        return selected
+        return column_names(default if columns is None else columns, available)
 
     def _predicate(
         self, name: str, filters: Mapping[str, Any], alias: str = ""
@@ -170,7 +172,9 @@ class _TableReader:
             storage_values = []
             match_sql_null = False
             for item in values:
-                if item is None:
+                if key == "_source_row":
+                    storage_values.append(source_row_number(item))
+                elif item is None:
                     if (
                         key in self._tables[name].get("derived_columns", {})
                         or self._tables[name].get("source_table") is None
@@ -198,9 +202,7 @@ class _TableReader:
                     elif isinstance(item, bool) and base in {"integer", "double"}:
                         storage_values.append(int(item))
                     else:
-                        storage_values.append(
-                            str(item) if key != "_source_row" else item
-                        )
+                        storage_values.append(str(item))
             choices = []
             if storage_values:
                 choices.append(
@@ -283,7 +285,7 @@ class _TableReader:
     ) -> list[str] | None:
         if values is None:
             return None
-        selected = list(dict.fromkeys(_ids(values)))
+        selected = identifiers(values)
         if not selected:
             return []
         where, parameters = self._predicate(table, {field: selected})
@@ -302,6 +304,24 @@ class _TableReader:
 
 class DplaceReader(_TableReader):
     """Read D-PLACE datasets, societies and observations."""
+
+    database = "dplace"
+
+    def _variable_metadata(self, raw):
+        """Keep the prepared numeric diagnostics accessible even with a broken ColumnSpec."""
+        variable = {}
+        for key, column in self._decoding["variables"].items():
+            try:
+                variable[key] = _decode(raw[key], column)
+            except json.JSONDecodeError:
+                if key != "column_spec" or raw.get("source_type") != "Continuous":
+                    raise
+                variable.update(
+                    column_spec=None,
+                    column_spec_raw=raw[key],
+                    column_spec_error="invalid ColumnSpec JSON",
+                )
+        return variable
 
     def datasets(self) -> list[dict[str, Any]]:
         datasets = list(self.table("datasets"))
@@ -331,9 +351,11 @@ class DplaceReader(_TableReader):
         where = ["1"]
         parameters: list[Any] = []
         if dataset_id is not None:
+            self._selection([dataset_id], "datasets", "contribution_id")
             where.append("v.dataset_id = ?")
             parameters.append(dataset_id)
         if society_collection_id is not None:
+            self._selection([society_collection_id], "societies", "society_collection_id")
             where.append("""EXISTS (
                 SELECT 1 FROM observations o JOIN societies s ON s.society_id = o.society_id
                 WHERE o.variable_id = v.variable_id AND s.society_collection_id = ?
@@ -359,14 +381,18 @@ class DplaceReader(_TableReader):
         sql += (
             " FROM variables v WHERE " + " AND ".join(where) + " ORDER BY v._source_row"
         )
-        return list(self._rows("variables", sql, parameters))
+        return [
+            self._variable_metadata(row)
+            for row in self._rows("variables", sql, parameters, raw=True)
+        ]
 
     def describe(self, variable_id: str) -> dict[str, Any]:
-        variable = next(
-            self.table("variables", filters={"variable_id": variable_id}), None
+        raw = next(
+            self.table("variables", filters={"variable_id": variable_id}, raw=True), None
         )
-        if variable is None:
+        if raw is None:
             raise KeyError(f"Unknown D-PLACE variable: {variable_id}")
+        variable = self._variable_metadata(raw)
         dataset = next(
             self.table("datasets", filters={"contribution_id": variable["dataset_id"]})
         )
@@ -397,9 +423,11 @@ class DplaceReader(_TableReader):
     ) -> Iterator[dict[str, Any]]:
         filters: dict[str, Any] = {}
         if collection_ids is not None:
-            filters["society_collection_id"] = _ids(collection_ids)
+            filters["society_collection_id"] = self._selection(
+                collection_ids, "societies", "society_collection_id"
+            )
         if society_ids is not None:
-            filters["society_id"] = _ids(society_ids)
+            filters["society_id"] = self._selection(society_ids, "societies", "society_id")
         return self.table("societies", columns, filters)
 
     def observations(
@@ -429,18 +457,16 @@ class DplaceReader(_TableReader):
             self._columns("observations", None, raw=False)
             + ["code_label", "dataset_id", "society_collection_id"]
             if columns is None
-            else list(columns)
+            else column_names(columns)
         )
         own = [name for name in selected if name not in joined]
         if own:
             self._columns("observations", own, raw=False)
-        if not selected:
-            raise ValueError("Select at least one column")
         filters: dict[str, Any] = {}
         if variable_ids is not None:
-            filters["variable_id"] = _ids(variable_ids)
+            filters["variable_id"] = variable_ids
         if society_ids is not None:
-            filters["society_id"] = _ids(society_ids)
+            filters["society_id"] = society_ids
         where, parameters = self._predicate("observations", filters, "o.")
         expressions = [
             f"{joined[name]} AS {_quote(name)}"
@@ -457,7 +483,7 @@ class DplaceReader(_TableReader):
             sql += " JOIN societies s ON s.society_id = o.society_id"
         if collection_ids is not None:
             collection_where, collection_parameters = self._predicate(
-                "societies", {"society_collection_id": _ids(collection_ids)}, "s."
+                "societies", {"society_collection_id": collection_ids}, "s."
             )
             where += " AND " + collection_where
             parameters.extend(collection_parameters)
@@ -601,9 +627,10 @@ class DplaceReader(_TableReader):
         choices = {}
         code_maps = {}
         for variable_id in variables:
-            variable = next(
-                self.table("variables", filters={"variable_id": variable_id})
+            raw = next(
+                self.table("variables", filters={"variable_id": variable_id}, raw=True)
             )
+            variable = self._variable_metadata(raw)
             codes = list(self.table("codes", filters={"variable_id": variable_id}))
             code_maps[variable_id] = {code["code_id"]: code for code in codes}
             requested = (
@@ -684,12 +711,6 @@ class DplaceReader(_TableReader):
         }
 
 
-def _ids(values: Iterable[str]) -> list[str]:
-    if isinstance(values, str):
-        return [values]
-    return list(values)
-
-
 class _LanguageReader(_TableReader):
     """Common observation and pivot operations over source language identities."""
 
@@ -708,13 +729,11 @@ class _LanguageReader(_TableReader):
         if language_ids is not None:
             filters["language_id"] = self._language_selection(language_ids)
         selected = (
-            list(columns)
+            column_names(columns)
             if columns is not None
             else self._columns("observations", None, raw=False)
             + list(self._code_fields)
         )
-        if not selected:
-            raise ValueError("Select at least one column")
         own = [name for name in selected if name not in self._code_fields]
         if own:
             self._columns("observations", own, raw=False)
@@ -881,6 +900,7 @@ class _LanguageReader(_TableReader):
 class GrambankReader(_LanguageReader):
     """Read published Grambank objects, definitions and original observations."""
 
+    database = "grambank"
     _code_fields = {"code_value": "name", "code_label": "description"}
 
     def variables(self, query: str | None = None) -> list[dict[str, Any]]:
@@ -951,15 +971,16 @@ class GrambankReader(_LanguageReader):
     ) -> Iterator[dict[str, Any]]:
         filters: dict[str, Any] = {}
         if language_ids is not None:
-            filters["language_id"] = _ids(language_ids)
+            filters["language_id"] = self._language_selection(language_ids)
         if levels is not None:
-            filters["level"] = _ids(levels)
+            filters["level"] = identifiers(levels)
         return self.table("languages", columns, filters)
 
 
 class WalsReader(_LanguageReader):
     """Read WALS objects and their source chapter, code and example relations."""
 
+    database = "wals"
     _code_fields = {
         "code_label": "name",
         "code_description": "description",
@@ -971,7 +992,9 @@ class WalsReader(_LanguageReader):
         if selected is not None:
             actual = {
                 r["language_id"]
-                for r in self.languages(language_ids=selected, columns=["language_id"])
+                for r in self.table(
+                    "languages", ["language_id"], {"record_kind": "language", "language_id": selected}
+                )
             }
             nodes = set(selected) - actual
             if nodes:
@@ -1102,7 +1125,7 @@ class WalsReader(_LanguageReader):
     ) -> Iterator[dict[str, Any]]:
         filters: dict[str, Any] = {"record_kind": "language"}
         if language_ids is not None:
-            filters["language_id"] = _ids(language_ids)
+            filters["language_id"] = self._language_selection(language_ids)
         return self.table("languages", columns, filters)
 
 
@@ -1111,17 +1134,11 @@ def open_database(
 ) -> _TableReader:
     """Open a prepared source store read-only."""
     from .autotyp import AutotypReader
-    from .glottolog import GlottologReader
     from .edge import EdgeReader
+    from .glottolog import GlottologReader
 
-    readers = {
-        "dplace": DplaceReader,
-        "grambank": GrambankReader,
-        "wals": WalsReader,
-        "autotyp": AutotypReader,
-        "glottolog": GlottologReader,
-        "edge": EdgeReader,
-    }
+    adapters = (DplaceReader, GrambankReader, WalsReader, AutotypReader, GlottologReader, EdgeReader)
+    readers = {reader.database: reader for reader in adapters}
     if database not in readers:
         raise ValueError(
             f"Database {database!r} is not implemented; currently available: {', '.join(readers)}"
@@ -1133,6 +1150,4 @@ def open_database(
             root or os.environ.get("RESEARCH_DATA_ROOT") or Path(__file__).parent.parent
         )
         path = root / "databases" / database / "prepared" / "data.sqlite"
-    reader = readers[database](path)
-    reader.database = database
-    return reader
+    return readers[database](path)

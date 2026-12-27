@@ -1,9 +1,11 @@
 import type { ShowReference } from "../shared/ResearchElement";
-import { useState, type ComponentProps } from "react";
+import { useMemo, type ComponentProps } from "react";
 import { ResearchResults } from "../features/analysis/ResearchResults";
 import type { ReadingPosition } from "../features/sources/evidenceNavigation";
 import type { Study } from "../shared/study";
 import type { ViewState } from "../shared/api/client";
+import { codeLocator } from "../features/evidence/codeLocator";
+import { savedDigest, type PageAddress } from "./readingTrail";
 
 /** An explicitly referenced independent product stays independent when viewed. */
 export function StandaloneReading({
@@ -13,6 +15,10 @@ export function StandaloneReading({
   findingVersion,
   interpretationTargets,
   position,
+  requested,
+  onOpen,
+  onSelectReading,
+  savedPage,
   code,
   visualizations,
   visualizationError,
@@ -26,6 +32,10 @@ export function StandaloneReading({
   interpretationTargets?: ComponentProps<typeof ResearchResults>["interpretationTargets"];
   onReference?: ShowReference;
   position: ReadingPosition;
+  requested: boolean;
+  onOpen: ComponentProps<typeof ResearchResults>["onOpen"];
+  onSelectReading: ComponentProps<typeof ResearchResults>["onSelectReading"];
+  savedPage?: PageAddress;
   code: Pick<
     ComponentProps<typeof ResearchResults>,
     "runs" | "error" | "busy" | "refresh" | "onArtifactSaved"
@@ -34,38 +44,44 @@ export function StandaloneReading({
   visualizationError?: string;
   onDiscussion: (id: string, questionId?: string) => void;
 }) {
-  const [reading, setReading] = useState<ViewState["code_reading"]>(() =>
+  const reading = useMemo<ViewState["code_reading"]>(() =>
     position.kind === "code" ? {
       run_id: position.run_id,
       artifact_name: position.artifact_name ?? null,
-      row_indices: position.row_indices ?? null,
-      selection_ids: position.selection_ids ?? null,
-    } : null
+      ...codeLocator(position),
+    } : null, [position],
   );
   const runs = code.runs.filter(
     (r) => position.kind === "code" && r.id === position.run_id,
   );
   return (
     <ResearchResults
+      key={position.kind === "code"
+        ? JSON.stringify([position.run_id, position.artifact_name])
+        : position.kind === "visualization" ? position.visualization_id : undefined}
       {...code}
       toolbarHome={toolbarHome}
       interpretationTargets={interpretationTargets}
       onReference={active ? onReference : undefined}
       visualizations={visualizations}
       visualizationError={visualizationError}
-      requestedReading={position}
+      requestedReading={requested ? position : undefined}
       runs={runs}
       active={active}
       research={study.server.id}
       visualizationIds={
         position.kind === "visualization" ? [position.visualization_id] : []
       }
-      titleInTab={position.kind === "code" && Boolean(runs[0]?.artifacts?.some(item => item.view))}
+      titleInTab={position.kind === "code" && !!reading?.artifact_name &&
+        runs.some(run => run.id === reading.run_id &&
+          run.artifacts?.some(item => item.name === reading.artifact_name && item.view))}
       question={runs[0]?.title ?? "原研究产物"}
       version={findingVersion ?? study.server.updated_at}
       domainPosition={position.kind === "visualization" ? position : undefined}
       reading={reading}
-      onOpen={(run_id, artifact_name) => setReading({run_id, artifact_name})}
+      expectedDigest={savedDigest(savedPage, reading)}
+      onOpen={onOpen}
+      onSelectReading={onSelectReading}
       onSaved={() => study.refresh()}
       onDiscussion={onDiscussion}
     />

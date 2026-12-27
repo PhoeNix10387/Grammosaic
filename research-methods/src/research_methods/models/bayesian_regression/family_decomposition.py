@@ -7,24 +7,82 @@ import math
 import numpy as np
 
 from ...contributions import Contributions, within_between
+from ...measurement_values import _cluster_key, valid_cluster_label
 
 
-def observed_design_null_space(values):
-    """Use the frozen design scale as a floor when a centered matrix is all roundoff."""
+def observed_design_null_space(values, *, reference_scale=0.0):
+    """Measure cancellation relative to the source column in its actual units."""
     matrix = np.asarray(values, dtype=float)
     _, singular, right = np.linalg.svd(matrix, full_matrices=matrix.shape[0] < matrix.shape[1])
-    tolerance = max(matrix.shape) * np.finfo(float).eps * max(1.0, singular.max(initial=0.0))
+    magnitude = max(reference_scale, singular.max(initial=0.0))
+    tolerance = max(matrix.shape) * np.finfo(float).eps * magnitude
     return right[np.count_nonzero(singular > tolerance) :]
 
 
-def orthogonal_to_null_space(direction, null_space):
+def orthogonal_to_null_space(direction, null_space, *, scales=None):
     direction = np.asarray(direction, dtype=float)
-    return bool(np.linalg.norm(null_space @ direction) <= 1e-9 * np.linalg.norm(direction))
+    if scales is not None:
+        direction = direction / scales
+        null_space = null_space * scales
+    # Both the contrast and the null directions use the diagnostic coordinates.
+    # Normalize before taking norms so a small measurement unit cannot overflow.
+    direction = direction / (np.max(abs(direction), initial=0) or 1)
+    tolerance = 8 * np.finfo(float).eps * max(1, len(direction))
+    return bool(np.linalg.norm(null_space @ direction) <= tolerance * np.linalg.norm(direction))
 
 
-def identified_direction(values, direction):
+def identified_direction(values, direction, *, reference_scale=1.0):
     """Whether a contrast belongs to this particular observed design's row space."""
-    return orthogonal_to_null_space(direction, observed_design_null_space(values))
+    null = observed_design_null_space(values, reference_scale=reference_scale)
+    return orthogonal_to_null_space(direction, null)
+
+
+def _condition(matrix):
+    if not matrix.shape[1] or matrix.shape[0] < matrix.shape[1]:
+        return None
+    value = float(np.linalg.cond(matrix))
+    return value if math.isfinite(value) else None
+
+
+def design_diagnostics(
+    language_matrix,
+    transform,
+    source_range,
+    category_columns,
+    *,
+    include_intercept,
+    free_threshold_location,
+):
+    """Inspect a better-conditioned basis without changing the fitted design or priors."""
+    x = language_matrix.copy()
+    if include_intercept or free_threshold_location:
+        # Work in differences first. A free threshold absorbs a common shift.
+        # With a free intercept the change of origin must also be undone below.
+        origin = x.min(axis=0)
+        x -= origin
+        offset = x.mean(axis=0)
+        x -= offset
+        if include_intercept and not free_threshold_location:
+            x[:, 0] = 1
+            origin[0] = 0
+    scales = np.abs(x).max(axis=0)
+    # A vanishing aggregate of nonzero contributions can be pure cancellation.
+    # Compare to their range, so changing the measurement unit changes both.
+    unresolved = scales <= np.finfo(float).eps * max(x.shape) * source_range
+    x[:, unresolved] = 0
+    scales[unresolved] = 1
+    # Unequal scaling within a sum-constrained block changes its free subspace.
+    scales[list(category_columns)] = 1
+    diagnostic = (x / scales) @ transform
+    null = observed_design_null_space(diagnostic, reference_scale=0.0)
+    raw_null = (null @ transform.T) / scales
+    if include_intercept and not free_threshold_location:
+        raw_null[:, 0] -= raw_null @ (origin + offset)
+    return raw_null, {
+        "condition_number": _condition(language_matrix @ transform),
+        "diagnostic_condition_number": _condition(diagnostic),
+        "diagnostic_scale": scales.tolist(),
+    }
 
 
 def decompose_design(
@@ -44,7 +102,7 @@ def decompose_design(
     term = next(t for t in terms if t["variable_id"] == focal)
     keys = sorted({r["identity"][0] for r in included})
     families = [family_roots.get(k) for k in keys]
-    if any(not f for f in families):
+    if not all(map(valid_cluster_label, families)):
         raise ValueError("Decomposition requires actual family classification for every language")
     names = (
         [f"beta:{focal}"]
@@ -61,6 +119,11 @@ def decompose_design(
     family_means = factors["group_means"]
     within = factors["within"]
     between = factors["between"]
+    reference_scale = float(np.ptp(language, axis=0).max())
+
+    def rank_of(x):
+        return x.shape[1] - len(observed_design_null_space(x, reference_scale=reference_scale))
+
     row_language = axis.unit_indices
     for j, i in enumerate(indices):
         matrix_columns[i] = within[row_language, j]
@@ -81,10 +144,10 @@ def decompose_design(
         index_blocks.append((first, k, basis, sd**2 * projection))
     contrasts[:] = [c for c in contrasts if c["variable_id"] != focal]
     support = []
-    for f in sorted(family_means):
-        rows = np.array(families) == f
+    for f in sorted(family_means, key=_cluster_key):
+        rows = np.asarray([member == f for member in families])
         w = within[rows]
-        rank = w.shape[1] - len(observed_design_null_space(w))
+        rank = rank_of(w)
         support.append(
             dict(
                 family_root=f,
@@ -96,8 +159,8 @@ def decompose_design(
                 has_within_variation=rank > 0,
             )
         )
-    wrank = within.shape[1] - len(observed_design_null_space(within))
-    brank = between.shape[1] - len(observed_design_null_space(between))
+    wrank = rank_of(within)
+    brank = rank_of(between)
     return dict(
         focal_variable_id=focal,
         kind=term["kind"],
@@ -109,6 +172,7 @@ def decompose_design(
         language_values=language.tolist(),
         within_values=within.tolist(),
         between_values=between.tolist(),
+        focal_reference_scale=reference_scale,
         family_support=support,
         within_rank=wrank,
         between_rank=brank,

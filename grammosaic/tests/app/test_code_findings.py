@@ -3,6 +3,7 @@
 import pytest
 
 from grammosaic.app.storage import ArtifactRow, CodeRunRow, MemoryRow, TaskRow
+from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.research.records import task_citation_index
 from tests.fixtures.assistant.actions import action_lab as action_lab  # noqa: F401
 from tests.fixtures.assistant.actions import clients as clients
@@ -413,22 +414,35 @@ def test_different_figures_keep_their_original_interpretation(findings, binding)
 def test_sealed_table_citation_returns_current_judgment_without_becoming_a_figure_target(findings):
     o = findings
     name = "counts.csv"
-    ref = "result:" + "a" * 64
     store = o.a.app.state.assistant.store
+    tools = ResearchTools(o.service, o.config)
+    try:
+        ctx = tools.begin(o.owner, o.research["id"])
+        run = tools.call(ctx, "code.execute", {
+            "title": "Four language counts", "language": "python",
+            "code": (
+                "from pathlib import Path\n"
+                "Path('outputs/counts.csv').write_text('name,n\\nA,1\\nB,2\\nC,3\\nD,4\\n')"
+            ),
+        })
+        assert run.status == "ok" and run.data["value"]["status"] == "succeeded", run
+        run_id = run.data["value"]["id"]
+        result = tools.call(ctx, "code.artifact", {
+            "run_id": run_id, "name": name, "row_indices": [3],
+        })
+        assert result.status == "ok", result
+        observation = result.model_dump(mode="json")
+    finally:
+        tools.close()
+    ref = observation["result_ref"]
+    selection = observation["data"]["value"]["selection"]
+    assert selection["row_indices"] == [3] and selection["rows"] == [["D", "4"]]
     with o.service.database.session() as session:
-        for identity in ("old-run", "current-run"):
-            run = session.get(CodeRunRow, identity)
-            run.payload = {"artifacts": [{"name": name}]}
+        session.get(CodeRunRow, "old-run").payload = {"artifacts": [{"name": name}]}
         task = session.get(TaskRow, "finding-task")
         task.status = "running"
         task.payload = {"created_at": task.payload["created_at"], "origin": "user"}
         session.commit()
-    observation = {
-        "research_id": o.research["id"], "tool": "code.artifact", "result_ref": ref,
-        "status": "ok", "data": {"value": {
-            "run_id": "current-run", "name": name, "selection": {"row_indices": [3]},
-        }},
-    }
     assert store.write(
         "finding-task", 1, "tool_completed", {"tool": "code.artifact", "status": "ok"},
         artifact=observation,
@@ -440,7 +454,21 @@ def test_sealed_table_citation_returns_current_judgment_without_becoming_a_figur
             "evidence_refs": [ref],
         }],
     }, status="succeeded")
+    target = {"kind": "code", "id": run_id, "artifact_name": name, "row_indices": [3]}
     with o.service.database.session() as session:
+        task = session.get(TaskRow, "finding-task")
+        assert task.payload["citation_locations"] == {ref: [target]}
+        # A position alone is not proof that the assistant read the record.
+        incomplete = {
+            **observation,
+            "data": {"value": {
+                **observation["data"]["value"], "selection": {"row_indices": [3]},
+            }},
+        }
+        index = task_citation_index(
+            session, o.research["id"], task.id, task.payload["result"], issued={ref: incomplete},
+        )
+        assert index["citation_locations"] == {}
         session.delete(session.get(ArtifactRow, ("finding-task", ref)))
         session.commit()
 
@@ -449,12 +477,10 @@ def test_sealed_table_citation_returns_current_judgment_without_becoming_a_figur
         assert response.status_code == 200, response.text
         return response.json()
 
-    first, = table("current-run")
+    first, = table(run_id)
     assert first["id"] == o.claim_id
     assert first["code_targets"] == []
-    assert first["cited_code_targets"] == [
-        {"kind": "code", "id": "current-run", "artifact_name": name, "row_indices": [3]},
-    ]
+    assert first["cited_code_targets"] == [target]
     assert table("old-run") == []
     for revision, action, prior in [(1, "correct", o.claim_id), (2, "retire", "correct")]:
         with o.service.database.session() as session:
@@ -464,7 +490,7 @@ def test_sealed_table_citation_returns_current_judgment_without_becoming_a_figur
                          "text": action, "content": action, "action": action, "supersedes": prior},
             ))
             session.commit()
-        values = table("current-run")
+        values = table(run_id)
         if action == "correct":
             corrected, = values
             assert corrected["id"] == "correct"

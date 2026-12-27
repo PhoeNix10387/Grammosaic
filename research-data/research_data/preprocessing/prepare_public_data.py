@@ -11,14 +11,17 @@ import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-from research_data.linking import geographic_areas, language_references, language_society
+from research_data.linking import (
+    geographic_areas,
+    language_references,
+    language_society,
+)
 from research_data.preprocessing import discovery
-from research_data.source_catalog import MEASUREMENT_SOURCES
+from research_data.source_catalog import MEASUREMENT_SOURCES, pinned_sources
 
 
 def build(root, cache):
-    sources = json.loads(Path(__file__).with_name("public_sources.json").read_text())
-    for name, spec in sources.items():
+    for name, spec in pinned_sources().items():
         revision = spec.get("commit")
         snapshot = "snapshot-" + revision[:12] if revision else spec["version"]
         base = root / "databases" / name

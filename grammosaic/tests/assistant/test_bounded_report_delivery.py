@@ -452,11 +452,11 @@ def test_report_action_requires_its_own_published_document_and_chat_does_not(cli
     assert [(i["id"], i["evidence_refs"]) for i in delivered["items"]] == [("report:current-report", ["current"])]
 
 
-def test_caption_only_patch_requires_previous_verifiable_body_read(clients, monkeypatch):
-    from grammosaic import assistant
-    from grammosaic.assistant.tasks.execution import DurableTools
+@pytest.fixture
+def figure_draft(clients, monkeypatch):
+    from grammosaic import policy
 
-    monkeypatch.setattr(assistant, "MULTI_AGENT_ENABLED", False)
+    monkeypatch.setattr(policy, "MULTI_AGENT_ENABLED", False)
     client, _, config = clients
     tools, ctx, store = writing_task(client, config, create(client))
     source = tools.call(ctx, "workspace.read", {})
@@ -476,6 +476,63 @@ def test_caption_only_patch_requires_previous_verifiable_body_read(clients, monk
             "run_id": run.data["value"]["id"], "name": "figure.svg", "caption": "Original caption",
         }],
     }]
+    return tools, ctx, store, report
+
+
+def test_agent_edits_caption_citations_without_changing_prose_source_use(figure_draft):
+    from research_methods.method_references import method_references
+
+    from grammosaic.assistant.workflows.runner import Decision, ResearchAgent
+
+    tools, ctx, _, report = figure_draft
+    agent = ResearchAgent(tools, ctx)
+    method, = method_references("sampling-diversity")
+    report["process"] = [{
+        "text": "Each family has equal weight.", "basis": "source", "qualification": "",
+        "evidence_refs": [], "source_use": "method", "method_references": [method["url"]],
+    }]
+
+    def invoke(**arguments):
+        return agent.apply(Decision.model_validate({"step": {
+            "kind": "tool", "name": "workspace.report.generate", "arguments": arguments,
+        }}))
+
+    def saved(receipt):
+        assert receipt["status"] == "ok", receipt
+        rid = receipt["data"]["value"]["report_id"]
+        saved_report = reports.read_report(tools.service, ctx.owner, ctx.research_id, rid)
+        return rid, saved_report.materials.narrative
+
+    rid, before = saved(invoke(report=report))
+    path = "findings[0].artifacts[0]"
+    revised, after = saved(invoke(
+        report_id=rid,
+        text_edits=[{"before": "Original caption", "after": "Updated caption"}],
+        citation_edits=[
+            {"claim_path": path, "comparison_refs": []},
+            {"claim_path": "process[0]", "method_references": [method["url"]]},
+        ],
+    ))
+    assert after["findings"][0]["artifacts"][0]["caption"] == "Updated caption"
+    assert after["process"] == before["process"]
+    assert after["process"][0]["source_use"] == "method"
+    invalid = invoke(
+        report_id=revised, citation_edits=[{"claim_path": path, "source_use": "method"}]
+    )
+    assert invalid["error"]["code"] == "invalid_input"
+    _, cleared = saved(invoke(report_id=revised, citation_edits=[{
+        "claim_path": "process[0]", "source_use": None, "method_references": [],
+        "basis": "inference", "evidence_refs": report["answer"]["evidence_refs"],
+    }]))
+    assert not cleared["process"][0].get("source_use")
+    assert cleared["process"][0]["method_references"] == []
+
+
+def test_caption_only_patch_requires_previous_verifiable_body_read(clients, figure_draft):
+    from grammosaic.assistant.tasks.execution import DurableTools
+
+    client, _, _ = clients
+    tools, ctx, store, report = figure_draft
     generate = "workspace.report.generate"
     base = tools.call(ctx, generate, {"report": report})
     assert base.status == "ok", base.error

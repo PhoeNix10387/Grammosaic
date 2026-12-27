@@ -252,6 +252,30 @@ def test_catalog_and_observation_semantics(prepared):
         assert next(reader.table("trees"))[rooted] is True
 
 
+def test_invalid_column_spec_retains_diagnostic_and_exact_source_cells(tmp_path):
+    source = make_source(tmp_path / "original")
+    variables = source.parent / "variables.csv"
+    with variables.open(newline="") as stream:
+        rows = list(csv.reader(stream))
+    next(row for row in rows if row[0] == "Bird")[rows[0].index("ColumnSpec")] = "{invalid"
+    with variables.open("w", newline="") as stream:
+        csv.writer(stream).writerows(rows)
+    prepare(source, tmp_path / "prepared")
+    with access.open_database("dplace", path=tmp_path / "prepared/data.sqlite") as reader:
+        [bird] = reader.variables(query="richness")
+        assert bird == reader.describe("Bird")["variable"]
+        assert bird["column_spec"] is None and bird["column_spec_raw"] == "{invalid"
+        assert bird["column_spec_error"] == "invalid ColumnSpec JSON"
+        table = reader.wide(["Bird"])
+        assert table["rows"][0]["Bird"] is None
+        assert table["columns"][0]["column_spec_raw"] == "{invalid"
+        [issue] = table["issues"]
+        assert issue["reason"] == bird["column_spec_error"]
+        assert issue["value_raw"] == "0001.2300"
+        assert reader.wide(["Bird"], representation="raw")["rows"][0]["Bird"] == "0001.2300"
+        assert_verbatim(reader, source)
+
+
 def test_selection_filters_errors_and_readonly(prepared):
     _, output = prepared
     with access.open_database("dplace", path=output / "data.sqlite") as reader:

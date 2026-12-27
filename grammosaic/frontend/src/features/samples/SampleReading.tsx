@@ -1,6 +1,7 @@
 import { Icon } from "../../shared/Icon";
 import { navigateRecordRows, rowNavigationHint } from "../../shared/ReadingTable";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { readerPlaceKey, useReaderControls, useReaderPlace } from "../../shared/readerPlace";
 import { OriginalRow, readingColumns, summaryHeading } from "../code/RecordColumns";
 import type { SamplePair, SampleSource, SampleTable } from "./sampleRecords";
 
@@ -109,6 +110,7 @@ export function PairReading({
 const pageSize = 100;
 export type RecordFilter = "selected" | "missing" | "incomplete" | "all";
 export function RecordReading({
+  placeKey,
   data,
   indices,
   source,
@@ -120,6 +122,7 @@ export function RecordReading({
   coordinate,
   initialFilter,
 }: Omit<Selection, "file"> & {
+  placeKey: string;
   source: SampleSource;
   data: SampleTable;
   indices: number[];
@@ -130,17 +133,20 @@ export function RecordReading({
   initialFilter: RecordFilter;
 }) {
   const file = source.name;
-  const [expanded, setExpanded] = useState(false);
+  const key = placeKey + ":" + initialFilter;
+  const [{ expanded, query, filter, page }, update] = useReaderControls(
+    "sampleRows:" + key, { expanded: false, query: "", filter: initialFilter, page: 0 },
+  );
+  const [scroll, rememberScroll] = useReaderPlace<{ at: string; top: number; left: number }>(
+    "sampleRowsScroll:" + key,
+  );
   const preferred = useMemo(() => readingColumns(data.columns, data.rows, indices), [data, indices]);
   const columns = !expanded && preferred ? preferred : data.columns.map((_, i) => i);
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState(initialFilter);
-  const [page, setPage] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const search = query.trim().toLocaleLowerCase();
   const current = filter === "selected" && !selected.size ? "all" : filter;
   useLayoutEffect(() => {
-    if (!selected.size && filter === "selected") setFilter("all");
+    if (!selected.size && filter === "selected") update({ filter: "all", page: 0 });
   }, [selected.size, filter]);
   const range = current === "all" ? null : { selected, missing, incomplete }[current];
   const matches = indices.filter(
@@ -151,13 +157,13 @@ export function RecordReading({
   const count = Math.ceil(matches.length / pageSize);
   const index = Math.max(0, Math.min(count - 1, page));
   const slice = matches.slice(index * pageSize, (index + 1) * pageSize);
+  const at = readerPlaceKey(current, search, index);
   useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = 0;
-  }, [current, search, index]);
-  const choose = (next: typeof filter) => {
-    setFilter(next);
-    setPage(0);
-  };
+    if (!list.current) return;
+    list.current.scrollTop = scroll?.at === at ? scroll.top : 0;
+    list.current.scrollLeft = scroll?.at === at ? scroll.left : 0;
+  }, [at]);
+  const choose = (next: typeof filter) => update({ filter: next, page: 0 });
   return (
     <section className="sample-reading" aria-label="成员原行">
       <div className="sample-reading-bar">
@@ -189,11 +195,10 @@ export function RecordReading({
           aria-label="查找原行"
           value={query}
           onChange={(e) => {
-            setQuery(e.target.value);
-            setPage(0);
+            update({ query: e.target.value, page: 0 });
           }}
         />
-        {preferred && <button type="button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
+        {preferred && <button type="button" aria-pressed={expanded} onClick={() => update({ expanded: !expanded })}>
           {expanded ? "重点列" : "全部列"}
         </button>}
         <div className="sample-matches">
@@ -207,21 +212,22 @@ export function RecordReading({
         </div>
         {indices.length > pageSize && (
           <div className="sample-reading-pages">
-            <button disabled={!index} aria-label="上一页记录" onClick={() => setPage(index - 1)}>
+            <button disabled={!index} aria-label="上一页记录" onClick={() => update({ page: index - 1 })}>
               ‹
             </button>
             {count ? index + 1 : 0} / {count}
             <button
               disabled={index + 1 >= count}
               aria-label="下一页记录"
-              onClick={() => setPage(index + 1)}
+              onClick={() => update({ page: index + 1 })}
             >
               ›
             </button>
           </div>
         )}
       </div>
-      <div className="sample-records" ref={list}>
+      <div className="sample-records" ref={list} onScroll={({currentTarget}) =>
+        rememberScroll({ at, top: currentTarget.scrollTop, left: currentTarget.scrollLeft })}>
         <table aria-label={`成员表 · ${file}`}>
           <thead>
             <tr>

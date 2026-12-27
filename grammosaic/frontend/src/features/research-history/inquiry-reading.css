@@ -207,6 +207,27 @@
   flex: none;
   color: var(--leaf);
 }
+.reading-map .graph-evidence-uses {
+  display: grid;
+  gap: 10px;
+}
+.reading-map .graph-evidence-uses button {
+  text-align: start;
+  justify-content: space-between;
+  white-space: normal;
+  line-height: 1.6;
+  height: auto;
+  color: var(--leaf);
+  padding: 9px 12px;
+  overflow-wrap: anywhere;
+  border-left: 2px solid var(--map-rule);
+  border-radius: 0;
+}
+.reading-map .graph-evidence-uses button:hover { background: var(--color-selected-surface); }
+.reading-map .graph-evidence-uses .graph-original-use {
+  display: block;
+  color: var(--color-text-secondary);
+}
 .reading-map .graph-sample-preview strong,
 .reading-map .graph-intervals strong {
   font-size: var(--text-reading);

@@ -15,6 +15,7 @@ import {
   uploadedTable,
   type ResearchFile,
 } from "../../shared/api/files";
+import { CsvSessionNotice } from "../code/CsvSessionNotice";
 import { ReplyReading } from "./ReplyReading";
 import { remarkTableRows } from "./remarkTableRows";
 import type { PathTarget } from "../../shared/api/workspace";
@@ -82,7 +83,12 @@ const components: Components = {
         href.endsWith("#download") && !href.includes("?") &&
         decodeURIComponent(href) ===
           `/api/researches/${research}/code-runs/${target.id}/files/${target.artifact_name}#download`) {
-      return <a href={href} download={target.artifact_name.split("/").at(-1)}>{children}</a>;
+      return (
+        <>
+          <a href={href} download={target.artifact_name.split("/").at(-1)}>{children}</a>
+          <CsvSessionNotice inline research={research} run={target.id} name={target.artifact_name} />
+        </>
+      );
     }
     if (target)
       return (

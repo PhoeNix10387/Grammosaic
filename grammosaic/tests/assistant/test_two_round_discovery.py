@@ -585,7 +585,7 @@ def test_publication_uses_bound_definition_body_reads(
         [] if expected_complete else ["Source definition not provided"]
     )
     if expected_complete:
-        from grammosaic.app.evidence.references import resolve
+        from grammosaic.research.evidence_readings import resolve
 
         pointer = candidate["evidence_refs"][-1]
         assert resolve(replay.ctx.results, pointer) == details[body_kind]

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from grammosaic.app.storage import CodeExitRow, CodeRunRow
 from grammosaic.assistant.tools.handlers.code import CodeExecute, CodeTools
 from grammosaic.assistant.tools.types import Invocation
 from grammosaic.errors import InvalidInputError
@@ -14,7 +15,7 @@ from grammosaic.research.knowledge.borrowing import binding
 from tests.fixtures.analysis_runs import wait_for_code
 from tests.fixtures.knowledge import coding, new_study, ok, read, run, save
 from tests.fixtures.knowledge import study as study
-from tests.fixtures.workspace import op
+from tests.fixtures.workspace import ManualExecutor, op
 
 SECRET = "unpublished-observation-tq78p"
 
@@ -198,3 +199,157 @@ def test_revocation_while_queued_prevents_read_and_publication(study, monkeypatc
     done = wait_for_code((f.service, f.owner, f.id), job)
     assert done.status == "stopped" and not done.stdout and not done.artifacts
     inspect_storage(f, done)
+
+
+@pytest.mark.parametrize("registration", ["live", "recover", "stopped", "retry", "cleanup"])
+@pytest.mark.parametrize("exit_code", [0, 1], ids=["success", "failure"])
+def test_withdrawal_after_exit_retires_unpublished_output(
+    study, monkeypatch, exit_code, registration
+):
+    personal, _ = lend(study)
+    f = new_study(study)
+    executor = ManualExecutor()
+    f.service.numerical_executor = executor
+    f.service.code_completed = lambda *_: pytest.fail("Withdrawn work cannot notify")
+    mount = read(f, personal)["table"]["complete_file"]
+    script = """import json, sys
+from pathlib import Path
+data = Path(json.load(open("files.json"))[0]["path"]).read_text()
+print(data)
+print(data, file=sys.stderr)
+Path("outputs/data.csv").write_text(data)
+Path("scratch.txt").write_text(data)
+raise SystemExit(EXIT_CODE)
+""".replace("EXIT_CODE", str(exit_code))
+    job = run(f, script, [mount], background=True)
+    publish = code._publish
+
+    def after_exit(*args, **kwargs):
+        with f.service.database.session() as session:
+            proof = session.get(CodeExitRow, job.id).payload
+            assert proof["exit_code"] == exit_code
+            assert set(proof["outputs"]["streams"]) == {"stdout", "stderr"}
+            assert "data.csv" in proof["outputs"]["recovery" if exit_code else "files"]
+        if registration not in {"live", "cleanup"}:
+            raise RuntimeError("lost after sealing")
+        ok(f.a.post(f.base + "/withdraw", json=op(id=personal["id"])))
+        return publish(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "_publish", after_exit)
+        if registration == "cleanup":
+            def crash(*args):
+                raise RuntimeError("lost before cleanup")
+
+            patch.setattr(code, "discard_unpublished_files", crash)
+            with pytest.raises(RuntimeError, match="lost before cleanup"):
+                executor.run()
+        elif registration != "live":
+            with pytest.raises(RuntimeError, match="lost after sealing"):
+                executor.run()
+        else:
+            executor.run()
+    if registration == "cleanup":
+        with f.service.database.session() as session:
+            assert session.get(CodeRunRow, job.id).payload["status"] == "stopped"
+            assert session.get(CodeExitRow, job.id) is not None
+        code.recover(f.service)
+    elif registration != "live":
+        if registration in {"stopped", "retry"}:
+            code.stop(f.service, f.owner, f.id, job.id)
+        ok(f.a.post(f.base + "/withdraw", json=op(id=personal["id"])))
+        monkeypatch.setattr(code, "_invoke", lambda *_: pytest.fail("Unexpected replay"))
+        if registration == "retry":
+            with f.service.database.session() as session:
+                proof = session.get(CodeExitRow, job.id).payload
+            code.code_completion.retry_registration(f.service, job.id, proof)
+            inspect_storage(f, code.read_run(f.service, f.owner, f.id, job.id))
+        code.recover(f.service)
+    done = code.read_run(f.service, f.owner, f.id, job.id)
+    assert done.status == "stopped"
+    with f.service.database.session() as session:
+        assert session.get(CodeExitRow, job.id) is None
+        assert SECRET not in json.dumps(session.get(CodeRunRow, job.id).payload)
+    assert not done.stdout and not done.stderr and not done.artifacts and not done.recovery_files
+    inspect_storage(f, done)
+
+
+@pytest.mark.parametrize("mismatch", [None, "owner", "operation_id", "task_context", "contents"])
+def test_stopped_recovery_discards_only_verified_files(study, monkeypatch, mismatch):
+    f = study
+    executor = ManualExecutor()
+    f.service.numerical_executor = executor
+    job = run(f, "print('unregistered')", [], background=True)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("lost after sealing")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "_publish", crash)
+        with pytest.raises(RuntimeError, match="lost after sealing"):
+            executor.run()
+    code.stop(f.service, f.owner, f.id, job.id)
+    stream = code._root(f.service, f.id, job.id) / "stdout.txt"
+    if mismatch == "contents":
+        stream.write_text("unverified replacement")
+    elif mismatch:
+        with f.service.database.session() as session:
+            receipt = session.get(CodeExitRow, job.id)
+            receipt.payload = {**receipt.payload, mismatch: "unverified"}
+            session.commit()
+    expected = stream.read_bytes()
+    code.recover(f.service)
+    if mismatch:
+        assert stream.read_bytes() == expected
+    else:
+        assert not stream.exists()
+        with f.service.database.session() as session:
+            assert session.get(CodeExitRow, job.id) is None
+    assert code.read_run(f.service, f.owner, f.id, job.id).status == "stopped"
+
+
+def test_reply_during_input_freeze_keeps_exact_loan_and_checks_revocation(study, monkeypatch):
+    from sqlalchemy import select, text
+
+    from grammosaic.app.storage import KnowledgeUseRow, TaskRow
+    from grammosaic.research import background_work
+    from tests.fixtures.assistant.report_author import writing_task
+
+    original, _ = lend(study)
+    f = new_study(study)
+    mount = read(f, original)["table"]["complete_file"]
+    _, ctx, _ = writing_task(f.a, f.config, ok(f.a.get(f.root)))
+    issuer = {"task_id": ctx.task_id, "generation": ctx.task_generation}
+    executor = f.service.numerical_executor = ManualExecutor()
+    resolve = code.resolve_files
+
+    def transfer_during_freeze(*args, **kwargs):
+        files = resolve(*args, **kwargs)
+        with f.service.database.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            task = session.get(TaskRow, ctx.task_id)
+            runs = background_work.pending_handoff(session, task)
+            assert len(runs) == 1
+            task.generation += 1
+            task.status = "queued"
+            background_work.handoff(runs, task)
+            session.commit()
+        return files
+
+    monkeypatch.setattr(code, "resolve_files", transfer_during_freeze)
+    admitted = code.execute(
+        f.service, f.owner, f.id,
+        code.CodeCommand(**op(title="Count categories", language="python",
+                              code="print(2)", files=[mount], background=True)),
+        issuer,
+    )
+    assert admitted.status == "queued", admitted.error
+    with f.service.database.session() as session:
+        use = session.scalars(select(KnowledgeUseRow).filter_by(
+            task_id=ctx.task_id, edition_id=original["id"],
+        )).one()
+        assert use.generation == ctx.task_generation
+    ok(study.a.post(study.base + "/withdraw", json=op(id=original["id"])))
+    result = executor.run()
+    assert result.status == "stopped" and not result.started_at
+    inspect_storage(f, result)

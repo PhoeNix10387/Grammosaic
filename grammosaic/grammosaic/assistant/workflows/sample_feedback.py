@@ -236,7 +236,16 @@ def exploration_feedback(result, data, value):
                 "arguments": {"result_ref": result["result_ref"] + "#/data/value" + pointer},
             }
     base = result["result_ref"] + "#/data/value"
+    if member_list := view.get("member_list"):
+        unmatched = member_list.pop("unmatched")
+        member_list["unmatched_count"] = len(unmatched)
+        if unmatched:
+            member_list["unmatched_read"] = evidence_read(base + "/member_list/unmatched")
     view["descriptive_ref"] = base + "/descriptive"
+    from grammosaic.research.sample_table import descriptive_table
+
+    if table_read := descriptive_table(descriptive):
+        view["table_read"] = {"tool":"exploration.sample","arguments":table_read}
     if "matching" in descriptive:
         descriptive["matching_ref"] = base + "/descriptive/matching"
     if "variables" in value:
@@ -268,6 +277,9 @@ def exploration_feedback(result, data, value):
             "records": len(descriptive["pair"]["cells"]),
             **evidence_read(base + pointer),
         }
+        if len(descriptive["pair"]["cells"]) > 20:
+            descriptive["pair"].pop("cells")
+            descriptive["pair"]["cells_read"] = details[pointer]
     # Composition rows enumerate the joint sample, not candidate availability.
     # Keep its extent and counting weights visible without repeating every
     # named family and Area. Explicit list reads remain exact saved evidence.
@@ -440,6 +452,96 @@ def _missing_diagnosis_reading(diagnosis, members_ref):
     return reading
 
 
+def _selection_statistics(statistics, members_ref):
+    """Keep valid and excluded originals distinct from joint sample counts."""
+    view = {"shared_objects": statistics["shared_objects"]}
+    for name in ("full", "selected", "remainder"):
+        if name not in statistics:
+            continue
+        scope = statistics[name]
+        columns = []
+        for i, variable in enumerate(scope["variables"]):
+            column = {
+                key: variable[key] for key in (
+                    "column_id", "variable_id", "valid_units", "excluded_units",
+                    "exclusion_reasons", "numeric",
+                ) if variable.get(key) is not None
+            }
+            categories = variable["categories"]
+            if len(categories) > 20:
+                column["category_count"] = len(categories)
+                if members_ref:
+                    column["categories_read"] = evidence_read(
+                        f"{members_ref}/statistics/{name}/variables/{i}/categories"
+                    )
+            elif categories:
+                column["categories"] = [
+                    {"code": c["code"], "label": c["label"], "count": int(c["weight"])}
+                    for c in categories
+                ]
+            columns.append(column)
+        side = {
+            "candidate_units": scope["candidate_units"],
+            "common_units": scope["common_units"],
+            "variables": columns,
+        }
+        if matrix := scope.get("matrix"):
+            side["matrix"] = {
+                "column_ids": matrix["column_ids"],
+                "total_weight": matrix["total_weight"],
+                "cell_count": len(matrix["cells"]),
+            }
+            if members_ref:
+                base = f"{members_ref}/statistics/{name}/matrix"
+                for field in ("cells", "row_totals", "column_totals"):
+                    side["matrix"][field + "_read"] = evidence_read(f"{base}/{field}")
+        view[name] = side
+    return view
+
+
+def _focused_cell(statistics, base):
+    """An exact single-cell overlap need not mean that the entire cell was selected."""
+    selected = statistics["selected"].get("matrix")
+    if not selected:
+        return None
+    positive = [c for c in selected["cells"] if c["weight"] > 0]
+    if len(positive) != 1:
+        return None
+    focus = positive[0]
+    full = statistics["full"]["matrix"]
+    row, column = focus["row"], focus["column"]
+    cell = next(c for c in full["cells"] if c["row"] == row and c["column"] == column)
+    denominator = {
+        "joint": full["total_weight"],
+        "row": full["row_totals"][row],
+        "column": full["column_totals"][column],
+    }[base]
+    return {
+        "row": row,
+        "column": column,
+        "weight_selected": focus["weight"],
+        "cell_weight": cell["weight"],
+        "denominator_weight": denominator,
+        "proportion": cell[base + "_proportion"],
+    }
+
+
+def matrix_location(request, query):
+    """Reading orientation is expressed in source column order, even if the display rotated."""
+    columns = query["variables"]
+    base = request["matrix_base"]
+    return {
+        "matrix_base": base,
+        "column_ids": columns,
+        "denominator": {
+            "joint": "All jointly usable weighted records.",
+            "row": "Weight within each category of the first column.",
+            "column": "Weight within each category of the second column.",
+        }[base],
+        "full_table_read": {"tool": "exploration.read", "arguments": {"query": query}},
+    }
+
+
 def selected_exploration_reading(snapshot, members_ref=None):
     """Count actual selected source objects and observations with their own units."""
     from collections import Counter
@@ -453,7 +555,10 @@ def selected_exploration_reading(snapshot, members_ref=None):
         **{
             key: value
             for key, value in (snapshot.get("request") or {}).items()
-            if key in ("visualization_id", "selection_label", "observation_material_id")
+            if key in (
+                "visualization_id", "selection_label", "observation_material_id",
+                "selection_mode", "common_sample_ref", "matrix_base",
+            )
             and value is not None
         },
         "columns": {
@@ -468,6 +573,40 @@ def selected_exploration_reading(snapshot, members_ref=None):
             if key in sample
         },
     }
+    if (query := snapshot.get("read_query")) and query.get("member_list_ref"):
+        reading["member_list_ref"] = query["member_list_ref"]
+        reading["list_scope"] = (
+            "This list defines the full query. Keep query.member_list_ref across measurements. "
+            "Use exploration.lists to inspect membership and changes."
+        )
+    if reading.get("matrix_base"):
+        reading["matrix_scope"] = {
+            "displayed": {
+                "compare": ["selected", "remainder"], "selected": ["selected"]
+            }.get(reading.get("selection_mode"), ["full"]),
+            "basis": sample.get("basis"),
+            "weighting": (
+                "Cells retain original common-sample weights on each side. Single columns "
+                "count original records separately. Row and column follow column_ids in order."
+            ),
+        }
+    if statistics := members.get("statistics"):
+        reading["statistics"] = _selection_statistics(statistics, members_ref)
+        if matrix := statistics["full"].get("matrix"):
+            from grammosaic.research.sample_table import descriptive_table
+
+            if not reading.get("selection_mode") and reading.get("matrix_base"):
+                if cell := _focused_cell(statistics, reading["matrix_base"]):
+                    reading["statistics"]["full"]["matrix"]["selection_in_cell"] = cell
+            full = {
+                **sample,
+                "sample_ref": reading.get("common_sample_ref"),
+                "pair": {"kind": "category_category", "column_ids": matrix["column_ids"]},
+            }
+            if arguments := descriptive_table(full):
+                reading["statistics"]["full"]["matrix"]["table_read"] = {
+                    "tool": "exploration.sample", "arguments": arguments,
+                }
     if members.get("missing_pattern") is not None:
         reading.update(
             selected_missing_pattern=members["missing_pattern"],

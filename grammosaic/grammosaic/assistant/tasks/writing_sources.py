@@ -1,24 +1,23 @@
 """Compact writing pointers into the existing evidence index."""
 
-import re
-
 from sqlalchemy import func, literal_column, or_, select
 
-from grammosaic.app.evidence.references import (
+from grammosaic.app.storage import ArtifactRow, TaskRow
+from grammosaic.assistant.workflows.literature_feedback import literature_reading
+from grammosaic.research.bibliography import attribution, upload_position
+from grammosaic.research.evidence_readings import (
     citation_location,
     has_source_wording,
+    public_document_reading,
     reading_target,
     resolve,
     selected_source_observation,
-    public_document_reading,
     upload_reading,
     web_reading_metadata,
     web_reading_purpose,
     web_scope_purpose,
 )
-from grammosaic.app.storage import ArtifactRow, TaskRow
-from grammosaic.assistant.workflows.literature_feedback import literature_reading
-from grammosaic.research.bibliography import attribution, upload_position
+from grammosaic.research.library_readings import library_reading, library_receipt
 from grammosaic.research.passages import span_location, split_span
 
 _DIRECT = {
@@ -164,9 +163,6 @@ def _source_entries(results, receipts):
             original_ref = reading_target(receipt)
             root, _, pointer = original_ref.partition("#")
             base, span = split_span(pointer)
-            match = re.fullmatch(
-                r"/data/items/([0-9]+)(?:/context(?:/hit(?:/(?:text|source_text))?)?)?", base
-            )
             original = results.get(root)
             if original and original.get("tool") == "research.files" and original["status"] == "ok":
                 parent = original["data"]["value"]
@@ -176,34 +172,29 @@ def _source_entries(results, receipts):
                 if reading and parent.get("view") == "search" and has_source_wording(value):
                     entries[original_ref] = _entry(original_ref, tool, reading)
                 continue
-            if not (
-                match and original and original["tool"] in _SEARCH and original["status"] == "ok"
-            ):
+            if not original or original["status"] != "ok" or not library_receipt(original):
                 continue
-            item = resolve({root: original}, f"{root}#/data/items/{match[1]}")
-            if not has_source_wording(value):
+            selection = library_reading(original, pointer)
+            if not selection or selection["reading"]["scope"] in {"catalogue", "citation_only"}:
                 continue
-            reading = literature_reading(
-                {
-                    "source": item["source"],
-                    "content": item["context"],
-                    "reading": {"scope": "selected_search_passage"},
-                },
-                original_ref,
-            )
-            if span:
-                reading["reading"]["location"].update(span_location(original, base, span) or {})
-            entries[original_ref] = _entry(original_ref, tool, reading)
+            if has_source_wording(value) or data.get("document_selection") == original_ref:
+                entries[original_ref] = _entry(
+                    original_ref, tool, literature_reading(selection, original_ref)
+                )
         elif tool in _DIRECT:
             if tool == "web.fetch":
                 value = public_document_reading(receipt, "") or {}
             if not value.get("source"):
                 continue
+            if library_receipt(receipt):
+                value = library_reading(receipt, "")
+                if not value:
+                    continue
             reading_scope = value.get("reading") or {}
             if value["source"].get("kind") == "web":
                 reading_scope = web_reading_metadata(value)
             scope = reading_scope.get("scope")
-            if scope in {"title_only", "citation_only", "search_snippet"}:
+            if scope in {"title_only", "citation_only", "catalogue", "search_snippet"}:
                 continue
             if not has_source_wording(value):
                 continue
@@ -350,7 +341,12 @@ def saved_source_entries(service, owner, research_id, *, current=None, include_l
         selected = session.execute(
             owned.with_only_columns(ArtifactRow.ref, upstream).where(
                 tool == "evidence.result",
-                or_(upstream.like("%#/data/items/%"), upstream.like("%#/data/value/items/%")),
+                or_(
+                    upstream.like("%#/data/items/%"),
+                    upstream.like("%#/data/value/items/%"),
+                    upstream.like("%#/data/value/content/%"),
+                    upstream.like("%#/data/value/units/%"),
+                ),
             )
         ).all()
         parents = {ref: source.partition("#")[0] for ref, source in selected}
@@ -364,13 +360,13 @@ def saved_source_entries(service, owner, research_id, *, current=None, include_l
                     ).order_by(TaskRow.id)
                 ).all()
             )
-            upload_roots = {
-                ref
-                for ref in parents.values()
-                if ref in receipts and receipts[ref]["tool"] == "research.files"
-            }
             located = [
-                ref for ref, source in parents.items() if source in roots or source in upload_roots
+                ref for ref, source in parents.items()
+                if source in roots or (
+                    source in receipts and (
+                        receipts[source]["tool"] == "research.files" or library_receipt(receipts[source])
+                    )
+                )
             ]
             if located:
                 receipts.update(
@@ -397,9 +393,10 @@ def saved_source_entries(service, owner, research_id, *, current=None, include_l
             "location": {**location, **citation.get("location", {})},
         }
         source = (entries.get(parent.get("object_ref") or parent["result_ref"]) or {}).get("source")
-        if parent["tool"] in _SEARCH:
-            item = resolve(receipts, ref.partition("/context/")[0])
-            source = literature_reading(item, ref).get("source")
+        if library_receipt(parent):
+            item = library_reading(parent, ref.partition("#")[2])
+            if item:
+                source = literature_reading(item, ref).get("source")
         elif parent["tool"] == "research.files":
             base, _ = split_span(ref.partition("#")[2])
             upload = _uploaded_reading(parent["data"]["value"], base)

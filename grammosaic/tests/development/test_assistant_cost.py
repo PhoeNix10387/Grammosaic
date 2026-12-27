@@ -429,7 +429,10 @@ def test_wire_counts_sent_requests_after_rewrite_but_keeps_generations_separate(
     db.close()
 
 
-def test_confirmed_interval_goes_to_research_once_without_guessing_per_task_cost(tmp_path, capsys):
+@pytest.mark.parametrize("echo", [True, False])
+def test_confirmed_interval_goes_to_research_once_without_guessing_per_task_cost(
+    tmp_path, capsys, echo,
+):
     from scripts.check.assistant_cost import main
 
     db = request_archive()
@@ -448,7 +451,10 @@ def test_confirmed_interval_goes_to_research_once_without_guessing_per_task_cost
         )
 
     save(1, "t", (100, 60, 10))
-    save(2, "t", (151, 90, 14), codex_usage_incomplete=True)
+    if echo:
+        save(2, "t", (100, 60, 10), codex_interrupted=True)
+    else:
+        save(2, "t", (151, 90, 14), codex_usage_incomplete=True)
     save(3, "followup", (300, 210, 30))
     save(4, "followup", (320, 220, 40))
     save(5, "followup", codex_not_sent=True)

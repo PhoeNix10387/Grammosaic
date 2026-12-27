@@ -74,6 +74,22 @@ class FoundationMeasurementSource:
         nulls = declaration.get("null", [""])
         return nulls if isinstance(nulls, list) else [nulls]
 
+    def _datatype(self, variable):
+        try:
+            spec = json.loads(variable.get("column_spec") or "{}")
+        except json.JSONDecodeError:
+            spec = None
+        if isinstance(spec, dict):
+            return spec.get(
+                "datatype",
+                self.database.schema("observations")["columns"]["value_raw"].get("datatype"),
+            )
+        if self.name == "dplace" and variable.get("source_type") == "Continuous":
+            # The prepared reader records invalid ColumnSpec on each nonmissing cell.
+            # Preserve access to those diagnostics and the original variable record.
+            return None
+        raise ValueError(f"Invalid ColumnSpec for {variable['variable_id']}")
+
     def definition(self, variable_id, *, measurement_id=None):
         rows = list(
             self.database.table("variables", filters={"variable_id": variable_id}, raw=True)
@@ -93,7 +109,6 @@ class FoundationMeasurementSource:
             )
         society = self.name == "dplace"
         object_field = "society_id" if society else "language_id"
-        spec = json.loads(variable.get("column_spec") or "{}")
         return MeasurementDefinition(
             id=measurement_id or f"{self.name}:{variable_id}",
             name=variable["name"],
@@ -101,10 +116,7 @@ class FoundationMeasurementSource:
             object_kind="society" if society else "language",
             observation_unit="society" if society else "language",
             value_domain=ValueDomain(
-                datatype=spec.get(
-                    "datatype",
-                    self.database.schema("observations")["columns"]["value_raw"].get("datatype"),
-                ),
+                datatype=self._datatype(variable),
                 declared_scale=(variable.get("source_type") or "").lower() or None,
                 unit=variable.get("unit") or None,
                 categories=categorical,
@@ -146,8 +158,6 @@ class FoundationMeasurementSource:
             raise ValueError("Binding is not a declared foundation observation query")
         reference = content_reference(measurement)
         observation_schema = self.database.schema("observations")
-        variables = list(self.database.table("variables", filters=binding.selector))
-        dataset = variables[0].get("dataset_id")
         filters = dict(binding.selector)
         object_filters = {}
         if object_source_id is not None:
@@ -155,6 +165,10 @@ class FoundationMeasurementSource:
             filters.update(object_filters)
         societies = None
         if self.name == "dplace":
+            [variable] = self.database.table(
+                "variables", columns=["dataset_id"], filters=binding.selector
+            )
+            dataset = variable["dataset_id"]
             societies = {
                 row["society_id"]: row
                 for row in self.database.table(
@@ -175,6 +189,11 @@ class FoundationMeasurementSource:
                 society = societies[local_id]
                 collection = society["society_collection_id"]
                 object_id = self.object_id(local_id, society_collection_id=collection)
+                # Derived validation belongs to the observation, never to its raw CLDF row.
+                if row.get("number_error") is not None:
+                    conditions["number_error"] = row["number_error"]
+                elif row.get("value_number") is not None:
+                    conditions["value_number"] = row["value_number"]
                 conditions.update(
                     dataset_id=dataset, society_collection_id=collection, xd_id=society["xd_id"]
                 )

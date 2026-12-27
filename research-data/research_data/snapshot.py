@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 
 from .discovery import signature
+from .source_catalog import source_format
 
 _reading = Lock()
 
@@ -27,6 +28,8 @@ def _metadata(db):
     metadata = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM metadata")}
     if "source" in metadata:
         metadata["source"] = _source(metadata["source"])
+        if "tables" in metadata and metadata["source"].get("provenance", {}).get("archive_sha256"):
+            metadata["format"] = source_format(metadata)
     if "inputs" in metadata:
         # These paths document the build host. The installed readers use the
         # selected root, and the snapshot includes each actual source separately.
@@ -44,7 +47,7 @@ def _blob(value):
 
 @lru_cache(maxsize=64)
 def _digest(path, stamp):
-    digest = hashlib.sha256(b"research-data:prepared-rows:1\n")
+    digest = hashlib.sha256(b"research-data:prepared-rows:2\n")
 
     def encode(value):
         return json.dumps(
@@ -53,18 +56,26 @@ def _digest(path, stamp):
         ).encode()
 
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        digest.update(encode(_metadata(db)))
-        tables = db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
+        metadata = _metadata(db)
+        digest.update(encode(metadata))
+        relations = db.execute(
+            "SELECT type,name FROM sqlite_master WHERE type IN ('table','view') "
             "AND name <> 'metadata' AND name NOT GLOB 'sqlite_*' ORDER BY name"
         )
-        for (name,) in tables:
+        for kind, name in relations:
+            if kind == "view" and name not in metadata.get("tables", {}):
+                continue
             quoted = '"' + name.replace('"', '""') + '"'
-            digest.update(encode([name, db.execute(f"PRAGMA table_info({quoted})").fetchall()]))
+            columns = db.execute(f"PRAGMA table_info({quoted})").fetchall()
+            digest.update(encode([kind, name, columns]))
             # Row order, duplicate observations, raw row locators and nulls
             # are significant. SQLite page layout and index order are not.
-            rows = db.execute(f"SELECT rowid,* FROM {quoted} ORDER BY rowid")
-            # Hash one JSON array per table, independent of the I/O batch size.
+            # Public views have no rowid. Follow the reader's source order.
+            if kind == "view":
+                rows = db.execute(f"SELECT * FROM {quoted} ORDER BY _source_row")
+            else:
+                rows = db.execute(f"SELECT rowid,* FROM {quoted} ORDER BY rowid")
+            # Hash one JSON array per relation, independent of the I/O batch size.
             digest.update(b"[")
             comma = b""
             while batch := rows.fetchmany(512):

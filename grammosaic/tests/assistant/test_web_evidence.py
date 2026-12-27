@@ -168,8 +168,8 @@ def test_native_receipts_saved_atomically_in_owned_artifact_store(tools):
     from sqlalchemy import select
 
     from grammosaic.app.storage import EventRow, TaskRow
-    from grammosaic.assistant.tasks.session import saved_evidence
     from grammosaic.assistant.tasks.store import StartTask, TaskStore
+    from grammosaic.research.evidence_readings import read_saved_evidence
     from tests.fixtures.assistant.tools import begin
 
     ctx = begin(tools)
@@ -196,7 +196,7 @@ def test_native_receipts_saved_atomically_in_owned_artifact_store(tools):
     }
     assert store.write(task["id"], 1, "model_completed", {"response": response})
     reference = web_artifacts(response, research_id=ctx.research_id)[0]["result_ref"]
-    artifact = saved_evidence(tools.service, ctx.owner, ctx.research_id, reference)
+    artifact = read_saved_evidence(tools.service, ctx.owner, ctx.research_id, reference)
     assert artifact["research_id"] == ctx.research_id
     assert artifact["result_ref"] == reference
     assert "ONLY_RAW_REPLAY" not in json.dumps(artifact)
@@ -217,7 +217,7 @@ from tests.fixtures.assistant.tools import tools as tools  # noqa: E402, F401
 
 
 def test_visible_native_citations_preserve_unicode_offsets_and_original_items():
-    from grammosaic.assistant.workflows.web_citations import visible_message
+    from grammosaic.research.web_citations import visible_message
 
     item = {
         "type": "message",
@@ -261,7 +261,7 @@ def test_visible_native_citations_preserve_unicode_offsets_and_original_items():
 
 
 def test_visible_native_citations_reject_unsafe_urls_and_tolerate_invalid_offsets():
-    from grammosaic.assistant.workflows.web_citations import visible_message
+    from grammosaic.research.web_citations import visible_message
 
     item = {
         "content": [
@@ -298,8 +298,8 @@ def test_visible_native_citations_reject_unsafe_urls_and_tolerate_invalid_offset
 def test_stage_event_uses_same_visible_citations_without_modifying_raw_event():
     from types import SimpleNamespace
 
-    from grammosaic.assistant.tasks.session import event_view
-    from grammosaic.assistant.workflows.web_citations import visible_message
+    from grammosaic.research.task_history import event_view
+    from grammosaic.research.web_citations import visible_message
 
     message = {
         "type": "message",
@@ -334,8 +334,8 @@ def test_stage_event_uses_same_visible_citations_without_modifying_raw_event():
     assert event.payload == original
 
 def test_page_evidence_keeps_returned_text_separate_from_work_completeness():
-    from grammosaic.app.evidence.references import web_reading_metadata
     from grammosaic.assistant.tasks.writing_sources import source_entries
+    from grammosaic.research.evidence_readings import web_reading_metadata
 
     page = {
         "source": {"kind": "web", "title": "A title", "url": "https://example.org/paper"},

@@ -38,15 +38,21 @@ def track(session, study, identities, attempt):
         session.scalars(select(PersonalKnowledgeRow.id).where(PersonalKnowledgeRow.id.in_(ids)))
     ):
         raise NotFoundError("这份个人资料已经撤回。")
+    if task_id and not session.scalar(
+        select(TaskRow.id).filter_by(
+            id=task_id, research_id=study, generation=generation, status="running"
+        )
+    ):
+        raise StaleVersionError("助手运行已结束。")
+    record_use(session, study, ids, task_id, generation)
+    session.commit()
+
+
+def record_use(session, study, ids, task_id, generation):
+    """Record the approved private editions in the caller's admission transaction."""
     thread = None
     last = 0
     if task_id:
-        if not session.scalar(
-            select(TaskRow.id).filter_by(
-                id=task_id, research_id=study, generation=generation, status="running"
-            )
-        ):
-            raise StaleVersionError("助手运行已结束。")
         thread = session.scalar(
             select(TaskThreadRow.thread_id).filter_by(task_id=task_id, generation=generation)
         )
@@ -70,7 +76,6 @@ def track(session, study, identities, attempt):
             for key in ids
         ],
     )
-    session.commit()
 
 
 def _produced_after(use):
@@ -97,6 +102,20 @@ def assistant_history(study):
         .join(KnowledgeWithdrawal, KnowledgeWithdrawal.id == KnowledgeUseRow.edition_id)
         .where(KnowledgeUseRow.research_id == study, _produced_after(KnowledgeUseRow))
         .exists()
+    )
+
+
+def withdrawn(session, study, task_id, generation):
+    """Check the original borrower, even after stop, resume or CLI cleanup."""
+    use = KnowledgeUseRow
+    return (
+        session.scalar(
+            select(use.edition_id)
+            .join(KnowledgeWithdrawal, KnowledgeWithdrawal.id == use.edition_id)
+            .where(use.research_id == study, use.task_id == task_id, use.generation == generation)
+            .limit(1)
+        )
+        is not None
     )
 
 
@@ -187,6 +206,38 @@ def transient(artifact, results):
     return ((artifact.get("data") or {}).get("value") or {}).get("collection") != "study"
 
 
+def late_usage(data):
+    """Only the accounting receipt survives withdrawal, never provider diagnostics."""
+    from grammosaic.platform.codex_usage import USAGE_FIELDS, is_codex_receipt
+
+    metrics = data.get("metrics") or {}
+    if not is_codex_receipt(metrics):
+        return None
+    kept = {
+        key: metrics[key]
+        for key in (
+            "codex_thread_id",
+            "codex_turn_id",
+            "codex_resumed",
+            "codex_usage_incomplete",
+            "codex_not_sent",
+        )
+        if key in metrics
+    }
+    # A repeated cumulative reading on interrupt is not a receipt for zero
+    # tokens. Keep just the flag, never diagnostics about the partial output.
+    if metrics.get("codex_interrupted") is True:
+        kept["codex_interrupted"] = True
+    if "codex_thread_usage" in metrics:
+        usage = metrics["codex_thread_usage"]
+        kept["codex_thread_usage"] = {
+            key: usage[key]
+            for key in USAGE_FIELDS.values()
+            if isinstance(usage, dict) and type(usage.get(key)) is int
+        }
+    return {"call_id": data.get("call_id"), "metrics": kept, "discarded": True}
+
+
 def _forget_requests(session, task_id, generation, after):
     subset = (EventRow.task_id == task_id, EventRow.generation == generation, EventRow.id > after)
     events = select(EventRow.id).where(*subset)
@@ -196,6 +247,19 @@ def _forget_requests(session, task_id, generation, after):
             .where(model.event_id.in_(events))
             .execution_options(synchronize_session=False)
         )
+    # A stopped call can win the write lock just before withdrawal. Apply the
+    # same rule as late_audit without changing event IDs or delivered answers.
+    kind = func.coalesce(
+        EventRow.payload["call_kind"].as_string(), EventRow.payload["kind"].as_string()
+    )
+    for event in session.scalars(
+        select(EventRow).where(*subset, kind.in_(("late_model_completed", "late_model_failed")))
+    ):
+        receipt = late_usage(event.payload["data"])
+        if receipt is None:
+            event.payload = {"kind": "withdrawn", "at": event.payload["at"], "data": {}}
+        else:
+            event.payload = {**event.payload, "data": receipt}
     # Leave measured usage and call timing intact. An archived replay can no
     # longer be opened; the original researcher request remains in the study.
     session.execute(
@@ -220,25 +284,57 @@ def revoke(session, identity, at):
     if not rows:
         return
     affected = {r.research_id for r in rows}
-    threads = {r.thread_id for r in rows if r.thread_id}
-    attempts = {(r.task_id, r.generation): r.after_event for r in rows if r.task_id}
-    if threads:
-        for task, generation in session.execute(
-            select(TaskThreadRow.task_id, TaskThreadRow.generation)
+    # A side question can read the note before its first CLI response binds
+    # the shared thread. A later attempt of the same task is a different cursor.
+    bindings = {
+        (study, task, generation): thread
+        for study, task, generation, thread in session.execute(
+            select(
+                TaskRow.research_id,
+                TaskThreadRow.task_id,
+                TaskThreadRow.generation,
+                TaskThreadRow.thread_id,
+            )
             .join(TaskRow)
-            .where(TaskRow.research_id.in_(affected), TaskThreadRow.thread_id.in_(threads))
-        ):
-            attempts.setdefault((task, generation), min(r.after_event for r in rows))
-    for (task_id, generation), after in attempts.items():
-        _forget_requests(session, task_id, generation, after)
-        task = session.get(TaskRow, task_id)
-        if task is None or task.research_id not in affected:
+            .where(TaskRow.research_id.in_(affected), TaskThreadRow.thread_id.is_not(None))
+        )
+    }
+    attempts = {}
+    threads = {}
+    for row in rows:
+        row.pending = True
+        if not row.task_id:
             continue
+        attempt = row.research_id, row.task_id, row.generation
+        attempts[attempt] = row.after_event
+        if thread := row.thread_id or bindings.get(attempt):
+            key = row.research_id, thread
+            threads[key] = min(threads.get(key, row.after_event), row.after_event)
+    for (study, task, generation), thread in bindings.items():
+        if (study, task, generation) in attempts or (study, thread) not in threads:
+            continue
+        # Keep the borrower's boundary after the cursor itself is retired.
+        after = threads[study, thread]
+        session.add(
+            KnowledgeUseRow(
+                research_id=study,
+                task_id=task,
+                generation=generation,
+                edition_id=identity,
+                after_event=after,
+                pending=True,
+            )
+        )
+        attempts[study, task, generation] = after
+    for (study, task_id, generation), after in attempts.items():
+        task = session.get(TaskRow, task_id)
+        if task is None or task.research_id != study:
+            continue
+        _forget_requests(session, task_id, generation, after)
         if task.generation == generation and task.status in {"running", "queued", "stopping"}:
             task.status = "stopped"
             task.generation += 1
             task.version += 1
-            task.payload = {**task.payload, "private_input_withdrawn": generation}
             session.add(
                 EventRow(
                     task_id=task.id,
@@ -250,8 +346,6 @@ def revoke(session, identity, at):
                     },
                 )
             )
-    for row in rows:
-        row.pending = True
     session.execute(
         delete(TaskThreadRow)
         .where(

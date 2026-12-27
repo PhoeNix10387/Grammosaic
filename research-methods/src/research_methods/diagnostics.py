@@ -4,17 +4,24 @@ from collections import defaultdict
 
 import numpy as np
 
-from .posterior import bernoulli_probability, observation_draws, ordinal_probabilities
+from .measurement_values import _check_key_collisions, _cluster_key
+from .posterior import (
+    _ordered_levels,
+    bernoulli_probability,
+    observation_draws,
+    ordinal_probabilities,
+)
 from .predictive import summarize_draws
 
 
 def inclusion_outcomes(eligible_keys, included_keys):
     """Binary inclusion event on a declared eligible frame. Never infer eligibility."""
     keys = list(eligible_keys)
-    selected = set(included_keys)
-    if len(keys) != len(set(keys)) or not keys or not selected.issubset(keys):
+    _check_key_collisions(keys, "Eligible keys")
+    selected = set(map(_cluster_key, included_keys))
+    if len(keys) != len(set(keys)) or not keys or not selected.issubset(map(_cluster_key, keys)):
         raise ValueError("Supply distinct eligible units and a subset that participated")
-    return {key: int(key in selected) for key in keys}
+    return {key: int(_cluster_key(key) in selected) for key in keys}
 
 
 def replicate(eta, *, family, seed, sigma=None, thresholds=None, levels=None):
@@ -35,10 +42,9 @@ def replicate(eta, *, family, seed, sigma=None, thresholds=None, levels=None):
         return rng.normal(x, sd.reshape(-1, 1))
     if family == "ordinal":
         p = ordinal_probabilities(x, thresholds)
-        if levels is None or len(levels) != p.shape[-1] or len(set(levels)) != len(levels):
-            raise ValueError("Supply the distinct ordered response levels")
+        levels = _ordered_levels(levels, p.shape[-1])
         rank = np.sum(rng.random(x.shape)[..., None] >= p.cumsum(axis=-1)[..., :-1], axis=-1)
-        return np.asarray(levels)[rank]
+        return np.asarray(levels, dtype=object)[rank]
     raise ValueError("Unrecognized response distribution")
 
 
@@ -55,8 +61,10 @@ def _distribution(values):
 
 def _spatial(data, keys, locations, neighbors):
     """Directed unit-weight k-nearest neighbors on the sphere; ties follow the key order."""
+    _check_key_collisions((*keys, *locations), "Location keys")
     indices = sorted(
-        (i for i, k in enumerate(keys) if locations.get(k) is not None), key=lambda i: keys[i]
+        (i for i, k in enumerate(keys) if locations.get(k) is not None),
+        key=lambda i: _cluster_key(keys[i]),
     )
     used = [keys[i] for i in indices]
     k = min(neighbors, max(len(indices) - 1, 0))
@@ -79,7 +87,13 @@ def _spatial(data, keys, locations, neighbors):
         distance[np.arange(len(distance)), np.arange(len(distance)) + start] = np.inf
         nearest.append(np.argsort(distance, axis=1, kind="stable")[:, :k])
     near = np.vstack(nearest)
-    centered = data[:, indices] - data[:, indices].mean(axis=1, keepdims=True)
+    # Moran's I is invariant to translation and scale. Remove both before
+    # forming products, including for tiny but genuinely varying measurements.
+    centered = data[:, indices]
+    centered -= centered.min(axis=1, keepdims=True)
+    scale = centered.max(axis=1, keepdims=True)
+    centered /= np.where(scale > 0, scale, 1)
+    centered -= centered.mean(axis=1, keepdims=True)
     variance = (centered**2).sum(axis=1)
     averages = sum(centered[:, near[:, j]] for j in range(k)) / k
     cross = (centered * averages).sum(axis=1)
@@ -100,14 +114,21 @@ def replication_checks(observed, replicated, keys, *, groups=None, locations=Non
     data = np.vstack([list(observed.values()), values]).astype(float)
     if not sample or not len(values) or not np.isfinite(data).all():
         raise ValueError("Use observed and replicated values on a complete common axis")
+    origin = data.min(axis=1)
+    shifted = data - origin[:, None]
     result = dict(
         status="checked",
         replications=len(values),
         units=sample,
-        overall=_distribution(data.mean(axis=1)),
+        overall=_distribution(origin + shifted.mean(axis=1)),
         groups={},
     )
     for dimension, assignment in (groups or {}).items():
+        _check_key_collisions((*sample, *assignment), "Group assignment keys")
+        _check_key_collisions(
+            (assignment[key] for key in sample if assignment.get(key) is not None),
+            "Group labels",
+        )
         indices = defaultdict(list)
         for i, key in enumerate(sample):
             indices[assignment.get(key)].append(i)
@@ -115,16 +136,17 @@ def replication_checks(observed, replicated, keys, *, groups=None, locations=Non
         estimates = {}
         means = []
         for group, rows in indices.items():
-            m = data[:, rows].mean(axis=1)
+            members = shifted[:, rows]
+            local = members.min(axis=1)
+            m = local + (members - local[:, None]).mean(axis=1)
             means.append(m)
-            estimates[group] = dict(members=[sample[i] for i in rows], **_distribution(m))
+            estimates[group] = dict(members=[sample[i] for i in rows], **_distribution(origin + m))
         spread = None
         if len(means) > 1:
             mass = [len(rows) for rows in indices.values()]
-            center = np.average(means, axis=0, weights=mass)
-            spread = _distribution(
-                np.average((np.asarray(means) - center) ** 2, axis=0, weights=mass)
-            )
+            offsets = np.asarray(means) - np.min(means, axis=0)
+            center = np.average(offsets, axis=0, weights=mass)
+            spread = _distribution(np.average((offsets - center) ** 2, axis=0, weights=mass))
         result["groups"][dimension] = dict(
             unclassified=excluded, levels=estimates, between_group_variance=spread
         )

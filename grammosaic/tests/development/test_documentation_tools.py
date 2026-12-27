@@ -26,8 +26,7 @@ def test_documentation_check_reports_missing_files_and_anchors(tmp_path):
     assert check(tmp_path) == []
 
     entry.write_text(
-        "[missing anchor](docs/implementation/guide.md#absent)\n"
-        "[missing file](docs/absent.md)\n"
+        "[missing anchor](docs/implementation/guide.md#absent)\n[missing file](docs/absent.md)\n"
     )
     errors = check(tmp_path)
     assert len(errors) == 2
@@ -35,17 +34,35 @@ def test_documentation_check_reports_missing_files_and_anchors(tmp_path):
     assert any("missing link" in error for error in errors)
 
 
-def test_four_project_checkout_checks_authored_docs_without_reading_source_snapshots(tmp_path):
-    app = tmp_path / "grammosaic"
+def _four_project_checkout(root):
+    app = root / "grammosaic"
     app.mkdir()
-    (app / "AGENTS.md").touch()
     (app / "README.md").touch()
-    (tmp_path / "README.md").write_text("[guide](research-literature/docs/reading.md)")
+    (root / "README.md").touch()
     for name in ("research-data", "research-literature", "research-methods"):
-        project = tmp_path / name
+        project = root / name
         project.mkdir()
         (project / "pyproject.toml").touch()
         (project / "README.md").touch()
+    return app
+
+
+def test_checkout_requires_shared_instructions_and_resolves_links_from_the_root(tmp_path):
+    app = _four_project_checkout(tmp_path)
+    (app / "AGENTS.md").write_text("# App only\n")
+    assert check(app) == ["AGENTS.md: missing entry"]
+
+    instructions = tmp_path / "AGENTS.md"
+    instructions.write_text("[methods](research-methods/README.md#missing)")
+    assert check(app) == ["AGENTS.md: missing anchor research-methods/README.md#missing"]
+    instructions.write_text("[methods](research-methods/README.md)")
+    assert check(app) == []
+
+
+def test_four_project_checkout_checks_authored_docs_without_reading_source_snapshots(tmp_path):
+    app = _four_project_checkout(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("# Shared instructions\n")
+    (tmp_path / "README.md").write_text("[guide](research-literature/docs/reading.md)")
     notes = tmp_path / "research-literature/docs"
     notes.mkdir()
     guide = notes / "reading.md"

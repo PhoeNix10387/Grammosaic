@@ -1,6 +1,7 @@
 # Root contents intended for source distribution
 /*
 !/.gitignore
+!/AGENTS.md
 !/README.md
 !/grammosaic/
 !/research-data/

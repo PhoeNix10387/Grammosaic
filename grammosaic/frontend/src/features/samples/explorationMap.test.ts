@@ -6,6 +6,7 @@ import type {
 } from "../../shared/api/workspace";
 import { classificationFixture } from "./__fixtures__/classification";
 import {
+  commonSpatialCoverage,
   explorationCoverage,
   explorationJointPoints,
   explorationRangeObjects,
@@ -15,6 +16,25 @@ import {
   selectedExplorationSites,
   explorationPatternObjects,
 } from "./explorationMap";
+
+it("reads common coverage by original tip even when a site joins several databases", () => {
+  const languages = ["a:1", "b:2", "a:3", "c:4"].map((key) => ({
+    language_id: key, object_key: key, glottocode: "abcd1234",
+  }));
+  const sites = [
+    {language_key:"abcd1234", society_key:"c:4", object_keys:["a:1","b:2","c:4"],
+      common_usable:true, reasons:{}},
+    {language_key:"abcd1234", society_key:null, object_keys:["a:3"], common_usable:false,
+      reasons:{A:"null_value"}},
+  ];
+  const {byLanguage} = commonSpatialCoverage(
+    {languages} as ExplorationResult["topology"],
+    sites as unknown as NonNullable<ExplorationResult["descriptive"]["sample_sites"]>,
+  );
+  expect(Object.fromEntries(byLanguage)).toEqual({
+    "a:1":"usable", "b:2":"usable", "a:3":"unavailable", "c:4":"unresolved",
+  });
+});
 
 it("keeps a selected connection distinct from siblings sharing the same language", () => {
   const sites = [

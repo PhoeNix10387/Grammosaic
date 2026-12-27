@@ -39,10 +39,12 @@ class Auxiliary(BaseModel):
 
 def eligible_auxiliaries(nominations: Mapping[str, Auxiliary], target: str):
     """Return explicit limitations. Excluded nominations remain available for audit."""
-    eligible = {}
+    dependents = defaultdict(list)
     excluded = {}
     for key, item in nominations.items():
         reasons = []
+        for source in item.sources:
+            dependents[source].append(key)
         todo = set(item.sources)
         upstream = set()
         while todo:
@@ -62,20 +64,27 @@ def eligible_auxiliaries(nominations: Mapping[str, Auxiliary], target: str):
             reasons.append("target_lineage")
         elif key in upstream:
             reasons.append("circular_lineage")
-        elif any(
-            nominations[s].available != "at_prediction" or nominations[s].relation != "distinct"
-            for s in upstream
-            if s in nominations
-        ):
-            reasons.append("unresolved_upstream")
+        elif any(source not in nominations for source in item.sources):
+            reasons.append("unresolved_source")
         if item.available != "at_prediction":
             reasons.append("availability_" + item.available)
         if item.relation != "distinct":
             reasons.append(item.relation)
         if reasons:
             excluded[key] = reasons
-        else:
-            eligible[key] = item.kind
+
+    # Propagate all failed checks, including cycles that do not contain the child.
+    # A shared, eligible ancestor in a diamond does not create a cycle.
+    lineage = {"target_lineage", "circular_lineage", "unresolved_upstream"}
+    pending = list(excluded)
+    while pending:
+        for child in dependents[pending.pop()]:
+            if child not in excluded:
+                pending.append(child)
+            reasons = excluded.setdefault(child, [])
+            if lineage.isdisjoint(reasons):
+                reasons.insert(0, "unresolved_upstream")
+    eligible = {k: item.kind for k, item in nominations.items() if k not in excluded}
     return eligible, excluded
 
 

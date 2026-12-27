@@ -97,7 +97,7 @@ it("retries the submitted value before later gestures and never closes for a lat
   expect(save).toHaveBeenCalledTimes(2);
   expect(save.mock.calls[1][0]).toEqual(a);
   finish({});
-  await screen.findByText(/之后的编辑仍在本页/);
+  await screen.findByText(/当前页的更改仍在/);
   expect(closed).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button"));
   await waitFor(() => expect(closed).toHaveBeenCalledOnce());
@@ -108,22 +108,23 @@ it("retains edits after 409 and retries against current state without a review c
     .fn()
     .mockRejectedValueOnce(new ApiError(409, "Changed version"))
     .mockResolvedValue({});
-  const resolve = vi.fn(async () => {}),
+  const refresh = vi.fn(async () => {}),
     updateContext = vi.fn();
   const study = {
     server: { id: "r" },
     context: { center: "analysis" },
     saveContinuity: save,
-    resolve,
+    refresh,
     updateContext,
   } as unknown as Study;
   render(<ContinuityControls study={study} value={a} />);
   fireEvent.click(screen.getByRole("button"));
   await screen.findByRole("alert");
   expect(screen.queryByRole("checkbox")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "保留编辑并重试保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "重试保存此处" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-  expect(resolve).toHaveBeenCalledWith(true);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(updateContext).not.toHaveBeenCalled();
   expect(save.mock.calls[1][0]).toEqual(a);
 });
 it("saves on a close request without requiring another save gesture", async () => {

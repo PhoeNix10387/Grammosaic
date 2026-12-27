@@ -3,14 +3,16 @@ import { workspaceApi, type HistoryTurn } from "../../shared/api/workspace";
 import { MessageExcerpt } from "./HistoryOriginal";
 import { Icon } from "../../shared/Icon";
 import type { HistoryViewProps } from "./ResearchHistoryView";
-import { historyDateBounds, sourceKey } from "./researchHistoryProjection";
+import { historyDateBounds, workSourceKey } from "./researchHistoryProjection";
+import type { HistoryReadingPlace } from "./useHistoryWindow";
+import { branchesOf } from "./inquiryLayout";
 import { capturePosition, restorePosition, type ReadingPosition } from "./readingPosition";
 import { TurnArticle, TurnRecord } from "./TurnArticle";
 import { day, matchTitle, time, turnParts } from "./turnReading";
 import "./timeline.css";
 
 const blank = { query: "", after: "", before: "" };
-type Filter = typeof blank;
+type Filter = NonNullable<HistoryReadingPlace["filter"]>;
 type Page = Awaited<ReturnType<typeof workspaceApi.historyTurns>>;
 
 // Background delivery can append an answer to an older discussion. Compare
@@ -29,12 +31,12 @@ function unreadTurns(previous: Page, current: Page, unread: Map<string, string |
     }
     reachedExisting = true;
     const prior = new Set([
-      ...(before.sources ?? []).map((s) => sourceKey(s.ref)),
+      ...(before.sources ?? []).map(workSourceKey),
       ...(before.notes ?? []).map((note) => note.id),
     ]);
     const newSource = (t.sources ?? [])
       .filter((s) => s.details?.event_kind !== "model_completed")
-      .map((s) => sourceKey(s.ref))
+      .map(workSourceKey)
       .reverse()
       .find((id) => !prior.has(id));
     const item = newSource ?? t.notes?.find((n) => !prior.has(n.id))?.id;
@@ -149,7 +151,7 @@ function markMatches(body: HTMLElement, query: string, reveal: boolean) {
 export function ResearchTimeline(view: HistoryViewProps) {
   const { reader, research, version, onSelect } = view;
   const saved = useRef(reader?.place);
-  const [filter, apply] = useState(saved.current?.filter ?? blank);
+  const [filter, apply] = useState<Filter>(saved.current?.filter ?? blank);
   const [draft, edit] = useState(filter);
   const [dates, setDates] = useState(saved.current?.showDates ?? !!(filter.after || filter.before));
   const [page, setPage] = useState<Page>();
@@ -173,8 +175,15 @@ export function ResearchTimeline(view: HistoryViewProps) {
   const selected = visible.find((t) => t.id === chosen) ?? visible[0];
   const currentSelection = useRef(chosen);
   currentSelection.current = chosen;
-  const filtered = !!(filter.query || filter.after || filter.before);
-  const options = { query: filter.query || undefined, ...historyDateBounds(filter.after, filter.before) };
+  const question = filter.questionId && view.catalog?.inquiry
+    ? branchesOf(view.catalog.inquiry).find(q => q.id === filter.questionId)
+    : undefined;
+  const filtered = !!(filter.questionId || filter.query || filter.after || filter.before);
+  const options = {
+    query: filter.query || undefined,
+    ...(filter.questionId && { question_id: filter.questionId }),
+    ...historyDateBounds(filter.after, filter.before),
+  };
 
   useEffect(() => {
     const request = new AbortController();
@@ -368,18 +377,28 @@ export function ResearchTimeline(view: HistoryViewProps) {
   }
 
   const nextUnread = visible.find((t) => unread.has(t.id));
+  const manual = (turn: HistoryTurn) => !turn.sources?.some(s => s.ref.kind === "message");
   const otherReply = filtered && view.replyKey && view.replyKey !== seenReply;
   return (
-    <section className="records-reader" aria-label="按讨论轮次阅读">
+    <section className="records-reader" aria-label="按时间阅读研究记录">
       <aside className="records-index">
         <form
           role="search"
-          aria-label="查找研究原话"
+          aria-label="查找研究记录"
           onSubmit={(e) => {
             e.preventDefault();
             search(draft);
           }}
         >
+          {filter.questionId && (
+            <div className="records-question">
+              <span>问题经过</span>
+              <button type="button" onClick={() => search({ ...filter, questionId: undefined })}>
+                全部问题
+              </button>
+              <strong>{question?.content.text ?? "已选问题"}</strong>
+            </div>
+          )}
           <div className="records-search">
             <input
               ref={searchField}
@@ -428,7 +447,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
               <button type="submit">应用日期</button>
             </div>
           )}
-          {filtered && (
+          {!!(filter.query || filter.after || filter.before) && (
             <div className="records-applied">
               <span>
                 {page ? page.total + " 条相关记录" : "正在查找"}
@@ -440,7 +459,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
                 type="button"
                 onClick={() => {
                   setDates(false);
-                  search(blank);
+                  search({ ...blank, questionId: filter.questionId });
                 }}
               >
                 清除查找
@@ -471,7 +490,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
               });
             }}
           >
-            <span role="status">{unread.size} 轮讨论有更新</span>查看
+            <span role="status">{unread.size} 条记录有更新</span>查看
             <Icon name="arrow-right" size={14} />
           </button>
         ) : otherReply && !busy ? (
@@ -487,7 +506,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
             <Icon name="arrow-right" size={14} />
           </button>
         ) : null}
-        <div className="turn-index" ref={idx} aria-label="讨论时间索引">
+        <div className="turn-index" ref={idx} aria-label="研究时间索引">
           {visible.map((turn, i) => (
             <div key={turn.id}>
               {(!i || day(turn.at) !== day(visible[i - 1].at)) && <h3>{day(turn.at)}</h3>}
@@ -516,7 +535,7 @@ export function ResearchTimeline(view: HistoryViewProps) {
       {selected ? (
         <article
           className="turn-reading"
-          aria-label="本轮讨论"
+          aria-label={manual(selected) ? "研究工作详情" : "本轮讨论"}
           tabIndex={-1}
           key={JSON.stringify([selected.id, record])}
           ref={body}

@@ -18,7 +18,8 @@ import { workspaceApi } from "../../shared/api/workspace";
 import { fileTitle } from "../files/discussionFiles";
 import { isResearchReference } from "../../shared/ResearchElement";
 import * as client from "../../shared/api/client";
-vi.mock("../samples/DomainVisualization", () => ({
+import { ReplyReading } from "./ReplyReading";
+vi.mock("../samples/LazyDomainVisualization", () => ({
   DomainVisualizationReading: ({
     id,
     initialView,
@@ -42,14 +43,16 @@ vi.mock("../code/CodeRunsPanel", () => ({
     artifactName,
     rowIndices,
     selectionIds,
+    memberFocus,
   }: {
     run: CodeRun;
     artifactName: string;
     rowIndices?: number[];
     selectionIds?: string[];
+    memberFocus?: unknown;
   }) => (
     <output aria-label="原计算定位">
-      {JSON.stringify({ id: run.id, artifactName, rowIndices, selectionIds })}
+      {JSON.stringify({ id: run.id, artifactName, rowIndices, selectionIds, memberFocus })}
     </output>
   ),
   CodeSelectionSource: () => null,
@@ -58,6 +61,27 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("opens the cited utterance and its original evidence only in the owning study", () => {
+  const openMessage = vi.fn();
+  const reader = {research:"r", tasks:[], openTable:vi.fn(), openTarget:vi.fn(), openMessage};
+  const show = (research: string) => (
+    <ReplyReading.Provider value={reader}>
+      <ReferenceReading research={research} snapshot={{
+        kind:"activity", request:{kind:"activity",source:{kind:"message",id:"104"},excerpt:"英语改为「无」"},
+        value:{changes_scope:false, original_message:{event_id:104,data:{text:"按论文英语改为「无」。"}}},
+      }} />
+    </ReplyReading.Provider>
+  );
+  const {rerender} = render(show("r"));
+  expect(screen.getByText("英语改为「无」")).toBeTruthy();
+  fireEvent.click(screen.getByText("查看整条原话"));
+  expect(screen.getByText("按论文英语改为「无」。")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"查看当时的讨论"}));
+  expect(openMessage).toHaveBeenCalledExactlyOnceWith("104");
+  rerender(show("elsewhere"));
+  expect(screen.queryByRole("button", {name:"查看当时的讨论"})).toBeNull();
 });
 
 it("opens just the suggested upload cell with its original row in one read", async () => {
@@ -488,6 +512,35 @@ it("restores the saved domain reading and exact original keys", () => {
   expect(
     screen.getByText("原图 old · missing · source:A,source:B"),
   ).toBeTruthy();
+});
+
+it("restores the cited member scope and keeps repeated languages on separate original rows", async () => {
+  const source = {run_id:"members",artifact_name:"contributions.csv"};
+  const member_focus = {...source, role:"remainder" as const, row_indices:[8,11], reference_rows:[3,8,11]};
+  const snapshot: Extract<ReferenceSnapshot,{kind:"code"}> = {
+    kind:"code",
+    request:{kind:"code", run_id:"first",artifact_name:"check.view.json",selection_ids:["a","b"],member_focus},
+    value:{scope:"selection",id:"first",title:"分组比例",status:"succeeded",artifacts:[]},
+    visual_selection:{title:"分组比例",items:["a","b"].map((id,i) => {
+      const row_indices = i ? [11] : [3,8];
+      return {id,label:id,unit:"语言",sources:[{
+        sample_members:true, member_role:"denominator", reference:{...source,kind:"code",row_indices},
+        selection:{columns:["语言","组别"], row_indices, rows:i ? [["L","B"]] : [["M","A"],["L","A"]]},
+      }]};
+    })},
+  };
+  vi.spyOn(codeApi,"read").mockResolvedValue({id:"first"} as CodeRun);
+  render(<ReferenceReading research="study" snapshot={snapshot} />);
+  expect(screen.getByRole("heading", {name:"其余记录 2 行，参照 3 行"})).toBeTruthy();
+  fireEvent.click(screen.getByText("查看参照范围的原始记录"));
+  const focused = within(screen.getByRole("region",{name:"随问题带入的名单"}));
+  const saved = focused.getAllByRole("table",{name:"讨论时保存的记录"});
+  expect(within(saved[0]).getAllByRole("cell",{name:"L"})).toHaveLength(2);
+  expect(within(saved[1]).getByRole("cell",{name:"M"})).toBeTruthy();
+  expect(within(saved[0]).queryByRole("cell",{name:"M"})).toBeNull();
+  expect(JSON.parse((await screen.findByLabelText("原计算定位")).textContent!)).toMatchObject({
+    selectionIds:["a","b"], memberFocus:member_focus,
+  });
 });
 
 it.each(["family:Atlantic-Congo", "contrast:c:a", "pca:3", "region:asia"])(

@@ -137,6 +137,7 @@ def build_book(cldf, output, *, expected_chapters=152, publication=None):
         codes.setdefault(row["Parameter_ID"], []).append(row)
     counts = Counter(row["Code_ID"] for row in read_csv(cldf / "values.csv"))
     pages, chapter_records, articles = [], [], []
+    broken_fragments = []
     inputs = {
         name: sha256(cldf / name)
         for name in (
@@ -158,12 +159,20 @@ def build_book(cldf, output, *, expected_chapters=152, publication=None):
             raw = MarkdownIt().render(raw)
         soup = sanitized(expand_values(raw, codes, counts))
         container = soup.body or soup
+        targets = {
+            node[attr]
+            for node in container.find_all(True)
+            for attr in ("name", "id")
+            if node.get(attr)
+        }
         for node in container.find_all(True):
             for attribute in ("id", "name"):
                 if node.get(attribute):
                     node[attribute] = f"chapter-{chapter_id}-{node[attribute]}"
             href = node.get("href", "")
             if href.startswith("#"):
+                if href[1:] not in targets:
+                    broken_fragments.append({"chapter_id": chapter_id, "href": href})
                 node["href"] = f"#chapter-{chapter_id}-{href[1:]}"
             elif "sources.bib?ref#cldf:" in href:
                 node["href"] = "https://wals.info/refdb/record/" + href.split("#cldf:", 1)[1]
@@ -411,7 +420,8 @@ def build_book(cldf, output, *, expected_chapters=152, publication=None):
         "chunks_manifest": "chunks/manifest.json",
         "source_inputs": inputs,
         "source_fingerprint": source_fingerprint,
-        "counts": {"chapters": len(pages), **stats},
+        "broken_fragments": broken_fragments,
+        "counts": {"chapters": len(pages), "broken_fragments": len(broken_fragments), **stats},
     }
     if publication is not None:
         if publication.get("source") != "wals" or not publication.get("inputs"):

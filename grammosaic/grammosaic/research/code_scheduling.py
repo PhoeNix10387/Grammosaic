@@ -216,10 +216,8 @@ class CalculationScheduler:
 
 def cancel_after_commit(session, service, row):
     """A rolled-back stop must not discard an authorized calculation."""
-    if row.payload["status"] == "running":
-        from grammosaic.research.code_completion import consume
-
-        consume(session, row.id)
+    # Keep a sealed exit until the worker or recovery can verify and remove
+    # the unpublished files. The committed stop itself prevents publication.
     if row.payload["status"] in {"queued", "running"}:
         identity = row.id
         transaction = session.get_transaction()

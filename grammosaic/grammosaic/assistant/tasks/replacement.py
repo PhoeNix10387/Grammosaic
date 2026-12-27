@@ -3,10 +3,11 @@
 from sqlalchemy import delete, select
 
 from grammosaic.app import storage as rows
-from grammosaic.assistant.tasks.turn_changes import restore_changes
+from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.assistant.tasks.web_sources import WEB_SOURCE_EVENTS
 from grammosaic.research import background_work
 from grammosaic.research.claims import reply_findings
+from grammosaic.research.turn_changes import restore_changes
 from grammosaic.research.workspace import now
 
 
@@ -165,10 +166,23 @@ def withdraw(session, store, research, source, generation):
     for identity in delegations:
         background_work.stop(session, store.service, research, identity)
 
+    executions = list(owned(rows.CodeRunRow))
+    # Rewriting an answer undoes what that answer authorized. A result passed
+    # to it from an earlier question still belongs to that earlier request.
+    carried = [
+        run for run in executions
+        if belongs(run.payload.get("delivery_context"))
+        and not belongs(run.payload.get("task_context"))
+        and run.payload.get("status") != "stopped"
+        and run.payload.get("continuation_task_id") in withdrawn | {None}
+    ]
+    keep = {run.id for run in carried}
     for row in affected:
         threshold = thresholds[row.id]
         for attempt in range(threshold, row.generation + 1):
-            background_work.stop_for_task(session, store.service, research, row.id, attempt)
+            background_work.stop_for_task(
+                session, store.service, research, row.id, attempt, keep=keep,
+            )
         row.status = "stopped"
         row.generation += 1
         row.version += 1
@@ -256,7 +270,6 @@ def withdraw(session, store, research, source, generation):
             }
     dependent.update(created)
     dependent.update(delegations)
-    executions = list(owned(rows.CodeRunRow))
     removals = [
         *memory,
         *reports,
@@ -424,12 +437,14 @@ def withdraw(session, store, research, source, generation):
                 for item in analyses
             ],
         }
-    return withdrawn, dependent, retired_artifacts
+    retained = [run for run in carried if run.id not in dependent]
+    return withdrawn, dependent, retired_artifacts, retained
 
 
 def _replace_interruption(session, research, source, generation, link, cancelled):
     """Withdraw only the original disposition that depended on the edited reply."""
-    from grammosaic.assistant.tasks.session import initialize_turn, preserve_user_request
+    from grammosaic.app.research.user_messages import preserve_user_request
+    from grammosaic.assistant.tasks.session import initialize_turn
 
     if not link:
         return None
@@ -451,12 +466,20 @@ def _replace_interruption(session, research, source, generation, link, cancelled
     # alone applies to its original execution, never to a later attempt.
     if not resolved and not resumed and parent.generation != link["generation"]:
         return link
-    if not resolved and parent.status not in {"queued", "running", "succeeded", "waiting_for_input"}:
+    if not resolved and parent.status not in {
+        "queued",
+        "running",
+        "succeeded",
+        "waiting_for_input",
+    }:
         if resumed:
             parent.payload = {**parent.payload, "resumed_after": None}
-            session.execute(delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id == parent.id))
+            session.execute(
+                delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id == parent.id)
+            )
         return link
     predecessor = {"task_id": parent.id, "generation": parent.generation}
+    carried = background_work.pending_handoff(session, parent)
     preserve_user_request(session, parent)
     session.execute(delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id == parent.id))
     parent.payload = {
@@ -480,6 +503,7 @@ def _replace_interruption(session, research, source, generation, link, cancelled
             cancelled.add(parent.id)
         parent.generation += 1
         parent.status = "queued"
+        background_work.handoff(carried, parent)
         initialize_turn(
             session, research, parent, source="host_continuation",
             message=parent.payload["question"], new_references=False,
@@ -554,7 +578,7 @@ def replace_message(store, owner, research_id, command):
         answered_question_id = event.payload.get("answered_question_id")
         old_question = research.payload.get("question")
         old_title = research.payload.get("title")
-        cancelled, dependent, retired_artifacts = withdraw(
+        cancelled, dependent, retired_artifacts, carried = withdraw(
             session,
             store,
             research,
@@ -602,15 +626,23 @@ def replace_message(store, owner, research_id, command):
             "recommendation_index": None,
             "parent_id": parent_id,
         }
+        turn = old_payload.get("parent_turn") if message.generation == 1 else None
+        if not turn:
+            request.pop("parent_message_event_id", None)
         # A removed attachment must not reveal an older passive canvas
         # selection when this message is replaced.
         prior_reading = request.pop("viewing", None)
-        if not references and (message.references or prior_reading):
-            request["reading_cleared"] = True
-        elif references:
+        if evidence_references(references):
             request.pop("reading_cleared", None)
+        elif evidence_references(old_payload.get("references", [])) or prior_reading:
+            request["reading_cleared"] = True
         interrupted = _replace_interruption(
-            session, research, source, message.generation, old_payload.get("interrupted_work"), cancelled
+            session,
+            research,
+            source,
+            message.generation,
+            old_payload.get("interrupted_work"),
+            cancelled,
         )
         session.execute(delete(rows.TaskThreadRow).where(rows.TaskThreadRow.task_id.in_(cancelled)))
         predecessor = session.get(rows.TaskRow, parent_id) if parent_id else None
@@ -626,7 +658,12 @@ def replace_message(store, owner, research_id, command):
             references=references,
             extra={
                 **({"interrupted_work": interrupted} if interrupted else {}),
-                **({"inquiry_id": old_payload["inquiry_id"]} if old_payload.get("inquiry_id") else {}),
+                **({"parent_turn": turn} if turn else {}),
+                **(
+                    {"inquiry_id": old_payload["inquiry_id"]}
+                    if old_payload.get("inquiry_id")
+                    else {}
+                ),
             },
         )
         initialize_turn(
@@ -644,6 +681,7 @@ def replace_message(store, owner, research_id, command):
             if predecessor
             else None,
         )
+        background_work.handoff(carried, row)
         if answered_question_id:
             question = session.get(rows.ResearchActionRow, answered_question_id)
             if question is not None and question.consumed_by is None:

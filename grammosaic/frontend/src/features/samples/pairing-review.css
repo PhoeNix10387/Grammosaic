@@ -64,7 +64,7 @@
 .correspondence-diff :where(p, small, details) {
   grid-column: 1/-1;
 }
-.pairing-values {
+.pairing-review dl.pairing-values {
   grid-column: 1/-1;
   display: flex;
   flex-wrap: wrap;
@@ -118,4 +118,57 @@
 .pairing-review .correspondence-scenario > details > summary {margin:0; font-size:var(--text-body)}
 .pairing-review .correspondence-scenario > details[open] > label {display:grid;gap:6px}
 .pairing-trial > p {margin:5px 0 12px;color:var(--color-text-secondary)}
-.pairing-review .correspondence-evidence button {margin-inline-start:8px}
+.pairing-reference,
+.pairing-review .pairing-candidates > div,
+.pairing-review .pairing-measurements dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 14px;
+}
+.pairing-reference { align-items: center; }
+.pairing-reference button { margin-inline-start: auto; }
+.pairing-review :is(.correspondence-evidence, .correspondence-scenario) > button {
+  justify-self: start;
+}
+.pairing-review .correspondence-evidence {
+  border-radius: 0 0 .5rem .5rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.pairing-review .correspondence-evidence :is(p, dl, dd, summary) {
+  margin: 0;
+}
+.pairing-selection strong { margin-inline-end: .6rem; }
+.pairing-selection small,
+.pairing-reference span,
+.pairing-candidates small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
+}
+.pairing-review dl.pairing-measurements {
+  display: block;
+}
+.pairing-review .pairing-measurements > div {
+  display: grid;
+  grid-template-columns: minmax(7em, 25%) minmax(0, 1fr);
+  gap: 4px 12px;
+  border-block-start: 1px solid var(--color-border);
+  padding-block: 6px;
+}
+.pairing-review .pairing-measurements dd details { margin: 0; }
+.pairing-measurements dd details[open] { flex-basis: 100%; }
+.pairing-review .pairing-measurements details p {
+  margin-block-start: 4px;
+  font-size: var(--text-small);
+}
+.pairing-measurements dt,
+.pairing-measurements dd strong { font-weight: 550; }
+.pairing-measurements dd > span { color: var(--color-text-secondary); }
+.pairing-review .pairing-candidates > div {
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: 7px;
+}
+.pairing-review .pairing-candidates button { margin-inline-start: auto; }
+.pairing-review .pairing-candidates nav { display: flex; align-items: center; gap: .5rem; }
+.pairing-review .pairing-candidates nav button { margin-inline-start: 0; }

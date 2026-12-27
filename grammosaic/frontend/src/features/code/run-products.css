@@ -1,0 +1,101 @@
+.analysis-inventory,
+.analysis-executions > .run-directory,
+.run-domain-views {
+  inline-size: min(100%, 58rem);
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.analysis-inventory > h2 {
+  margin: 0 0 var(--space-related);
+  font-size: var(--text-section);
+  line-height: 1.45;
+}
+.analysis-materials,
+.run-directory .code-run-details {
+  margin: 6px 0 0;
+  font-size: var(--text-control);
+}
+.analysis-materials > summary,
+.run-products summary,
+.run-directory .code-run-details > summary {
+  cursor: pointer;
+  padding-block: 4px;
+  color: var(--color-text-secondary);
+}
+.run-directory article {
+  padding-block: var(--space-related);
+  border-block-end: 1px solid var(--color-border);
+}
+.run-directory h3,
+.run-choices h3,
+.run-output-title {
+  margin: 0 0 6px;
+  font-size: var(--text-title);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.run-directory h3 button,
+.run-products button,
+.run-domain-views button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-primary);
+  font-size: var(--text-control);
+  line-height: 1.5;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.run-directory h3 button {
+  inline-size: 100%;
+  color: var(--color-text);
+  font-size: inherit;
+  font-weight: 600;
+}
+.run-directory h3 button:hover,
+.run-directory summary:hover,
+.analysis-materials summary:hover {
+  color: var(--color-primary);
+}
+.run-products button:hover span,
+.run-domain-views button:hover {
+  text-decoration: underline;
+}
+.run-directory h3 button span {
+  flex: 1;
+}
+.run-directory small,
+.run-products small,
+.run-table-role {
+  font-weight: 400;
+  font-size: var(--text-small);
+  color: var(--color-text-secondary);
+}
+.run-table-role {
+  margin-inline-end: var(--space-related);
+}
+.run-directory svg,
+.run-products svg {
+  flex: none;
+}
+.run-products,
+.run-domain-views {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  font-size: var(--text-control);
+}
+.run-products details[open] {
+  flex-basis: 100%;
+}
+.run-directory pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

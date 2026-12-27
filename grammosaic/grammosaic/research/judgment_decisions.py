@@ -10,11 +10,11 @@ from grammosaic.research import inquiry, judgment_evolution
 from grammosaic.research.evidence_trace import read_original
 from grammosaic.research.judgment_state import (
     ChangedBasis,
-    DecideKnowledge,
-    KnowledgeChoice,
     DecideJudgment,
+    DecideKnowledge,
     DecidePairing,
     FactCorrection,
+    KnowledgeChoice,
     PairingChoice,
     QuestionAdoption,
     QuestionApplication,
@@ -43,7 +43,7 @@ def _check_question(session, research, event, *, clarified_here=None):
     from grammosaic.research.records import read_records
 
     decision = event.decision
-    assistant = event.origin.actor == "assistant"
+    assistant = not event.by_researcher
     items = {item.id: item for item in inquiry.current_items(session, research.id)}
     current = items.get(decision.question_id)
     if not current or current.content.kind != "question":
@@ -77,7 +77,7 @@ def _check_question(session, research, event, *, clarified_here=None):
             u.analysis_id for u in current.content.uses
         }:
             raise InvalidInputError("所选分析未用于这个问题。")
-        if assistant and adopted and adopted.origin.actor == "user":
+        if assistant and adopted and adopted.by_researcher:
             raise ConflictError("这项取舍由研究者确定。请保留原决定，先提出不同依据。")
         return
     findings = {
@@ -88,16 +88,25 @@ def _check_question(session, research, event, *, clarified_here=None):
     subject = findings.get(decision.record_id)
     if not subject:
         raise NotFoundError("找不到当前研究中的这版判断。")
-    active = {
+    positions = {
         entry.id: use
         for entry in findings.values()
         for use in entry.question_uses
-        if use.question_id == current.id and use.status != "history"
+        if use.question_id == current.id
     }
+    target = (
+        decision.record_id if isinstance(decision, QuestionApplication)
+        else decision.resulting_record_id
+    )
+    prior = positions.get(target)
+    if assistant and prior and prior.status == "history" and any(
+        e.id == prior.decision_id and e.by_researcher for e in events
+    ):
+        raise ConflictError("研究者已在本问题中撤回或替换这项判断。请保留原决定。")
     concepts = current.content.concept_ids
     if isinstance(decision, QuestionApplication):
-        if decision.record_id in active:
-            raise ConflictError("这项判断已在本问题中采用，复核时请选择原用途。")
+        if prior and prior.status != "history":
+            raise ConflictError("本问题已关联这项判断，复核时请选择原用途。")
         if (
             decision.scope_basis or subject.scope_basis
         ) == "frozen" and decision.concept_ids is None:
@@ -107,8 +116,11 @@ def _check_question(session, research, event, *, clarified_here=None):
                 raise InvalidInputError("所指概念未用于这个问题。")
             concepts = decision.concept_ids
     if isinstance(decision, QuestionAssessment):
-        previous = active.get(decision.record_id)
-        if not previous or previous.decision_id != decision.previous_id:
+        previous = positions.get(decision.record_id)
+        if (
+            not previous or previous.status == "history"
+            or previous.decision_id != decision.previous_id
+        ):
             raise ConflictError("这个问题下的判断已变，请核对最新解释。")
         if decision.kind in {"revise", "coexist"}:
             if (
@@ -198,17 +210,31 @@ def pairing_preview(service, owner, study, choice):
         return {"question_id": choice.question_id, "affected": affected, "restored": restored}
 
 
-def append_decision(session, research, change, reason, origin, *, affected=(), clarified_here=None):
+def append_decision(
+    session, research, change, reason, origin, *, affected=(), clarified_here=None,
+    instruction=None,
+):
     """Apply the same local scope and authority checks in tool, user and reply writes."""
     from grammosaic.research.workspace import now
 
     research_id = research.id
+    if origin.actor == "user":
+        instruction = None  # A manual decision already identifies the researcher.
+    elif instruction:
+        # choice_origin has resolved the authenticated input for this task or continuation.
+        # An instruction belongs to this decision only. Keep the assistant as its recorder.
+        message = (
+            session.get(db.EventRow, origin.message_event_id) if origin.message_event_id else None
+        )
+        if not message or instruction not in message.payload["data"]["text"]:
+            raise ConflictError("请引用研究者本轮对这项用途的明确决定。原判断保持不变。")
     event = QuestionChange(
         id="decision:" + uuid4().hex,
         decision=change,
         reason=reason,
         created_at=now(),
         origin=origin,
+        instruction=instruction,
         affected=list(affected),
     )
     if not isinstance(change, FactCorrection):
@@ -271,6 +297,7 @@ def save(
             command.reason,
             service.choice_origin(session, task),
             affected=affected,
+            instruction=command.instruction if isinstance(command, DecideJudgment) else None,
         )
         payload = event.model_dump(mode="json")
         session.add(

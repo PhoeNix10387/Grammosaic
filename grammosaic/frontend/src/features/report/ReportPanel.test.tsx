@@ -282,6 +282,29 @@ it("tracks the current report section without running scripts in the document", 
   expect(active()).toEqual(["发现"]);
 });
 
+it("records the clicked report link before leaving, even without a preceding wheel or focus event", () => {
+  const onRead = vi.fn(), onOriginal = vi.fn();
+  const report = {
+    ...saved("click"),
+    html: `<html><head></head><body><p>比较语序</p>
+      <span hidden data-workbench-object='{"kind":"code","id":"run","artifact_name":"plot.json"}'>原图</span>
+      </body></html>`,
+  };
+  render(<SavedReportPreview report={report} onOriginal={onOriginal} onRead={onRead} />);
+  const frame = screen.getByTitle("研究报告预览") as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.body.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").body.innerHTML;
+  fireEvent.load(frame);
+  const link = doc.querySelector("a.workbench-evidence-link")!;
+  vi.spyOn(link, "getBoundingClientRect").mockReturnValue({ top: 156, bottom: 181 } as DOMRect);
+  Object.defineProperty(doc.defaultView!, "scrollY", { value: 1219, configurable: true });
+  fireEvent.click(link, { metaKey: true });
+  expect(onRead).not.toHaveBeenCalled();
+  fireEvent.click(link);
+  expect(onRead).toHaveBeenCalledWith(expect.objectContaining({ anchor: 1, top: 156, scroll: 1219 }));
+  expect(onRead).toHaveBeenCalledBefore(onOriginal);
+});
+
 it("opens only unmodified evidence clicks in the workbench and keeps unreadable references in the saved report", () => {
   const table = {
     kind: "code",
@@ -651,6 +674,41 @@ it("distinguishes editions with identical titles and times by their relative lis
   const earlier = screen.getByRole("option", { name: /历史版本（列表第 2 份）.*同名报告/ });
   fireEvent.change(screen.getByLabelText("已保存报告"), { target: { value: earlier.getAttribute("value") } });
   await waitFor(() => expect(frame.getAttribute("srcdoc")).toBe(editions[1].html));
+});
+
+it("restores a background report after reloading the analysis without transferring its place to another edition", async () => {
+  const updateContext = vi.fn();
+  const study = { server: { id: "r" }, context: { reading_place: { report: null } }, updateContext } as unknown as Study;
+  const place = { report_id: "earlier", anchor: 21, top: 156, scroll: 1219, expanded: [true] };
+  const onOriginal = vi.fn();
+  vi.mocked(reportApi.list).mockResolvedValue([saved("latest"), saved("earlier")]);
+  vi.mocked(reportApi.read).mockImplementation(async (_research, id) => ({
+    ...saved(id),
+    html: `<html><head></head><body><p>语序</p>
+      <span hidden data-workbench-object='{"kind":"code","id":"run","artifact_name":"plot.json"}'>原图</span>
+      </body></html>`,
+  }));
+  const props = { study, initialPlace: place, onOriginal };
+  const scrollTo = vi.fn();
+  const panel = (id?: string) => (
+    <div onLoadCapture={({ target }) => {
+      if (target instanceof HTMLIFrameElement) target.contentWindow!.scrollTo = scrollTo;
+    }}>
+      <ReportPanel {...props} active={!!id} reportId={id} request={{ manual: !!id }} />
+    </div>
+  );
+  const view = render(panel());
+  expect(updateContext).not.toHaveBeenCalled();
+  expect(reportApi.read).not.toHaveBeenCalled();
+  view.rerender(panel("earlier"));
+  const frame = await screen.findByTitle("研究报告预览") as HTMLIFrameElement;
+  await waitFor(() => expect(updateContext).toHaveBeenCalledWith({ reading_place: { report: place } }));
+  fireEvent.load(frame);
+  expect(scrollTo).toHaveBeenCalledWith({ top: 1219, behavior: "instant" });
+  view.rerender(panel("latest"));
+  await waitFor(() => expect(updateContext).toHaveBeenLastCalledWith({
+    reading_place: { report: { report_id: "latest", anchor: -1, top: 0, scroll: 0 } },
+  }));
 });
 
 it("defers reports until opened and keeps the selected original after closing and reopening", async () => {

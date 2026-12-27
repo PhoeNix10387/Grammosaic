@@ -23,6 +23,40 @@ function binding(item: Comparison) {
     item.reference && group(item.reference)]);
 }
 
+/** A comparison cell belongs to this plotted rate only if the original counts
+ * (or weights), the declared denominator column and the unrounded rate agree. */
+function plottedRate(view: NativeView, runId: string, group: Group, scale: number) {
+  const { chart } = view;
+  const { numerator, denominator } = group;
+  if (!Array.isArray(numerator) || !Array.isArray(denominator) ||
+      numerator.length !== 1 || denominator.length !== 1 || chart.denominator_columns?.length !== 1) return;
+  const [n] = numerator, [d] = denominator;
+  if (d.column !== chart.denominator_columns[0] || n.row_index !== d.row_index ||
+      ![n, d].every(c => c.run_id === (chart.source.run_id ?? runId) && c.artifact_name === chart.source.artifact_name)) return;
+  const row = view.rows[view.row_indices.indexOf(d.row_index)];
+  const cell = (column: string) => row?.[view.columns.indexOf(column)]?.trim();
+  const value = cell(chart.y);
+  const count = "numerator_count" in group ? group.numerator_count : Number(group.numerator_weight);
+  const total = "denominator_count" in group ? group.denominator_count : Number(group.denominator_weight);
+  if (!value || !Number.isFinite(Number(value)) || Math.abs(Number(value) - group.rate * scale) > scale * Number.EPSILON ||
+      !cell(n.column) || Number(cell(n.column)) !== count || Number(cell(d.column)) !== total) return;
+  return {column:n.column, row:d.row_index, key:row[view.columns.indexOf(chart.x)],
+    numerator:count, denominator:total, count:`${count}/${total}`};
+}
+
+function selectedComparison(view: NativeView, selection?: {runId:string; rows:number[]}) {
+  if (!selection || selection.rows.length !== 2 || view.chart.kind !== "bar") return;
+  const scale = chartReading(view.chart).percentage === "%" ? 100 : view.chart.measure?.unit === "fraction" ? 1 : undefined;
+  if (!scale) return;
+  const matches = view.resolved_key_comparisons?.filter(item => {
+    const a = plottedRate(view, selection.runId, item.focal, scale);
+    const b = item.reference && plottedRate(view, selection.runId, item.reference, scale);
+    return a && b && a.column === b.column && a.row !== b.row &&
+      selection.rows.includes(a.row) && selection.rows.includes(b.row);
+  });
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
 /** Only connect two percentages with an explicit, one-to-one binding to the same two CSV rows. */
 export function pairedBarReading(view: NativeView, runId: string) {
   const { chart, resolved_key_comparisons: comparisons } = view;
@@ -30,25 +64,8 @@ export function pairedBarReading(view: NativeView, runId: string) {
       chartReading(chart).percentage !== "%" || chart.denominator_columns?.length !== 1) return;
   const { focal, reference, difference, weighting } = comparisons[0];
   if (!reference || difference == null || weighting) return;
-  const match = (group: Group) => {
-    const { numerator, denominator } = group;
-    if (!("numerator_count" in group) || !Array.isArray(numerator) || !Array.isArray(denominator) ||
-        numerator.length !== 1 || denominator.length !== 1) return;
-    const [n] = numerator, [d] = denominator;
-    if (d.column !== chart.denominator_columns?.[0] || n.row_index !== d.row_index ||
-        ![n, d].every(c => c.run_id === (chart.source.run_id ?? runId) && c.artifact_name === chart.source.artifact_name)) return;
-    const row = view.rows[view.row_indices.indexOf(d.row_index)];
-    const cell = (column: string) => row?.[view.columns.indexOf(column)]?.trim();
-    const value = cell(chart.y);
-    // A row can also contain other outcomes. Refuse conflicting values, even if rounding hides it.
-    if (!value || !Number.isFinite(Number(value)) || Math.abs(Number(value) - group.rate * 100) > 100 * Number.EPSILON ||
-        !cell(n.column) || Number(cell(n.column)) !== group.numerator_count ||
-        Number(cell(d.column)) !== group.denominator_count) return;
-    return { column: n.column, key: row[view.columns.indexOf(chart.x)], row: d.row_index,
-      numerator: group.numerator_count, denominator: group.denominator_count,
-      count: `${group.numerator_count}/${group.denominator_count}` };
-  };
-  const a = match(focal), b = match(reference);
+  if (!("numerator_count" in focal) || !("numerator_count" in reference)) return;
+  const a = plottedRate(view, runId, focal, 100), b = plottedRate(view, runId, reference, 100);
   if (!a || !b || a.column !== b.column || a.key === b.key) return;
   return { focal, reference, difference, counts: new Map([[a.key, a.count], [b.key, b.count]]),
     emptyNumerators: new Map([a, b].filter(entry => entry.numerator === 0)
@@ -71,9 +88,16 @@ export function barContrast(reading: ReturnType<typeof pairedBarReading>, bars: 
 }
 
 function groupReading(group: Group) {
-  return "numerator_count" in group
-    ? <>{group.label} <span className="figure-count">{group.numerator_count}/{group.denominator_count}</span></>
-    : <>{group.label} <span className="figure-count">{formatPoints(group.rate * 100)}%</span></>;
+  const value = "numerator_count" in group
+    ? `${group.numerator_count}/${group.denominator_count}`
+    : `${formatPoints(group.rate * 100)}%`;
+  return <span className="figure-reading-part">{group.label} <span className="figure-count">{value}</span></span>;
+}
+
+function differenceReading(difference: number) {
+  return <span className="figure-reading-part">
+    {difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(difference) * 100)}</strong> 个百分点
+  </span>;
 }
 
 function comparisonReading({ focal, reference, difference, weighting, outcome }: Comparison) {
@@ -85,7 +109,7 @@ function comparisonReading({ focal, reference, difference, weighting, outcome }:
     {weighting && "加权后，"}{groupReading(focal)}
     {difference === 0
       ? <> 与 {groupReading(reference)} 的比例相同</>
-      : <> 比 {groupReading(reference)} {difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(difference) * 100)}</strong> 个百分点</>}
+      : <> 比 {groupReading(reference)} {differenceReading(difference)}</>}
   </>;
 }
 
@@ -183,23 +207,26 @@ function CalculationContent({ items, children, research }: CalculationProps) {
   </div>;
 }
 
-export function FigureCaption({ view, annotated, draft, besideTable, showCalculation, composition, research }: {
+export function FigureCaption({ view, annotated, draft, besideTable, showCalculation, composition, research, selection }: {
   research?: string;
+  selection?: {runId:string; rows:number[]};
   view: NativeView; annotated: boolean; draft: boolean; besideTable?: boolean; showCalculation?: boolean;
   composition?: "aligned" | "full";
 }) {
   const notes = useContext(FindingComparisons);
   const comparisons = view.resolved_key_comparisons ?? [];
   if (!comparisons.length && !view.description && !composition) return null;
+  const current = selectedComparison(view, selection);
   const shared = !showCalculation && !draft && comparisons.every(item => notes.some(n => binding(n) === binding(item)));
   return <figcaption>
     {!annotated && comparisons.map((item, index) => {
       const value = besideTable && item.reference && item.difference
-        ? <>{item.focal.label} 比 {item.reference.label} {item.difference > 0 ? "高" : "低"} <strong>{formatPoints(Math.abs(item.difference) * 100)}</strong> 个百分点</>
+        ? <>{item.focal.label} 比 {item.reference.label} {differenceReading(item.difference)}</>
         : comparisonReading(item);
       return (
-      <div className="figure-comparison" key={index}>
+      <div className="figure-comparison" key={index} aria-current={item === current || undefined}>
         <div className="figure-contrast">
+          {item === current && <span className="figure-selected-label">当前选区</span>}
           {item.reference && !besideTable && <span>{item.outcome}　</span>}
           {research && !draft ? <CheckCalculation research={research} items={[item]} headline={value}/> : value}
         </div>

@@ -7,6 +7,7 @@ import pytest
 
 from research_literature.commands.run_embeddings import verify_shard
 from research_literature.reading.identity import sha256
+from research_literature.search.profile import PROFILE
 
 
 def test_completed_shard_binds_rows_and_vectors(tmp_path):
@@ -14,6 +15,8 @@ def test_completed_shard_binds_rows_and_vectors(tmp_path):
         "document_id": "document:one",
         "file_sha256": "f" * 64,
         "sqlite_sha256": "s" * 64,
+        "row_start": 5,
+        "row_count": 2,
     }
     folder = tmp_path / "documents" / rec["file_sha256"]
     folder.mkdir(parents=True)
@@ -33,6 +36,8 @@ def test_completed_shard_binds_rows_and_vectors(tmp_path):
             {
                 "plan_sha256": "plan",
                 "document_id": rec["document_id"],
+                "file_sha256": rec["file_sha256"],
+                "model": PROFILE["embedding"],
                 "source_sha256": rec["sqlite_sha256"],
                 "rows": 2,
                 "vectors_sha256": sha256(folder / "vectors.npy"),
@@ -41,7 +46,13 @@ def test_completed_shard_binds_rows_and_vectors(tmp_path):
         )
     )
 
-    assert verify_shard(tmp_path, rec, rows, "plan")
+    assert verify_shard(tmp_path, rec, rows, "plan") == {
+        "document_id": rec["document_id"],
+        "file_sha256": rec["file_sha256"],
+        "row_start": 5,
+        "row_count": 2,
+        "record_sha256": sha256(folder / "record.json"),
+    }
     with pytest.raises(ValueError, match="row mapping differs"):
         verify_shard(tmp_path, rec, rows[::-1], "plan")
 

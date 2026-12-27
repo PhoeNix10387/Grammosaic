@@ -4,6 +4,7 @@ import json
 import math
 import re
 
+from grammosaic.data.measurements.dplace_codes import DPLACE_DECLARATIONS
 from grammosaic.data.measurements.models import (
     CategoryInterpretation,
     Interpretation,
@@ -45,6 +46,40 @@ _DECLARATIONS = {
 
 def _normalized(text):
     return " ".join(text.casefold().replace("’", "'").strip(" .").split())
+
+
+def _dplace_declaration(definition, category):
+    """Reviewed CLDF codes. A code or an ordinal alone cannot establish meaning."""
+    code = category.code
+    if len(definition.bindings) != 1 or not isinstance(code, str):
+        return None
+    reviewed = DPLACE_DECLARATIONS.get(code)
+    if reviewed is None:
+        return None
+    binding = definition.bindings[0]
+    if (
+        binding.source.source != "dplace"
+        or binding.table != "observations"
+        or binding.code_path != ["code_id"]
+        or binding.selector.get("variable_id") != code.partition("-")[0]
+        or not any(x.source == binding.source and x.table == "codes" for x in category.evidence)
+    ):
+        return None
+
+    # Check both declarations to avoid carrying a meaning over a codebook revision.
+    original = (_normalized(category.label or ""), _normalized(category.description or ""))
+    expected = (_normalized(reviewed.name), _normalized(reviewed.description or reviewed.name))
+    if original != expected:
+        return None
+    return CategoryInterpretation(
+        code=code,
+        semantic=reviewed.semantic,
+        support="source_declared",
+        basis=f"D-PLACE defines {code} as “{category.description}”.",
+        evidence=category.evidence,
+        known_information=category.description,
+        unresolved_information=reviewed.unresolved_information,
+    )
 
 
 def _declared_semantic(text):
@@ -112,6 +147,9 @@ def default_interpretation(definition: MeasurementDefinition) -> Interpretation:
     domain = definition.value_domain
     rules = []
     for category in domain.categories:
+        if declaration := _dplace_declaration(definition, category):
+            rules.append(declaration)
+            continue
         label = (category.label or "").strip()
         description = (category.description or "").strip()
         meanings = {_normalized(value) for value in (label, description) if value}
@@ -290,6 +328,16 @@ def compile_interpretation(definition: MeasurementDefinition, interpretations=()
         if observation.measurement != reference:
             raise ValueError("Observation refers to different measurement content")
         location = observation.location
+        # A finite spelling can still violate a source bound or lose precision.
+        # A category override cannot turn a failed source check into a valid number.
+        if (error := observation.conditions.get("number_error")) is not None:
+            return InterpretedObservation(
+                observation=observation,
+                semantic="uninterpreted",
+                support="conflicting",
+                reason=f"Source numeric validation failed ({error})",
+                unresolved_information=error,
+            )
         if (
             location.source.source == "grambank"
             and (location.source.version, location.table, tuple(location.path)) in grambank_bindings

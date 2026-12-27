@@ -5,21 +5,41 @@ from grammosaic.data.exploration.sample_comparison import (
     compare_samples,
     support_counts,
 )
-from grammosaic.data.exploration.sampling import sample_variables, select_population_sample
+from grammosaic.data.exploration.sampling import (
+    object_source,
+    sample_variables,
+    select_population_sample,
+)
 from grammosaic.data.sources.frozen import FrozenAssetChangedError
-from grammosaic.errors import AssetChangedError
+from grammosaic.errors import AssetChangedError, InvalidInputError
 from grammosaic.research.material_description import read_material_population
 from grammosaic.research.measurement_interpretations import exploration_inputs
 from grammosaic.research.objects import ResearchExplorationQuery
 from grammosaic.research.transforms import saved_products
 
 
-def keyed_support(before,after):
+def keyed_support(before, after):
     """A keyed descriptive contrast has no synthetic matching or population metadata."""
     return support_counts(
-        {k:r["weight"] for k,r in before.items()},
-        {k:r["weight"] for k,r in after.items()},
+        {k: r["weight"] for k, r in before.items()},
+        {k: r["weight"] for k, r in after.items()},
     )
+
+
+def _object_sources(population, required):
+    """Use the original object binding, including measurements derived from another source."""
+    columns = {
+        card.column_id: object_source(card, population.observations)
+        for card in population.variables
+        if card.column_id in required
+    }
+    result = {}
+    for row in population.observations:
+        if row.column_id in columns:
+            source = columns[row.column_id]
+            if result.setdefault(row.object_key, source) != source:
+                raise InvalidInputError("An original object key has conflicting source bindings.")
+    return result
 
 
 def compare_explorations(service, owner, research_id, left, right) -> SampleComparison:
@@ -41,6 +61,8 @@ def compare_explorations(service, owner, research_id, left, right) -> SampleComp
             result = select_population_sample(
                 assets, population, population.observations, sample_variables(population.query)
             )
+            if result["basis"] == "language_equal":
+                result["object_sources"] = _object_sources(population, result["sample_column_ids"])
             return {
                 **result,
                 "read_assets_id": population.read_assets_id,

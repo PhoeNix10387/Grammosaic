@@ -4,8 +4,8 @@ from copy import deepcopy
 
 import pytest
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.evidence_readings import resolve
 
 
 @pytest.mark.parametrize(

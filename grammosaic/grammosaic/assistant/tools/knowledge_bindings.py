@@ -37,22 +37,52 @@ def bind(name, schema):
         _named(defs["Frame"]["properties"], "where")
 
 
-def _unpack(fields, name, member="value"):
-    if not isinstance(fields.get(name), list):
+def _objects(items, path):
+    if not isinstance(items, list):
+        raise ValueError(f"{path}: supply an array of objects.")
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}.{index}: supply an object.")
+        yield f"{path}.{index}", item
+
+
+def _unpack(fields, name, member="value", *, parent=""):
+    if name not in fields:
         return
     columns = {}
-    for item in fields[name]:
-        if (
-            not isinstance(item, dict)
-            or not isinstance(item.get("column"), str)
-            or member not in item
-        ):
-            raise ValueError(f"{name} entries need a column and a {member}.")
+    for path, item in _objects(fields[name], f"{parent}.{name}" if parent else name):
+        if not isinstance(item.get("column"), str) or member not in item:
+            raise ValueError(f"{path}: supply a column and a {member}.")
         column = item["column"].strip()
         if not column or column in columns:
-            raise ValueError("Each named column must be nonempty and appear once.")
+            raise ValueError(f"{path}.column: use a nonempty, unique column name.")
         columns[column] = item[member]
     fields[name] = columns
+
+
+def _unpack_table(table, path):
+    _unpack(table, "fields", "meaning", parent=path)
+    _unpack(table, "unknown", "codes", parent=path)
+    source = table.get("origin")
+    if not isinstance(source, dict):
+        return
+    if "adjustments" in source:
+        for item_path, item in _objects(source["adjustments"], f"{path}.origin.adjustments"):
+            _unpack(item, "values", parent=item_path)
+    if source.get("kind") == "manual" and "records" in source:
+        fields = table.get("fields")
+        if not fields:
+            raise ValueError(f"{path}.fields: name the columns in manual row order.")
+        records = source["records"]
+        if not isinstance(records, list):
+            raise ValueError(f"{path}.origin.records: supply an array of rows.")
+        for index, row in enumerate(records):
+            if not isinstance(row, list) or len(row) != len(fields):
+                raise ValueError(
+                    f"{path}.origin.records.{index}: supply an array of {len(fields)} values "
+                    "in table.fields order."
+                )
+            records[index] = dict(zip(fields, row, strict=True))
 
 
 def unbind(name, arguments):
@@ -62,24 +92,9 @@ def unbind(name, arguments):
     if name == "knowledge.contrast":
         for side in ("left", "right"):
             if isinstance(args.get(side), dict):
-                _unpack(args[side], "where")
+                _unpack(args[side], "where", parent=side)
     if name == "knowledge.save":
-        for entry in args.get("entries") or ():
-            table = entry.get("table") if isinstance(entry, dict) else None
-            if not isinstance(table, dict):
-                continue
-            _unpack(table, "fields", "meaning")
-            _unpack(table, "unknown", "codes")
-            source = table.get("origin")
-            if not isinstance(source, dict):
-                continue
-            for adjustment in source.get("adjustments") or ():
-                if isinstance(adjustment, dict):
-                    _unpack(adjustment, "values")
-            if source.get("kind") == "manual" and isinstance(source.get("records"), list):
-                fields = table.get("fields") or {}
-                source["records"] = [
-                    dict(zip(fields, row, strict=True)) if isinstance(row, list) else row
-                    for row in source["records"]
-                ]
+        for path, entry in _objects(args.get("entries"), "entries"):
+            if isinstance(entry.get("table"), dict):
+                _unpack_table(entry["table"], f"{path}.table")
     return args

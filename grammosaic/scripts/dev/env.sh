@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 
 # A relocated installation can select its own tools and asset directories.
+# A caller-supplied secrets file selects an isolated runtime even if the
+# installation exports a different default. Honor it before sourcing credentials.
+grammosaic_caller_secrets="${GRAMMOSAIC_SECRETS_FILE:-}"
 grammosaic_install_env="$(dirname -- "${BASH_SOURCE[0]}")/env.local.sh"
 if [[ -f "$grammosaic_install_env" ]]; then
   source "$grammosaic_install_env" || return 1
 fi
-unset grammosaic_install_env
+if [[ -n "$grammosaic_caller_secrets" ]]; then
+  export GRAMMOSAIC_SECRETS_FILE="$grammosaic_caller_secrets"
+fi
+unset grammosaic_install_env grammosaic_caller_secrets
 
 # Credentials are private, outside the repository, and need no interactive shell.
 grammosaic_secrets_file="${GRAMMOSAIC_SECRETS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/grammosaic/secrets.env}"

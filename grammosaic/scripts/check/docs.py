@@ -59,7 +59,7 @@ def references(path: Path) -> tuple[list[str], list[str]]:
 
 
 def current_documents(root: Path) -> list[Path]:
-    paths = [root / "README.md", root / "AGENTS.md"]
+    paths = [root / "README.md"]
     for directory in ("docs", "scripts"):
         paths.extend((root / directory).rglob("*.md"))
     paths.extend((root / "docs").rglob("*.html"))
@@ -74,7 +74,9 @@ def current_documents(root: Path) -> list[Path]:
     # authored documentation; original data and installed libraries may be very large.
     outer = root.parent
     projects = ("research-data", "research-literature", "research-methods")
-    if all((outer / name / "pyproject.toml").is_file() for name in projects):
+    four_projects = all((outer / name / "pyproject.toml").is_file() for name in projects)
+    paths.append((outer if four_projects else root) / "AGENTS.md")
+    if four_projects:
         paths.append(outer / "README.md")
         for name in projects:
             project = outer / name
@@ -122,7 +124,9 @@ def check(root: Path = ROOT, *, records: bool = False) -> list[str]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--records", action="store_true", help="Check local historical records only")
+    parser.add_argument(
+        "--records", action="store_true", help="Check local historical records only"
+    )
     options = parser.parse_args()
     problems = check(records=options.records)
     if problems:

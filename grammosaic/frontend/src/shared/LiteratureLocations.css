@@ -5,6 +5,7 @@
 }
 .literature-locations > li {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
@@ -12,6 +13,15 @@
   padding: 10px 0;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+.literature-locations > li > span {
+  flex: 1 1 15em;
+  min-width: 0;
+}
+.literature-locations small {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: var(--text-small);
 }
 .literature-locations > li[draggable="true"] {
   cursor: grab;

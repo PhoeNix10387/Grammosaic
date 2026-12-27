@@ -1,36 +1,59 @@
 """Research search policy and owned reading references over the independent library."""
 
+from research_literature.errors import InvalidQuotation
+
 from grammosaic.assistant.literature import catalogue_literature, search_literature
 from grammosaic.assistant.retrieval_metrics import stage
+from grammosaic.assistant.tools.types import ToolFailure
+from grammosaic.research.evidence_readings import LocatedValue, saved_literature_context
+from grammosaic.research.library_readings import library_reading
+from grammosaic.research.publication import public_library_reading
+
+
+def _received(tool, value):
+    # Persist the same primary position for the access history and the writing index.
+    reading = library_reading({"tool": tool, "data": {"value": value}}, "")
+    return {"value": {**value, "reading": reading["reading"]} if reading else value}
 
 
 class LiteratureTools:
     def catalogue(self, ctx, a):
-        return {"items": catalogue_literature(self.library(), **a.model_dump())}
+        library = self.library()
+        if (
+            not a.query.strip()
+            and a.categories is None
+            and a.work_ids is None
+            and a.priority is None
+        ):
+            return {"items": [], "holdings": library.holdings()}
+        return {"items": catalogue_literature(library, **a.model_dump())}
 
     def lexical(self, ctx, a):
-        return {"items": search_literature(self.library().lexical, a.model_dump())}
+        trace = {}
+        items = search_literature(self.library().lexical, {**a.model_dump(), "trace": trace})
+        return {"items": [public_library_reading(item) for item in items], "retrieval": trace}
 
     def hybrid(self, ctx, a):
         with stage("literature_catalogue"):
             library = self.library()
-        if library.release.get("empty"):
-            return {"items": []}
+        trace = {}
+
         def vector():
             return self.retrieval_service().literature_vector(a.query)
 
         with stage("literature_ranking_and_passages"):
-            items = search_literature(library.hybrid, {**a.model_dump(), "vector": vector})
-        return {"items": items}
+            items = search_literature(
+                library.hybrid, {**a.model_dump(), "vector": vector, "trace": trace}
+            )
+        return {"items": [public_library_reading(item) for item in items], "retrieval": trace}
 
     def contents(self, ctx, a):
-        return {"value": self.library().contents(**a.model_dump())}
+        return _received(
+            "literature.contents", public_library_reading(self.library().contents(**a.model_dump()))
+        )
 
     def read(self, ctx, a):
         if a.source_ref:
-            from grammosaic.app.evidence.references import LocatedValue, saved_literature_context
-            from grammosaic.assistant.tools.types import ToolFailure
-
             self._resolve_reference(ctx, a.source_ref)
             try:
                 original, selection = saved_literature_context(
@@ -39,21 +62,28 @@ class LiteratureTools:
             except ValueError as error:
                 raise ToolFailure("invalid_reference", str(error)) from error
             value = selection.value
-            if "context" in value and original["tool"] in {"literature.keyword", "literature.hybrid"}:
-                value = {"source": value["source"], "content": value["context"]}
+            if original["tool"] == "literature.contents" and "content" not in value:
+                value = {
+                    "source": value["source"],
+                    "reading": value["reading"],
+                    "content": {k: v for k, v in value.items() if k not in {"source", "reading"}},
+                }
             if value["source"].get("kind") not in {"web", "upload"}:
                 release = (
                     value["source"].get("release") or original["resource_versions"]["literature"]
                 )
-                value = {**value, "source": {**value["source"], "release": release}}
+                value = public_library_reading(value, release=release)
             return LocatedValue(selection.object_ref, value)
         value = self.library().read(**a.model_dump(exclude={"source_ref"}))
-        return {
-            "value": {
-                **value,
-                "source": {**value["source"], "release": self.resource_versions()["literature"]},
-            }
-        }
+        release = self.resource_versions()["literature"]
+        return _received("literature.read", public_library_reading(value, release=release))
 
     def quote(self, ctx, a):
-        return {"value": self.library().quote(**a.model_dump())}
+        try:
+            value = self.library().quote(**a.model_dump())
+        except InvalidQuotation as exc:
+            raise ToolFailure(
+                "invalid_reference",
+                f"{exc}. Read the unit again and use its text_sha256 and character range.",
+            ) from exc
+        return _received("literature.quote", public_library_reading(value))

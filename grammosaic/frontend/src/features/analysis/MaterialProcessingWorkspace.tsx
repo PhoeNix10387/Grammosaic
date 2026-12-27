@@ -50,6 +50,13 @@ function savedTransform(study: Study, id?: string | null): Saved | undefined {
   );
   if (product) return { label: "加工产物", materials: [material], product };
 }
+
+function savedComponents(study: Study, ids?: string[]): Saved | undefined {
+  if (!ids?.length) return;
+  const materials = study.server.materials.filter((item) => ids.includes(item.id));
+  if (materials.length === ids.length) return { label: "降维成分", materials };
+}
+
 type ScopeAttempt = {
   side: Side;
   input: string;
@@ -130,11 +137,6 @@ export function MaterialProcessingWorkspace({
     },
     [currentMaterials],
   );
-  const updateEditor = useCallback(
-    (editor: string, transform: TransformEditorDraft | null) =>
-      patchDraft({ editor, transform }),
-    [patchDraft],
-  );
   const updateLayout = useCallback(
     (layout: TransformLayoutDraft) => {
       if (
@@ -142,7 +144,7 @@ export function MaterialProcessingWorkspace({
         layout.selected.length ||
         draftRef.current.layout
       )
-        patchDraft({ layout });
+        patchDraft({ layout, output_material_id: null, component_material_ids: [] });
     },
     [patchDraft],
   );
@@ -158,9 +160,32 @@ export function MaterialProcessingWorkspace({
   );
   // Keep the receipt available until the new material is in the catalogue.
   const [receipt, setReceipt] = useState<Saved>();
+  const [adjusting, setAdjusting] = useState(false);
+  const updateEditor = useCallback(
+    (editor: string, transform: TransformEditorDraft | null) => {
+      // Component indices are local to a specific computation, even when a
+      // new method happens to have axes with the same numbers.
+      setCalculation(undefined);
+      setCalculationId(null);
+      setReceipt(undefined);
+      patchDraft({
+        editor,
+        transform,
+        output_material_id: null,
+        reductionId: null,
+        selected_components: [],
+        component_material_ids: [],
+      });
+    },
+    [patchDraft],
+  );
   const seedKey = JSON.stringify([
     editorSeed(draft),
     scopeSeed(draft),
+    draft?.input_materials,
+    draft?.saved_scope_sides,
+    draft?.selected_components,
+    draft?.component_material_ids,
     reductionId ?? draft?.reductionId,
     draft?.output_material_id,
   ]);
@@ -170,12 +195,14 @@ export function MaterialProcessingWorkspace({
     setSeenSeed(seedKey);
     if (draftRef.current.output_material_id !== draft?.output_material_id)
       setReceipt(undefined);
-    // A local edit returns through ViewState as an acknowledgement. Only an
+    // A local edit returns through the saved draft as an acknowledgement. Only an
     // external change to the actual editor seed should replace its controls.
     if (editorSeed(draftRef.current) !== editorSeed(draft))
       setEditorRevision((revision) => revision + 1);
-    if (scopeSeed(draftRef.current) !== scopeSeed(draft))
+    if (scopeSeed(draftRef.current) !== scopeSeed(draft)) {
       setScopes(draft?.scopes ?? {});
+      setScopeAttempts([]);
+    }
     const nextCalculationId = reductionId ?? draft?.reductionId;
     if (nextCalculationId !== calculationId) {
       setCalculation(undefined);
@@ -183,11 +210,13 @@ export function MaterialProcessingWorkspace({
     }
     draftRef.current = draft ?? {};
   }
-  const outputId = mode === "transform" ? draft?.output_material_id : null;
+  const outputId = mode === "transform" && !adjusting ? draft?.output_material_id : null;
   const saved =
     mode === "scope" || (mode !== "transform" && receipt?.product)
       ? undefined
-      : (savedTransform(study, outputId) ?? receipt);
+      : (savedTransform(study, outputId) ??
+        savedComponents(study, draft?.component_material_ids) ??
+        receipt);
   const readingResult = !!saved?.product;
   const [pending, setPending] = useState<keyof typeof pendingLabel>();
   const busy = pending !== undefined;
@@ -336,8 +365,15 @@ export function MaterialProcessingWorkspace({
             request: JSON.stringify(request),
           });
           setCalculationId(result.reduction.id);
-          patchDraft({ reductionId: result.reduction.id });
+          setReceipt(undefined);
+          patchDraft({
+            transform: request,
+            reductionId: result.reduction.id,
+            selected_components: [],
+            component_material_ids: [],
+          });
         } else {
+          setAdjusting(false);
           setReceipt({
             label: "加工产物",
             materials: [result.material],
@@ -350,7 +386,7 @@ export function MaterialProcessingWorkspace({
     );
   const take = (components: number[]) =>
     void run("components", async () => {
-      if (!calculationId) return false;
+      if (!calculationId || reductionRead.value?.id !== calculationId) return false;
       const result = await workspaceApi.selectMaterialReductionComponents(
         research,
         calculationId,
@@ -362,6 +398,10 @@ export function MaterialProcessingWorkspace({
         },
       );
       previousOperation.current = undefined;
+      patchDraft({
+        selected_components: [],
+        component_material_ids: result.materials.map(item => item.id),
+      });
       setReceipt({ label: "降维成分", materials: result.materials });
       return true;
     });
@@ -377,12 +417,16 @@ export function MaterialProcessingWorkspace({
         ? { ...scopes, language: scope }
         : { ...scopes, society: scope };
     setScopes(next);
-    patchDraft({ scopes: next });
+    setScopeAttempts((old) => old.filter((item) => item.side !== scope.kind));
+    patchDraft({
+      scopes: next,
+      saved_scope_sides: draftRef.current.saved_scope_sides?.filter(side => side !== scope.kind) ?? [],
+    });
   };
   const scopeCommands = sides.flatMap((side) => {
     const scope = scopes[side];
     const material_ids = bySide[side].map((item) => item.id);
-    if (!scope || !material_ids.length) return [];
+    if (!scope || !material_ids.length || draft?.saved_scope_sides?.includes(side)) return [];
     const existing = scopeAttempts.find(
       (attempt) =>
         attempt.side === side &&
@@ -451,7 +495,49 @@ export function MaterialProcessingWorkspace({
             )
           : completed,
       );
-      return completed.some((attempt) => !!attempt.result);
+      const prior = draftRef.current;
+      const next = { ...prior.scopes };
+      const saved = new Set(prior.saved_scope_sides);
+      const applied = new Map<string, Material>();
+      for (const { side, body, result } of completed) {
+        if (!result || JSON.stringify(prior.scopes?.[side]) !== JSON.stringify(body.scope))
+          continue;
+        // A separate copy is available from its receipt. Only an in-place
+        // save can advance the source used for the next edit or calculation.
+        if (!body.save_as_new) {
+          for (const material of result.materials) applied.set(material.id, material);
+        }
+        delete next[side];
+        saved.add(side);
+      }
+      if (!completed.some((attempt) => !!attempt.result)) return false;
+      const inputs = materials.map((item) => applied.get(item.id) ?? item);
+      const changed = inputs.some((item, i) =>
+        item.adoption?.digest !== materials[i].adoption?.digest ||
+        JSON.stringify(item.scope) !== JSON.stringify(materials[i].scope));
+      const patch: MaterialProcessingDraft = {
+        scopes: next,
+        input_materials: inputs,
+        saved_scope_sides: [...saved],
+      };
+      if (changed) {
+        // A saved result still belongs to its original study inputs. Keep an
+        // unfinished rule, but never attach a previous fit to the new scope.
+        if (prior.output_material_id || prior.component_material_ids?.length) {
+          patch.editor = patch.layout = patch.transform = null;
+          patch.output_material_id = null;
+          patch.component_material_ids = [];
+        }
+        patch.reductionId = null;
+        patch.selected_components = [];
+        setCalculation(undefined);
+        setCalculationId(null);
+        setReceipt(undefined);
+        setAdjusting(false);
+      }
+      setScopes(next);
+      patchDraft(patch);
+      return true;
     });
 
   const savedMaterials = (result: Saved) => {
@@ -464,8 +550,8 @@ export function MaterialProcessingWorkspace({
       <div className="material-processing-receipt">
         <p className="material-processing-receipt-status" role="status">
           {result.product
-            ? "已存入材料架"
-            : `${result.label} · 已存入材料架 · ${unique.length} 项`}
+            ? "已保存到研究"
+            : `${result.label}已保存到研究，共 ${unique.length} 项`}
         </p>
         <ul>
           {unique.map((material) => (
@@ -485,7 +571,7 @@ export function MaterialProcessingWorkspace({
               disabled={busy || !!refreshError}
               onClick={() => {
                 setReceipt(undefined);
-                patchDraft({ output_material_id: null });
+                setAdjusting(true);
               }}
             >
               调整加工
@@ -666,7 +752,7 @@ export function MaterialProcessingWorkspace({
                   !inputsRead.value?.[material.id]?.variables[0]?.measurement,
               ) && (
                 <p role="alert">
-                  加工输入缺少测量定义，请检查材料架中的原材料。
+                  加工输入缺少测量定义，请在“全部材料”中核对原材料。
                 </p>
               )}
             {original &&
@@ -717,13 +803,15 @@ export function MaterialProcessingWorkspace({
                 降维计算已保存 · {summary.component_count} 个成分
               </p>
             )}
-            {summary && reductionRead.value && (
+            {summary && reductionRead.value && reductionRead.value.id === calculationId && (
               <ReductionResult
                 key={calculationId}
                 summary={summary}
                 fit={reductionRead.value}
                 busy={busy}
                 take={take}
+                selection={draft?.selected_components}
+                onSelectionChange={(selected_components) => patchDraft({selected_components})}
               />
             )}
           </>
@@ -737,7 +825,7 @@ export function MaterialProcessingWorkspace({
       )}
       {refreshError && (
         <p role="alert">
-          材料架刷新失败：{refreshError}{" "}
+          材料列表刷新失败。{refreshError}{" "}
           <button
             className="text-button"
             type="button"

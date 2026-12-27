@@ -62,14 +62,27 @@ class DeliveredCitations:
     @cached_property
     def applications(self):
         from grammosaic.app.storage import JudgmentChangeRow as Change
+        from grammosaic.app.storage import TaskRow, TurnChangeRow
 
         origin, decision = Change.payload["origin"], Change.payload["decision"]
+        # Continue can reuse both the task ID and the original message. Only
+        # the turn's creation record distinguishes its decisions after a restart.
+        created_here = select(TurnChangeRow.id).where(
+            TurnChangeRow.research_id == self.research_id,
+            TurnChangeRow.task_id == TaskRow.id,
+            TurnChangeRow.generation == TaskRow.generation,
+            TurnChangeRow.payload["table"].as_string() == Change.__tablename__,
+            TurnChangeRow.payload["id"].as_string() == Change.id,
+            TurnChangeRow.payload["created"].as_boolean().is_(True),
+        ).exists()
         rows = self.session.execute(
             select(
                 origin["task_id"].as_string(), decision["record_id"].as_string(),
                 decision["question_id"].as_string(), Change.id,
-            ).where(
+            ).join(TaskRow, TaskRow.id == origin["task_id"].as_string()).where(
                 Change.research_id == self.research_id,
+                TaskRow.research_id == self.research_id,
+                (TaskRow.generation == 1) | created_here,
                 origin["actor"].as_string() == "assistant",
                 decision["kind"].as_string() == "apply",
             )

@@ -6,15 +6,18 @@ from math import isfinite
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from ..measurement_values import valid_cluster_label
+from ..measurement_values import _cluster_key
 from ..method_references import method_references
 
 
 def _membership(labels):
     codes = {}
-    if not labels or not all(map(valid_cluster_label, labels)):
+    if not labels:
         raise ValueError("Give a nonmissing cluster identity for every contribution")
-    group = [codes.setdefault(k, len(codes)) for k in labels]
+    try:
+        group = [codes.setdefault(_cluster_key(label), len(codes)) for label in labels]
+    except ValueError as error:
+        raise ValueError("Give a nonmissing cluster identity for every contribution") from error
     return csr_matrix(
         (np.ones(len(group)), (group, np.arange(len(group)))), shape=(len(codes), len(group))
     )
@@ -98,7 +101,9 @@ class ClusterDesign:
 
 
 def _aligned(mapping, keys):
-    if not isinstance(mapping, Mapping) or mapping.keys() != set(keys):
+    if not isinstance(mapping, Mapping) or set(map(_cluster_key, mapping)) != set(
+        map(_cluster_key, keys)
+    ):
         raise ValueError("Each relationship needs the same contribution keys as the coefficients")
     return [mapping[k] for k in keys]
 
@@ -128,7 +133,11 @@ def _spatial_form(a, points, scale_km):
 
 def _phylogenetic_form(a, keys, ordered_keys, basis):
     order = list(ordered_keys)
-    if len(order) != len(keys) or set(order) != set(keys) or basis["shape"][0] != len(order):
+    if (
+        len(order) != len(keys)
+        or set(map(_cluster_key, order)) != set(map(_cluster_key, keys))
+        or basis["shape"][0] != len(order)
+    ):
         raise ValueError("Identify each row of the phylogeny basis exactly once")
     i, j, x = zip(*basis["entries"], strict=True)
     if not np.isfinite(x).all():

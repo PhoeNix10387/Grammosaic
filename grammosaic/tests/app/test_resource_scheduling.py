@@ -69,6 +69,65 @@ def test_shutdown_returns_unstarted_jobs_to_their_owner():
     assert active.result()
 
 
+@pytest.mark.parametrize("expected", ["failed", "stopped", "succeeded"])
+def test_task_failure_receipt_survives_an_outage_without_repeating_work(
+    clients, monkeypatch, caplog, expected
+):
+    from grammosaic.assistant.tasks.store import StartTask, TaskCommand
+
+    client, _, _ = clients
+    runtime = client.app.state.assistant
+    study = create(client)
+    owner = client.get("/api/auth/me").json()["id"]
+    rid = study["id"]
+    row = runtime.store.command(
+        owner, rid, "start", StartTask(**op(expected_version=study["version"], question="A"))
+    )
+    calls, deferred = [], []
+    runtime.store.service.completion_retry = SimpleNamespace(defer=lambda *a: deferred.append(a))
+    write = runtime.store.write
+
+    def interrupted(*args):
+        calls.append(1)
+        raise ValueError("private question")
+
+    def unavailable(*args, **kwargs):
+        raise OSError("private storage path")
+
+    monkeypatch.setattr(runtime, "_work", interrupted)
+    monkeypatch.setattr(runtime.store, "write", unavailable)
+    try:
+        runtime.submit(owner, rid, row)
+        # The next turn waits for completion callbacks, including the error handler.
+        runtime.turns.submit(rid, lambda: None).result(5)
+        assert row["id"] in caplog.text and "OSError" in caplog.text
+        assert "private" not in caplog.text
+        assert not runtime.active
+        assert len(deferred) == 1
+        _, reconcile, *args = deferred[0]
+        with pytest.raises(OSError):
+            reconcile(*args)
+        runtime.submit(owner, rid, row)
+        runtime.turns.submit(rid, lambda: None).result(5)
+        assert calls == [1]
+        monkeypatch.setattr(runtime.store, "write", write)
+        if expected == "stopped":
+            runtime.store.command(
+                owner, rid, "stop", TaskCommand(**op(expected_version=row["version"])), row["id"]
+            )
+        if expected == "succeeded":
+            assert write(row["id"], row["generation"], "result", {}, status="succeeded")
+        reconcile(*args)
+        reconcile(*args)
+        current = runtime.store.get(owner, rid, row["id"])
+        assert current["status"] == expected
+        assert current["generation"] == row["generation"] + int(expected == "stopped")
+        assert "private" not in str(current)
+        assert calls == [1]
+    finally:
+        runtime.close()
+
+
 def test_retrieval_warmup_does_not_occupy_an_assistant_position(clients, monkeypatch):
     client, _, _ = clients
     runtime = client.app.state.assistant

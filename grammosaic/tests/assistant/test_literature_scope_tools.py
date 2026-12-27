@@ -9,6 +9,7 @@ from grammosaic.assistant.schema import strict_schema
 from grammosaic.assistant.tasks.store import StartTask, TaskStore
 from grammosaic.assistant.tools.contracts import (
     CatalogueQuery,
+    LiteratureHybridQuery,
     LiteratureKeywordQuery,
     LiteratureQuery,
     Query,
@@ -46,6 +47,9 @@ def library_tools(tools, monkeypatch):  # noqa: F811
 
     library = SimpleNamespace(
         release={},
+        holdings=lambda: {
+            "work_count": 1, "categories": {}, "priorities": {}, "availability_counts": {}
+        },
         **{
             name: (lambda _name=name, **arguments: read(_name, **arguments))
             for name in ("catalogue", "lexical", "hybrid")
@@ -156,7 +160,7 @@ def test_search_scope_priority_feedback_and_distinct_reuse(library_tools, name):
     assert len(calls) == 1
     assert calls[0][1]["prefer_p1"] is True
     assert "priority" not in calls[0][1]
-    schema = LiteratureKeywordQuery if name == "literature.keyword" else LiteratureQuery
+    schema = LiteratureKeywordQuery if name == "literature.keyword" else LiteratureHybridQuery
     assert result.input == schema(
         query="possession", categories=["linguistic-concepts"]
     ).model_dump()
@@ -226,7 +230,9 @@ def test_uninstalled_search_has_actionable_feedback_and_catalogue_still_works(li
     result = worker.call(ctx, "literature.keyword", {"query": "kinship"})
     assert result.error.code == "service_unavailable"
     assert "catalogue remains available" in result.error.message
-    assert worker.call(ctx, "literature.catalogue", {}).status == "ok"
+    summary = worker.call(ctx, "literature.catalogue", {})
+    assert summary.status == "ok" and summary.data["items"] == []
+    assert compact(summary.model_dump())["data"]["work_count"] == 1
 
 
 def test_reader_uses_external_package_and_selected_library(tools, monkeypatch, tmp_path):  # noqa: F811
@@ -296,3 +302,38 @@ def test_keyword_literal_does_not_reuse_a_fuzzy_keyword_receipt(library_tools):
     assert normal.input["literal"] is False
     assert exact.input["literal"] is True
     assert exact.input["query"] == "-miş"
+
+
+def test_empty_chinese_keyword_receipt_keeps_retrieval_path_and_literal_boundary(library_tools):
+    worker, _ = library_tools
+
+    def lexical(trace, literal, **kwargs):
+        trace.update(channels=["literal" if literal else "lexical"], status="no_matches")
+        return []
+
+    worker.library().lexical = lexical
+    ctx = begin(worker)
+    for literal in (True, False):
+        result = worker.call(
+            ctx, "literature.keyword", {"query": "两种语序是怎么划分的", "literal": literal}
+        )
+        assert result.status == "no_matches"
+        trace = compact(result.model_dump())["data"]["retrieval"]
+        assert trace["status"] == "no_matches"
+        assert ("hint" in trace) is not literal
+
+
+def test_quote_locator_mismatch_does_not_claim_a_host_failure(library_tools):
+    from research_literature.errors import InvalidQuotation
+
+    worker, _ = library_tools
+
+    def reject(**kwargs):
+        raise InvalidQuotation("Source text checksum mismatch")
+
+    worker.library().quote = reject
+    result = worker.call(begin(worker), "literature.quote", {
+        "document_id": "doc", "unit_id": "unit:1", "start": 0, "end": 1, "text_sha256": "0" * 64,
+    })
+    assert result.error.code == "invalid_reference"
+    assert "text_sha256" in result.error.message

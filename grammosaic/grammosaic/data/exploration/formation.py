@@ -45,6 +45,10 @@ def _id(*parts):
     return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
+def source_record_id(column_id, object_key, ordinal, observation_id):
+    return _id("record", column_id, object_key, ordinal, observation_id)
+
+
 def _row_reasons(rows):
     return {why for why, _ in exclusion_details(rows, reason(rows))}
 
@@ -118,7 +122,7 @@ def _record(card, row):
                 )
             )
     return dict(
-        id=_id("record", card.column_id, row.object_key, row.ordinal, row.observation_id),
+        id=source_record_id(card.column_id, row.object_key, row.ordinal, row.observation_id),
         kind=evidence.record_kind,
         source=dict(source=row.source, version=row.source_version),
         location=evidence.location.model_dump(mode="json") if evidence.location else None,
@@ -250,7 +254,7 @@ def build_sample_formation(population, sample):
         )
         for row in observed_rows:
             ref = refs_by_id.get(
-                _id("record", column, row.object_key, row.ordinal, row.observation_id)
+                source_record_id(column, row.object_key, row.ordinal, row.observation_id)
             )
             if ref is None:
                 ref = _record(card, row)

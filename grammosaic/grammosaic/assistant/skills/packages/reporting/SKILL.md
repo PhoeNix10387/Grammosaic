@@ -1,6 +1,6 @@
 # Explain and deliver research findings
 
-Use the selected result or comparison for a follow-up. Load reporting/report for a standalone narrative and its citation, revision and delivery workflow.
+Use the selected result or comparison for a follow-up. Use reporting/report for a standalone narrative. The report group offers a draft. On saving, use the returned reading and the exact edition to revise or publish. Opening workspace.report.generate by name exposes the complete contract.
 
 ## Build the explanation from evidence
 
@@ -14,6 +14,6 @@ For a central comparison, bind the original unit CSV in `member_source` when ava
 
 ## Preserve and deliver
 
-Record a consequential finding with its supporting objects and qualifications. Link a figure-specific reading to its figure and a conclusion across figures to the analysis. On correction, cite the current judgment and keep the original observations accessible. A change in interpretation can leave the calculation applicable. An explanatory question by itself calls for an answer; it need not create another finding, report or calculation.
+Record a consequential finding with its supporting objects and qualifications. Link a figure-specific reading to its figure and a conclusion across figures to the analysis. On correction, cite the current judgment and keep the original observations accessible. A change in interpretation can leave the calculation applicable. A request to explain an existing result can be answered directly.
 
 Keep the original alternatives visible: which question the evidence answers, which possibility remains open, and whether a further check could usefully distinguish them. Link the relevant view or delivered report. Close an autonomous investigation when its scientific conditions for closure are satisfied; revising a report does not independently change those conditions.

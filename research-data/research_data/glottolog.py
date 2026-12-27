@@ -6,6 +6,8 @@ from .access import _quote, _TableReader
 
 
 class GlottologReader(_TableReader):
+    database = "glottolog"
+
     def catalog(self) -> dict:
         return {
             "source": "glottolog",
@@ -26,9 +28,7 @@ class GlottologReader(_TableReader):
     def nodes(self, *, glottocodes=None, level=None, parent_id=None, columns=None):
         filters = {}
         if glottocodes is not None:
-            filters["glottocode"] = (
-                [glottocodes] if isinstance(glottocodes, str) else list(glottocodes)
-            )
+            filters["glottocode"] = self._selection(glottocodes, "nodes", "glottocode")
         if level is not None:
             filters["level"] = level
         if parent_id is not None:
@@ -44,7 +44,7 @@ class GlottologReader(_TableReader):
                 yield row[0], row[1]
 
     def node(self, glottocode: str, *, columns=None) -> dict:
-        rows = list(self.nodes(glottocodes=[glottocode], columns=columns))
+        rows = list(self.table("nodes", columns, {"glottocode": glottocode}))
         if not rows:
             raise ValueError(f"Unknown Glottocode: {glottocode}")
         return rows[0]
@@ -58,6 +58,7 @@ class GlottologReader(_TableReader):
 
     def ancestors(self, glottocode: str, *, columns=None):
         """Return ancestors in source root-to-parent order."""
+        columns = self._columns("nodes", columns, raw=False)
         codes = self.node(glottocode, columns=["ancestors"])["ancestors"]
         return [self.node(code, columns=columns) for code in codes]
 

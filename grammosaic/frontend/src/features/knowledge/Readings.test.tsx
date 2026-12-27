@@ -10,7 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, request } from "../../shared/api/client";
 import { CompareEditions } from "./CompareEditions";
 import { ContrastFigure, type Comparison } from "./ContrastFigure";
-import { PersonalDetail } from "./Readings";
+import { EditionText, PersonalDetail } from "./Readings";
 import { RelatedReadings } from "./RelatedReadings";
 import { type Edition } from "./editions";
 
@@ -182,6 +182,131 @@ it("keeps the comparison direction and opens the exact members of each count", a
   }
 });
 
+it("keeps separate estimates readable without claiming zero overlap", async () => {
+  const result = data();
+  result.membership = null;
+  result.identity = { status: "unresolved", reason: "尚未核对观察范围。" };
+  result.fixed_outcome = null;
+  result.changes = {};
+  result.directions = [];
+  result.stages[0].scope = "本表样本";
+  render(<ContrastFigure research="r" data={result} select={vi.fn()} />);
+  expect(screen.getByText(/尚未核对观察范围/)).toBeTruthy();
+  expect(screen.queryByText(/没有共同记录/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /共同/ })).toBeNull();
+  fetchItem.mockResolvedValueOnce({
+    records: [{ key: ["01"], left: { value: "1", excluded_by: [] } }],
+    matched: 1,
+  });
+  fireEvent.click(screen.getByRole("button", { name: /区分组，符合条件/ }));
+  await screen.findByText("未作对应");
+  expect(
+    JSON.parse(String(fetchItem.mock.calls[0][1]?.body)).contribution.stage,
+  ).toBe("left");
+});
+
+it("replays a saved crosswalk and shows both original record keys", async () => {
+  const result = data();
+  result.left.criteria.language = result.right.criteria.language = "lang";
+  result.changes.language_cluster_changed = 1;
+  result.key_alignment = {
+    basis: "据野外手册核对原始编号。",
+    pairs: [{ left: ["01"], right: ["9"] }],
+  };
+  fetchItem.mockResolvedValueOnce({
+    records: [
+      {
+        key: ["01"],
+        left: {
+          key: ["01"],
+          language_id: "angl1262",
+          value: "1",
+          excluded_by: [],
+        },
+        right: {
+          key: ["9"],
+          language_id: "ewee1241",
+          value: "1",
+          excluded_by: [],
+        },
+      },
+    ],
+    matched: 1,
+  });
+  render(<ContrastFigure research="r" data={result} select={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "共同 3" }));
+  await screen.findByText("01 ↔ 9");
+  expect(screen.getByText(/1 条记录的语言标识不同/)).toBeTruthy();
+  expect(screen.getByText(/angl1262/)).toBeTruthy();
+  expect(screen.getByText(/ewee1241/)).toBeTruthy();
+  expect(
+    JSON.parse(String(fetchItem.mock.calls[0][1]?.body)).key_alignment,
+  ).toEqual(result.key_alignment);
+});
+
+it("offers both estimates before an optional declaration and reuses it for the trial", async () => {
+  const entry = {
+    id: "a",
+    collection: "study",
+    revision: 1,
+    statement: "两表独立",
+    title: "最初记录",
+    table: { unit: "观察", key: ["id"], fields: { id: "编目号", y: "值" } },
+  } as unknown as Edition;
+  const other = { ...entry, id: "b", title: "复核记录" };
+  const pair = {
+    left: entry,
+    right: other,
+    sources: { overlap: [], left: [], right: [] },
+    unit_labels_equal: true,
+    identity: { status: "unresolved", reason: "两表尚未对应。" },
+  };
+  fetchItem
+    .mockResolvedValueOnce({ items: [other], total: 1 })
+    .mockResolvedValueOnce(pair);
+  render(<CompareEditions research="r" entry={entry} select={vi.fn()} />);
+  fireEvent.click(await screen.findByText("复核记录"));
+  await screen.findByText(/两表尚未对应/);
+  expect(screen.getByText("试算两种读法下的比例")).toBeTruthy();
+  expect(screen.queryByLabelText("查看记录范围")).toBeNull();
+  const basis = "复用同一份观察清单和编号。";
+  fetchItem.mockResolvedValueOnce({
+    ...pair,
+    identity: { status: "declared", reason: "按完整键对应。" },
+    key_alignment: { basis },
+    membership: { common: 2, left_only: 0, right_only: 0 },
+  });
+  fireEvent.click(screen.getByText(/说明两表可按相同键值/));
+  fireEvent.change(screen.getByLabelText(/为什么两表/), {
+    target: { value: basis },
+  });
+  fireEvent.click(screen.getByText("本次按相同键值核对"));
+  await screen.findByText(/共同记录 2 条/);
+  expect(
+    JSON.parse(String(fetchItem.mock.calls[2][1]?.body)).key_alignment,
+  ).toEqual({ basis });
+  fireEvent.click(screen.getByText("试算两种读法下的比例"));
+  fireEvent.change(screen.getByLabelText("比较的问题"), {
+    target: { value: "比例有变化吗" },
+  });
+  fireEvent.change(screen.getByLabelText("两边都计入分子的取值"), {
+    target: { value: "1" },
+  });
+  for (const field of screen.getAllByLabelText(/^结果/)) {
+    fireEvent.change(field, { target: { value: "y" } });
+  }
+  fetchItem.mockResolvedValueOnce(data());
+  fireEvent.click(screen.getByText("按所选条件试算"));
+  await screen.findByText("-50.00 个百分点");
+  expect(
+    JSON.parse(String(fetchItem.mock.calls[3][1]?.body)).key_alignment,
+  ).toEqual({ basis });
+  fetchItem.mockResolvedValueOnce(pair);
+  fireEvent.click(screen.getByText("取消本次对应"));
+  await screen.findByText(/两表尚未对应/);
+  expect(screen.queryByText("-50.00 个百分点")).toBeNull();
+});
+
 it("does not offer to retry a revoked citation, but permits retrying an interrupted read", async () => {
   fetchItem
     .mockRejectedValueOnce(new ApiError(503, "暂时无法连接"))
@@ -194,4 +319,29 @@ it("does not offer to retry a revoked citation, but permits retrying an interrup
     expect(screen.getByText(/这版笔记已撤回或无法访问/)).toBeTruthy(),
   );
   expect(screen.queryByRole("button", { name: "重试读取" })).toBeNull();
+});
+
+it("keeps one working review form when the same edition is marked, refreshed and unmarked", async () => {
+  const edition = (checked_sources: number[]) => (
+    <EditionText entry={{
+      collection: "study", kind: "annotation", id: "same", revision: 1,
+      sources: [{ label: "原表第一行", address: { type: "code" } }],
+      review: { checked_sources },
+    } as unknown as Edition} research="r" select={vi.fn()} />
+  );
+  fetchItem.mockResolvedValue({});
+  const view = render(edition([]));
+  for (const undo of [false, true]) {
+    fireEvent.click(screen.getByRole("button", { name: "标记核读" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /原表第一行/ }));
+    if (undo) fireEvent.change(screen.getByRole("combobox"), { target: { value: "undo" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存核读范围" }));
+    await waitFor(() => expect(screen.queryByText("保存核读范围")).toBeNull());
+    const next = undo ? [] : [0];
+    view.rerender(edition(next));
+    view.rerender(edition(next));
+    expect(screen.getByText(/已核对 .* 处来源/).textContent).toBe(`已核对 ${next.length} / 1 处来源`);
+    expect(screen.getByRole("button", { name: "按问题采用" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "留给今后研究" })).toBeTruthy();
+  }
 });

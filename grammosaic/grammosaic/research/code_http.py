@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Response
 from fastapi.responses import FileResponse
 from pydantic import NonNegativeInt
 
@@ -174,6 +174,28 @@ def install_routes(app, research, user):
             glottocode_column=glottocode_column,
             glottolog_only=glottolog_only,
             language_key_column=language_key_column,
+        )
+
+    @app.get(
+        base + "/{run_id}/export/{name:path}",
+        response_class=Response,
+        responses={
+            200: {
+                "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}
+            }
+        },
+    )
+    def export_table(research_id: str, run_id: str, name: str, current: CurrentUser):
+        from grammosaic.research.code_export import bundle
+
+        return Response(
+            content=bundle(research, current.id, research_id, run_id, name),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="grammosaic-table.zip"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.get(base + "/{run_id}/files/{name:path}")

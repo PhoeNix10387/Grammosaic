@@ -1,10 +1,11 @@
-"""Attach an optional publication address to a public reading without changing its meaning."""
+"""Bind measurements and public reading addresses to the selected library edition."""
 
+import json
 import logging
 import sqlite3
 from typing import Literal
 
-from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+from research_literature.reading.chunks import navigation_kind
 
 from grammosaic.platform.contracts import Model
 
@@ -31,6 +32,7 @@ class PublicationLink(Model):
     document_id: str
     unit_id: str
     file_sha256: str
+    reading_id: str
     chapter: dict
     scope: Literal["measurement", "group", "chapter"]
     kind: Literal["chapter", "section", "table"]
@@ -40,6 +42,8 @@ class PublicationLink(Model):
 def publication_link(service, database, version, variable, *, document_id=None, section_id=None):
     if not (database and version and variable):
         return None
+    from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
     root = service.config.literature_root
     if not (root / "current.json").is_file():
         return None
@@ -90,9 +94,38 @@ def linked_details(service, details, *, document_id, section_id):
     return {**details, "publication": link.model_dump(mode="json")} if link else details
 
 
+def source_reference(reader):
+    """A public, versioned location also reachable through the source reader."""
+    return "source:" + json.dumps(
+        {k: reader[k] for k in ("release", "document_id", "identity")}, sort_keys=True
+    )
+
+
+def public_library_reading(reading, *, release=None):
+    """Only the installed library's source metadata carries local file locations."""
+    source = {k: v for k, v in reading["source"].items() if k not in {"source_path", "pdf_path"}}
+    if release is not None:
+        source["release"] = release
+    return {**reading, "source": source}
+
+
+def resolve_source(reference, config):
+    from research_literature.search.knowledge_base import LiteratureKnowledgeBase
+
+    value = json.loads(reference.removeprefix("source:"))
+    if set(value) != {"release", "document_id", "identity"} or not all(
+        isinstance(v, str) and v for v in value.values()
+    ):
+        raise ValueError("A source reference requires a fixed readable location")
+    with LiteratureKnowledgeBase(config.literature_root) as library:
+        if not library.accepts_reading(value["release"], value["document_id"]):
+            raise ValueError("Source release changed")
+        result = library.reading_context(value["document_id"], value["identity"])
+        return public_library_reading(result)
+
+
 def pinned_passage(config, reference):
     """Validate an installed location and project only the passage the reader selected."""
-    from grammosaic.app.evidence.references import resolve_source, source_reference
     from grammosaic.errors import ConflictError
 
     try:
@@ -103,7 +136,7 @@ def pinned_passage(config, reference):
             raise ValueError("Source mismatch")
     except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
         raise ConflictError("原文位置与当前馆藏不一致，请重新打开原文。") from exc
-    fields = ("title", "year", "chapter", "authors", "doi")
+    fields = ("title", "year", "chapter", "authors", "doi", "doi_conflict")
     result = {
         "work": {key: source[key] for key in fields if source.get(key)},
         "location": {
@@ -120,6 +153,8 @@ def pinned_passage(config, reference):
             },
         },
     }
+    if navigation := navigation_kind(block):
+        result["location"]["navigation"] = navigation
     if text := block.get("source_text") or block.get("text"):
         result["text"] = text
     if info := source.get("publication"):
@@ -152,6 +187,7 @@ def publication_origin(details):
                 "chapter",
             )
         },
+        **({"reading_id": link["reading_id"]} if link.get("reading_id") else {}),
         "identity": link["unit_id"] if section else link["chapter_unit_id"],
         "location_kind": "chapter",
         "source_format": "html",

@@ -30,6 +30,8 @@ export function ReductionResult({
   summary,
   busy,
   take,
+  selection,
+  onSelectionChange,
   initialComponent,
   onActiveComponent,
 }: {
@@ -37,10 +39,13 @@ export function ReductionResult({
   summary: ReadingSummary;
   busy?: boolean;
   take?: (components: number[]) => void;
+  selection?: number[];
+  onSelectionChange?: (components: number[]) => void;
   initialComponent?: number;
   onActiveComponent?: (index: number | null) => void;
 }) {
-  const [selected, setSelected] = useState<number[]>([]);
+  const [local, setLocal] = useState<number[]>([]);
+  const selected = selection ?? local;
   const [active, setActive] = useState(
     initialComponent ?? fit.components[0]?.index ?? 1,
   );
@@ -95,13 +100,13 @@ export function ReductionResult({
                         aria-label={`取用 ${axis.name}`}
                         disabled={busy || !take}
                         checked={selected.includes(axis.index)}
-                        onChange={(event) =>
-                          setSelected(
-                            event.target.checked
-                              ? [...selected, axis.index].sort((a, b) => a - b)
-                              : selected.filter((id) => id !== axis.index),
-                          )
-                        }
+                        onChange={(event) => {
+                          const next = event.target.checked
+                            ? [...selected, axis.index].sort((a, b) => a - b)
+                            : selected.filter((id) => id !== axis.index);
+                          if (!selection) setLocal(next);
+                          onSelectionChange?.(next);
+                        }}
                       />
                     )}
                     <span title={axis.name}>成分 {axis.index}</span>

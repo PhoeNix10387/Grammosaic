@@ -7,24 +7,30 @@ join guessed from equal column names. A bad column cannot discard a computation.
 import csv
 import hashlib
 import json
+from dataclasses import dataclass
 from functools import cache
 
 from sqlalchemy import select
 
 from grammosaic.app.storage import CodeMarkLinks, CodeRecordLinks, CodeRunRow
 from grammosaic.data.sources.record_files import delimited_rows
-from grammosaic.errors import NotFoundError
-from grammosaic.research.code_basis import sibling_csv
+from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.code_basis import UnresolvedRowLink, sibling_csv
+from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.objects import RecordTarget
 
 
-def _records(directory, item, fmt):
+def _verified_bytes(directory, item):
     from grammosaic.research.code import _safe_file
 
     raw = _safe_file(directory, item.name).read_bytes()
     if hashlib.sha256(raw).hexdigest() != item.sha256:
         raise ValueError("File changed")
-    return delimited_rows(raw, fmt)
+    return raw
+
+
+def _records(directory, item, fmt):
+    return delimited_rows(_verified_bytes(directory, item), fmt)
 
 
 def _positions(records, field, length, selection, subset):
@@ -64,6 +70,16 @@ def index_links(root, run):
             rows = _records(root / "work" / "outputs", products[sibling], "csv")
         else:
             item = inputs[name]
+            if item.kind == "common_sample" and item.format == "json":
+                sample = json.loads(_verified_bytes(root / "files", item))
+                members = sample.get("members")
+                if (
+                    not isinstance(members, list)
+                    or sample.get("sample_ref") != item.provenance["sample_ref"]
+                    or len(members) != item.rows
+                ):
+                    raise ValueError("A frozen members array is required")
+                return len(members)
             if item.kind not in {"artifact", "upload", "knowledge"} or item.format not in {
                 "csv",
                 "tsv",
@@ -106,7 +122,8 @@ def index_links(root, run):
             OSError,
             NotFoundError,
         ):
-            product.unresolved_row_links = [*(product.unresolved_row_links or []), use.name]
+            failure = UnresolvedRowLink(name=use.name, source_rows_column=field)
+            product.unresolved_row_links = [*(product.unresolved_row_links or []), failure]
             continue
         links[key] = CodeRecordLinks(
             run_id=run.id, output=use.output, mount=use.name, column=field, positions=rows
@@ -114,9 +131,184 @@ def index_links(root, run):
     return list(links.values())
 
 
-def at_selection(session, product, source, key, focus):
+class MountedMembers:
+    """Translate a mount position to the parent row addressed by an estimate and back."""
+
+    def __init__(self, session, study):
+        from grammosaic.research.common_samples import mounted_coordinates
+
+        self.coordinates = cache(lambda ref: mounted_coordinates(session, study, ref))
+
+    def target(self, source, position):
+        reading = source.sample_reading
+        if reading and (estimate := reading.estimate):
+            rows, _ = self.coordinates(source.id)
+            if position >= len(rows):
+                raise ConflictError("计算所指的成员超出了冻结样本。")
+            parent, values = rows[position]
+            axis = estimate.contrast
+            group = str(values[axis.column])
+            part = next(
+                (side for side in ("reference", "comparison") if getattr(axis, side) == group),
+                "other_group",
+            )
+            selected = estimate.model_copy(
+                update={"part": part, "search": None, "parent_index": parent}
+            )
+            location = reading.model_copy(update={"estimate": selected})
+        else:
+            location = SampleReading(
+                weighting=reading.weighting if reading else "members", member_index=position
+            )
+        return source.model_copy(update={"sample_reading": location})
+
+    def locate(self, source, focus):
+        """Filters on the displayed contribution do not change the mounted population."""
+        reading = focus.sample_reading
+        if focus.kind != "common_sample" or focus.id != source.id or not reading:
+            return None
+        mounted = source.sample_reading
+        if mounted and mounted.estimate:
+            selected = reading.estimate
+            if selected is None or selected.parent_index is None:
+                return None
+            view = {"estimate": {"part", "search", "parent_index"}}
+            if reading.model_dump(exclude=view) != mounted.model_dump(exclude=view):
+                return None
+            _, inverse = self.coordinates(source.id)
+            if selected.parent_index in inverse:
+                return inverse[selected.parent_index], focus
+            return None
+        index = reading.member_index
+        if index is not None:
+            member = self.target(source, index)
+            if member.overlaps(focus):
+                return index, member
+        return None
+
+
+def mapped_rows(saved, selected):
+    """Original CSV positions in first-use order. None is unknown, [] is known empty."""
+    if saved is None or any(i >= len(saved.positions) for i in selected or ()):
+        return None
+    indices = range(len(saved.positions)) if selected is None else selected
+    return list(dict.fromkeys(i for row in indices for i in saved.positions[row]))
+
+
+def fixed_records(index, rowwise):
+    """One contributor today does not mean that a new member cannot change this result."""
+    return (
+        rowwise is True and index is not None and bool(index.positions)
+        and all(len(row) == 1 for row in index.positions)
+    )
+
+
+@dataclass(frozen=True)
+class RecordSelection:
+    """Follow a citation to frozen input positions, never by matching data values.
+
+    None means the whole table, an empty set means no contributing rows. Losing
+    one positional link makes downstream uses uncertain even if later links exist.
+    """
+
+    rows: frozenset[int] | None = None
+    marks: frozenset[str] | None = None
+    uncertain: bool = False
+    aggregate: bool = False
+
+    @classmethod
+    def cited(cls, location):
+        rows, marks = location.get("row_indices"), location.get("selection_ids")
+        return cls(frozenset(rows) if rows else None, frozenset(marks) if marks else None)
+
+    def chart_sources(self, links, run_id, name, origin):
+        if self.marks:
+            found = set()
+            for source in links.marks(run_id, name):
+                marks = self.marks.intersection(source.positions)
+                if not marks:
+                    continue
+                found.update(marks)
+                rows = frozenset(i for mark in marks for i in source.positions[mark])
+                if rows:
+                    yield source.source_run, source.source_name, RecordSelection(
+                        rows, uncertain=self.uncertain, aggregate=self.aggregate
+                    )
+            if self.marks == found:
+                return
+        yield origin.get("run_id") or run_id, origin["artifact_name"], RecordSelection(
+            uncertain=self.uncertain or bool(self.marks), aggregate=self.aggregate
+        )
+
+    def on_input(self, links, run_id, item, use):
+        """A validated index already addresses the original rows of a remounted selection."""
+        if self.rows == frozenset():
+            return self
+        if column := use.get("source_rows_column"):
+            key = run_id, use["output"], item["name"], column
+            saved = links.rows(key)
+            rows = mapped_rows(saved, self.rows)
+            if rows is not None:
+                # A summary can gain previously absent members. Keep that case
+                # distinct from a cited individual with a fixed original position.
+                summary = self.aggregate or self.rows is None or not fixed_records(
+                    saved, use.get("rowwise")
+                )
+                return RecordSelection(
+                    frozenset(rows), uncertain=self.uncertain, aggregate=summary
+                )
+        rows = use.get("row_indices")
+        if original := (item.get("source_selection") or {}).get("row_indices"):
+            rows = [original[i] for i in rows] if rows else original
+        return RecordSelection(
+            frozenset(rows) if rows else None,
+            frozenset(item["selections"]) if item.get("selections") else None,
+            self.uncertain or bool(column or self.rows or self.marks),
+            self.aggregate,
+        )
+
+
+class SelectionIndex:
+    """Read each declared index once per projection, without retaining it across studies."""
+
+    def __init__(self, session):
+        self.rows = cache(lambda key: session.get(CodeRecordLinks, key))
+        self.marks = cache(
+            lambda run, name: tuple(session.scalars(
+                select(CodeMarkLinks).filter_by(run_id=run, output=name)
+            ))
+        )
+
+
+def member_positions(session, product, source, key, focus):
+    """Return selected member coordinates once per binding. None is unknown, [] is empty."""
+    if (
+        source.kind != "common_sample"
+        or not key
+        or not focus.row_indices
+        or not product.overlaps(focus)
+    ):
+        return None
+    return mapped_rows(session.get(CodeRecordLinks, key), focus.row_indices)
+
+
+def at_selection(session, product, source, key, focus, members):
     """Restrict an edge to either an original selection or its corresponding output records."""
-    if not key or not focus.row_indices:
+    if not key:
+        return product, source
+    if source.kind == "common_sample":
+        location = members.locate(source, focus)
+        if location is None:
+            return product, source
+        position, member = location
+        saved = session.get(CodeRecordLinks, key)
+        if not saved:
+            return product, source
+        outputs = [i for i, rows in enumerate(saved.positions) if position in rows]
+        if not outputs:
+            return None
+        return product.model_copy(update={"row_indices": outputs}), member
+    if not focus.row_indices:
         return product, source
     forward = focus.overlaps(source)
     if not forward and not focus.overlaps(product):

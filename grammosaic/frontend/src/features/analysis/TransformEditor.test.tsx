@@ -36,6 +36,65 @@ function chooseMerge() {
   });
 }
 
+it("browses tool families without creating a draft or forgetting an existing rule", () => {
+  const onEditorState = vi.fn();
+  const props = {
+    numeric: false, codes: mergeCodes, busy: false, execute: vi.fn(), onEditorState,
+    inputs: [{ id: "source", name: "语序", numeric: false }],
+  };
+  render(<TransformEditor {...props} />);
+  const categories = screen.getByRole("button", { name: "类别整理" });
+  const combine = screen.getByRole("button", { name: "指标构造" });
+  fireEvent.click(combine);
+  expect(screen.getByRole("button", { name: /^公式/ })).toBeTruthy();
+  fireEvent.click(categories);
+  expect(onEditorState).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /^二值事件/ }));
+  fireEvent.click(screen.getByLabelText("事件类别 乙"));
+  onEditorState.mockClear();
+  fireEvent.click(combine);
+  fireEvent.click(categories);
+  expect(screen.getByLabelText("事件类别 乙")).toHaveProperty("checked", true);
+  expect(onEditorState).not.toHaveBeenCalled();
+  fireEvent.click(combine);
+  fireEvent.click(screen.getByRole("button", { name: /^公式/ }));
+  expect(onEditorState).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the referenced and executed mapping in sync with the actual groups", () => {
+  const onEditorState = vi.fn();
+  const onLayoutChange = vi.fn();
+  const execute = vi.fn();
+  render(
+    <TransformEditor
+      numeric={false} codes={mergeCodes} busy={false}
+      {...{ onEditorState, onLayoutChange, execute }}
+    />,
+  );
+  chooseMerge();
+  expect(onEditorState.mock.lastCall?.[1]).toBeNull();
+  onEditorState.mockClear();
+  onLayoutChange.mockClear();
+  selectCategories("甲");
+  expect(onEditorState).not.toHaveBeenCalled();
+  expect(onLayoutChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("加入此类 新类别1"));
+  expect(onEditorState.mock.lastCall?.[1].method.mapping[0].from_code).toBe("0");
+  fireEvent.change(screen.getByLabelText("目标类别名称 1"), {target: {value: "合并类"}});
+  selectCategories("乙");
+  fireEvent.click(screen.getByLabelText("加入此类 合并类"));
+  fireEvent.click(screen.getByRole("button", {name: "生成并保存到研究"}));
+  const [editor, draft] = onEditorState.mock.lastCall!;
+  expect(draft.method.mapping).toEqual([
+    { from_code: "0", to_code: "merged_1", label: "合并类" },
+    { from_code: "1", to_code: "merged_1", label: "合并类" },
+  ]);
+  expect(JSON.parse(editor).method).toEqual(draft.method);
+  expect(execute).toHaveBeenCalledWith(draft);
+  fireEvent.click(screen.getByLabelText("新增目标类别"));
+  expect(onEditorState.mock.lastCall?.[1]).toBeNull();
+});
+
 it("previews original objects by category before creating a separate material", () => {
   const execute = vi.fn();
   const source = {
@@ -80,7 +139,7 @@ it("previews original objects by category before creating a separate material", 
   expect(screen.getByText("753 种语言记为 1")).toBeTruthy();
   expect(screen.getByText("623 种语言记为 0")).toBeTruthy();
   expect(execute).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute).toHaveBeenCalledOnce();
   expect(execute.mock.calls[0][0].method.selected_codes).toEqual(["0", "2"]);
 });
@@ -144,7 +203,7 @@ it("starts with an editable target area and submits a single-member recoding wit
   chooseMerge();
   expect(screen.getByRole("group", { name: "目标类别 新类别1" })).toBeTruthy();
   expect(screen.getByText("拖入类别")).toBeTruthy();
-  const generate = screen.getByRole("button", { name: "生成并存入材料架" });
+  const generate = screen.getByRole("button", { name: "生成并保存到研究" });
   expect((generate as HTMLButtonElement).disabled).toBe(true);
   expect(
     screen.getByLabelText("选择原类别 甲").closest("label")?.textContent,
@@ -218,7 +277,7 @@ it("directly drags an unchecked category and carries the whole selection when dr
   expect(screen.getAllByRole("button", { name: "移出成员 甲" })).toHaveLength(
     1,
   );
-  const generate = screen.getByRole("button", { name: "生成并存入材料架" });
+  const generate = screen.getByRole("button", { name: "生成并保存到研究" });
   expect((generate as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "删除目标类别 新类别1" }));
   fireEvent.click(generate);
@@ -254,7 +313,7 @@ it("moves selected members between targets and keeps empty or unnamed targets ex
   expect(
     screen.getByLabelText("选择原类别 乙").closest("label")?.textContent,
   ).toContain("新类别2");
-  const generate = screen.getByRole("button", { name: "生成并存入材料架" });
+  const generate = screen.getByRole("button", { name: "生成并保存到研究" });
   expect((generate as HTMLButtonElement).disabled).toBe(false);
   fireEvent.change(screen.getByLabelText("目标类别名称 2"), {
     target: { value: " " },
@@ -314,7 +373,7 @@ it("rejects unknown dropped source categories without clearing an incomplete tar
   expect(
     (
       screen.getByRole("button", {
-        name: "生成并存入材料架",
+        name: "生成并保存到研究",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -445,7 +504,7 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
     screen
       .getByLabelText("加工公式")
       .compareDocumentPosition(
-        screen.getByRole("button", { name: "生成并存入材料架" }),
+        screen.getByRole("button", { name: "生成并保存到研究" }),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(screen.getByLabelText("加工公式")).toHaveProperty("value", "");
@@ -453,7 +512,7 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
   expect(
     (
       screen.getByRole("button", {
-        name: "生成并存入材料架",
+        name: "生成并保存到研究",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -476,7 +535,7 @@ it("builds a multi-input arithmetic formula with named tokens and shares the exa
     "value",
     " x1 /  x2",
   );
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute).toHaveBeenCalledWith({
     method: { kind: "formula", expression: " x1 /  x2", unit: "" },
     estimation_basis: "variable",
@@ -507,7 +566,7 @@ it("offers named numeric functions and explicit weighted composite input rows", 
   fireEvent.change(screen.getByLabelText("对数底数"), {
     target: { value: "log10" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute.mock.calls[0][0].method).toEqual({
     kind: "numeric",
     function: "log10",
@@ -522,13 +581,13 @@ it("offers named numeric functions and explicit weighted composite input rows", 
   });
   expect(screen.getByText(/权重不能为负/)).toBeTruthy();
   expect(
-    screen.getByRole("button", { name: "生成并存入材料架" }),
+    screen.getByRole("button", { name: "生成并保存到研究" }),
   ).toHaveProperty("disabled", true);
   fireEvent.change(screen.getByLabelText("权重 甲"), {
     target: { value: "2" },
   });
   expect(screen.queryByText(/权重不能为负/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute.mock.calls.at(-1)![0].method).toEqual({
     kind: "composite",
     mode: "weighted_mean",
@@ -553,7 +612,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
   expect(
     (
       screen.getByRole("button", {
-        name: "生成并存入材料架",
+        name: "生成并保存到研究",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -564,7 +623,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
   fireEvent.change(screen.getByLabelText("切点（逗号分隔）"), {
     target: { value: "2, 8" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute.mock.calls[0][0].method).toEqual({
     kind: "bin",
     cutpoints: [2, 8],
@@ -575,7 +634,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
   expect(
     (
       screen.getByRole("button", {
-        name: "生成并存入材料架",
+        name: "生成并保存到研究",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -587,7 +646,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
   fireEvent.change(screen.getByLabelText("组合方式"), {
     target: { value: "mean" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute.mock.calls[1][0].method).toEqual({
     kind: "composite",
     mode: "mean",
@@ -598,7 +657,7 @@ it("clears incompatible parameters when switching bin and composite methods", ()
     target: { value: "any" },
   });
   expect(screen.queryByLabelText("产物单位")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "生成并存入材料架" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成并保存到研究" }));
   expect(execute.mock.calls.at(-1)![0].method).toEqual({
     kind: "composite",
     mode: "any",
@@ -635,7 +694,7 @@ it("requires explicit scores for every category before sharing or generating an 
   fireEvent.change(screen.getByLabelText("赋分 丙"), {
     target: { value: "100" },
   });
-  const generate = screen.getByRole("button", { name: "生成并存入材料架" });
+  const generate = screen.getByRole("button", { name: "生成并保存到研究" });
   fireEvent.click(generate);
   expect(execute.mock.calls[0][0].method).toEqual({
     kind: "category_score",
@@ -676,7 +735,11 @@ it.each([
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "降维" }));
-    fireEvent.click(screen.getByRole("button", { name: /^降维 / }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^降维 ?在共同有效样本上计算，查看各成分后再选择要保存的结果。$/,
+      }),
+    );
     expect(execute).not.toHaveBeenCalled();
     expect(change).toHaveBeenLastCalledWith(
       expect.any(String),
@@ -725,7 +788,7 @@ it("limits measurement tools to explicit representations and restores a saved lo
   expect(execute).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "指标构造" }));
   expect(screen.getByLabelText("加工工具")).toHaveProperty("value", "");
-  expect(screen.queryByRole("button", { name: "生成并存入材料架" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "生成并保存到研究" })).toBeNull();
   expect(execute).not.toHaveBeenCalled();
 });
 

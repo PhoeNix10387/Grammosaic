@@ -20,17 +20,19 @@ import { pendingImpactText } from "../../shared/api/memory";
 import { ResearchConcernContent } from "../../shared/ResearchRecordContent";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
 import { memoryApi, type ResearchFinding } from "../../shared/api/memory";
-import { DomainVisualizationReading } from "../samples/DomainVisualization";
+import { DomainVisualizationReading } from "../samples/LazyDomainVisualization";
 import {
   visualizationsApi,
   type VisualizationSummary,
 } from "../../shared/api/visualizations";
 import { CodeRunsPanel } from "../code/CodeRunsPanel";
+import { isTable, runReading } from "../code/runOutputs";
 import { CheckCalculation, FindingComparisons } from "../code/FigureCaption";
 import "./research-results.css";
 
-function FigureNotes({ findings, citations, renderItem, clearLocation, research }: {
+function FigureNotes({ findings, citations, renderItem, clearLocation, research, table }: {
   research: string;
+  table: boolean;
   clearLocation?: () => void;
   findings: ResearchFinding[];
   citations: ResearchFinding[];
@@ -42,7 +44,7 @@ function FigureNotes({ findings, citations, renderItem, clearLocation, research 
   const [chosen, setChosen] = useState<string>();
   const [collapsed, setCollapsed] = useState(!findings.length);
   const groups = [
-    { key: "findings", label: "图中发现", region: "对应解读", items: findings },
+    { key: "findings", label: table ? "表中发现" : "图中发现", region: "对应解读", items: findings },
     { key: "citations", label: "引用此文件的判断", region: "引用此文件的判断", items: citations },
   ].filter((group) => group.items.length);
   const active = groups.find((group) => group.key === panel) ?? groups[0];
@@ -55,7 +57,7 @@ function FigureNotes({ findings, citations, renderItem, clearLocation, research 
     setChosen(findings[(index + offset + findings.length) % findings.length].id);
     setCollapsed(false);
   };
-  const toggle = collapsed ? "展开图下解读" : "收起图下解读";
+  const toggle = (collapsed ? "展开" : "收起") + (table ? "表下解读" : "图下解读");
   return (
     <div className="figure-notes" data-single={(simple && !collapsed) || undefined}>
       <div className="figure-notes-heading">
@@ -176,7 +178,12 @@ export function ResearchResults({
   const [linkedSelection, setLinkedSelection] = useState<
     ObjectSelection & { scope: string }
   >();
-  const selectionScope = `${code.reading?.run_id ?? ""}:${code.reading?.artifact_name ?? ""}`;
+  const overview = !code.reading && !!code.overview;
+  const { run, artifactName, artifact } = runReading(code.runs, code.reading, overview);
+  const runId = run?.id ?? (analysisId ? undefined : code.reading?.run_id);
+  const table = !!artifact && isTable(artifact);
+  const standalone = !analysisId && !!run && code.runs.length === 1;
+  const selectionScope = JSON.stringify([code.research, runId, artifactName]);
   const visualizationScope = JSON.stringify(visualizationIds);
   const [domainViews, setDomainViews] = useState<VisualizationSummary[]>([]);
   const [domainReading, setDomainReading] = useState<string | null>(null);
@@ -184,8 +191,13 @@ export function ResearchResults({
   const [domainOpen, setDomainOpen] = useState<boolean | null>(null);
   const [domainVisited, setDomainVisited] = useState(false);
   const [domainError, setDomainError] = useState("");
-  const selected = domainOpen === true || (domainOpen === null && domainViews.length > 0 && !code.runs.length)
+  const selected = domainReading && (domainOpen === true ||
+    (domainOpen === null && !overview && !code.reading && !code.runs.length))
     ? "domain" : "code";
+  function openDomain(id: string) {
+    setDomainReading(id);
+    setDomainOpen(true);
+  }
   useEffect(() => {
     setObjects([]);
     setLinkedSelection(undefined);
@@ -211,7 +223,7 @@ export function ResearchResults({
       setDomainReading((current) => {
         if (domainPosition?.visualization_id === current) return current;
         if (!current || !items.some((item) => item.id === current))
-          return items[items.length - 1]?.id ?? null;
+          return items.length === 1 ? items[0].id : null;
         return current;
       });
     };
@@ -268,8 +280,9 @@ export function ResearchResults({
     setDomainOpen(true);
   }, [positionKey, code.active, visualizationScope, requestedReading]);
   useEffect(() => {
-    if (requestedReading?.kind === "code") setDomainOpen(false);
-  }, [requestedReading]);
+    if (requestedReading?.kind === "code" || (overview && !domainPosition))
+      setDomainOpen(false);
+  }, [requestedReading, overview, domainPosition?.visualization_id]);
   const visibleReference =
     selected === "code"
       ? codeReference?.scope === selectionScope
@@ -288,11 +301,6 @@ export function ResearchResults({
     Record<string, { version: string; items: ResearchFinding[] }>
   >({});
   const [failedReading, setFailedReading] = useState<{key: string; message: string}>();
-  const runId =
-    analysisId && !code.runs.some((run) => run.id === code.reading?.run_id)
-      ? undefined
-      : code.reading?.run_id;
-  const artifactName = code.reading?.artifact_name;
   const targetKind = selected === "domain" ? "visualization" : "code";
   const targetId = selected === "domain" ? domainReading : runId;
   const analysisFindingsId = targetKind === "code" && targetId ? analysisId : undefined;
@@ -337,7 +345,8 @@ export function ResearchResults({
     ));
     for (const item of findings) {
       const targets = item.code_targets ?? [];
-      const citesOpenFile = !!artifactName && item.cited_code_targets?.some(
+      const citations = item.cited_code_targets ?? [];
+      const citesOpenFile = !!artifactName && citations.some(
         (target) => target.id === runId && target.artifact_name === artifactName,
       );
       const figures = new Set(targets.flatMap((target) => {
@@ -346,14 +355,19 @@ export function ResearchResults({
         return figureFiles.has(identity) || target.artifact_name.endsWith(".view.json")
           ? [identity] : [];
       }));
-      if (figures.size === 1 && artifactName && figures.has(JSON.stringify([runId, artifactName]))
+      if (table && targets.length && targets.every((target) =>
+        target.id === runId && target.artifact_name === artifactName)) figureFindings.push(item);
+      else if (figures.size === 1 && artifactName && figures.has(JSON.stringify([runId, artifactName]))
           && targets.every((target) => target.id === runId)) figureFindings.push(item);
       else if (citesOpenFile) fileCitations.push(item);
       else if (figures.size > 1) crossFigureFindings.push(item);
       else if (new Set(targets.map((target) => target.id)).size > 1) analysisFindings.push(item);
+      // Findings are fetched for the entire analysis. The same filename
+      // in another execution may refer to a different denominator.
       else if (targets.length
-        ? targets.some((target) => !target.artifact_name) || !figures.size
-        : !item.cited_code_targets?.some((target) => target.artifact_name)) {
+        ? targets.some((target) => target.id === runId &&
+            (!target.artifact_name || (!figures.size && target.artifact_name === artifactName)))
+        : !citations.length || citations.some((target) => target.id === runId && !target.artifact_name)) {
         analysisFindings.push(item);
       }
     }
@@ -361,11 +375,11 @@ export function ResearchResults({
     figureFindings.push(...findings);
   }
   const readings = [
-    ...(selected === "code" ||
+    ...(overview || selected === "code" ||
     code.runs.length ||
     code.reading ||
     !domainViews.length
-        ? [{ id: "code" as const, label: "图表与数表" }]
+        ? [{ id: "code" as const, label: overview ? "全部成果" : "图表与数表" }]
       : []),
     ...domainViews.map((item) => ({
       id: `domain:${item.id}`,
@@ -565,12 +579,13 @@ export function ResearchResults({
       {actions}
     </div>
   );
-  const heading = <h2 className={titleInTab ? "sr-only" : undefined} title={title || question || undefined}>
+  const tabHeading = titleInTab && !(standalone && selected === "code" && (table || !artifactName));
+  const heading = <h2 className={tabHeading ? "sr-only" : undefined} title={title || question || undefined}>
     {title || question || "研究产物"}
   </h2>;
   const toolbar = (
       <header className="research-results-heading">
-        {!titleInTab && heading}
+        {!tabHeading && heading}
         {readings.length > 1 && (
           <select
             className="research-results-picker"
@@ -582,8 +597,7 @@ export function ResearchResults({
                 setDomainOpen(false);
                 onOpenFigures?.();
               } else {
-                setDomainReading(target.slice("domain:".length));
-                setDomainOpen(true);
+                openDomain(target.slice("domain:".length));
               }
             }}
           >
@@ -600,7 +614,7 @@ export function ResearchResults({
   );
   return (
     <section className="research-results" aria-label="研究发现">
-      {titleInTab && heading}
+      {tabHeading && (!overview || selected === "domain") && heading}
       {toolbarHome && titleInTab && code.active ? createPortal(toolbar, toolbarHome) : toolbar}
       <div
         ref={bodyElement}
@@ -618,16 +632,29 @@ export function ResearchResults({
             <FindingComparisons.Provider value={figureFindings.length === 1 ? figureFindings[0].key_comparisons ?? [] : []}>
             <CodeRunsPanel
               {...code}
+              standalone={standalone}
               figureToolbar={selected === "code" ? figureToolbar : null}
               selectionRequest={
                 requestedReading?.kind === "code" && requestedReading.run_id === runId &&
                 requestedReading.artifact_name === artifactName ? requestedReading : undefined
               }
-              runOverview={requestedReading?.kind === "code" && requestedReading.run_id === runId && !requestedReading.artifact_name && !code.reading?.artifact_name}
-              reading={runId ? code.reading : undefined}
+              overview={overview && (
+                <>
+                  {code.overview}
+                  {!!domainViews.length && (
+                    <nav className="run-domain-views" aria-label="分析中的样本与分布">
+                      {domainViews.map((item) => (
+                        <button type="button" key={item.id} onClick={() => openDomain(item.id)}>
+                          <Icon name="chart" size={15} /> {item.title}
+                        </button>
+                      ))}
+                    </nav>
+                  )}
+                </>
+              )}
               emphasizedIds={activeFinding ? markIds(activeFinding) : undefined}
               figureFindings={selected === "code" && (figureFindings.length || fileCitations.length)
-                ? <FigureNotes research={code.research} key={JSON.stringify([key, artifactName])} findings={figureFindings}
+                ? <FigureNotes research={code.research} key={selectionScope} table={table} findings={figureFindings}
                     citations={fileCitations} renderItem={finding}
                     clearLocation={activeFinding ? () => setEmphasizedFinding(undefined) : undefined} />
                 : undefined}

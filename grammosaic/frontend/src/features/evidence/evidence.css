@@ -28,6 +28,33 @@
 .evidence-sheet > button {
   justify-self: start;
 }
+.passage-selection strong {
+  display: block;
+  margin: 16px 0 6px;
+  font-size: var(--text-small);
+}
+.passage-part {
+  display: grid;
+  grid-template-columns: 6.5em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 1em;
+  padding-block: 3px;
+}
+.passage-part button {
+  justify-self: end;
+  min-height: 0;
+  padding: 2px 4px;
+  color: var(--color-primary);
+  background: none;
+  border: 0;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline;
+  text-underline-offset: 0.24em;
+}
+.passage-part p {
+  white-space: pre-wrap;
+}
 .evidence-sheet header {
   display: flex;
   justify-content: space-between;
@@ -266,4 +293,19 @@ dialog.modal.evidence-reader {
 .evidence-source-record details code {
   display: block;
   margin-block: 0.15rem;
+}
+
+.evidence-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  color: var(--color-text-secondary);
+  font-size: var(--text-control);
+}
+.evidence-pages button {
+  color: var(--color-primary);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: 4px 9px;
 }

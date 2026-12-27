@@ -229,8 +229,34 @@ class FoundationConnections:
             rows.append(row)
         return _safe(rows)
 
+    def with_evidence(self, rows):
+        """Expand only explicitly requested endpoints, once per original object."""
+        from research_data.linking import open_geographic_areas, open_language_references
+
+        result = []
+        with (
+            open_geographic_areas(root=self.root) as areas,
+            open_language_references(root=self.root) as references,
+        ):
+            for row in rows:
+                key = row["object_id"]
+                assignment = areas.assignment(key)
+                facts = references.evidence(key)
+                evidence = {
+                    "tied_reference_points": assignment["tied_reference_points"],
+                    "lineage": [
+                        {k: node[k] for k in ("glottocode", "parent_id", "name", "level")}
+                        for node in facts["lineage"]
+                    ],
+                    "edge_matches": facts["edge_matches"],
+                    "reference": facts["reference"],
+                }
+                result.append({**row, "evidence": _safe(evidence)})
+        return result
+
     def attributes(self, object_ids=None, *, source=None, collection_ids=None):
-        return self.objects(object_ids, source=source, collection_ids=collection_ids)
+        rows = self.objects(object_ids, source=source, collection_ids=collection_ids)
+        return self.with_evidence(rows) if object_ids is not None else rows
 
     def observation_endpoints(self, source: str) -> tuple[ObservationEndpoint, ...]:
         """Share the source population only within this pinned installation.
@@ -344,7 +370,6 @@ class FoundationConnections:
         from research_data.linking import open_language_references
 
         with open_language_references(root=self.root) as reader:
-            reader.lineage(glottocode)
             return _safe(reader.edge_matches(glottocode))
 
     def references(self, reference_ids=None):

@@ -1,10 +1,12 @@
 import { useRef, useState } from "react";
 import type { HistorySource, HistoryTurn, TurnNote } from "../../shared/api/workspace";
+import { MessageDiscussion } from "../../shared/MessageDiscussion";
 import { DisclosureIcon, Icon } from "../../shared/Icon";
 import type { HistoryViewProps } from "./ResearchHistoryView";
 import { FindingOriginals, OriginalContent } from "./HistoryOriginal";
+import { CurrentUses, HistoricalLinks, RevisionNote } from "./HistoryLinks";
 import { ResearchRecordDetail } from "./ResearchRecordDetail";
-import { readableDate, sourceKey, type SourceRef } from "./researchHistoryProjection";
+import { readableDate, sourceKey, workSourceKey, type SourceRef } from "./researchHistoryProjection";
 import { branchesOf } from "./inquiryLayout";
 import { FigurePreview } from "./InquiryMiniature";
 import "./inquiry-graph.css";
@@ -73,7 +75,6 @@ function TurnMessage({ source, view, lead }: { source: HistorySource; view: Prop
     : source.details?.event_kind === "model_completed"
       ? "过程说明"
       : "助手原回复";
-  const related = source.primary_activity_id ?? source.activity_ids?.[0] ?? null;
   const key = sourceKey(source.ref);
   const cited = source.ref.id === view.cited;
   return (
@@ -88,26 +89,33 @@ function TurnMessage({ source, view, lead }: { source: HistorySource; view: Prop
         <Icon name={mine ? "user" : "chat"} size={16} />
         <h4>{title}</h4>
         <time title={readableDate(source.created_at)}>{time(source.created_at)}</time>
-        {view.onDiscuss && (
-          <button
-            type="button"
-            data-evidence={key}
-            title="从这条原内容继续讨论"
-            onClick={() => {
-              view.onSelect({ activity_id: related, source: source.ref });
-              view.onDiscuss?.(
-                { kind: "activity", activity_id: related, source: source.ref },
-                title + "　" + readableDate(source.created_at),
-              );
-            }}
-          >
-            <Icon name="reply" size={15} />
-            从这里继续讨论
-          </button>
-        )}
+        <MessageDiscussion commands={{ onQuote: view.onDiscuss, onContinue: view.onContinue }}
+          eventId={source.ref.id} taskId={source.task_id} researcher={mine} />
       </header>
       <OriginalContent inline source={source.ref} research={view.research} version={view.version} lead={lead && !cited} />
     </section>
+  );
+}
+
+function BaseMaterials({ source, view }: { source: HistorySource; view: Props }) {
+  const inputs = source.base_materials;
+  if (!inputs?.length) return null;
+  const links = inputs.map(({ target, title }) => {
+    const original = savedWork(target, title);
+    return (
+      <button key={original.id} type="button" data-evidence={original.id}
+        title="打开加工前保存的材料版本"
+        onClick={() => view.onOpen(original)}>
+        {title}<Icon name="undock" size={14} />
+      </button>
+    );
+  });
+  if (inputs.length === 1) return <div className="turn-inputs">来源材料{links}</div>;
+  return (
+    <details className="turn-inputs">
+      <summary>来源材料（{inputs.length} 项）</summary>
+      {links}
+    </details>
   );
 }
 
@@ -115,11 +123,11 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
   const items = destinations(source, view.catalog, view.turn.views);
   const report = source.ref.kind === "report";
   const single = items.length === 1 && !items[0].node.target?.artifact_name;
-  const label = report
+  const label = source.work_label ?? (report
     ? "正式报告"
       : source.ref.kind === "code"
         ? "分析"
-        : "成果";
+        : "成果");
   const failed = ["failed", "stopped", "timed_out"].includes(source.status ?? "");
   const finished = source.details?.finished_at;
   function labelFor(item: (typeof items)[number]) {
@@ -138,9 +146,9 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
   const directFigure = items.find(item => item.category === "figure" && labelFor(item) === item.node.title);
   const compact = directFigure && !matched && !failed && !report && items.length <= 2;
   return (
-    <div className={"turn-product" + (compact ? " compact" : "")} data-turn-item={sourceKey(source.ref)}>
+    <div className={"turn-product" + (compact ? " compact" : "")} data-turn-item={workSourceKey(source)}>
       <span title={source.title}>
-        <Icon name={report ? "book" : "chart"} size={16} />
+        <Icon name={report ? "book" : source.target ? "table" : "chart"} size={16} />
         {failed ? "未完成" : source.ref.kind==="code" && source.status==="succeeded" ? "已完成" : label}
         {source.ref.kind==="code" && typeof finished==="string" && (
           <time title={readableDate(finished)}>{new Date(finished).toLocaleTimeString("zh-CN",{hour12:false})}</time>
@@ -151,6 +159,8 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
           <button
             className="turn-direct"
             data-evidence={items[0].node.id}
+            title={source.target?.kind === "material" && source.target.version
+              ? "打开当时保存的版本" : undefined}
             onClick={() => view.onOpen(items[0].node)}
           >
             {items[0].node.target?.visualization_reading ? items[0].node.title : source.title}
@@ -196,7 +206,9 @@ function Product({ source, view, places }: { source: HistorySource; view: Props;
             )}
           </>
         )}
+        <BaseMaterials source={source} view={view} />
         {(single || compact) && !!places.length && view.onLocate && <Locations places={places} visit={view.onLocate} />}
+        <CurrentUses uses={source.current_uses} view={view} empty={source.target ? "暂未关联问题" : undefined} />
       </div>
     </div>
   );
@@ -237,7 +249,7 @@ function JudgmentNote({ note, view, sharedSubject }: { note: TurnNote; view: Pro
     <section className={"turn-note" + (warning ? " changed" : "")} data-turn-item={note.id}>
       <header>
         <strong>{noteLabel(note)}</strong>
-        {note.actor === "user" && <span>研究者</span>}
+        {note.actor && <span>{note.actor === "user" ? "研究者" : "助手"}</span>}
         {historical ? <span>已不再采用</span> : pending ? <span>待复核</span> : sameUse ? <span>仍作依据</span> : null}
         {note.record_id && openRecord(note.record_id, "查看依据")}
       </header>
@@ -370,10 +382,12 @@ export function TurnArticle(view: Props) {
     return q ? [{ question: id, label: q.content.text }] : [];
   });
   const placesFor = (source: HistorySource) => {
+    if (source.current_uses?.length) return [];
     const analysis = source.details?.analysis_id;
     if (typeof analysis !== "string" || !inquiry?.analyses.some((a) => a.id === analysis)) return [];
     return questions
-      .filter((q) => q.content.uses?.some((u) => u.analysis_id === analysis))
+      .filter((q) => q.content.uses?.some((u) => u.analysis_id === analysis &&
+        (!u.table || source.ref.kind === "code" && u.table.run_id === source.ref.id)))
       .map((q) => ({ question: q.id, analysis, label: q.content.text }));
   };
   const first = questions.find((q) => q.id === turn.question_ids?.[0]);
@@ -411,10 +425,17 @@ export function TurnArticle(view: Props) {
   const context = (
     <>
       {common && !subjectInIssue && <p className="turn-shared-subject">{common.question_at_time}</p>}
-      {changes.map(n => n.kind === "clarify"
-        ? <Clarification key={n.id} note={n} query={query} />
-        : <JudgmentNote key={n.id} note={n} view={view} sharedSubject={!!common} />)}
-      {issues.map(n => (
+      {changes.map(n => {
+        if (n.kind === "clarify") return (
+          <div key={n.id}>
+            <Clarification note={n} query={query} />
+            <HistoricalLinks note={n} view={view} />
+          </div>
+        );
+        if (n.edition || n.kind === "sample_design") return <RevisionNote key={n.id} note={n} view={view} />;
+        return <JudgmentNote key={n.id} note={n} view={view} sharedSubject={!!common} />;
+      })}
+      {issues.map(n => n.edition ? <RevisionNote key={n.id} note={n} view={view} /> : (
         <div className="turn-issue" key={n.id} data-turn-item={n.id}>
           <Icon name="tree" size={15} />
           <span>研究问题</span>
@@ -460,6 +481,7 @@ export function TurnArticle(view: Props) {
           <FigurePreview key={JSON.stringify(primary.figure)} research={view.research}
             figure={primary.figure} heading={primary.figure.title}
             visit={(target,title)=>view.onOpen(savedWork(target,title))}/>
+          <CurrentUses uses={primary.run.current_uses} view={view} />
         </section>}
         {alternatives.length>0 && <nav className="turn-related" aria-label="本轮结果图">
           <span>本轮结果图</span>
@@ -473,9 +495,9 @@ export function TurnArticle(view: Props) {
           })}
         </nav>}
         {result.length > 0 && (
-          <section className="turn-works" aria-label="本轮成果">
+          <section className="turn-works" aria-label={question ? "本轮成果" : "保存的成果"}>
             {result.map((s) => (
-              <Product key={sourceKey(s.ref)} source={s} view={view} places={placesFor(s)} />
+              <Product key={workSourceKey(s)} source={s} view={view} places={placesFor(s)} />
             ))}
           </section>
         )}
@@ -533,12 +555,12 @@ export function TurnRecord({
       <div className="turn-header">
         <button onClick={back}>
           <Icon name="arrow-left" size={16} />
-          返回本轮讨论
+          返回研究记录
         </button>
         {view.onDiscuss && (
           <button onClick={() => view.onDiscuss?.({ kind: "activity", activity_id: null, source })}>
             <Icon name="reply" size={16} />
-            从这里继续讨论
+            引用这条记录
           </button>
         )}
       </div>

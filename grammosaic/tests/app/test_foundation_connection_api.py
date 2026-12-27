@@ -2,11 +2,48 @@
 
 from uuid import uuid4
 
+import pytest
+
 from grammosaic.app.assets import DataAssets
 from grammosaic.app.storage import ResearchRecord
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.data.sources.foundation import FoundationData
 from tests.fixtures.foundation import foundation_app as foundation_app  # noqa: F401
+
+
+@pytest.mark.parametrize("failed_first", [False, True])
+def test_asset_retries_join_a_single_inflight_verification(monkeypatch, failed_first):
+    from threading import Event
+    from types import SimpleNamespace
+
+    entered, release = Event(), Event()
+    entered_count = []
+    assets = DataAssets(SimpleNamespace(check=lambda: None))
+
+    def verify():
+        entered_count.append(1)
+        if failed_first and len(entered_count) == 1:
+            raise ValueError("missing installation")
+        entered.set()
+        assert release.wait(10)
+        return {"available": True, "state": "ready"}
+
+    monkeypatch.setattr(assets, "foundation_status", verify)
+    try:
+        if failed_first:
+            assert assets.warmup().exception(timeout=10)
+            assert assets.status()["state"] == "failed"
+        future = assets.warmup(retry=failed_first)
+        assert entered.wait(10)
+        for _ in range(3):
+            assert assets.warmup(retry=True) is future
+            assert assets.status(retry=True)["state"] == "loading"
+        release.set()
+        assert future.result(timeout=10) == assets.status()
+    finally:
+        release.set()
+        assets.close()
+    assert len(entered_count) == 1 + failed_first
 
 
 def test_http_and_assistant_read_same_saved_connections(foundation_app):
@@ -115,6 +152,16 @@ def test_http_and_assistant_read_same_saved_connections(foundation_app):
         identity: all_objects[identity] for identity in identities
     }
     assert len({row["geography"]["area"] for row in objects["items"]}) == 2
+
+    assert all("evidence" not in item for item in objects["items"])
+    location = {"kind": "objects", "object_ids": ["dplace:dplace-dataset-ea:Ie26"]}
+    detail, = read(location)["items"]
+    delivered = compact(tools.call(context, "data.connections", location).model_dump())
+    assert delivered["data"]["value"]["items"] == [detail]
+    candidates = detail["evidence"]["tied_reference_points"]
+    assert {point["reference_id"] for point in candidates} == {"autotyp:848", "autotyp:2391"}
+    assert {point["distance_km"] for point in candidates} == {detail["geography"]["distance_km"]}
+    assert detail["geography"]["reference_id"] == "autotyp:848"
 
     roots = read({"kind": "classification", "limit": 3})
     assert roots["items"]

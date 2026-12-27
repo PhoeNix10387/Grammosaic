@@ -1,7 +1,5 @@
 """Bind foreground questions to the precise turn whose remaining work they affect."""
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Literal
 
 from pydantic import Field
@@ -10,46 +8,9 @@ from sqlalchemy import func, select, text
 from grammosaic.app.research.action_contracts import ActionContext
 from grammosaic.app.storage import EventRow, ResearchRecord, TaskRow, TaskThreadRow, TurnChangeRow
 from grammosaic.platform.contracts import Model
+from grammosaic.research.task_admission import work_ended
 
 InterruptionDisposition = Literal["continue", "fulfilled", "superseded", "stopped"]
-
-
-class QuestionWaiting(Exception):
-    """The next decision belongs after a researcher message already in the queue."""
-
-
-_foreground_action = ContextVar("foreground_action", default=None)
-
-
-@contextmanager
-def foreground_action(task_id, generation):
-    """Only an in-flight foreground tool can yield to its own queued question."""
-    token = _foreground_action.set((task_id, generation))
-    try:
-        yield
-    finally:
-        _foreground_action.reset(token)
-
-
-def yield_if_queued(session, task, *, during_write=False):
-    if during_write and _foreground_action.get() != (task.id, task.generation):
-        return
-    queued = queued_question(task.research_id, task.id, task.generation)
-    if session.scalar(queued.with_only_columns(TaskRow.id)):
-        raise QuestionWaiting
-
-
-def queued_question(research_id, task_id, generation):
-    link = TaskRow.payload["interrupted_work"]
-    return select(TaskRow).where(
-        TaskRow.research_id == research_id,
-        TaskRow.status == "queued",
-        TaskRow.payload["origin"].as_string() == "user",
-        link["task_id"].as_string() == task_id,
-        link["generation"].as_integer() == generation,
-    ).order_by(
-        TaskRow.payload["session_context"]["through_event"].as_integer(), TaskRow.id
-    ).limit(1)
 
 
 class WorkResolution(Model):
@@ -58,11 +19,7 @@ class WorkResolution(Model):
     by: ActionContext
 
 
-def work_ended(row):
-    return (row.payload.get("work_resolution") or {}).get("generation") == row.generation
-
-
-def _waiting_on_results(row):
+def _promised_results(row):
     from grammosaic.research.background_work import pending_delivery_ids
 
     return row.status == "succeeded" and (
@@ -71,14 +28,19 @@ def _waiting_on_results(row):
     )
 
 
-def foreground_target(session, research_id, parent):
-    if parent is not None and _waiting_on_results(parent):
-        # An explicit reply to a waiting message applies to its current delivery.
-        # An unrelated new question has no such authority.
-        from grammosaic.research.background_work import latest_background_turn
+def _waiting_on_results(session, row):
+    from grammosaic.research.background_work import has_pending_handoff, inherited_background_link
 
-        parent = latest_background_turn(session, parent)
-    elif parent is None:
+    # A local answer settles the notice that woke it. A separate calculation
+    # from the same request can still be running or awaiting its first notice.
+    return _promised_results(row) or (
+        row.status == "succeeded" and inherited_background_link(row) is not None
+        and has_pending_handoff(session, row)
+    )
+
+
+def foreground_target(session, research_id, parent):
+    if parent is None:
         # Several questions can arrive before the executor starts the first one.
         # Bind them to the original work, even when previous questions are queued.
         parent = session.scalar(
@@ -99,20 +61,29 @@ def foreground_target(session, research_id, parent):
         )
     if (
         parent
-        and parent.status in {"queued", "running"}
+        and parent.status in {"queued", "running", "succeeded"}
         and (linked := parent.payload.get("interrupted_work"))
+        and not _waiting_on_results(session, parent)
+        and not work_ended(parent)
+        and not parent.payload.get("withdrawn")
     ):
-        original = session.get(TaskRow, linked["task_id"])
-        if (
-            original
-            and original.generation == linked["generation"]
-            and (original.status in {"queued", "running"} or _waiting_on_results(original))
-        ):
+        # Replying to an explanation keeps that answer as the discussion parent.
+        # Only its still-live original attempt can supply remaining work.
+        original = remaining_work(session, research_id, linked)
+        if original and original.status in {"queued", "running", "succeeded"}:
             parent = original
+    if parent is not None and parent.status == "succeeded":
+        from grammosaic.research.background_work import (
+            inherited_background_link,
+            latest_background_turn,
+        )
+
+        if _promised_results(parent) or inherited_background_link(parent):
+            parent = latest_background_turn(session, parent)
     if (
         parent
         and parent.research_id == research_id
-        and (parent.status in {"queued", "running"} or _waiting_on_results(parent))
+        and (parent.status in {"queued", "running"} or _waiting_on_results(session, parent))
         and not work_ended(parent)
         and not parent.payload.get("worker")
         and not parent.payload.get("withdrawn")
@@ -134,7 +105,7 @@ def remaining_work(session, research_id, link):
         return None
     if (
         original.status in {"queued", "running", "waiting_for_input", "stopping"}
-        or _waiting_on_results(original)
+        or _waiting_on_results(session, original)
     ):
         return original
     return None
@@ -142,8 +113,7 @@ def remaining_work(session, research_id, link):
 
 def resolve(store, session, question, disposition):
     """Apply a saved follow-up decision once, under the writer lock."""
-    from grammosaic.app.research.user_messages import bound_user_message
-    from grammosaic.assistant.tasks.session import preserve_user_request
+    from grammosaic.app.research.user_messages import bound_user_message, preserve_user_request
     from grammosaic.research import background_work
     from grammosaic.research.delegations import complete_reply, find, put, revised_request
     from grammosaic.research.workspace import now
@@ -295,7 +265,7 @@ def take_reply(store, research_id, link, question):
         if (cursor and cursor.generation == reply.generation
                 and cursor.borrowed_from == link and cursor.thread_id
                 and value["reply"] and reply.payload.get("user_message_event_id")):
-            from grammosaic.assistant.tasks.session import history_read_link
+            from grammosaic.research.task_history import history_read_link
 
             event = session.scalar(select(func.max(EventRow.id)).where(
                 EventRow.task_id == reply.id,

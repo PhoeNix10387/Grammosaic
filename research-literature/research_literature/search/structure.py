@@ -20,10 +20,17 @@ def source_address(query):
     """Only standalone addresses select a locator. A longer question stays an open search."""
     value = unicodedata.normalize("NFKC", query).strip()
     url = re.fullmatch(
-        r"https?://(?:www\.)?wals\.info/(feature|chapter)/([0-9a-z]+)/?", value, re.I
+        r"https?://(?:www\.)?wals\.info/(feature|chapter)/([0-9a-z]+)/?(?:#[^\s]*)?",
+        value,
+        re.I | re.ASCII,
     )
     if url:
-        value = "wals " + ("chapter " if url[1].lower() == "chapter" else "") + url[2]
+        # Map viewport/section fragments do not establish a narrower source location.
+        if url[1].lower() == "chapter" and re.fullmatch(r"s?[0-9]+", url[2], re.I):
+            return "chapter", "wals", url[2].lower()
+        if url[1].lower() == "feature" and re.fullmatch(r"[0-9]+[a-z]", url[2], re.I):
+            return "measurement", "wals", url[2].upper()
+        return None
     match = re.fullmatch(
         r"(?:(?P<db>[\w-]+)[\s:/.-]+)?(?:(?:variable|map|feature|图)[\s:.-]*)?(?P<id>\d+[a-z])",
         value,
@@ -37,7 +44,7 @@ def source_address(query):
             match["id"].upper(),
         )
     chapter = re.fullmatch(
-        r"([\w-]+)[\s:/.-]*(?:(?:ch(?:apter)?\.?[\s:.-]+|第\s*)(s?\d+)\s*章?|(s?\d+)\s*章)",
+        r"(wals|[\w-]+?)[\s:/.-]*(?:(?:ch(?:apter)?\.?[\s:.-]+|第\s*)(s?\d+)\s*章?|(s?\d+)\s*章)",
         value,
         re.I,
     )

@@ -49,6 +49,37 @@ def command(**kwargs):
     )
 
 
+def test_worker_admission_failure_reconciles_without_starting_program(
+    background, monkeypatch, caplog
+):
+    from threading import Event
+
+    from grammosaic.research.completion_retry import CompletionRetry
+
+    service, owner, study, context, executor = background
+    job = code.execute(service, owner, study, command(), context)
+    delivered = Event()
+    service.code_completed = lambda *_: delivered.set()
+    service.completion_retry = CompletionRetry(delay=0.01)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("private path")
+
+    monkeypatch.setattr(code, "writing", unavailable)
+    monkeypatch.setattr(code, "_invoke", lambda *_: pytest.fail("unexpected calculation"))
+    try:
+        with pytest.raises(OSError):
+            executor.run()
+        assert job.id in caplog.text and "OSError" in caplog.text
+        assert "private" not in caplog.text
+        assert delivered.wait(5)
+        result = code.read_run(service, owner, study, job.id)
+        assert result.status == "failed" and not result.started_at and not result.artifacts
+        assert "private" not in result.error
+    finally:
+        service.completion_retry.close()
+
+
 def test_queued_receipt_freezes_inputs_and_survives_successful_origin(background):
     service, owner, research, context, executor = background
     callbacks = []

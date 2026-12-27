@@ -90,16 +90,19 @@ class MaterialProcessingDraft(Model):
     layout: ProcessingLayoutDraft | None = None
     editor: str | None = None
     scopes: ProcessingScopesDraft | None = None
+    saved_scope_sides: list[Literal["language", "society"]] = Field(default_factory=list)
     reductionId: str | None = None
+    selected_components: list[int] = Field(default_factory=list)
+    component_material_ids: list[str] = Field(default_factory=list)
 
 
 class ProcessingPage(Model):
-    id: str
+    id: str = Field(min_length=1)
+    revision: int = Field(default=0, ge=0)
     title: str
     material_ids: list[str] = Field(min_length=1)
     mode: Literal["transform", "scope", "reduction"]
     draft: MaterialProcessingDraft = Field(default_factory=MaterialProcessingDraft)
-    open: bool = True
     source_trial_id: str | None = None
     source_exploration_id: str | None = None
 
@@ -108,6 +111,17 @@ class ProcessingPage(Model):
         if len(set(self.material_ids)) != len(self.material_ids):
             raise ValueError("Processing inputs must be distinct materials")
         return self
+
+
+class SaveProcessingDraft(Operation):
+    page: ProcessingPage
+    discard: bool = False
+
+
+class ProcessingDraftOut(Model):
+    research_id: str
+    page: ProcessingPage
+    discarded: bool
 
 
 class ViewState(Model):
@@ -124,7 +138,7 @@ class ViewState(Model):
     )
     explorations: list[ExplorationPage] = Field(default_factory=list)
     active_exploration_id: str | None = None
-    processing_pages: list[ProcessingPage] = Field(default_factory=list)
+    open_processing_ids: list[str] = Field(default_factory=list)
     active_processing_id: str | None = None
 
     candidates: CandidateDraft | None = None
@@ -137,13 +151,14 @@ class ViewState(Model):
     inspector_collapsed: bool | None = None
     card: Measurement | None = None
     card_material_id: str | None = None
+    card_adoption_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     inspector: Literal["members", "evidence", "assistant"] = "assistant"
     reader: ReaderState | None = None
 
     @model_validator(mode="after")
     def unique_processing_pages(self):
-        ids = {page.id for page in self.processing_pages}
-        if len(ids) != len(self.processing_pages):
+        ids = set(self.open_processing_ids)
+        if len(ids) != len(self.open_processing_ids):
             raise ValueError("Processing page IDs must be unique")
         if self.active_processing_id is not None and self.active_processing_id not in ids:
             raise ValueError("Active processing page must exist")

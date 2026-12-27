@@ -59,10 +59,35 @@
     "url": "https://doi.org/10.1111/j.1751-5823.2010.00103.x",
     "supports": "Donor-based imputation, donor selection and uncertainty. The study must justify its donor groups."
   },
+  "whole-group-donor": {
+    "citation": "Office for National Statistics (2022). Item editing and imputation process for Census 2021, England and Wales, Imputation groups.",
+    "url": "https://www.ons.gov.uk/peoplepopulationandcommunity/populationandmigration/populationestimates/methodologies/itemeditingandimputationprocessforcensus2021englandandwales",
+    "supports": "Precedent for jointly borrowing within equal-sized households. The social grouping, matching strata, draw probabilities and exchangeability assumptions in this analysis require separate justification."
+  },
+  "beta-binomial": {
+    "citation": "Jansen & Holling (2023). Random-effects meta-analysis models for the odds ratio in the case of rare events under different data-generating models. Biometrical Journal, section 2.4.",
+    "url": "https://doi.org/10.1002/bimj.202200132",
+    "supports": "Beta-binomial parameterization by a group mean and intraclass correlation. The choice of correlation, prior, external validity and missingness assumptions are specific to this analysis."
+  },
   "simulation-performance": {
     "citation": "Morris, White & Crowther (2019). Using simulation studies to evaluate statistical methods. Statistics in Medicine 38, 2074–2102.",
     "url": "https://doi.org/10.1002/sim.8086",
     "supports": "Define the data-generating process, target and performance measures, and quantify Monte Carlo uncertainty across replications."
+  },
+  "unit-weighting": {
+    "citation": "Williamson, Datta & Satten (2003). Marginal analyses of clustered data when cluster size is informative. Biometrics 59, 36–42.",
+    "url": "https://doi.org/10.1111/1541-0420.00005",
+    "supports": "Inverse cluster size gives each cluster the same total weight. Here the analyst defines the counted unit and the allocation frame. No estimating equation or variance model is fitted."
+  },
+  "within-group-weighting": {
+    "citation": "Huang & Leroux (2011). Informative cluster sizes for subcluster-level covariates and weighted generalized estimating equations. Biometrics 67, 843–851.",
+    "url": "https://doi.org/10.1111/j.1541-0420.2010.01542.x",
+    "supports": "Equation 3 uses the inverse count at a given covariate level inside a cluster. Here this allocation describes observed unit–group combinations only. It never fills an absent combination."
+  },
+  "direct-standardization": {
+    "citation": "Anderson & Rosenberg (1998). Age Standardization of Death Rates. National Vital Statistics Reports 47(3), p. 3.",
+    "url": "https://wonder.cdc.gov/controller/pdf/nvsr47_03.pdf#page=3",
+    "supports": "Apply the same stratum weights to both groups before comparing their averages. The strata, target masses and overlap requirements are study decisions."
   },
   "observation-weighting": {
     "citation": "Seaman & White (2013). Review of inverse probability weighting for dealing with missing data. Statistical Methods in Medical Research 22, 278–295.",
@@ -142,22 +167,22 @@
   "typology-spatial": {
     "citation": "Shcherbakova et al. (2023). Societies of strangers do not speak less complex languages.",
     "url": "https://doi.org/10.1126/sciadv.adf7704",
-    "supports": "Applied linguistic precedent for comparing spatial scales. Read with the 2024 correction when discussing distances."
+    "supports": "Spatiophylogenetic modeling, Building random effects. Compare local and regional dependence in a linguistic study. Read with the 2024 correction before using its sample or distances."
   },
   "typology-erratum": {
     "citation": "Science Advances (2024). Editor’s note and erratum for “Societies of strangers do not speak less complex languages”.",
     "url": "https://doi.org/10.1126/sciadv.adn6113",
-    "supports": "Correction to geographic distance calculation in the cited application."
+    "supports": "Data changes and Methodological changes. Missing speaker counts changed the analysis samples. Great-circle distances replaced planar distances across the antimeridian."
   },
   "typology-settings": {
-    "citation": "Shcherbakova et al. R-INLA analysis setup.",
-    "url": "https://github.com/OlenaShcherbakova/Sociodemographic_factors_complexity/blob/main/set_up_inla.R",
-    "supports": "Original spatial settings in the published linguistic application."
+    "citation": "Shcherbakova et al. R-INLA analysis setup, set_up_inla.R, commit 3abede8, lines 4–6.",
+    "url": "https://github.com/OlenaShcherbakova/Sociodemographic_factors_complexity/blob/3abede874ed1ad57751ca01f7e0094a7df159675/set_up_inla.R#L4-L6",
+    "supports": "The script sets κ to 1 and local and regional φ to 1.25 and 17. These settings provide no kilometre thresholds for a new SPDE prior."
   },
   "spde-parameters": {
     "citation": "R-INLA. inla.spde2.pcmatern.",
     "url": "https://www.r-inla.org/learnmore/docs/reference/inla.spde2.pcmatern.html",
-    "supports": "Parameter meanings and tail probabilities for the R-INLA Matérn PC-prior constructor."
+    "supports": "Arguments prior.range and prior.sigma. Specify a lower tail for range and an upper tail for marginal standard deviation. Choose thresholds, units and probabilities for the study."
   },
   "loo": {
     "citation": "Vehtari, Gelman & Gabry (2017). Practical Bayesian model evaluation using leave-one-out cross-validation and WAIC.",

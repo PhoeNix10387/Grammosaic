@@ -1,3 +1,18 @@
+# Use the same citation, URL and supported step as the Python result writers.
+method_references <- function(..., catalogue = Sys.getenv("RESEARCH_REFERENCES")) {
+  keys <- unique(c(...))
+  if (!length(keys)) return(list())
+  if (!is.character(keys) || anyNA(keys) || any(!nzchar(keys)))
+    stop("Use nonempty method keys.")
+  study <- c("typology-spatial", "typology-erratum")
+  if (any(keys %in% c(study, "typology-settings"))) keys <- union(keys, study)
+  if (!nzchar(catalogue)) stop("Supply the path to method_references.json.")
+  entries <- jsonlite::read_json(catalogue)
+  missing <- setdiff(keys, names(entries))
+  if (length(missing)) stop("Unknown method: ", paste(missing, collapse = ", "))
+  unname(entries[keys])
+}
+
 # Reference original artifacts from any R analysis. Keep array fields as lists.
 save_results <- function(path, title, items, unassigned = list()) {
   if (!requireNamespace("jsonlite", quietly = TRUE)) stop("Install jsonlite to write JSON.")

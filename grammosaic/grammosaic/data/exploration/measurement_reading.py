@@ -3,7 +3,26 @@
 import json
 from math import isfinite
 
+from grammosaic.data.measurements.semantics import code_key
 from grammosaic.data.measurements.semantics import numeric_measurement as numeric_definition
+from grammosaic.errors import InvalidInputError
+
+
+def display_codes(values, column):
+    """Resolve a text-only selector to its unique original code in this column."""
+    codes = {}
+    for value in values:
+        if value is None:
+            continue
+        text = str(value)
+        original = codes.setdefault(text, value)
+        if type(original) is not type(value) and code_key(original) != code_key(value):
+            raise InvalidInputError(
+                f"Ambiguous category {text!r} in {column}. The original codes "
+                f"{code_key(original)} and {code_key(value)} have the same display text. "
+                "Assign distinct category codes before selecting or grouping them."
+            )
+    return codes
 
 
 def measurement_value(definition, *, value, code, physical_state, semantic, interpretations=()):
@@ -31,9 +50,11 @@ def observation_status(value, semantic):
 
 def observation_value(definition, interpreted, *, interpretations=()):
     observation = interpreted.observation
+    if observation.conditions.get("number_error") is not None:
+        return None
     return measurement_value(
         definition,
-        value=observation.value,
+        value=observation.conditions.get("value_number", observation.value),
         code=observation.code,
         physical_state=observation.physical_state,
         semantic=interpreted.semantic,

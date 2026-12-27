@@ -32,6 +32,7 @@ from grammosaic.app.storage import (
     CodeWorkingRunRow,
     EventRow,
     ReceiptRecord,
+    RevisionRecord,
     TaskRow,
 )
 from grammosaic.errors import (
@@ -50,7 +51,6 @@ from grammosaic.research import (
     code_progress,
 )
 from grammosaic.research.code_cases import CalculationCase, CaseKey, CaseOutcome
-from grammosaic.research.knowledge import borrowing
 from grammosaic.research.code_inputs import (
     CodeFileInput,
     CodeValueInput,
@@ -64,9 +64,10 @@ from grammosaic.research.code_scheduling import cancel_after_commit
 from grammosaic.research.code_views import CodeViewSummary
 from grammosaic.research.code_workspace import WorkspaceSnapshot, mounted_script, resolve_snapshot
 from grammosaic.research.execution_timing import ExecutionTiming, measured_command, observe
+from grammosaic.research.knowledge import borrowing
 from grammosaic.research.objects import ChoiceOrigin, Operation
 from grammosaic.research.operation_basis import OperationBasis, record_operation, resolve_basis
-from grammosaic.research.private_files import private_directory, writing
+from grammosaic.research.private_files import private_directory, remove_tree, writing
 from grammosaic.research.workspace import now
 
 ChoiceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
@@ -202,7 +203,10 @@ class CodeArtifact(Model):
     science: ScienceSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     view_error: str | None = None
     pairing_counts: dict[str, int] | None = None
-    unresolved_row_links: list[str] | None = Field(default=None, exclude_if=lambda v: not v)
+    unresolved_row_links: list[code_basis.UnresolvedRowLink] | None = Field(
+        default=None, exclude_if=lambda v: not v
+    )
+    session_link_count: int | None = Field(default=None, ge=1, exclude_if=lambda v: v is None)
     origin: Literal["execution", "authored_view"] = "execution"
     created_at: str | None = None
 
@@ -259,6 +263,15 @@ class CodeRun(CodeSettings):
         return self
 
 
+class CodeOutputLink(Model):
+    """A declared input bound to a published file. Row selections stay in the execution."""
+
+    name: str
+    output: str
+    source_rows_column: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    rowwise: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class CodeRunSummary(Model):
     """Workspace inventory; original command and execution details are read on demand."""
 
@@ -276,6 +289,7 @@ class CodeRunSummary(Model):
     exit_code: int | None = None
     error: str | None = None
     artifacts: list[CodeArtifact] = Field(default_factory=list)
+    output_links: list[CodeOutputLink] = Field(default_factory=list, exclude_if=lambda v: not v)
     case_results: list[CaseOutcome] | None = None
     dependency_ids: list[str] | None = None
     progress: code_progress.RunProgress | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -322,24 +336,19 @@ def _validate_artifact_location(row, artifact_name, row_indices, selection_ids):
         raise InvalidInputError("所选图形对象只能指向已保存的交互视图。")
 
 
+_INTERNAL_FIELDS = {
+    "chart_operations", "task_context", "delivery_context", "continuation_task_id",
+    "background_notice", "artifact_replacements",
+}
+
+
 def _output(record, payload):
     """Project actual ownership once; persisted command fields retain retry identity."""
     from grammosaic.research.analyses import owner_of
 
     return CodeRun.model_validate(
         {
-            **{
-                key: value
-                for key, value in payload.items()
-                if key
-                not in {
-                    "chart_operations",
-                    "task_context",
-                    "continuation_task_id",
-                    "background_notice",
-                    "artifact_replacements",
-                }
-            },
+            **{key: value for key, value in payload.items() if key not in _INTERNAL_FIELDS},
             "analysis_id": owner_of(record, "code_run_ids", payload["id"]),
         }
     )
@@ -353,11 +362,18 @@ def list_runs(service, owner, research_id):
         # Select only inventory fields in SQL: loading the JSON payload would also
         # decode every original input dataset on each workspace refresh.
         fields = [
-            name for name in CodeRunSummary.model_fields if name not in {"analysis_id", "progress"}
+            name for name in CodeRunSummary.model_fields
+            if name not in {"analysis_id", "progress", "output_links"}
         ]
         rows = session.execute(
             select(
                 *(CodeRunRow.payload[name].label(name) for name in fields),
+                code_basis.array_fields(CodeRunRow, "resolved_files", {"name": "name"}),
+                code_basis.array_fields(
+                    CodeRunRow,
+                    "science_choices.calculation_inputs",
+                    {name: name for name in CodeOutputLink.model_fields},
+                ).label("declarations"),
                 CodeExitRow.run_id.label("sealed"),
             ).outerjoin(CodeExitRow, CodeExitRow.run_id == CodeRunRow.id)
             .where(CodeRunRow.research_id == research_id)
@@ -366,6 +382,18 @@ def list_runs(service, owner, research_id):
         for row in rows:
             values = dict(row)
             sealed = values.pop("sealed")
+            mounts = values.pop("resolved_files")
+            declarations = values.pop("declarations")
+            if declarations:
+                projected = {
+                    **values,
+                    "resolved_files": mounts,
+                    "science_choices": {"calculation_inputs": declarations},
+                }
+                values["output_links"] = [
+                    use for _, use in code_basis.bound_inputs(projected)
+                    if use["output"] != "stdout"
+                ]
             values["analysis_id"] = owner_of(record, "code_run_ids", row["id"])
             summary = CodeRunSummary.model_validate(values)
             result.append(code_progress.update(service, summary, sealed=bool(sealed)))
@@ -373,11 +401,15 @@ def list_runs(service, owner, research_id):
 
 
 def pairing_directory(service, owner, research_id):
-    """Read only the small frozen summaries of current pairing tables, without loading observations."""
+    (
+        "Read only the small frozen summaries of current pairing tables, "
+        "without loading observations."
+    )
     with service.database.session() as session:
         service.require_owner(session, owner, research_id)
         rows = session.execute(text("""
-            SELECT r.id, json_extract(r.payload,'$.title'), json_extract(r.payload,'$.science_choices.sample_selection'),
+            SELECT r.id, json_extract(r.payload,'$.title'), """
+            """json_extract(r.payload,'$.science_choices.sample_selection'),
                    json_extract(a.value,'$.name') AS name,
                    json_extract(a.value,'$.pairing_counts') AS counts
             FROM workspace_code_runs r, json_each(r.payload,'$.artifacts') a
@@ -436,7 +468,10 @@ def revision_source(service, owner, research_id, head, analysis_id=None):
             helpers = dict(snapshot["files"])
             helpers.pop(snapshot["entry"])
             if mounted_script(entry) in {mounted_script(name) for name in helpers}:
-                raise InvalidInputError("The entry name collides with an inherited helper. Choose a different working filename.")
+                raise InvalidInputError(
+                    "The entry name collides with an inherited helper. "
+                    "Choose a different working filename."
+                )
     return (
         WorkspaceSnapshot(entry=entry, files={entry: head["revision"], **helpers}),
         origin,
@@ -568,7 +603,9 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
                         WHERE json_extract(f.value,'$.kind')='artifact'
                           AND json_extract(f.value,'$.run_id')=:run
                           AND json_extract(f.value,'$.artifact_name')=:name)
-                """), {"research": research_id, "run": original.run_id, "name": original.name}).mappings()
+                """), {
+                    "research": research_id, "run": original.run_id, "name": original.name
+                }).mappings()
             ]
             result["prior_table_figures"] = [
                 dict(item) for item in session.execute(text("""
@@ -578,7 +615,9 @@ def replace_artifact(service, owner, research_id, command, *, task_context=None)
                     WHERE r.research_id=:research AND
                           coalesce(json_extract(a.value,'$.view.chart.source.run_id'),r.id)=:run AND
                           json_extract(a.value,'$.view.chart.source.artifact_name')=:name
-                """), {"research": research_id, "run": original.run_id, "name": original.name}).mappings()
+                """), {
+                    "research": research_id, "run": original.run_id, "name": original.name
+                }).mappings()
             ]
         session.add(
             ReceiptRecord(
@@ -764,8 +803,10 @@ def _kill(process):
 
 
 def _record_code_work(session, run_row):
+    from grammosaic.research.background_work import responsible_turn
+
     run = run_row.payload
-    context = run.get("task_context")
+    context = responsible_turn(run)
     if context is None:
         return
     task = session.get(TaskRow, context["task_id"])
@@ -859,7 +900,8 @@ def _execution_source(service, owner, research_id, command):
             raise ConflictError("Saved source no longer matches the recorded program.")
     if origin:
         previous = read_run_fields(
-            service, owner, research_id, origin, "files", "resolved_files", "inputs", "source_refs", "assessment"
+            service, owner, research_id, origin,
+            "files", "resolved_files", "inputs", "source_refs", "assessment"
         )
         if not command.assessment:
             fields["assessment"] = previous["assessment"]
@@ -920,20 +962,9 @@ def _execute(service, owner, research_id, command, task_context):
             )
         )
         if previous:
-            result = CodeRun.model_validate(
-                {
-                    key: value
-                    for key, value in previous.payload.items()
-                    if key
-                    not in {
-                        "chart_operations",
-                        "task_context",
-                        "continuation_task_id",
-                        "background_notice",
-                        "artifact_replacements",
-                    }
-                }
-            )
+            result = CodeRun.model_validate({
+                k: v for k, v in previous.payload.items() if k not in _INTERNAL_FIELDS
+            })
             saved = result.model_dump()
             if result.auto_background:
                 saved["background"] = False
@@ -999,7 +1030,6 @@ def _execute(service, owner, research_id, command, task_context):
                 service, owner, research_id, run.files, root / "files"
             )
             code_dependencies.freeze_files(root, run, scripts, serialized)
-        borrowing.register(service, owner, run, task_context)
         (root / "work" / "files").mkdir()
         (root / "work" / "files.json").touch()
         (root / "input.json").write_text(serialized, encoding="utf-8")
@@ -1029,12 +1059,16 @@ def _execute(service, owner, research_id, command, task_context):
         with service.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             service.require_owner(session, owner, research_id)
-            _check_execution_task(service, session, research_id, task_context, run.background)
             row = _row(session, research_id, run.id)
             if not _accepts_result(row, run, task_context):
                 return _output(service.owned(session, owner, research_id), row.payload)
+            _check_execution_task(
+                service, session, research_id, task_context, run.background,
+                row.payload.get("delivery_context"),
+            )
+            borrowing.register(session, owner, run, task_context)
             run.queued_at = now()
-            row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+            _save_execution(row, run)
             _record_code_work(session, row)
             if binding_id is not None and not run.dependency_ids:
                 session.get(CodeWorkingRunRow, binding_id).ready = True
@@ -1090,12 +1124,32 @@ def _delivery_mode(run, row):
     run.auto_background = row.payload.get("auto_background", False)
 
 
-def _check_execution_task(service, session, research_id, context, background):
+def _save_execution(row, run):
+    # A question may have been answered since the process was admitted.
+    # Never replace a committed transfer with the worker's earlier snapshot.
+    row.payload = {
+        **run.model_dump(mode="json"),
+        **{k: v for k, v in row.payload.items() if k in _INTERNAL_FIELDS},
+    }
+
+
+def _check_execution_task(service, session, research_id, context, background, assigned=None):
     if not background or context is None:
         # The run was admitted when its row was committed. Later questions
         # interrupt the next decision, not this run's bookkeeping or result.
         return service.check_task(session, research_id, context, existing_run=True)
     task = session.get(TaskRow, context["task_id"])
+    if assigned:
+        if (
+            task is None or task.research_id != research_id
+            or task.payload.get("withdrawn")
+            or context["generation"] >= task.payload.get(
+                "withdrawn_from_generation", context["generation"] + 1
+            )
+        ):
+            raise StaleVersionError("原消息已撤回，后台计算已停止。")
+        context = assigned
+        task = session.get(TaskRow, context["task_id"])
     identity = context.get("delegation_id") or (task.payload.get("delegation_id") if task else None)
     if identity:
         from grammosaic.app.storage import ResearchRecord
@@ -1131,7 +1185,12 @@ def _check_execution_task(service, session, research_id, context, background):
         task is None
         or task.research_id != research_id
         or task.generation != context["generation"]
-        or task.status not in {"running", "succeeded", "waiting_for_input"}
+        # A replacement answer can sit in the queue while an already approved
+        # command finishes. A queued task cannot itself issue a new command.
+        or (
+            task.status not in {"running", "succeeded", "waiting_for_input"}
+            and not (assigned and task.status in {"queued", "failed", "interrupted"})
+        )
     ):
         raise StaleVersionError("助手任务已停止或执行代次已改变，后台计算已停止。")
     return task
@@ -1199,6 +1258,30 @@ def _work(service, owner, research_id, run, args, task_context, executable):
             )
     except NotFoundError:
         return None
+    except Exception as error:
+        logging.getLogger(__name__).error(
+            "Calculation worker failed for %s (%s)", run.id, diagnostic(error)
+        )
+        # Registration after program exit already has a separate sealed receipt.
+        # Only reconcile admission here. Never dispatch the program a second time.
+        if run.status == "queued" and (retry := getattr(service, "completion_retry", None)):
+            retry.defer(
+                ("launch_failure", run.id), _record_launch_failure,
+                service, owner, research_id, run.id, run.operation_id, task_context,
+            )
+        raise
+
+
+def _record_launch_failure(service, owner, research_id, run_id, operation_id, task_context):
+    with service.database.session() as session:
+        record = service.owned(session, owner, research_id)
+        row = _row(session, research_id, run_id)
+        if row.operation_id != operation_id or row.payload["status"] != "queued":
+            return
+        run = _output(record, row.payload)
+    run.status, run.error = "failed", "计算未能启动，未自动重复执行。"
+    run.finished_at = now()
+    _publish(service, owner, research_id, run, task_context, notify=True)
 
 
 def _run_calculation(service, owner, research_id, run, args, task_context, executable):
@@ -1215,15 +1298,16 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
                     CodeRunRow.payload["status"].as_string(),
                     CodeRunRow.payload["error"].as_string(),
                     CodeRunRow.payload["background"].as_boolean(),
+                    CodeRunRow.payload["delivery_context"],
                 ).where(CodeRunRow.id == run.id, CodeRunRow.research_id == research_id)
             ).one_or_none()
             if current is None:
                 raise NotFoundError("本研究中没有该代码运行")
-            status, error, background = current
+            status, error, background, assigned = current
             if status == "stopped":
                 raise ConflictError(error or "Code execution stopped")
             borrowing.check(session, owner, borrowed)
-            _check_execution_task(service, session, research_id, task_context, background)
+            _check_execution_task(service, session, research_id, task_context, background, assigned)
 
     try:
         active()
@@ -1234,7 +1318,9 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
                 with run.timing.measure("bind_ms"):
                     code_dependencies.bind(service, owner, root, run)
             except (NotFoundError, ConflictError) as error:
-                raise InvalidInputError("Upstream product lost or changed before binding") from error
+                raise InvalidInputError(
+                    "Upstream product lost or changed before binding"
+                ) from error
 
         try:
             with run.timing.measure("environment_ms"):
@@ -1254,17 +1340,29 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             if not _accepts_result(row, run, task_context):
                 return _output(service.owned(session, owner, research_id), row.payload)
             _delivery_mode(run, row)
-            _check_execution_task(service, session, research_id, task_context, run.background)
+            _check_execution_task(
+                service, session, research_id, task_context, run.background,
+                row.payload.get("delivery_context"),
+            )
             previous = row.payload["status"]
             run.status = "running"
             run.started_at = now()
+            if run.assessment:
+                # The first revision's random identity stays with the study. The
+                # worker must not be able to derive its row order from a mount path.
+                order_seed = session.scalars(
+                    select(RevisionRecord.id)
+                    .where(RevisionRecord.research_id == research_id)
+                    .order_by(RevisionRecord.version)
+                    .limit(1)
+                ).one()
             if run.dependency_ids and run.workspace_snapshot and not run.repeat_run_id:
                 binding = session.scalar(
                     select(CodeWorkingRunRow).where(CodeWorkingRunRow.run_id == run.id)
                 )
                 if binding:
                     binding.ready = True
-            row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+            _save_execution(row, run)
             if previous != run.status:
                 _record_code_work(session, row)
             session.commit()
@@ -1274,9 +1372,14 @@ def _run_calculation(service, owner, research_id, run, args, task_context, execu
             if run.assessment:
                 from .assessment import evaluate
 
-                evaluate(root, run, lambda argv: _invoke(
-                    argv, stdout, stderr, active, deadline, run.timing, cancelled
-                ), **({"frame": next(iter(overlays.values()))} if overlays else {}))
+                evaluate(
+                    root, run,
+                    lambda argv: _invoke(
+                        argv, stdout, stderr, active, deadline, run.timing, cancelled
+                    ),
+                    order_seed=order_seed,
+                    frame=next(iter(overlays.values())) if overlays else None,
+                )
                 run.exit_code = 0
             else:
                 if run.language == "python":
@@ -1337,6 +1440,20 @@ def _has_publishable_result(run):
     return code_dependencies.has_products(run.status, run.case_results, run.artifacts)
 
 
+def discard_unpublished_files(service, research_id, run_id):
+    """The child has exited. Retain the frozen command, never its rejected output."""
+    root = _root(service, research_id, run_id)
+    if root.is_symlink():
+        raise OSError("Unexpected link to a code run")
+    for name in ("stdout.txt", "stderr.txt", "work"):
+        remove_tree(root / name)
+    # Keep proof of exit through the gap between committing a stop and
+    # removing its files. Recovery must be able to verify them after a crash.
+    with service.database.session() as session:
+        code_completion.consume(session, run_id)
+        session.commit()
+
+
 def _publish(service, owner, research_id, run, task_context, *, notify):
     """Register the exact collected outputs, including their scientific readings."""
     row_links = []
@@ -1346,9 +1463,10 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         from grammosaic.research.code_views import attach_views
 
         with run.timing.measure("indexing_ms"):
-            row_links = attach_views(service, owner, research_id, run)
+            row_links = index_links(_root(service, research_id, run.id), run)
+            marks = attach_views(service, owner, research_id, run, record_links=row_links)
             attach_results(service, owner, research_id, run)
-            row_links.extend(index_links(_root(service, research_id, run.id), run))
+            row_links.extend(marks)
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
         row = session.get(CodeRunRow, run.id)
@@ -1362,26 +1480,37 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         if not _accepts_result(row, run, task_context):
             # The stop transaction precedes the worker reaping its process. Only
             # finish the timing observation, never its outputs, delivery or status.
-            if (
-                row.payload["status"] == "stopped"
-                and _same_execution(row, run, task_context)
-                and run.started_at and run.started_at == row.payload.get("started_at")
-                and run.timing.processes > row.payload["timing"]["processes"]
-            ):
-                row.payload = {**row.payload, "timing": run.timing.model_dump(mode="json")}
+            if row.payload["status"] == "stopped" and _same_execution(row, run, task_context):
+                if (
+                    run.started_at and run.started_at == row.payload.get("started_at")
+                    and run.timing.processes > row.payload["timing"]["processes"]
+                ):
+                    row.payload = {**row.payload, "timing": run.timing.model_dump(mode="json")}
                 result = _output(record, row.payload)
                 session.commit()
+                discard_unpublished_files(service, research_id, run.id)
                 return result
             return _output(record, row.payload)
         _delivery_mode(run, row)
         previous = row.payload["status"]
+        assigned = row.payload.get("delivery_context")
         try:
             borrowing.check(session, owner, borrowing.identities(run))
-            _check_execution_task(service, session, research_id, task_context, run.background)
+            responsible = _check_execution_task(
+                service, session, research_id, task_context, run.background, assigned
+            )
         except ConflictError as error:
             run.status, run.error = "stopped", str(error)
-        run.timing.registered_at = now()
-        row.payload = {**run.model_dump(mode="json"), "task_context": task_context}
+        if run.status == "stopped":
+            # The process can have produced output just before a withdrawal.
+            # Project the admitted command, not the attempted publication.
+            run = _output(record, row.payload).model_copy(update={
+                "status": "stopped", "error": run.error, "finished_at": run.finished_at,
+                "timing": run.timing,
+            })
+        else:
+            run.timing.registered_at = now()
+        _save_execution(row, run)
         if row_links and _has_publishable_result(run):
             session.add_all(row_links)
         if previous != run.status:
@@ -1389,7 +1518,7 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
         if run.background and run.status != "stopped" and task_context:
             from grammosaic.research.background_work import mark
 
-            mark(row, task_context.get("delegation_id"))
+            mark(row, task_context.get("delegation_id") or responsible.payload.get("delegation_id"))
         if _has_publishable_result(run):
             record_operation(
                 session,
@@ -1418,16 +1547,18 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
                 ],
                 targets=[{"kind": "code", "id": run.id}],
             )
-        if run.started_at:
+        if run.started_at and run.status != "stopped":
             code_completion.consume(session, run.id)
         result = _output(record, row.payload)
         session.commit()
+    if run.status == "stopped":
+        discard_unpublished_files(service, research_id, run.id)
     if registered := getattr(service.numerical_executor, "registered", None):
         registered(run.id, unavailable=not _has_publishable_result(run))
     callback = getattr(service, "code_completed", None)
     if notify and run.background and run.status != "stopped" and callback is not None:
         try:
-            callback(owner, research_id, run.id, task_context)
+            callback(owner, research_id, run.id, assigned or task_context)
         except Exception as error:
             logging.getLogger(__name__).error(
                 "Code completion delivery failed for %s (%s)", run.id, diagnostic(error)
@@ -1435,24 +1566,29 @@ def _publish(service, owner, research_id, run, task_context, *, notify):
             if retry := getattr(service, "completion_retry", None):
                 retry.defer(
                     ("callback", run.id), _retry_callback, service, owner, research_id,
-                    run.id, task_context,
+                    run.id, assigned or task_context,
                 )
     return result
 
 
 def _retry_callback(service, owner, research_id, run_id, context):
+    from grammosaic.research.background_work import responsible_turn
+
     current = read_run_fields(
-        service, owner, research_id, run_id, "status", "task_context", "continuation_task_id"
+        service, owner, research_id, run_id,
+        "status", "task_context", "delivery_context", "continuation_task_id",
     )
     if (
         current["status"] in {"succeeded", "failed", "timed_out"}
-        and current["task_context"] == context and not current["continuation_task_id"]
+        and responsible_turn(current) == context and not current["continuation_task_id"]
     ):
         service.code_completed(owner, research_id, run_id, context)
 
 
 def recover(service, *, shutting_down=False):
     """Restore saved launch state without automatically executing an arbitrary script twice."""
+    from grammosaic.research.background_work import mark, responsible_turn
+
     unresolved = set() if shutting_down else code_completion.restore(service)
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -1484,10 +1620,12 @@ def recover(service, *, shutting_down=False):
                     if row.id in unresolved else notice[stage]
                 ),
             }
-            if row.payload.get("background") and (context := row.payload.get("task_context")):
-                from grammosaic.research.background_work import mark
-
-                mark(row, context.get("delegation_id"))
+            if row.payload.get("background") and (context := responsible_turn(row.payload)):
+                recipient = session.get(TaskRow, context["task_id"])
+                delegation = context.get("delegation_id")
+                if recipient and recipient.generation == context["generation"]:
+                    delegation = delegation or recipient.payload.get("delegation_id")
+                mark(row, delegation)
                 row.payload = {
                     **row.payload,
                     "background_notice": {
@@ -1516,6 +1654,8 @@ def _safe_file(root, name):
 
 
 def _artifacts(root, run, *, completed_cases=None):
+    from grammosaic.research.table_links import csv_session_link_count
+
     research_id, run_id = run.research_id, run.id
     directory = root / "work" / "outputs"
     results = []
@@ -1562,20 +1702,25 @@ def _artifacts(root, run, *, completed_cases=None):
                 pairing = summarize_pairing(path)
             except (ValueError, TypeError, csv.Error) as exc:
                 error = f"Pairing summary unavailable: {exc}"
+        data = path.read_bytes()
         results.append(
             CodeArtifact(
                 name=name,
                 pairing_counts=pairing,
                 view_error=error,
                 media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                size=path.stat().st_size,
-                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                size=len(data),
+                sha256=hashlib.sha256(data).hexdigest(),
+                session_link_count=(
+                    csv_session_link_count(data) if name.lower().endswith(".csv") else None
+                ),
                 url=(
                     f"/api/researches/{quote(research_id, safe='')}/code-runs/"
                     f"{run_id}/files/{quote(name)}"
                 ),
             )
         )
+        del data
     return results
 
 
@@ -1683,7 +1828,9 @@ def _bound_assignment_summary(payload, run_id, name):
                 examples[value] = society_id
         return {"counts": dict(counts), "unknown_records": unknown, "example_ids": examples}
 
-    languages = Counter(row["language_object_id"] for row in matched if row.get("language_object_id"))
+    languages = Counter(
+        row["language_object_id"] for row in matched if row.get("language_object_id")
+    )
     reasons = groups(
         matched,
         selected_reason,
@@ -1703,12 +1850,18 @@ def _bound_assignment_summary(payload, run_id, name):
             "linked_society_count": languages[repeated],
             "example_societies": [
                 endpoint(societies, row["society_object_id"])
-                for row in islice((r for r in matched if r.get("language_object_id") == repeated), 2)
+                for row in islice(
+                    (r for r in matched if r.get("language_object_id") == repeated), 2
+                )
             ],
         }
     return {
         "shared_language_example": shared_example,
-        "count_scope": "A match connects a source society record to a language record. Several societies can select the same language. Availability of specific measurements is assessed separately.",
+        "count_scope": (
+            "A match connects a source society record to a language record. "
+            "Several societies can select the same language. "
+            "Availability of specific measurements is assessed separately."
+        ),
         "society_records": len(payload["societies"]),
         "language_records": len(payload["languages"]),
         "assignment_records": len(matches),
@@ -1726,7 +1879,8 @@ def _bound_assignment_summary(payload, run_id, name):
         ),
         "selected_candidate_reasons": reasons,
         "selected_qualifications": groups(
-            matched, lambda row: row.get("qualification"), ("exact_glottocode", "language_to_dialect")
+            matched, lambda row: row.get("qualification"),
+            ("exact_glottocode", "language_to_dialect")
         ),
         "example_decisions": example_decisions,
         "candidate_detail": {
@@ -1752,6 +1906,14 @@ def _bound_assignment_summary(payload, run_id, name):
     }
 
 
+def verified_input_bytes(service, research_id, run_id, item):
+    """The caller resolves the owned run and its saved input manifest first."""
+    data = _safe_file(_root(service, research_id, run_id) / "files", item.name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != item.sha256:
+        raise ConflictError("Saved code input changed")
+    return data
+
+
 def read_bound_input(service, run, name, *, pointer=None):
     from grammosaic.research.code_inputs import (
         file_preview,
@@ -1768,9 +1930,7 @@ def read_bound_input(service, run, name, *, pointer=None):
             "mount_again": frozen_mount(run.id, name),
             "read": {"tool": "knowledge.rows", "arguments": {"id": item.provenance["edition_id"]}},
         }
-    data = _safe_file(_root(service, run.research_id, run.id) / "files", item.name).read_bytes()
-    if hashlib.sha256(data).hexdigest() != item.sha256:
-        raise ConflictError("Saved code input changed")
+    data = verified_input_bytes(service, run.research_id, run.id, item)
     if pointer:
         from grammosaic.research.knowledge.scope import public_record
 
@@ -1798,7 +1958,8 @@ def read_bound_assignment(service, run, name, society_id=None):
     if item is None:
         if any(artifact.name == name for artifact in run.artifacts):
             raise InvalidInputError(
-                f"{name!r} is a saved output. Read it with code.artifact(run_id={run.id!r}, name={name!r})."
+                f"{name!r} is a saved output. "
+                f"Read it with code.artifact(run_id={run.id!r}, name={name!r})."
             )
         from grammosaic.research.code_inputs import matching_input_read
 
@@ -1840,7 +2001,9 @@ def read_bound_assignment(service, run, name, society_id=None):
                                        if r["object_id"] == match["language_object_id"]), None),
         }
         result["original_records"] = original
-        result["decision_example"] = explain_assignment({**original, "candidates": candidates or []})
+        result["decision_example"] = explain_assignment(
+            {**original, "candidates": candidates or []}
+        )
         result["candidates"] = candidates
     return result
 

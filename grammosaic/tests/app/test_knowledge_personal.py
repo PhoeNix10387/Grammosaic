@@ -4,9 +4,9 @@ import sqlite3
 
 from grammosaic.app.research.user_messages import record_user_message
 from grammosaic.app.storage import ResearchRecord, TaskRow
-from grammosaic.assistant.tasks.turn_changes import restore_changes
 from grammosaic.assistant.tools.dispatcher import ResearchTools
 from grammosaic.research import privacy
+from grammosaic.research.turn_changes import restore_changes
 from scripts.ops.restore_workspace import restore_runtime, snapshot_runtime
 from tests.fixtures.knowledge import entry, note, ok, receipt, save, study, upload  # noqa: F401
 from tests.fixtures.workspace import create, op

@@ -1,6 +1,5 @@
 """A readable result and its exact checks, both from one frozen comparison."""
 
-from decimal import Decimal
 from html import escape
 from itertools import groupby
 
@@ -10,6 +9,7 @@ from grammosaic.research.key_comparisons import (
     ResolvedKeyComparison,
     ResolvedWeightedComparisonGroup,
     percent_text,
+    weight_text,
 )
 from grammosaic.research.objects import RecordTarget
 
@@ -101,15 +101,7 @@ def _shared_context(item):
     )
 
 
-def _weight(number):
-    """Mark rounding explicitly. Exact decimal cells remain in the disclosure."""
-    compact = format(number, ".6g")
-    if number == Decimal(compact):
-        return compact
-    return "≈" + compact
-
-
-def _row(comparison, record, *, charts, link, attachments):
+def _row(comparison, record, *, charts, link, attachments, downloads):
     from grammosaic.app.code_reports import render_weighted_sources
 
     def value(text, target, *, chart=False):
@@ -131,7 +123,10 @@ def _row(comparison, record, *, charts, link, attachments):
                 f"分母取自{escape(_count_source(group.denominator))}。</li>"
             )
         else:
-            counts = f"权重和 {_weight(group.numerator_weight)}/{_weight(group.denominator_weight)}"
+            counts = (
+                f"权重和 {weight_text(group.numerator_weight)}/"
+                f"{weight_text(group.denominator_weight)}"
+            )
         cells.append((label, value(rate, _table_rows([group])) + f"<small>{counts}</small>"))
     if comparison.difference is not None:
         table = _table_rows(groups)
@@ -140,7 +135,7 @@ def _row(comparison, record, *, charts, link, attachments):
         cells.append(("前者减后者", value(change, chart or table, chart=bool(chart))))
 
     if comparison.weighting:
-        details = render_weighted_sources(comparison, attachments)
+        details = render_weighted_sources(comparison, attachments, downloads)
     else:
         details = (
             "<details><summary>计算与原表位置</summary>"
@@ -177,12 +172,16 @@ def _reading(items, **context):
     )
 
 
-def render_comparisons(selected, *, charts, link, attachments, identify=None):
+def render_comparisons(selected, *, charts, link, attachments, identify=None, downloads=None):
     """Group adjacent outcomes at one use, never across separate claims or figures."""
     html = []
+    if downloads is None:
+        downloads = set()
     for _, adjacent in groupby(selected, key=_shared_context):
         items = list(adjacent)
-        reading = _reading(items, charts=charts, link=link, attachments=attachments)
+        reading = _reading(
+            items, charts=charts, link=link, attachments=attachments, downloads=downloads
+        )
         if identify:
             reading = f'<div id="{identify(items)}">{reading}</div>'
         html.append(reading)

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, Field, StrictInt, model_validator
 
 from grammosaic.platform.contracts import Model
 
@@ -58,7 +58,10 @@ class LossPattern(Model):
         "society_without_language",
         "unresolved_correspondence",
         "single",
-    ]
+    ] = Field(description=(
+        "single means a one-column sample. For multiple columns, matching the same "
+        "language or society counts as connected, even if some values are unavailable."
+    ))
     unavailable: list[str] = Field(
         description="Exact unavailable columns on present endpoints. Empty means none."
     )
@@ -107,7 +110,7 @@ class AuditPosition(Model):
         ]
         | None
     ) = None
-    site_indices: list[int] | None = Field(
+    site_indices: list[StrictInt] | None = Field(
         default=None,
         description="Exact positions in the frozen exploration's sample_sites, not in a page.",
     )
@@ -121,6 +124,10 @@ class AuditPosition(Model):
         for filters in (self.base_codes, self.codes):
             if len({f.column_id for f in filters}) != len(filters):
                 raise ValueError("List all included codes for a column together.")
+        if len(set(self.by)) != len(self.by):
+            raise ValueError("Use each grouping dimension only once.")
+        if self.pattern and len(set(self.pattern.unavailable)) != len(self.pattern.unavailable):
+            raise ValueError("List each unavailable column only once.")
         if self.group is not None and (not self.by or len(self.by) != len(self.group)):
             raise ValueError("Supply one key per grouping dimension.")
         if self.condition_state and not self.condition:

@@ -2,9 +2,9 @@
 
 from copy import deepcopy
 
-from grammosaic.app.evidence.references import resolve
 from grammosaic.assistant.workflows.analysis_evidence import EvidenceHandles
 from grammosaic.assistant.workflows.tool_feedback import compact
+from grammosaic.research.evidence_readings import resolve
 
 
 def test_group_details_remain_addressable_without_repeating_them_in_overview():

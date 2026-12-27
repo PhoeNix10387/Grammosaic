@@ -2,14 +2,15 @@
 
 from typing import Annotated, Literal
 
-from fastapi import Depends
+from fastapi import Depends, Query
 
 from grammosaic.app.research.contracts import ResearchOut
 from grammosaic.data.exploration import ExplorationResult
 from grammosaic.data.exploration.sample_comparison import SampleComparison
 from grammosaic.data.exploration.types import ReductionFit, TransformComparison, TransformProduct
+from grammosaic.data.measurements.models import ContentReference
 from grammosaic.platform.contracts import Model
-from grammosaic.research import inquiry, judgment_decisions, judgment_evolution
+from grammosaic.research import inquiry, judgment_decisions, judgment_evolution, member_lists
 from grammosaic.research.activities import Activity, AssociateSources, HistoryOverview, SaveActivity
 from grammosaic.research.analyses import ResearchAnalysis, SaveAnalysis
 from grammosaic.research.choices import (
@@ -24,6 +25,11 @@ from grammosaic.research.data_connections import ConnectionQuery, read_connectio
 from grammosaic.research.delegations import StartResearchDelegation, start_research
 from grammosaic.research.delivery import ReplyDelivery, ReportDelivery
 from grammosaic.research.evidence_trace import EvidenceTrace, read_trace
+from grammosaic.research.exploration_selection import (
+    ReadSelectedSites,
+    SelectionComparison,
+    compare_selection,
+)
 from grammosaic.research.history_reading import ActivityWorkCatalog, HistoryReading, activity_work
 from grammosaic.research.history_turns import HistoryTurns, read_turns
 from grammosaic.research.judgment_state import (
@@ -34,11 +40,14 @@ from grammosaic.research.judgment_state import (
     QuestionChange,
 )
 from grammosaic.research.masking_reading import ValidationPage, ValidationRead, read_validation
+from grammosaic.research.material_index import TableDirectory, table_directory
 from grammosaic.research.material_scope import MaterialScopeOptions, research_scope_options
 from grammosaic.research.measurement_interpretations import (
+    MaterialReadingSummary,
     MeasurementReading,
     SaveMeasurementInterpretation,
     SourceMeasurementReading,
+    reading_summaries,
 )
 from grammosaic.research.objects import (
     AddBagVariables,
@@ -67,6 +76,7 @@ from grammosaic.research.record_views import ResearchFinding
 from grammosaic.research.sample_design import SampleDesign, form_sample
 from grammosaic.research.sample_diagnosis import diagnose_sample
 from grammosaic.research.sample_filters import AuditQuery
+from grammosaic.research.sample_uses import SampleLinks, sample_uses
 from grammosaic.research.source_excerpts import SourceExcerpt, read_excerpts
 from grammosaic.research.web_readings import WebDocument, web_documents
 
@@ -108,9 +118,13 @@ def install_routes(app, research, user):
 
     @app.post(base + "/evidence/trace", response_model=EvidenceTrace)
     def trace_evidence(
-        research_id: str, body: RecordTarget, current: CurrentUser, include_page: bool = False
+        research_id: str, body: RecordTarget, current: CurrentUser, include_page: bool = False,
+        member_offset: Annotated[int, Query(ge=0)] = 0,
     ):
-        return read_trace(research, current.id, research_id, body, include_page=include_page)
+        return read_trace(
+            research, current.id, research_id, body,
+            include_page=include_page, member_offset=member_offset,
+        )
 
     @app.post(base + "/evidence/excerpts", response_model=list[SourceExcerpt | None])
     def selected_excerpts(research_id: str, body: list[RecordTarget], current: CurrentUser):
@@ -232,10 +246,11 @@ def install_routes(app, research, user):
     @app.get(base + "/history/turns", response_model=HistoryTurns, response_model_exclude_none=True)
     def research_history_turns(
         research_id: str, current: CurrentUser, query: str | None = None,
+        question_id: str | None = None,
         after: str | None = None, before: str | None = None, offset: int = 0, limit: int = 30,
     ):
         return read_turns(
-            research, current.id, research_id, query=query,
+            research, current.id, research_id, query=query, question_id=question_id,
             after=after, before=before, offset=offset, limit=limit,
         )
 
@@ -484,6 +499,17 @@ def install_routes(app, research, user):
     ):
         return diagnose_sample(research, current.id, research_id, body, atlas=atlas)
 
+    @app.get(
+        base + "/materials/tables", response_model=TableDirectory, response_model_exclude_none=True
+    )
+    def saved_tables(research_id: str, current: CurrentUser):
+        return table_directory(research, current.id, research_id)
+
+    @app.get(base + "/materials/uses", response_model=SampleLinks, response_model_exclude_none=True)
+    def saved_sample_uses(research_id: str, current: CurrentUser):
+        with research.database.session() as session:
+            return sample_uses(session, research.owned(session, current.id, research_id))
+
     @app.post(base + "/samples/form")
     def sample_form(research_id: str, body: SampleDesign, current: CurrentUser):
         return form_sample(research, current.id, research_id, body)
@@ -516,9 +542,42 @@ def install_routes(app, research, user):
     def explore(research_id: str, body: ResearchExplorationQuery, current: CurrentUser):
         return research.read_exploration(current.id, research_id, body)
 
+    @app.post(base + "/exploration/selection", response_model=SelectionComparison)
+    def selected_sites(research_id: str, body: ReadSelectedSites, current: CurrentUser):
+        return compare_selection(research, current.id, research_id, body)
+
+    @app.get(base + "/member-lists", response_model=list[member_lists.MemberListSummary])
+    def member_directory(research_id: str, current: CurrentUser):
+        return member_lists.directory(research, current.id, research_id)
+
+    @app.get(base + "/member-lists/rule-fields", response_model=member_lists.RuleFields)
+    def rule_fields(research_id: str, sample_ref: str, current: CurrentUser):
+        return member_lists.rule_fields(research, current.id, research_id, sample_ref)
+
+    @app.get(base + "/member-lists/{ref}", response_model=member_lists.MemberListPage)
+    def member_list(research_id: str, ref: str, current: CurrentUser):
+        return member_lists.read_list(research, current.id, research_id, ref)
+
+    @app.post(base + "/member-lists", response_model=member_lists.MemberListPage)
+    def keep_members(research_id: str, body: member_lists.KeepMemberList, current: CurrentUser):
+        return member_lists.keep(research, current.id, research_id, body)
+
+    @app.post(base + "/member-lists/reapply", response_model=member_lists.MemberListPage)
+    def reapply_rule(research_id: str, body: member_lists.ReapplyMemberList, current: CurrentUser):
+        return member_lists.reapply(research, current.id, research_id, body)
+
+    @app.post(base + "/materials/readings", response_model=list[MaterialReadingSummary])
+    def material_readings(research_id: str, body: list[ContentReference], current: CurrentUser):
+        return reading_summaries(research, current.id, research_id, body)
+
     @app.get(base + "/materials/{material_id}/interpretation", response_model=MeasurementReading)
-    def measurement_reading(research_id: str, material_id: str, current: CurrentUser):
-        return research.measurement_reading(current.id, research_id, material_id)
+    def measurement_reading(
+        research_id: str, material_id: str, current: CurrentUser,
+        adoption_digest: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+    ):
+        return research.measurement_reading(
+            current.id, research_id, material_id, adoption_digest=adoption_digest
+        )
 
     @app.put(base + "/materials/{material_id}/interpretation", response_model=MeasurementReading)
     def interpret_measurement(

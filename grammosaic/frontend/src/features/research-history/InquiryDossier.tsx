@@ -3,13 +3,19 @@ import { comparisonsFor, ResearchComparison } from "./ResearchComparisons";
 import { Icon } from "../../shared/Icon";
 import { ComparisonDirectory } from "./InquiryMiniature";
 import { QuestionJudgments } from "./QuestionJudgments";
+import { QuestionHistory } from "./QuestionLink";
+import { OriginalLinks } from "./InquirySources";
+import { describe } from "../evidence/EvidenceReader";
+import { AnalysisReadingLink } from "./AnalysisReadingLink";
+import { codePart, codeTarget, fileReading, readingKey } from "../evidence/codeLocator";
 import {
   analysisName,
+  findingLabel,
   basis,
   position,
   relation,
   roles,
-  sameTable,
+  relations,
   type Branch,
   type Card,
   type Fact,
@@ -52,7 +58,7 @@ export function InquiryDossier({
   const selected = comparisons.find((c) => c.id === detail.comparison);
   const current = cards.find((c) => c.analysis.id === detail.analysis);
   const work = current?.analysis;
-  const usage = question && work && relation(question, work.id);
+  const usages = question && work ? relations(question, work.id) : [];
   const combined = overview.findings?.find((f) => f.id === detail.combined);
   const entries = combined
     ? [combined]
@@ -98,14 +104,15 @@ export function InquiryDossier({
           返回研究图
         </button>
         <h3>{header}</h3>
-        {question && overview.judgment_questions?.includes(question.id) && (
+        {question && <QuestionHistory id={question.id} />}
+        {question && (overview.judgment_questions?.includes(question.id) || !!question.content.evidence_uses?.length) && (
           <button
             type="button"
             aria-pressed={!work && !selected}
             onClick={() => open({ question: question.id })}
           >
             <Icon name="overview" size={16} />
-            判断与变化
+            {overview.judgment_questions?.includes(question.id) ? "判断与变化" : "本题资料"}
           </button>
         )}
         {combined && (
@@ -156,7 +163,7 @@ export function InquiryDossier({
             >
               <span>
                 <small>{role ? roles[role] : "分析"}</small>
-                {analysisName(a, overview, reading.fact)}
+                {analysisName(a, overview, reading.fact, question)}
               </span>
               <Icon name="chevron-right" size={15} />
             </button>
@@ -175,13 +182,20 @@ export function InquiryDossier({
         <section aria-label="分析与判断依据" key={work?.id ?? question?.id}>
           {work ? (
             <>
-              <h3 title={work.title}>{analysisName(work, overview, current?.reading.fact)}</h3>
-              {usage && <p>{usage.purpose}</p>}
+              <h3 title={work.title}>{analysisName(work, overview, current?.reading.fact, question)}</h3>
+              {usages.map((usage, index) => (
+                <div className="graph-reading-purpose" key={index}>
+                  <p>{usage.role && <strong>{roles[usage.role]}　</strong>}{usage.purpose}</p>
+                  {usage.table && <div className="graph-visits">
+                    <AnalysisReadingLink analysis={work} reading={usage.table} visit={visit} />
+                  </div>}
+                </div>
+              ))}
               {!question &&
                 current?.all.map(({ q }) => {
-                  const use = relation(q, work.id);
+                  const uses = relations(q, work.id);
                   return (
-                    use && (
+                    !!uses.length && (
                       <button
                         type="button"
                         className="graph-use"
@@ -192,7 +206,7 @@ export function InquiryDossier({
                       >
                         <span>
                           <strong>{q.content.text}</strong>
-                          {use.purpose}
+                          {uses.length === 1 ? uses[0].purpose : `${uses.length} 处用途`}
                         </span>
                         <Icon name="chevron-right" size={15} />
                       </button>
@@ -210,36 +224,15 @@ export function InquiryDossier({
                   <Icon name="undock" size={15} />
                   打开完整分析
                 </button>
-                {usage?.table &&
-                  (work.tables.some((t) => sameTable(t, usage.table!)) ? (
-                    <button
-                      type="button"
-                      data-evidence={JSON.stringify(usage.table)}
-                      onClick={() =>
-                        visit(
-                          {
-                            kind: "code",
-                            id: usage.table!.run_id,
-                            artifact_name: usage.table!.artifact_name,
-                          },
-                          usage.table!.artifact_name,
-                        )
-                      }
-                    >
-                      <Icon name="table" size={15} />
-                      打开原表　{usage.table.artifact_name}
-                    </button>
-                  ) : (
-                    <span>这项用途对应的原表暂不可用</span>
-                  ))}
               </div>
             </>
           ) : (
-            <h3>判断依据</h3>
+            <h3>{question?.content.evidence_uses?.length && !facts.length ? "直接引用的资料" : "判断依据"}</h3>
           )}
           {question?.clarification && (
             <p className="graph-note">{question.clarification}</p>
           )}
+          {!work && question && <OriginalLinks branch={question} visit={visit} />}
           {!work &&
             combined &&
             combined.positions.map((p) => {
@@ -274,9 +267,7 @@ export function InquiryDossier({
           ) : (
             facts.map((f) => (
               <article key={f.id}>
-                {position(f, question?.id)?.status === "pending" && (
-                  <strong>需复核</strong>
-                )}
+                <small>{findingLabel(f, position(f, question?.id))}</small>
                 {f.judgment_kind === "hypothesis" && (
                   <strong>待检验的解释</strong>
                 )}
@@ -286,6 +277,22 @@ export function InquiryDossier({
                   <p className="graph-note">{f.qualification}</p>
                 )}
                 <ComparisonDirectory fact={f} visit={visit} />
+                {f.readings?.map((target, i) => {
+                  const reading = fileReading(target);
+                  if (reading && usages.some((use) => use.table && readingKey(use.table) === readingKey(reading)))
+                    return null;
+                  const name = target.kind === "code"
+                    ? [target.artifact_name || "运行记录", codePart(target), target.column, target.pointer]
+                        .filter(Boolean).join("　")
+                    : target.kind === "passage" ? "查看引文 " + (i + 1) : describe(target);
+                  return (
+                    <button key={i} type="button" data-evidence={f.id + "/source/" + i} onClick={() =>
+                      visit(reading ? codeTarget(reading) : { kind: "evidence", id: target.id, location: target }, name)
+                    }>
+                      {name}<Icon name="arrow-right" size={15} />
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   data-evidence={f.id}
@@ -332,6 +339,8 @@ export function InquiryDossier({
                 >
                   <Icon name="chart" size={16} />
                   {v.title}
+                  {work.figures?.some(other => other !== v && other.title === v.title) &&
+                    "　运行 " + v.run_id.slice(-8)}
                   <Icon name="arrow-right" size={15} />
                 </button>
               ))}

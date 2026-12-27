@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { components } from "../../shared/api/generated";
 import type { CodeRun } from "../../shared/api/code";
+import { TraceButton } from "../evidence/EvidenceReader";
 import { CommonSampleDialog } from "../samples/CommonSampleDialog";
 
 const inputKinds: Record<
@@ -28,7 +29,7 @@ const inputKinds: Record<
 export function CalculationInputs({
   run,
 }: {
-  run: Pick<CodeRun, "research_id" | "resolved_files">;
+  run: Pick<CodeRun, "id" | "research_id" | "resolved_files">;
 }) {
   const files = run.resolved_files;
   const [originalSample, setOriginalSample] = useState<{
@@ -67,6 +68,9 @@ export function CalculationInputs({
               <strong>{file.name}</strong> <small>{file.format}</small>
               {file.rows != null &&
                 `，${file.rows}${file.kind === "materials" || file.kind === "observations" ? " 行观察" : " 项"}`}
+              <TraceButton research={run.research_id}
+                target={{ kind: "input", id: run.id, artifact_name: file.name }}
+                label="查看冻结输入" />
               <p>
                 {file.kind === "common_sample" &&
                 typeof file.provenance?.sample_ref === "string" ? (

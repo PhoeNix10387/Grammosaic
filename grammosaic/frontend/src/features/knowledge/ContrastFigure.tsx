@@ -30,6 +30,10 @@ type Step = {
 };
 type Frame = {
   criteria: S["Frame"];
+  unit?: string;
+  key?: string[];
+  key_meanings?: Record<string, string>;
+  scope?: string | null;
   revision: number;
   title: string;
   outcome_meaning: string;
@@ -43,14 +47,16 @@ type Frame = {
 };
 export type Comparison = {
   event: string;
-  unit: string;
+  unit: string | null;
+  identity?: { status: string; reason: string };
+  key_alignment?: S["KeyAlignment"] | null;
   question: string;
   changed_conditions: string[];
   left: Frame;
   right: Frame;
   stages: Step[];
   fixed_outcome: boolean | null;
-  membership: { shared: number; left_only: number; right_only: number };
+  membership: { shared: number; left_only: number; right_only: number } | null;
   changes: Record<string, number>;
   directions: { from: Group; to: Group; count: number }[];
 };
@@ -60,6 +66,8 @@ type Query = {
   contribution?: S["Contribution"];
 };
 type Member = {
+  key?: string[];
+  language_id?: string | null;
   value: string | null;
   group?: Group | null;
   target?: Target;
@@ -69,7 +77,8 @@ type Member = {
 type Records = {
   records: { key: string[]; left?: Member; right?: Member }[];
   next_offset?: number;
-  matched: number;
+  matched: number | null;
+  identity?: Comparison["identity"];
 };
 type Props = {
   research: string;
@@ -96,6 +105,12 @@ const describeGroup = (f: Frame, k: Group) =>
 const weight = (n: number | null) =>
   n == null ? "超出范围" : Number(n.toPrecision(8)).toString();
 
+export function recordLabel(left: string[], right?: string[]) {
+  return right && JSON.stringify(left) !== JSON.stringify(right)
+    ? left.join(" / ") + " ↔ " + right.join(" / ")
+    : left.join(" / ");
+}
+
 function Members({
   research,
   data,
@@ -109,6 +124,7 @@ function Members({
     right: data.right.criteria,
     question: data.question,
     event: data.event,
+    key_alignment: data.key_alignment,
     view: query.view,
     contribution: query.contribution,
     limit: 10,
@@ -124,11 +140,15 @@ function Members({
   );
   const page = result.value;
   function cell(frame: Frame, row?: Member) {
-    if (!row) return <span>原表没有此项</span>;
+    if (!row)
+      return data.membership && page?.identity?.status !== "unresolved"
+        ? "无对应记录"
+        : "未作对应";
     const label = row.excluded_by.length
       ? row.excluded_by.map((x) => reason[x] ?? x).join("、")
       : [
           row.group ? describeGroup(frame, row.group) : null,
+          frame.criteria.language ? (row.language_id ?? "语言标识未定") : null,
           row.value === data.event && frame.outcome_label
             ? frame.outcome_label
             : row.value,
@@ -153,27 +173,31 @@ function Members({
       <div className="knowledge-controls">
         <strong>
           {query.label}
-          {page ? "　" + page.matched + " 条" : ""}
+          {page?.matched != null &&
+          (query.contribution || query.view === "excluded")
+            ? "　" + page.matched + " 条"
+            : ""}
         </strong>
         <button type="button" className="text-button" onClick={close}>
           收起清单
         </button>
       </div>
       <ReadFeedback label="成员清单" {...result} />
-      {page && (
+      {page && page.matched == null && <p>{page.identity?.reason}</p>}
+      {page?.matched != null && (
         <>
           <table>
             <thead>
               <tr>
-                <th>{data.unit}</th>
+                <th>记录键</th>
                 <th>{data.left.criteria.label}</th>
                 <th>{data.right.criteria.label}</th>
               </tr>
             </thead>
             <tbody>
               {page.records.map((r) => (
-                <tr key={JSON.stringify(r.key)}>
-                  <th>{r.key.join(" / ")}</th>
+                <tr key={JSON.stringify([!!r.left, r.key])}>
+                  <th>{recordLabel(r.key, r.right?.key)}</th>
                   <td>{cell(data.left, r.left)}</td>
                   <td>{cell(data.right, r.right)}</td>
                 </tr>
@@ -216,7 +240,7 @@ export function ContrastFigure({
   const citation = pointer?.match(/^\/data\/value\/stages\/(\d+)/)?.[1];
   const selected = (i: number) => citation != null && i === Number(citation);
   const two = !!data.left.criteria.group;
-  const { shared, left_only, right_only } = data.membership;
+  const { shared, left_only, right_only } = data.membership ?? {};
   const button = (query: Query) => (
     <button
       type="button"
@@ -242,7 +266,7 @@ export function ContrastFigure({
       <div className="contrast-intro">
         <strong>{data.question}</strong>
         <p>
-          以{data.unit}为单位，
+          {data.unit ? "以" + data.unit + "为单位，" : "分别按两边的单位，"}
           {data.left.outcome_label &&
           data.left.outcome_label === data.right.outcome_label
             ? "比较“" + data.left.outcome_label + "”的比例。"
@@ -268,7 +292,17 @@ export function ContrastFigure({
             : ""}
         </p>
       </div>
-      {!shared && <p>两边没有共同记录，无法区分更换判据和更换样本的影响。</p>}
+      {!data.membership && (
+        <p>{data.identity?.reason}仅列出各表的估计，暂不分解变化。</p>
+      )}
+      {shared === 0 && (
+        <p>两边没有共同记录，无法区分更换判据和更换样本的影响。</p>
+      )}
+      {data.key_alignment && (
+        <p>
+          {data.identity?.reason}对应依据为{data.key_alignment.basis}
+        </p>
+      )}
       {data.stages.map((step, i) => {
         if (!step.show && !selected(i)) return null;
         const frame = data[step.origin],
@@ -282,7 +316,7 @@ export function ContrastFigure({
             <div className="contrast-heading">
               <b>{step.label}</b>
               <small>
-                {step.scope}　{step.units} 个{data.unit}
+                {step.scope}　{step.units} 个{frame.unit ?? data.unit}
                 {step.language_ids != null
                   ? "，涉及 " + step.language_ids + " 个语言标识"
                   : ""}
@@ -361,7 +395,7 @@ export function ContrastFigure({
       })}
       <small>点分子看符合条件的记录，点分母看本组全部已观察记录。</small>
       <div className="knowledge-controls">
-        {button({ view: "shared", label: "共同 " + shared })}
+        {shared != null && button({ view: "shared", label: "共同 " + shared })}
         {!!data.changes.group_changed &&
           button({
             view: "group_changed",
@@ -396,6 +430,12 @@ export function ContrastFigure({
           {data.fixed_outcome
             ? "共同记录的结果值不变。"
             : "共同记录中 " + data.changes.value_changed + " 条结果值改变。"}
+          {!!data.changes.language_cluster_changed &&
+            data.left.criteria.language &&
+            data.right.criteria.language &&
+            "有 " +
+              data.changes.language_cluster_changed +
+              " 条记录的语言标识不同。"}
           {!!data.changed_conditions?.length &&
             "涉及" + data.changed_conditions.join("、") + "。"}
           {(data.changed_conditions?.length > 1 ||
@@ -410,6 +450,20 @@ export function ContrastFigure({
             <b>
               {f.criteria.label}　{f.title}（第 {f.revision} 版）
             </b>
+            {f.scope && <p>{f.scope}</p>}
+            {f.key && (
+              <p>
+                记录键为{" "}
+                {f.key
+                  .map((k) =>
+                    f.key_meanings?.[k]
+                      ? k + "（" + f.key_meanings[k] + "）"
+                      : k,
+                  )
+                  .join("、")}
+                。
+              </p>
+            )}
             <p>
               {f.group_meaning && f.group_meaning + "。"}
               {f.criteria.group &&

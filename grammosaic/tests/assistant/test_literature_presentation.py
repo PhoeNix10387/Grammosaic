@@ -73,7 +73,7 @@ def test_readable_work_has_a_direct_reader_without_requiring_a_search_index():
 
 
 def catalogue_reread(original, pointer):
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
 
     root = original["result_ref"]
     reference = root + ("#" + pointer if pointer else "")
@@ -276,8 +276,8 @@ def test_selected_reader_directory_and_quote_boundaries():
         following = library.contents(document, offset=page["next_offset"], limit=1)
         assert following["offset"] == 1 and following["total"] == page["total"]
         assert following["units"][0]["id"] != page["units"][0]["id"]
-        from grammosaic.app.evidence.references import selected_source_observation
         from grammosaic.assistant.tasks.writing_sources import source_entries
+        from grammosaic.research.evidence_readings import selected_source_observation
 
         # Pagination includes page furniture. Select actual prose for the quotation.
         units = library.contents(document)["units"]
@@ -353,7 +353,7 @@ def test_saved_units_open_all_selected_wording_without_expanding_layout_records(
 
 @pytest.mark.parametrize("web", [True, False])
 def test_whole_saved_reading_points_to_exact_text_and_preserves_full_read(web):
-    from grammosaic.app.evidence.references import saved_library_unit
+    from grammosaic.research.evidence_readings import saved_library_unit
     text = "The original author's argument. " * 150
     if web:
         value = {"title": "Article", "url": "https://example.org/p", "passages": ["## Section", text]}
@@ -377,7 +377,7 @@ def test_whole_saved_reading_points_to_exact_text_and_preserves_full_read(web):
 
 
 def test_unit_list_retains_all_text_and_distinguishes_shared_from_mixed_metadata():
-    from grammosaic.app.evidence.references import resolve
+    from grammosaic.research.evidence_readings import resolve
     units = [
         {"id": "a", "work_id": "work", "document_id": "doc", "file_sha256": "v1",
          "page": 2, "text": "Claim.", "raw": {"body": "Claim."}},

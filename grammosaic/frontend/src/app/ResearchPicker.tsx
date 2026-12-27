@@ -207,7 +207,9 @@ export function ResearchPicker({
     planned || items.length === 0,
   );
   const [question, setQuestion] = useState(pendingQuestion ?? local?.question ?? "");
-  const [allowWeb, setAllowWeb] = useState(pendingWebSearch ?? local?.web ?? webSearchAvailable);
+  const [initialWeb, setAllowWeb] = useState(pendingWebSearch ?? local?.web ?? webSearchAvailable);
+  const allowWeb = plan?.retry?.web ?? initialWeb;
+  const canRevise = plan?.retry && !plan.submission;
   const edited = useRef(false);
   useLayoutEffect(() => {
     if (!edited.current || planned) return;
@@ -311,7 +313,9 @@ export function ResearchPicker({
   // then let the researcher pick the files again under that same research id.
   const confirmingCreation = !!plan && !plan.id && !plan.create.start_discussion;
   const canStart = confirmingCreation || (ready && (!!question.trim() || !!files.length));
-  const primary = confirmingCreation ? "核对创建结果" : plan?.submission ? "核对提问" : plan?.id && files.some(f => !f.saved) ?
+  const blank = !planned && !files.length && !question.trim();
+  const primary = confirmingCreation ? "核对创建结果" : plan?.submission ? "核对提问" :
+    canRevise && plan.retry?.version == null ? "核对当前设置" : plan?.id && files.some(f => !f.saved) ?
     "重试未确认的文件" : files.length ? question.trim() ? saved ? "用已登记材料提问" : "连同材料提问" : "先看材料" :
     planned ? "重试创建" : "开始研究";
   const changeMode = (next: boolean) => {
@@ -400,7 +404,7 @@ export function ResearchPicker({
                 <div className="picker-question-heading">
                   <div>
                     <label htmlFor={id + "-question"}>你想研究什么问题？</label>
-                    <p id={id + "-hint"}>可以先说说你观察到的现象，或想核实的判断。</p>
+                    <p id={id + "-hint"}>可以写下想核实的判断，也可以先进入工作台查找资料。</p>
                   </div>
                   <img src={fieldJournal} alt="" width="480" height="198" />
                 </div>
@@ -411,12 +415,22 @@ export function ResearchPicker({
                   maxLength={20000}
                   value={question}
                   onChange={(event) => {
-                    if (!planned) {edited.current=true;setQuestion(event.target.value);}
+                    if (canRevise) {
+                      setQuestion(event.target.value);
+                      onUpdatePlan?.({ ...plan, retry: { ...plan.retry, question: event.target.value } });
+                    } else if (!planned) {edited.current=true;setQuestion(event.target.value);}
                   }}
                   disabled={locked}
-                  readOnly={planned}
+                  readOnly={planned && !canRevise}
                   aria-describedby={id + "-hint"}
                 />
+                {canRevise && (
+                  <p className="picker-pending-note" role="status">
+                    {plan.retry?.version == null
+                      ? "原提问未发送。请重新核对研究设置，或只打开已创建的研究。"
+                      : `当前研究第 ${plan.retry.version} 版，网页搜索${allowWeb && webSearchAvailable ? "已开启" : "已关闭"}。可修改提问，已登记的材料仍保留在研究中。`}
+                  </p>
+                )}
                 {!planned && (showExamples ? (
                   <div className="picker-examples" role="group" aria-label="填入研究问题示例">
                     <span>填入示例</span>
@@ -452,13 +466,16 @@ export function ResearchPicker({
               </div>
             </div>
             <footer className="picker-footer">
-              <button
+              {blank ? <button type="button" className="primary" disabled={locked}
+                onClick={() => void run({kind:"create"}, () => create("", allowWeb && webSearchAvailable))}>
+                先进入工作台<Icon name="arrow-right" size={16} />
+              </button> : <button
                 type="submit"
                 className="primary"
                 disabled={locked || !canStart}
               >
                 {locked ? "正在处理…" : <>{primary}<Icon name="arrow-right" size={16} /></>}
-              </button>
+              </button>}
               {plan?.id && !plan.submission && openStarted &&
                 <button type="button" disabled={locked} onClick={() => void run({kind:"create"}, openStarted)}>
                   只打开研究

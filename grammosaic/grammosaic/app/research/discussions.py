@@ -3,10 +3,11 @@
 from grammosaic.errors import ConflictError
 
 
-def material_reading_reference(payload, identity, *, record=None):
+def material_reading_reference(payload, identity, *, record=None, selected=None):
     from grammosaic.research.measurement_interpretations import material_in, store_for
 
-    material = material_in(payload, identity)
+    # A draft and the live material can share an ID while retaining different readings.
+    material = selected if selected is not None else material_in(payload, identity)
     reference = material.get("adoption")
     if reference is not None:
         from sqlalchemy.orm import object_session
@@ -92,7 +93,7 @@ def exploration_reference_materials(payload, query, *, record=None):
                 if key in items[identity]
             }
         )
-        reading = material_reading_reference(payload, identity, record=record)
+        reading = material_reading_reference(payload, identity, record=record, selected=content)
         # Keep distinct material columns even when their scientific content agrees.
         # Display names do not change identity; the snapshot preserves their text.
         digest = hashlib.sha256(
@@ -112,6 +113,8 @@ def exploration_reference_materials(payload, query, *, record=None):
         materials[identity] = {"id": "material:" + digest, **content}
     read_query = ResearchExplorationQuery(
         variables=[materials[identity]["id"] for identity in query.variables],
+        pairing_from=query.pairing_from,
+        member_list_ref=query.member_list_ref,
         society_collection_id=query.society_collection_id,
         matching_language_source=query.matching_language_source,
         sample_variables=[materials[identity]["id"] for identity in query.sample_variables]
@@ -130,36 +133,99 @@ def exploration_reference_readings(payload, query, materials, *, record=None):
     return {
         material["id"]: reading
         for identity, material in zip(identities, materials, strict=True)
-        if (reading := material_reading_reference(payload, identity, record=record)) is not None
+        if (
+            reading := material_reading_reference(
+                payload, identity, record=record, selected=material
+            )
+        ) is not None
     }
 
 
 def register_reference_materials(record, frozen):
     """Retain readable message material content without changing shelf membership."""
     materials = {item["id"]: item for item in record.payload["materials"]}
+    added = set()
     for item in frozen:
-        # Discussing a local name must not rename an existing shared material.
-        materials.setdefault(item["id"], item)
-    if len(materials) != len(record.payload["materials"]):
+        if item["id"] not in materials:
+            materials[item["id"]] = {**item, "reference_only": True}
+            added.add(item["id"])
+    if added:
         record.payload = {**record.payload, "materials": list(materials.values())}
+    return added
+
+
+def _referenced_material(record, request):
+    from sqlalchemy.orm import object_session
+
+    from grammosaic.data.measurements.models import ContentReference
+    from grammosaic.research.measurement_interpretations import read_version, store_for
+
+    identity = request["material_id"]
+    material = next(
+        (item for item in record.payload["materials"] if item["id"] == identity), None
+    )
+    if material is None:
+        raise ConflictError("材料不属于本研究")
+    if digest := request.get("adoption_digest"):
+        return read_version(
+            store_for(object_session(record)), record.id, material,
+            ContentReference(id=identity, digest=digest),
+        ).model_dump(mode="json")
+    return material
+
+
+def _matches_excerpt(text, excerpt):
+    """Allow selection across inline markup, preserving visible word order."""
+    if excerpt in text:
+        return True
+    from markdown_it import MarkdownIt
+
+    blocks = []
+    for token in MarkdownIt().enable("table").parse(text):
+        if token.type == "inline":
+            blocks.append("".join(
+                " " if part.type in {"softbreak", "hardbreak"} else part.content
+                for part in token.children if part.type != "html_inline"
+            ))
+        elif token.type in {"fence", "code_block"}:
+            blocks.append(token.content)
+    return " ".join(excerpt.split()) in " ".join(" ".join(blocks).split())
 
 
 def register_discussion_references(record, references):
     """Check frozen mutable objects and retain message materials in the send transaction."""
+    from grammosaic.app.research.discussion_contracts import is_quotation
     from grammosaic.research.objects import Material, ResearchExplorationQuery
 
+    quoted = {
+        ref["value"]["original_message"]["event_id"] for ref in references if is_quotation(ref)
+    }
+    if quoted:
+        # Replacement may retire a source between preview and the write transaction.
+        from sqlalchemy import select
+        from sqlalchemy.orm import object_session
+
+        from grammosaic.app.storage import EventRow, TaskRow
+        from grammosaic.research.history_reading import visible_discussion
+
+        visible = object_session(record).scalars(
+            select(EventRow.id).join(TaskRow).where(
+                TaskRow.research_id == record.id, EventRow.id.in_(quoted), *visible_discussion()
+            )
+        )
+        if set(visible) != quoted:
+            raise ConflictError("引用的原消息已被撤回，请重新选择。")
     retained = []
     retained_readings = {}
     for reference in references:
         if reference["kind"] == "material":
             identity = reference["request"]["material_id"]
-            current = next(
-                (item for item in record.payload["materials"] if item["id"] == identity), None
-            )
+            current = _referenced_material(record, reference["request"])
             if (
-                current is None
-                or Material.model_validate(current).model_dump(mode="json") != reference["value"]
-                or material_reading_reference(record.payload, identity, record=record)
+                Material.model_validate(current).model_dump(mode="json") != reference["value"]
+                or material_reading_reference(
+                    record.payload, identity, record=record, selected=current
+                )
                 != reference["measurement_reading"]
             ):
                 raise ConflictError("材料附件采用内容已变化，请重新发送。")
@@ -199,7 +265,9 @@ def register_discussion_references(record, references):
             raise ConflictError("探索附件材料在发送时已变化，请重新发送。")
         retained.extend(frozen)
         retained_readings.update(readings)
-    register_reference_materials(record, retained)
+    added = register_reference_materials(record, retained)
+    # Replaying an attachment must preserve later edits to a promoted material.
+    retained_readings = {k: v for k, v in retained_readings.items() if k in added}
     if retained_readings:
         from sqlalchemy.orm import object_session
 
@@ -249,20 +317,135 @@ def register_discussion_references(record, references):
         }
 
 
-def selected_sample_sites(sites, object_keys):
-    """Selected societies specify links; a language alone includes its links."""
-    selected = set(object_keys)
-    specific_languages = {
-        site.language_key
-        for site in sites
-        if site.society_key is not None and site.society_key in selected
-    }
-    return [
-        site
-        for site in sites
-        if (site.society_key is not None and site.society_key in selected)
-        or (site.language_key not in specific_languages and selected.intersection(site.object_keys))
-    ]
+def selected_sample_sites(sites, object_keys, indices=None):
+    from grammosaic.data.exploration.selected_sites import positions_for
+
+    positions = positions_for([site.model_dump() for site in sites], object_keys, indices)
+    return [site for i, site in enumerate(sites) if i in positions]
+
+
+def _selection_matrix(pair, points, distributions=None):
+    """Use the same weighted table and category order as the displayed comparison."""
+    from research_methods.descriptive import WeightedContingency
+
+    from grammosaic.app.research.discussion_contracts import SelectionMatrix
+
+    row, column = pair.column_ids or pair.variables
+    table = WeightedContingency(
+        (str(p.values[row]), str(p.values[column]), p.weight) for p in points
+    )
+    return SelectionMatrix(
+        column_ids=[row, column],
+        total_weight=table.total,
+        row_totals=table.row_totals,
+        column_totals=table.column_totals,
+        cells=pair.cells if distributions is None else table.table(
+            [c.code for c in distributions[0].categories],
+            [c.code for c in distributions[1].categories],
+        ),
+    )
+
+
+def selection_statistics(data, request, members):
+    """Compare the exact captured positions, including unusable candidates on both sides."""
+    from grammosaic.app.research.discussion_contracts import SelectionScope, SelectionStatistics
+    from grammosaic.data.exploration.descriptive import original_distributions
+    from grammosaic.data.exploration.selected_sites import split_objects
+
+    summary = data.descriptive
+    sites = summary.sample_sites
+    # The resolvers above and below take rows directly from this exact list.
+    # Identity distinguishes repeated links even when displayed values agree.
+    selected = {id(site) for site in members.sample_sites}
+    positions = {i for i, site in enumerate(sites) if id(site) in selected}
+    if len(positions) != len(members.sample_sites):
+        raise ConflictError("选中的位置不属于这份原表，请重新选择。")
+    left, right = split_objects(
+        [site.model_dump() for site in sites], positions, data.observations, members.object_keys
+    )
+    displayed = (
+        request.query.variables if request.kind == "exploration"
+        else [v.column_id for v in summary.variables]
+    )
+
+    pair = summary.pair if request.matrix_base else None
+    full_matrix = None
+    if request.matrix_base:
+        if (
+            not pair or pair.kind != "category_category"
+            or (pair.column_ids or pair.variables) != displayed
+        ):
+            raise ConflictError("当前材料不对应这份分类交叉表，请重新打开原表。")
+        # Point order is the usable subsequence of the frozen sites (as in project_sample).
+        usable = [i for i, site in enumerate(sites) if site.common_usable is True]
+        if len(usable) != len(pair.points):
+            raise ConflictError("交叉表与原样本的可用记录不一致，请重新打开原表。")
+        full_matrix = _selection_matrix(pair, pair.points)
+
+    def scope(keys, indices):
+        singles, _ = original_distributions(
+            data.variables, (r for r in data.observations if r.object_key in keys), displayed
+        )
+        matrix = None
+        if pair:
+            points = (p for i, p in zip(usable, pair.points, strict=True) if i in indices)
+            matrix = _selection_matrix(pair, points, singles)
+        return SelectionScope(
+            matrix=matrix,
+            candidate_units=len(indices),
+            common_units=sum(sites[i].common_usable is True for i in indices),
+            variables=singles,
+        )
+
+    return SelectionStatistics(
+        full=SelectionScope(
+            matrix=full_matrix,
+            candidate_units=summary.candidate_units,
+            common_units=summary.common_units,
+            variables=[v for v in summary.variables if v.column_id in displayed],
+        ),
+        selected=scope(left, positions),
+        remainder=scope(right, set(range(len(sites))) - positions)
+        if request.selection_mode == "compare" else None,
+        shared_objects=len(left & right),
+    )
+
+
+def capture_members(data, request, *, sample=None):
+    from grammosaic.app.research.discussion_contracts import ExplorationSelection
+
+    if request.kind == "exploration":
+        if request.site_indices is not None and not request.common_sample_ref:
+            raise ConflictError("配对位置需要原样本版本，请重新打开原表。")
+        if request.common_sample_ref and request.common_sample_ref != data.descriptive.sample_ref:
+            raise ConflictError("材料或配对已有变化，请回到原版本或在新表中重新选择。")
+    if request.missing_pattern is not None:
+        fields = missing_pattern_members(data, request, diagnose=True)
+    elif request.coverage is not None:
+        fields = coverage_members(data, request)
+    else:
+        selected = set(request.object_keys)
+        fields = dict(
+            read_assets_id=data.read_assets_id,
+            object_keys=request.object_keys,
+            variables=data.variables,
+            observations=[row for row in data.observations if row.object_key in selected],
+            sample_sites=selected_sample_sites(
+                data.descriptive.sample_sites, selected, request.site_indices
+            ),
+        )
+    if request.site_indices is not None and (
+        request.coverage or request.missing_pattern is not None
+    ):
+        exact = selected_sample_sites(
+            data.descriptive.sample_sites, fields["object_keys"], request.site_indices
+        )
+        if exact != fields["sample_sites"]:
+            raise ConflictError("所选位置与原分组不一致，请重新选择。")
+    members = ExplorationSelection(**fields, sample=sample)
+    if request.selection_mode or request.matrix_base:
+        members.statistics = selection_statistics(data, request, members)
+    return members
 
 
 def missing_pattern_members(data, request, *, diagnose=False):
@@ -369,16 +552,22 @@ def coverage_members(data, request):
 def freeze_reference(researches, owner, research_id, request):
     """Capture message semantics once; browser state never supplies its referent."""
     from grammosaic.app.research.discussion_contracts import (
-        ExplorationSelection,
         ExplorationSnapshot,
         VariableSnapshot,
     )
+
+    if request.kind in {"exploration", "visualization"} and (
+        request.selection_mode or request.site_indices
+    ) and not (request.object_keys or request.coverage or request.missing_pattern is not None):
+        raise ConflictError("请在原表中选择要引用的记录。")
 
     if request.kind == "common_sample":
         from grammosaic.app.research.discussion_contracts import CommonSampleSnapshot
         from grammosaic.research.common_samples import read_sample_location
 
-        value = read_sample_location(researches, owner, research_id, request.sample_ref, request.sample_reading)
+        value = read_sample_location(
+            researches, owner, research_id, request.sample_ref, request.sample_reading
+        )
         return CommonSampleSnapshot(request=request, value=value).model_dump(mode="json")
 
     if request.kind == "activity":
@@ -386,9 +575,11 @@ def freeze_reference(researches, owner, research_id, request):
             ActivityDiscussion,
             ActivitySnapshot,
         )
+        from grammosaic.errors import NotFoundError
         from grammosaic.research import activities
-        from grammosaic.research.history_reading import read_message
+        from grammosaic.research.history_reading import _read_message
 
+        original = None
         with researches.database.session() as session:
             record = researches.owned(session, owner, research_id)
             value = (
@@ -398,24 +589,45 @@ def freeze_reference(researches, owner, research_id, request):
                 if request.activity_id is not None
                 else None
             )
-            overview = activities._overview(session, record, limit=None)
-            selected = next((item for item in overview.sources if item.ref == request.source), None)
-            if request.source is not None and selected is None:
-                from grammosaic.errors import NotFoundError
-
-                raise NotFoundError("原研究内容不存在。")
-            record_ids = [
-                item.ref.id
-                for item in overview.sources
-                if item.ref.kind == "record" and request.activity_id in item.activity_ids
-            ]
+            if request.source is not None and request.source.kind == "message":
+                identity = request.source.id
+                # Match the directory's canonical SQLite event IDs exactly.
+                if (
+                    not identity.isascii() or not identity.isdecimal() or identity.startswith("0")
+                    or len(identity) > 19 or int(identity) > 2**63 - 1
+                ):
+                    raise NotFoundError("原研究内容不存在。")
+                original = _read_message(session, record, identity)
+            if original and request.activity_id is None:
+                # No activity membership or records accompany a standalone quotation.
+                # The event reader already checks ownership, visibility and generation.
+                record_ids = []
+                title = (
+                    "助手回复" if original["kind"] != "message"
+                    else "后台接续" if original["data"]["source"] == "host_continuation"
+                    else "用户消息"
+                )
+            else:
+                overview = activities._overview(session, record, limit=None)
+                selected = next(
+                    (item for item in overview.sources if item.ref == request.source), None
+                )
+                if request.source is not None and selected is None:
+                    raise NotFoundError("原研究内容不存在。")
+                title = selected.title if selected is not None else None
+                record_ids = [
+                    item.ref.id
+                    for item in overview.sources
+                    if item.ref.kind == "record" and request.activity_id in item.activity_ids
+                ]
         message = None
         original_references = []
-        if request.source is not None and request.source.kind == "message":
-            original = read_message(researches, owner, research_id, request.source.id)
+        if original:
             # Original attachments remain saved at the exact historical event.
             # Carry their identities/selection, not another copy of large scientific bodies.
             data = original.get("data", {})
+            if request.excerpt and not _matches_excerpt(data["text"], request.excerpt):
+                raise ConflictError("所选摘录与原消息不符，请重新选择。")
             references = data.get("references", [])
             for index, reference in enumerate(references):
                 original_references.append(
@@ -447,7 +659,7 @@ def freeze_reference(researches, owner, research_id, request):
                 activity=value,
                 record_ids=record_ids,
                 source_ref=request.source,
-                source_title=selected.title if selected is not None else None,
+                source_title=title,
                 original_message=message,
                 original_references=original_references,
             ),
@@ -483,20 +695,10 @@ def freeze_reference(researches, owner, research_id, request):
             )
         )
         members = None
-        if request.missing_pattern is not None:
-            members = ExplorationSelection(**missing_pattern_members(value.data, request, diagnose=True))
-        elif request.coverage is not None:
-            members = ExplorationSelection(**coverage_members(value.data, request))
-        elif request.object_keys is not None:
-            selected = set(request.object_keys)
+        if request.object_keys is not None:
             validate_selected_objects(value.data, request.object_keys)
-            members = ExplorationSelection(
-                read_assets_id=value.data.read_assets_id,
-                object_keys=request.object_keys,
-                variables=value.data.variables,
-                observations=[row for row in value.data.observations if row.object_key in selected],
-                sample_sites=selected_sample_sites(value.data.descriptive.sample_sites, selected),
-            )
+        if request.object_keys or request.missing_pattern is not None or request.coverage:
+            members = capture_members(value.data, request)
         return VisualizationSnapshot(
             request=request,
             value=summary(reading_value),
@@ -532,9 +734,14 @@ def freeze_reference(researches, owner, research_id, request):
                 visual_selection.verify_focus(request.member_focus)
         if selection is not None or visual_selection is not None:
             value = SelectedCodeRun(
-                id=value.id, title=value.title, status=value.status,
-                artifacts=[a.model_dump(mode="json", include={"name", "media_type", "size", "sha256"})
-                           for a in value.artifacts if a.name == request.artifact_name],
+                id=value.id,
+                title=value.title,
+                status=value.status,
+                artifacts=[
+                    a.model_dump(mode="json", include={"name", "media_type", "size", "sha256"})
+                    for a in value.artifacts
+                    if a.name == request.artifact_name
+                ],
             )
         return CodeSnapshot(
             request=request, value=value, selection=selection, visual_selection=visual_selection
@@ -627,8 +834,11 @@ def freeze_reference(researches, owner, research_id, request):
         from grammosaic.research.objects import AddLiterature
 
         reading = researches.read_literature(
-            owner, research_id,
-            AddLiterature(work_id=request.work_id, release=request.release, source_ref=request.source_ref),
+            owner,
+            research_id,
+            AddLiterature(
+                work_id=request.work_id, release=request.release, source_ref=request.source_ref
+            ),
         )
         if request.identity:
             from grammosaic.research.publication import pinned_passage
@@ -656,13 +866,10 @@ def freeze_reference(researches, owner, research_id, request):
 
         with researches.database.session() as session:
             record = researches.owned(session, owner, research_id)
-            material = next(
-                (item for item in record.payload["materials"] if item["id"] == request.material_id),
-                None,
+            material = _referenced_material(record, request.model_dump())
+            reading = material_reading_reference(
+                record.payload, material["id"], record=record, selected=material
             )
-            if material is None:
-                raise ConflictError("材料不属于本研究")
-            reading = material_reading_reference(record.payload, material["id"], record=record)
             if reading is None:
                 raise ConflictError("材料尚未保存测量采用，请重新取用材料。")
         return MaterialSnapshot(
@@ -670,6 +877,8 @@ def freeze_reference(researches, owner, research_id, request):
         ).model_dump(mode="json")
     if request.kind == "trial":
         from grammosaic.app.research.discussion_contracts import TrialSnapshot
+        from grammosaic.research.materials import check_material_selection
+        from grammosaic.research.measurement_interpretations import store_for
         from grammosaic.research.objects import ResearchExplorationQuery
 
         with researches.database.session() as session:
@@ -686,11 +895,9 @@ def freeze_reference(researches, owner, research_id, request):
             registry = {item["id"]: item for item in record.payload["materials"]}
             for item in draft.variables:
                 if item.adoption is not None:
-                    material_reading_reference(
-                        {**record.payload, "trial": draft.model_dump(mode="json")},
-                        item.id,
-                        record=record,
-                    )
+                    working = item.model_dump(mode="json")
+                    check_material_selection(store_for(session), research_id, working)
+                    item.included_codes = working["included_codes"]
                 elif item.source_material_id is not None:
                     source = registry.get(item.source_material_id)
                     if source is None or source["measurement"] != item.measurement.model_dump():
@@ -742,6 +949,9 @@ def freeze_reference(researches, owner, research_id, request):
     if request.kind == "exploration":
         with researches.database.session() as session:
             record = researches.owned(session, owner, research_id)
+            if request.query.input_materials:
+                request = request.model_copy(deep=True)
+                researches.normalize_material_scopes(request.query.input_materials, ())
             resolved_query = exploration_column_query(record.payload, request.query, record=record)
             read_query, frozen_materials = exploration_reference_materials(
                 record.payload, request.query, record=record
@@ -781,44 +991,31 @@ def freeze_reference(researches, owner, research_id, request):
             or request.coverage is not None
             or request.missing_pattern is not None
         ):
-            query = request.query.model_copy(
-                update={
-                    "variables": list(
-                        dict.fromkeys(
-                            [
-                                *request.query.variables,
-                                *(request.query.sample_variables or []),
-                            ]
-                        )
-                    ),
-                }
-            )
-            original = researches.read_exploration(owner, research_id, query, full_population=True)
+            query = request.query
+            all_columns = list(dict.fromkeys([*query.variables, *(query.sample_variables or [])]))
+            if request.matrix_base and all_columns != query.variables:
+                original = researches.read_exploration(
+                    owner, research_id, query,
+                    full_population=True, include_sample_observations=True,
+                )
+            else:
+                query = query.model_copy(update={"variables": all_columns})
+                original = researches.read_exploration(
+                    owner, research_id, query, full_population=True
+                )
             selected = set(request.object_keys or [])
-            if request.missing_pattern is None and selected - {row.object_key for row in original.observations}:
+            if request.missing_pattern is None and selected - {
+                row.object_key for row in original.observations
+            }:
                 raise ConflictError("所选原对象不属于原探索查询范围。")
             from grammosaic.research.visualizations import joint_sample_summary
 
-            if request.missing_pattern is not None:
-                members = ExplorationSelection(
-                    **missing_pattern_members(original, request, diagnose=True),
-                    sample=joint_sample_summary(original.descriptive),
-                )
-            elif request.coverage is not None:
-                members = ExplorationSelection(
-                    **coverage_members(original, request),
-                    sample=joint_sample_summary(original.descriptive),
-                )
-            else:
-                members = ExplorationSelection(
-                    read_assets_id=original.read_assets_id,
-                    object_keys=request.object_keys,
-                    variables=original.variables,
-                    observations=[
-                        row for row in original.observations if row.object_key in selected
-                    ],
-                    sample=joint_sample_summary(original.descriptive),
-                    sample_sites=selected_sample_sites(original.descriptive.sample_sites, selected),
+            members = capture_members(
+                original, request, sample=joint_sample_summary(original.descriptive)
+            )
+            if request.common_sample_ref is None and original.descriptive.sample_ref:
+                request = request.model_copy(
+                    update={"common_sample_ref": original.descriptive.sample_ref}
                 )
         return ExplorationSnapshot(
             materials=frozen_materials,

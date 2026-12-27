@@ -174,9 +174,10 @@ def test_single_cell_needs_no_cartesian_expansion_and_is_order_invariant():
     for rows in (data, reversed(data)):
         t = WeightedContingency(rows)
         assert t.total == 1e12 + 1000
-        assert t.cell(0, 0)["weight"] == 1e12 + 0.1
-        assert t.cell(0, 0)["row_proportion"] == 1
-        assert t.cell(0, 1)["joint_proportion"] == 0
+        assert t.cell("0", "0")["weight"] == 1e12 + 0.1
+        assert t.cell("0", "0")["row_proportion"] == 1
+        assert t.cell("0", "1")["joint_proportion"] == 0
+        assert t.cell(0, 0)["weight"] == 0
 
 
 @pytest.mark.parametrize("rows", [[(1, -1)], [(1, float("nan"))], [(float("inf"), 1)]])

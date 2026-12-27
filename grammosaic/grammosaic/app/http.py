@@ -11,6 +11,7 @@ from grammosaic.config import ResourceConfig
 from grammosaic.data.variables.catalog import FoundationCatalog
 from grammosaic.errors import GrammosaicError, SocietyCollectionRequiredError
 from grammosaic.platform.database import Database
+from grammosaic.platform.handover import service_lifetime
 from grammosaic.research.workspace import ResearchService
 
 COOKIE = "grammosaic_session"
@@ -54,7 +55,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         # Also release partially started services on a failed warmup or recovery.
-        with ExitStack() as cleanup:
+        with (
+            service_lifetime(config.runtime_root, database=database.sqlite_path),
+            ExitStack() as cleanup,
+        ):
             cleanup.callback(database.dispose)
             cleanup.callback(assets.close)
             if prewarm_calculations:
@@ -81,11 +85,12 @@ def create_app(
         database.check()
         from sqlalchemy import select
 
-        from grammosaic.app.storage import TABLES
+        from grammosaic.app.storage import TABLES, ensure_workbench_triggers
 
         with database.session() as session:
             for table in TABLES:
                 session.execute(select(table).limit(0))
+            ensure_workbench_triggers(session.connection(), repair=False)
         from grammosaic.assistant.tasks.code_continuation import recover_notices
         from grammosaic.research import code
         from grammosaic.research.completion_retry import CompletionRetry

@@ -6,11 +6,6 @@ import re
 from sqlalchemy import func, select, text
 
 from grammosaic.app.evidence.navigation_contracts import NavigationOut
-from grammosaic.app.evidence.references import (
-    resolve_owned,
-    resolve_source,
-    source_reference,
-)
 from grammosaic.app.research.contracts.continuity import (
     CodePosition,
     ReferencePosition,
@@ -19,6 +14,8 @@ from grammosaic.app.research.contracts.continuity import (
 )
 from grammosaic.app.storage import ArtifactRow, EventRow, TaskRow
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.evidence_readings import resolve_owned
+from grammosaic.research.publication import resolve_source, source_reference
 
 
 def canonical_parts(reference):
@@ -286,6 +283,9 @@ class NavigationService:
                             origin.artifact_name,
                             origin.row_indices,
                             origin.selection_ids,
+                            member_focus=(
+                                origin.member_focus.model_dump() if origin.member_focus else None
+                            ),
                         )
             generations = {row.id: row.generation for row in (task, producer)}
             result = NavigationOut(

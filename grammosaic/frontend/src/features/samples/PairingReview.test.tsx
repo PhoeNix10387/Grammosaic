@@ -7,6 +7,116 @@ vi.mock("../../shared/api/client", async (original)=>({...await original<object>
 afterEach(()=>{cleanup();vi.resetAllMocks()});
 const scope={research:"study",sample:"abc",columns:{}};
 const list={items:[],offset:0,next_offset:null,total:0,questions:[]};
+const dialect = {
+  name: "Ewe (Anlo)", object_id: "wals:ewa", glottocode: "angl1262",
+  classification: {level: "dialect"},
+};
+const language = {
+  name: "Ewe", object_id: "wals:ewe", glottocode: "ewee1241",
+  classification: {level: "language"},
+};
+const columns = {
+  a:{measurement_id:"grambank:GB059",name:"Grambank"},
+  b:{measurement_id:"wals:81A",name:"WALS"},
+  c:{measurement_id:"dplace:EA066",name:"社会"},
+};
+const readings = {
+  materials:{
+    a:{object_keys:[],status:"no_corresponding_object",exclusions:["no_corresponding_object"]},
+    b:{object_keys:["wals:ewa"],status:"no_observation",exclusions:["no_observation"]},
+    c:{object_keys:["dplace:dplace-dataset-ea:Ag37"],status:"usable",exclusions:[]},
+  },
+  observations:[
+    {column_id:"b",kind:"gap",status:"no_observation"},
+    {column_id:"c",kind:"original",observation_id:"ea-84189",value:"EA066-1",
+      location:{ordinal:189843},observation_time:{raw:"1910"},source_citations:["rattray1932"]},
+  ],
+};
+
+async function inspect(chosen: typeof language | null, state="matched", basis?:string) {
+  const reuse=vi.fn();
+  const pair = {
+    society_name:"Awuna",society_key:"dplace:dplace-dataset-ea:Ag37",
+    language_key:chosen?.object_id ?? null,language_name: chosen?.name ?? null,
+    common_usable:false, fixed_match:{state,basis,qualification: chosen===dialect?"exact_glottocode":"language_to_dialect"},
+  };
+  const entry = {
+    ...list, total:1,rows:[pair], society_count:1, matched_societies:chosen?1:0, usable_societies:0,
+    matching:{language_source:"wals",selection:basis?"frozen":"explicit"},
+  };
+  const evidence = {
+    ...list, total:1, society:{...dialect,name:"Awuna",source_id:"Ag37",time:{value:1910},language_level_glottocodes:["ewee1241"]},
+    society_record:{_source_row:1536}, sample_member:pair, chosen_language:chosen,selected_language:dialect,
+    measurement_evidence:chosen===dialect?readings:{materials:{},observations:[]},
+    candidates:[{language:dialect,fixed_adoption:true,geography:{distance_km:646.4},
+      recorded_candidate:{relationship:"exact_glottocode", reason:"selected_unique_eligible"}}],
+  };
+  vi.mocked(request).mockImplementation(async(path,options)=>{
+    const body=JSON.parse(String(options?.body));
+    if (body.view==="quality") return entry;
+    if (body.view==="evidence") return evidence;
+    if (path.endsWith("compare")) return {scenario_ref:"edited"};
+    return {...list,total:1,items:[{
+      scenario_ref:"edited",exact_only:false,changes:1,baseline:310,scenario:311,
+      baseline_languages:271,scenario_languages:271,added:1,removed:0,reweighted:0,decisions:[],
+    }]};
+  });
+  render(<PairingReview {...scope} columns={columns} onReusePairing={reuse}/>);
+  fireEvent.click(screen.getByText("核对语言和社会"));
+  fireEvent.click(await screen.findByRole("button",{name:/Awuna/}));
+  await screen.findByText("本表对应");
+  return reuse;
+}
+
+it("reads original rows and separates absent objects from missing measurements", async()=>{
+  const reuse = await inspect(dialect);
+  expect(screen.getByText(/参照库为 WALS/)).toBeTruthy();
+  expect(screen.getByText(/社会表第 1536 行/)).toBeTruthy();
+  expect(screen.getByText(/语言层级 ewee1241/)).toBeTruthy();
+  expect(screen.getByText("无原观察")).toBeTruthy();
+  expect(screen.getByText("没有对应对象")).toBeTruthy();
+  expect(screen.getByText("wals:ewa")).toBeTruthy();
+  fireEvent.click(screen.getByText(/原表第 189843 行/));
+  expect(screen.getByText("观察编号 ea-84189")).toBeTruthy();
+  expect(screen.getByText("观察时期 1910")).toBeTruthy();
+  expect(screen.getByText("rattray1932")).toBeTruthy();
+  fireEvent.click(screen.getByText(/库内候选与取舍/));
+  expect(screen.getByText(/本表使用.*库内初选/)).toBeTruthy();
+  expect(screen.queryByText("试用这项对应")).toBeNull();
+  fireEvent.click(screen.getByText("沿用这张配对表"));
+  expect(reuse).toHaveBeenCalledWith({sample_ref:"abc"});
+  expect(vi.mocked(request)).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the chosen language visible off-page and can trial the library choice again", async()=>{
+  const reuse=await inspect(language,"matched","允许以整门语言代表这个社群。");
+  expect(screen.getByText("本表对应").parentElement?.textContent).toContain("wals:ewe");
+  expect(screen.getByText(/以整门语言代表/)).toBeTruthy();
+  expect(screen.getByText(/库内初选为 .*wals:ewa/)).toBeTruthy();
+  fireEvent.click(screen.getByText(/库内候选与取舍/));
+  fireEvent.click(screen.getByText("试用这项对应"));
+  fireEvent.click(await screen.findByText("沿用这个配对方案"));
+  expect(reuse).toHaveBeenCalledWith({sample_ref:"abc",scenario_ref:"edited"});
+  const comparison=vi.mocked(request).mock.calls.find(([path])=>path.endsWith("compare"));
+  expect(JSON.parse(String(comparison?.[1]?.body)).changes[0].language_key).toBe("wals:ewa");
+  expect(vi.mocked(request).mock.calls.some(([url])=>url.includes("decision"))).toBe(false);
+});
+
+it.each([
+  ["withheld_assignment","暂不配对"],
+  ["outside_reused_pairing","不在沿用的配对表中"],
+  ["excluded_non_exact","仅保留同码配对"],
+])("never labels the library default as used for %s", async(state, expected)=>{
+  await inspect(null,state,"核对社群范围。");
+  const line=screen.getByText("本表对应").parentElement?.textContent;
+  expect(line).toContain(expected);
+  expect(line).not.toContain("Ewe");
+  expect(screen.getByText(/库内初选为 .*本表未采用/)).toBeTruthy();
+  expect(screen.queryByText("试算暂不配对")).toBeNull();
+  expect(screen.queryByText(/本表使用|底本所用/)).toBeNull();
+  expect(screen.getByText("试用这项对应")).toBeTruthy();
+});
+
 it("abandoning a trial ignores late completion and never adopts",async()=>{
  let complete!:(value:unknown)=>void;
  vi.mocked(request).mockImplementation(async path=>path.endsWith("compare")?

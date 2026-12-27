@@ -9,7 +9,8 @@ type Entry = PathNode & {
 // other fine-grained citations retain their own full destinations.
 export function workKey(t: NonNullable<PathNode["target"]>) {
   if (t.kind === "analysis") return JSON.stringify([t.kind, t.id]);
-  if (t.kind === "code" && !t.row_indices?.length && !t.selection_ids?.length)
+  if (t.kind === "code" && !t.row_indices?.length && !t.selection_ids?.length &&
+      !t.member_focus && !t.pointer && !t.column && !t.version)
     return JSON.stringify([t.kind, t.id, t.artifact_name]);
   return JSON.stringify(t);
 }

@@ -195,6 +195,14 @@ def test_threshold_only_and_language_coordinates(tmp_path):
         ),
     )
     assert json.loads(spath.read_text())["spatial"]["points"] == [[31, 62]] * 2 + [[42, 73]] * 2
+    for invalid in (None, True):
+        with pytest.raises(ValueError, match="Invalid latitude or longitude"):
+            br.freeze_regression_input(
+                tmp_path / "bad-point.json",
+                **common,
+                coordinates={**pts, "L1": (15, invalid)},
+                spatial=json.loads(spath.read_text())["spatial"]["settings"],
+            )
     common["outcomes"]["L1"] = "unknown"
     with pytest.raises(ValueError, match="Undeclared source code"):
         br.freeze_regression_input(tmp_path / "invalid.json", **common)
@@ -224,3 +232,48 @@ def test_compare_freezes_tracks_outcomes_membership_and_prior_changes(tmp_path):
     a["design"]["language_keys"].reverse()
     with pytest.raises(ValueError, match="Align"):
         br.compare_regression_inputs(a, b)
+
+
+def test_frozen_fixed_coordinates_and_location_rank(tmp_path):
+    rows = [
+        dict(language_object_key=k, society_object_key=str(x), values={"x": x})
+        for k in "abc"
+        for x in (0, 2)
+    ]
+    prior = br.GaussianPrior(center=0, sd=1)
+
+    def freeze(outcome, hyper):
+        ordinal = outcome.family == "ordinal"
+        return br.freeze_regression_input(
+            tmp_path / "frozen.json",
+            outcome=outcome,
+            outcomes=dict(zip("abc", "abc" if ordinal else (1, 2, 3), strict=True)),
+            terms=[
+                br.ContinuousTerm(
+                    variable_id="x",
+                    unit="u",
+                    scale=br.NaturalScale(reference=0, amount=1, unit="u"),
+                    prior=prior,
+                )
+            ],
+            intercept_prior=None if ordinal else prior,
+            rows=rows,
+            likelihood_hyper=hyper,
+        )
+
+    pom = br.OrdinalLogit(variable_id="stage", levels=list("abc"))
+    gauss = br.GaussianIdentity(variable_id="value", unit="u")
+    theta = dict(initial=-0.3, fixed=True)
+    with pytest.raises(ValueError, match="all cutpoints"):
+        freeze(pom, dict(theta1=theta))
+    with pytest.raises(ValueError, match="once"):
+        freeze(gauss, dict(prec=theta, theta1=theta))
+    with pytest.raises(ValueError, match="finite"):
+        freeze(gauss, dict(prec=dict(fixed=True)))
+    path = freeze(gauss, dict(theta1=theta))
+    assert json.loads(path.read_text())["likelihood_hyper"] == {"prec": theta}
+    path.unlink()
+    path = freeze(pom, dict(theta1=theta, theta2=dict(initial=0.5, fixed=True)))
+    data = json.loads(path.read_text())
+    assert data["design"]["rank"] == 1
+    assert data["planned_contrasts"][0]["identified_by_fixed_design"]

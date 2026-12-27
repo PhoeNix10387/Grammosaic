@@ -350,6 +350,39 @@ def test_history_tracks_each_execution_and_keeps_originals_on_analysis_edits(cli
     assert progress == {s["id"]: s for s in ok(a.get(target))["runs"]}
 
 
+def test_direct_literature_answer_lists_only_its_delivered_locations_without_a_run(clients):
+    client, _, _ = clients
+    rid = create(client)["id"]
+    root = "/api/researches/" + rid + "/history/work"
+    task_id, _, _ = seed(client, rid)
+    link = dict(kind="passage", id="result:chapter", pointer="/data/items/0")
+
+    def reading(i):
+        return dict(kind="evidence", id=link["id"], location=dict(link, pointer=f"/data/items/{i}"))
+
+    with client.app.state.database.session() as session:
+        task = session.get(TaskRow, task_id)
+        task.status = "succeeded"
+        task.payload = {**task.payload, "result": {
+            "text": "[定义](A) [实例](B) [同一原件](C) `[没有引用](D)`",
+            "inline_links": {"A": reading(0), "B": reading(1), "C": reading(0), "D": reading(2)},
+            "sources": [{"result_ref": link["id"], "chapter": {"title": "语法性"}}],
+        }}
+        session.commit()
+    catalog = ok(client.get(root))
+    assert not catalog["runs"]
+    citations = [i for i in catalog["items"] if i["target"]["kind"] == "evidence"]
+    assert [i["title"] for i in citations] == ["语法性　定义", "语法性　实例"]
+    assert [i["target"]["location"]["pointer"] for i in citations] == [
+        "/data/items/0", "/data/items/1",
+    ]
+    with client.app.state.database.session() as session:
+        task = session.get(TaskRow, task_id)
+        task.payload = {**task.payload, "withdrawn_from_generation": task.generation}
+        session.commit()
+    assert not any(i["target"]["kind"] == "evidence" for i in ok(client.get(root))["items"])
+
+
 def test_history_retains_distinct_delivered_readings_of_one_visualization(clients):
     from grammosaic.app.storage import VisualizationRow
     from grammosaic.research.path import PathTarget

@@ -1,11 +1,10 @@
 """One-time placement of registered run directories during a stopped handover."""
 
 import re
-import sqlite3
-from contextlib import closing
 from uuid import UUID
 
 from grammosaic.research.private_files import private_directory
+from scripts.ops.workspace_maintenance import read_database
 
 
 def _restore(source, target):
@@ -24,7 +23,7 @@ def group_registered_runs(root, database, undo):
     if not flat:
         return 0
     moves = []
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    with read_database(database) as db:
         for run, study, owner, recorded_run, recorded_study in db.execute(
             """SELECT c.id, c.research_id, s.id, c.payload ->> '$.id', c.payload ->> '$.research_id'
                FROM workspace_code_runs c LEFT JOIN workspace_researches s ON s.id=c.research_id"""

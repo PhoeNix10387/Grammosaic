@@ -9,7 +9,7 @@ import { EvidenceReader, ScriptRevisionReader, VisitOriginal, type Location } fr
 
 vi.mock("../../shared/Modal", () => ({
   Modal: ({ children, headingContent }: { children: ReactNode; headingContent?: ReactNode }) =>
-    <div>{headingContent}{children}</div>,
+    <div>{headingContent}<div className="modal-body">{children}</div></div>,
 }));
 vi.mock(import("../../shared/api/client"), async (original) => ({
   ...await original(), request: vi.fn(),
@@ -80,6 +80,111 @@ function open(target: Location) {
   );
   return visit;
 }
+
+const observationTarget = { kind: "observation", id: "saved", pointer: "/data/value/observation_evidence" } as const;
+const observation = {
+  object_key: "catalogue:Ic3", column_id: "dplace:EA074", value: "EA074-1",
+  source_notes: { comment: "Inheritance by widows, then daughters", sub_case: "Mountain Belu" },
+  source_citations: ["vroklage1952"], location: { ordinal: 200635 },
+};
+
+it("keeps original codes and notes together in saved order and retains the full evidence", async () => {
+  const value = { object_key: observation.object_key, total: 2, offset: 0,
+    observations: [observation, { column_id: "other", object_key: observation.object_key, value: 0 }] };
+  vi.mocked(request).mockResolvedValueOnce({ target: observationTarget, original: { value }, title: "原始观察" });
+  open(observationTarget);
+  const table = await screen.findByRole("table");
+  expect(screen.getByText(/catalogue:Ic3.*共 2 条/)).toBeTruthy();
+  const [first, second] = screen.getAllByRole("rowheader");
+  expect(first.textContent).toContain("EA074-1");
+  expect(first.closest("tr")?.textContent).toContain("Mountain Belu");
+  expect(first.closest("tr")?.textContent).toContain("vroklage1952");
+  expect(second.textContent).toContain("0");
+  expect(table.textContent).not.toContain("200635");
+  const details = screen.getByText("完整原件").closest("details")!;
+  expect(JSON.parse(details.querySelector("pre")!.textContent!)).toEqual(value);
+});
+
+it("reads a single cited observation without implying that it is a page", async () => {
+  const target = { ...observationTarget, pointer: observationTarget.pointer + "/observations/0" };
+  vi.mocked(request).mockResolvedValueOnce({ target, original: { value: observation }, title: "原始观察" });
+  open(target);
+  expect((await screen.findByRole("table")).textContent).toContain(observation.source_notes.comment);
+  expect(screen.getByText(observation.object_key)).toBeTruthy();
+});
+
+it("shows matching notes with their objects and positions, without inventing a code", async () => {
+  const value = { note_terms: ["inferred"], total: 7, offset: 2,
+    matches: [{ column_id: "first", object_key: "case-1", notes: { comment: "inferred from kinship" } }] };
+  vi.mocked(request).mockResolvedValueOnce({ target: observationTarget, original: { value }, title: "注释" });
+  open(observationTarget);
+  expect((await screen.findByRole("table")).textContent).toContain("inferred from kinship");
+  expect(screen.getByRole("rowheader").textContent).toContain("case-1");
+  expect(screen.getByText(/注释检索.*inferred/).textContent).toContain("第 3 条，共 7 条");
+});
+
+it.each([
+  [{ note_terms: ["absent"], matches: [], total: 0 }, "未找到匹配的注释"],
+  [{ object_key: "a", observations: [], offset: 4, total: 3 }, "此页没有记录"],
+] as const)("distinguishes no matches from an empty page", async (value, message) => {
+  vi.mocked(request).mockResolvedValueOnce({ target: observationTarget, original: { value }, title: "读件" });
+  open(observationTarget);
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByRole("table")).toBeNull();
+});
+
+it.each([
+  ["/data/value/other", observation],
+  [observationTarget.pointer, { ...observation, source_notes: { comment: { text: "structured" } } }],
+  [observationTarget.pointer, { ...observation, source_citations: { key: "work" } }],
+] as const)("keeps unrelated or unfamiliar observation structures readable as saved", async (pointer, value) => {
+  const target = { ...observationTarget, pointer };
+  vi.mocked(request).mockResolvedValueOnce({ target, original: { value }, title: "读件" });
+  open(target);
+  expect(JSON.parse((await screen.findByText(/catalogue:Ic3/, { selector: "pre" })).textContent!)).toEqual(value);
+  expect(screen.queryByRole("table")).toBeNull();
+});
+
+it("keeps each excerpt from a grouped citation attached to its own position", async () => {
+  const target = {kind: "passage", id: "selection", pointer: "/data/value"} as const;
+  const parts = [0, 1, 2].map(i => ({
+    target: {kind: "passage", id: "source", pointer: `/data/value/passages/${i}/@2:8`},
+    text: `正文 ${i}`, page: i < 2 ? 36 : 39, start: i + 15, end: i + 15,
+  }));
+  const selection = {
+    title: "选读原文", target, original: {passage_selection: parts}, inputs: [], uses: [],
+  };
+  vi.mocked(request).mockResolvedValueOnce(selection).mockResolvedValueOnce({
+    title: "单条原文", target: parts[1].target, original: {text: "原位置的正文"}, inputs: [], uses: [],
+  }).mockResolvedValueOnce(selection);
+  const visit = open(target);
+  expect(await screen.findByText("正文 1")).toBeDefined();
+  expect(screen.getAllByText("第 36 页")).toHaveLength(1);
+  expect(screen.getByText("第 39 页")).toBeDefined();
+  const link = screen.getByRole("button", {name: "查看第 16 行原文"});
+  const body = link.closest<HTMLElement>(".modal-body")!;
+  body.scrollTop = 315;
+  fireEvent.click(link);
+  expect(await screen.findByText("原位置的正文")).toBeDefined();
+  expect(screen.getByText(/第 36 页\s+第 16 行/)).toBeDefined();
+  expect(request).toHaveBeenLastCalledWith("/researches/study/evidence/trace",
+    expect.objectContaining({body: JSON.stringify(parts[1].target)}));
+  expect(visit).not.toHaveBeenCalled();
+  body.scrollTop = 0;
+  fireEvent.click(screen.getByRole("button", {name: /返回上一处/}));
+  expect(await screen.findByText("正文 1")).toBeDefined();
+  expect(body.scrollTop).toBe(315);
+  expect(document.activeElement).toBe(screen.getByRole("button", {name: "查看第 16 行原文"}));
+});
+
+it("distinguishes an empty source line from an unreadable original", async () => {
+  const target = {kind: "passage", id: "source", pointer: "/data/value/passages/0/@0:2"} as const;
+  vi.mocked(request).mockResolvedValueOnce({
+    title: "来源读件", target, original: {text: " \n"}, inputs: [], uses: [],
+  });
+  open(target);
+  expect(await screen.findByText("原文此处为空行")).toBeDefined();
+});
 
 it("keeps the aggregation reason and opens an exact version of the source with header numbering", async () => {
   const target = {kind: "code", id: "r", artifact_name: "groups.csv", row_indices: [0]} as const;

@@ -100,6 +100,33 @@ def test_reduction_component_keeps_original_input_materials(clients, monkeypatch
     assert response.status_code == 200, response.text
     result = response.json()
     calculation = result["reduction"]
+    draft_url = root + "/processing-drafts"
+    page = {
+        "id": "components",
+        "mode": "transform",
+        "title": "保留成分",
+        "material_ids": [item["id"] for item in inputs],
+        "draft": {
+            "input_materials": inputs,
+            "reductionId": calculation["id"],
+            "transform": {"method": calculation["method"], "estimation_basis": "common_sample"},
+            "selected_components": [1],
+        },
+    }
+    response = client.put(draft_url, json=op(page=page))
+    assert response.status_code == 200, response.text
+    saved = response.json()["page"]
+    assert client.get(root).json()["processing_drafts"] == [saved]
+    for changes in (
+        {"selected_components": [2]},
+        {"selected_components": [1, 1]},
+        {"reductionId": None},
+        {"transform": {"method": {"kind": "numeric", "function": "ln"}}},
+        {"input_materials": initial},
+    ):
+        invalid = {**saved, "draft": {**saved["draft"], **changes}}
+        assert client.put(draft_url, json=op(page=invalid)).status_code == 400
+    assert client.get(root).json()["processing_drafts"] == [saved]
     monkeypatch.setattr(
         "grammosaic.data.exploration.reductions.component_product",
         lambda calculation, index, variable_id: product(
@@ -194,19 +221,21 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
     assert {original["id"], scoped["id"], result["material"]["id"]} <= {
         item["id"] for item in saved["materials"]
     }
+    page = {
+        "id": "log", "title": "Log", "material_ids": [scoped["id"]],
+        "mode": "transform", "draft": {"output_material_id": result["material"]["id"]},
+    }
+    client.put(root + "/processing-drafts", json=op(page=page)).raise_for_status()
     view = {
         **saved["view"],
         "center": "processing",
-        "processing_pages": [{
-            "id": "log", "title": "Log", "material_ids": [scoped["id"]],
-            "mode": "transform", "draft": {"output_material_id": result["material"]["id"]},
-        }],
+        "open_processing_ids": ["log"],
         "active_processing_id": "log",
     }
     command = op(expected_version=saved["view_version"], view=view)
     client.put(root + "/view", json=command).raise_for_status()
     restored = client.get(root).json()
-    output = restored["view"]["processing_pages"][0]["draft"]["output_material_id"]
+    output = restored["processing_drafts"][0]["draft"]["output_material_id"]
     assert output == result["material"]["id"]
     assert restored["trial"] == trial
     assert len(calls) == 1
@@ -218,7 +247,7 @@ def test_direct_transform_and_scope_preserve_trial_and_saved_inputs(clients, mon
     assert query.society_areas == ["A"]
 
 
-def test_view_keeps_processing_drafts_per_operation(clients, monkeypatch):
+def test_processing_drafts_live_outside_the_view(clients, monkeypatch):
     client, other, _ = clients
     service = client.app.state.research
     monkeypatch.setattr(service.evidence, "measurements", lambda _: None)
@@ -242,13 +271,14 @@ def test_view_keeps_processing_drafts_per_operation(clients, monkeypatch):
             "material_ids": [material["id"]],
             "mode": "scope",
             "draft": {"scopes": {"society": draft(areas=["A"])["scope"]}},
-            "open": False,
         },
     ]
+    for page in pages:
+        client.put(root + "/processing-drafts", json=op(page=page)).raise_for_status()
     view = {
         **study["view"],
         "center": "processing",
-        "processing_pages": pages,
+        "open_processing_ids": ["transform"],
         "active_processing_id": "transform",
     }
     command = op(expected_version=study["view_version"], view=view)
@@ -260,10 +290,11 @@ def test_view_keeps_processing_drafts_per_operation(clients, monkeypatch):
         == 404
     )
     current = client.get(root).json()
-    saved = current["view"]["processing_pages"]
-    assert saved[0]["draft"]["editor"] == "unfinished"
-    assert saved[1]["draft"]["scopes"]["society"]["society_areas"] == ["A"]
-    assert not saved[1]["open"]
+    saved = {page["id"]: page["draft"] for page in current["processing_drafts"]}
+    assert saved["transform"]["editor"] == "unfinished"
+    assert saved["scope"]["scopes"]["society"]["society_areas"] == ["A"]
+    assert current["view"]["open_processing_ids"] == ["transform"]
+    assert "processing_pages" not in current["view"]
     assert current["trial"] is None
     assert (
         client.put(
@@ -271,10 +302,8 @@ def test_view_keeps_processing_drafts_per_operation(clients, monkeypatch):
         ).status_code
         == 409
     )
-    view["processing_pages"][0]["material_ids"] = ["unknown"]
+    invalid = {**pages[0], "id": "unavailable", "material_ids": ["unknown"]}
     assert (
-        client.put(
-            root + "/view", json=op(expected_version=current["view_version"], view=view)
-        ).status_code
+        client.put(root + "/processing-drafts", json=op(page=invalid)).status_code
         == 409
     )

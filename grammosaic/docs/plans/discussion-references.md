@@ -1,6 +1,6 @@
 # 专题讨论文献与证据索引
 
-本页按研究问题记录可供论文引用的依据。用反引号中的引用键在 [BibTeX 书目](discussion-references.bib)中查找完整条目。专题 01–03 见[样本与科学推断](sample-analysis.md)，专题 04 见[研究知识的积累](research-knowledge.md)，专题 05–06 见[自主科研助手](autonomous-research.md)。本页的专题号沿用本轮审阅议程，与早期系统重构的编号独立。
+本页按研究问题记录可供论文引用的依据。用反引号中的引用键在 [BibTeX 书目](discussion-references.bib)中查找完整条目。专题 01–03 见[样本与科学推断](sample-analysis.md)，专题 04 见[研究知识的积累](archive/research-knowledge.md)，专题 05–06 见[自主科研助手](archive/autonomous-research.md)。本页的专题号沿用本轮审阅议程，与早期系统重构的编号独立。
 
 ## 记录方式
 
@@ -138,9 +138,15 @@ WOLD 的 forms、languages、borrowings 三表与归档统一换行后逐字节�
 - [领属类别表](https://github.com/davidainman/atlas-data/blob/736dc9bdd236474b9e89a8e47441d0b9c0ac8a72/cldf-possession/classes.csv)共 754 行。按 `dd_Semantic_Type = Inalienable` 选中 298 行，依模块的派生指标规则去除构式汇总类型为 `SUPPLETION` 的 12 行，余 286 个类别。这个筛选只用于复核相应派生指标。
 - [论元标记语境](https://github.com/davidainman/atlas-data/blob/736dc9bdd236474b9e89a8e47441d0b9c0ac8a72/cldf-alignment/generic-cldf/contexts.csv)共 15,477 个唯一 `ID`，涉及 325 个不同的 `Glottocode`。按后者分组，每组行数为 3 至 757，中位数为 22。用 `Selector_ID` 对应[选择项表](https://github.com/davidainman/atlas-data/blob/736dc9bdd236474b9e89a8e47441d0b9c0ac8a72/cldf-alignment/generic-cldf/selectors.csv)的 `ID`，并核对所在语言，2,858 个选择项中有 2,856 个被这些语境引用。没有关联语境的两行不能据此认定为资料错误。
 
+### 英语量词的两种研究口径
+
+2026 年 12 月 27 日核对。[Gil（2013），WALS 第 55 章](https://wals.info/chapter/55) `Gil55` 第 1 节区分提供计量单位的量词和给可数名词分类的量词，地图只考察后者。第 2 节将英语列为缺少分类量词的例子。[英语记录](https://wals.info/valuesets/55A-eng)标为 Absent。[项目快照](#公共数据与版本) `WALSarchive` 的 `values.csv` 第 `55A-eng` 条记录取值为 `55A-1`，在 `codes.csv` 中对应 Absent。
+
+[工作台讨论接续案例](workbench-research-flow.md#专题-04助手引用与讨论接续)中，研究者的原表另计度量单位。这个定义允许保留计量例证。是否可选仍取决于原表如何界定发生交替的语法条件。Gil 的英语编码适用于修订表，无法代替原表的判定。
+
 ## 专题 04　研究知识的积累
 
-2026 年 12 月 22 日。对应第二阶段[已确认的四项决定](research-knowledge.md#已确认的四项决定)及[拟议的验收方案](research-knowledge.md#第二阶段综合验收)。下列资料用于区分单语描写、跨语言的分类标准、某次编码和该编码在研究中的用途。复算使用本地保存的资料版本，数字与应用中的取舍均为项目工作。三组数值用于核对既定条件下的计算和复用边界，尚未验证跨研究功能对科研工作量的影响。
+2026 年 12 月 22 日。对应第二阶段[已确认的四项决定](archive/research-knowledge.md#已确认的四项决定)及[拟议的验收方案](archive/research-knowledge.md#第二阶段综合验收)。下列资料用于区分单语描写、跨语言的分类标准、某次编码和该编码在研究中的用途。复算使用本地保存的资料版本，数字与应用中的取舍均为项目工作。三组数值用于核对既定条件下的计算和复用边界，尚未验证跨研究功能对科研工作量的影响。
 
 ### 理论与数据组织
 
@@ -203,7 +209,7 @@ WOLD 的 forms、languages、borrowings 三表与归档统一换行后逐字节�
 
 ## 专题 05　科研助手的主动程度
 
-2026 年 12 月 23 日。下列论据用于[讨论谁推进研究、谁决定采用](autonomous-research.md#专题-05助手应该主动将研究推进多远)。作者没有测试 Grammosaic 或本次模型。产品行为依据本次工作台观察。[研究者已确认的三项决定](autonomous-research.md#专题-05-已确认的三项决定)是后续设计依据，实施效果仍待验证。
+2026 年 12 月 23 日。下列论据用于[讨论谁推进研究、谁决定采用](archive/autonomous-research.md#专题-05助手应该主动将研究推进多远)。作者没有测试 Grammosaic 或本次模型。产品行为依据本次工作台观察。[研究者已确认的三项决定](archive/autonomous-research.md#专题-05-已确认的三项决定)是后续设计依据，实施效果仍待验证。
 
 ### 主动权与科学判断
 
@@ -224,7 +230,7 @@ WOLD 的 forms、languages、borrowings 三表与归档统一换行后逐字节�
 
 ## 专题 06　持续执行与研究交付
 
-2026 年 12 月 23 日。[专题 06 的三项决定](autonomous-research.md#专题-06-已确认的三项决定)已由研究者确认。主要实验方向为同一线程内连续操作，工作台掌握研究状态和交付，暂缓默认启用多个自主助手。下列研究与协议为设计和对照实验提供依据。原生执行的生产适用范围取决于[第三阶段综合验收](autonomous-research.md#第三阶段综合验收)。
+2026 年 12 月 23 日。[专题 06 的三项决定](archive/autonomous-research.md#专题-06-已确认的三项决定)已由研究者确认。主要实验方向为同一线程内连续操作，工作台掌握研究状态和交付，暂缓默认启用多个自主助手。下列研究与协议为设计和对照实验提供依据。原生执行的生产适用范围取决于[第三阶段综合验收](archive/autonomous-research.md#第三阶段综合验收)。
 
 | 原文和引用键 | 可支持的判断 | 不能据此推出的结论 |
 |---|---|---|
@@ -286,6 +292,16 @@ WOLD 的 forms、languages、borrowings 三表与归档统一换行后逐字节�
 | [第 83 章](https://wals.info/chapter/83) `Dryer83`、[第 85 章](https://wals.info/chapter/85) `Dryer85`、[第 87 章](https://wals.info/chapter/87) `Dryer87` | 单项中的非主导类型仍为有效观察。第 87 章第 1 节以他加禄语说明，没有证据支持某一种顺序更占优势，也可以归入这一类。不能据此给两种顺序各分配一半频数 |
 | [第 95 章](https://wals.info/chapter/95) `Dryer95`、[第 97 章](https://wals.info/chapter/97) `Dryer97` | 95A 连接宾动语序和附置词位置，97A 连接宾动语序和形容词位置。两项均有方向且组合项有记录时，分别有 980、1,115 行与组合项相符。缺一项单项记录时仍有 48、26 行组合记录，其中分别有 4、3 行给出具体组合。反过来单项均有方向而组合项空白也有 1、3 行。Other 是有编码的剩余类。重建表必须把推导值同有出处的原观测区分开 |
 
+[第 87 章](https://wals.info/chapter/87) `Dryer87` 与[第 89 章](https://wals.info/chapter/89) `Dryer89` 分别界定形容词、基数词和名词的相对位置。两项都记录为后置，仍不能推出两种修饰语同时出现时的内部顺序。对比同侧比例时需区分两项均有记录、两项位置均可二分，以及同一语系中两项都有变异这三个范围。语系内部固定边际的比较是本次验收的描述性分析，不是这两章提出的结论。
+
+Dryer 的[第 85 章](https://wals.info/chapter/85) `Dryer85` 记录附置词与名词短语的相对位置，[第 86 章](https://wals.info/chapter/86) `Dryer86` 记录名词性领属语和中心名词的相对位置。按同一快照的 WALS 语言编号连接两项，限定前者为后置词或前置词且后者有记录。以领属语前置为主的分别为 442/473 和 54/444。后置词组余下 31 种中，13 种以中心名词在前为主，18 种有记录且两种语序均无优势。若研究对象进一步限定为具有优势语序的语言，两组分母分别减去 18 和 39。另有 104 和 67 种缺少 86A 记录，在两种计算中均未纳入。以上是快照复算数，不能用两组观察比例的差异判断因果关系。
+
+### 鼻化元音对立与前圆唇元音
+
+[Hajek 的第 10 章](https://wals.info/chapter/10) `Hajek10` 考察元音鼻化是否构成音位对立，不能把邻近鼻音引起的语音变体一并计入。[Maddieson 的第 11 章](https://wals.info/chapter/11) `Maddieson11` 按前圆唇元音出现的高度区分取值。将 11A 中的三个有此类元音的取值合并，只能回答有没有前圆唇元音。
+
+[第四阶段验收](workbench-research-flow.md#第四阶段验收记录)按同一 WALS 语言编号联查。全样本与去掉欧亚大陆后的读数来自本地快照的复算。移除一个地区用于检查结果对样本构成的敏感性，不能据此认定地域解释了观察到的差异。
+
 ### 跨库核对后置词及其来源
 
 将 `WALSarchive` 的附置词位置和 `GrambankArchive` 的 [GB075](https://grambank.clld.org/parameters/GB075) `Grambank075` 按语言连接。前者在多种形式并存时关注优势类型，后者询问是否有符合条件的后置词，包含作用于名词短语的后附着词。两者的肯定值没有相同的推论范围。GB075 的 0 与问号要分开，某项记录中的 0 也须结合编码指南判断其依据。
@@ -311,3 +327,36 @@ Mekens 的名词短语末标记还见 [Galucio（2011）](https://doi.org/10.107
 在[外婚倾向与包容式标记](#外婚倾向与包容式标记)中，只比较同一 EA 地区、同一语系内的不同婚姻倾向。两个社会分别作一次配对后，17 对中有 12 对标记一致。排除两对共用语言记录的社会，余 10/15 一致。同组的同一语言组合只计一次，余 8/13。限定两端语言代码均直接对应后只有 5 组，3/8 一致。各组等权和各对等权估计不同的平均值。重复使用同一社会、共用同一语言记录和需要上溯到上一级语言是三种不同的依赖与测量问题。
 
 在语序回归中，以语系为单位有放回地重抽取样本，保留一个语系内部的所有语言，并按抽中次数重复计入。方法依据及极端组和共线性风险见 [Cameron 与 Miller（2015）](https://cameron.econ.ucdavis.edu/research/Cameron_Miller_JHR_2015_February.pdf) `CameronMiller2015` 关于整组重抽的讨论。语系间独立是工作假设。控制大区截距后须分开检查大区截距是否有限和共同斜率是否仍可估。重抽区间描述这一取样方案下的变动，不能由此推断语言接触或历史演变机制。
+
+## 综合审阅后的样本与推断
+
+2026 年 12 月 26 日。[已确认的七项决定与预处理审查方向](sample-analysis.md#综合审阅后的七项科学决定)。下文区分外部研究和项目实例。项目复核基线为 `bb0b0643e2be82853d205aa63979cce0af343d77`，使用[公共数据与版本](#公共数据与版本)所列固定快照。
+
+### 方法来源与可支持的命题
+
+| 对应决定 | 依据与限制 |
+|---|---|
+| 01、03 | [Sadinle（2018）](https://doi.org/10.1214/18-AOAS1178) `Sadinle2018` 讨论记录关联不确定性如何传播到目标量。[Tranmer 等（2014）](https://doi.org/10.1111/rssa.12021) `Tranmer2014` 讨论多重归属和群组依赖。两者均未为当前语言与社会资料指定对应或权重。 |
+| 04 | [Cameron 与 Miller（2015）](https://cameron.econ.ucdavis.edu/research/Cameron_Miller_JHR_2015.pdf) `CameronMiller2015` 关于少量独立簇与整组重抽的讨论。单侧只有一种语言的诊断来自项目构造例。 |
+| 05 | [Varma 与 Simon（2006）](https://doi.org/10.1186/1471-2105-7-91) `VarmaSimon2006` 讨论模型选择与误差评价的分离。[Roberts 等（2017）](https://doi.org/10.1111/ecog.02881) `Roberts2017` 讨论按预测目标与资料依赖划分验证集。项目中按资料可用性回退的策略需独立检验。 |
+| 06 | [Resche-Rigon 与 White（2018）](https://doi.org/10.1177/0962280216666564) `RescheRigonWhite2018` 区分整组和组内零散缺失。该文提供多层插补的研究依据，无法直接验证本项目的语言社会配对、结局类型或缺失机制。 |
+| 07 | [Lindgren、Rue 与 Lindström（2011）](https://doi.org/10.1111/j.1467-9868.2011.00777.x) `Lindgren2011` 讨论连续空间随机场的离散近似。所需网格精度和可接受的科学差异应在本项目的研究条件下确定。 |
+
+### 推断与外推的复算依据
+
+| 设计与可复算的检验 | 引用及适用边界 |
+|---|---|
+| [不同语言贡献的分母](../../scripts/experiments/sample_evaluation/paired_weights.md) | [Williamson、Datta 与 Satten（2003）](https://doi.org/10.1111/1541-0420.00005) `WilliamsonEtAl2003` 讨论群体大小与观察有关时的反向加权。[Davison 与 Hinkley（1997）](https://doi.org/10.1017/CBO9780511802843) `DavisonHinkley1997` 提供重抽方法依据。语言是否适合作为抽取单位、在哪份名录分摊和如何解释跨组语言，由研究目标决定。 |
+| [固定资料上的空间近似](../../scripts/experiments/sample_evaluation/spatial_reading.md) | [Felsenstein（1985）](https://doi.org/10.1086/284325) `Felsenstein1985` 讨论共享演化历史引起的依赖。空间项另见 `Lindgren2011`。[Gelman 等（2013）](https://sites.stat.columbia.edu/gelman/book/) `GelmanEtAl2013` 第 10、11 章解释模拟、重要性权重与误差。试算中固定的尺度与方差不构成对其真实取值的估计。 |
+| [资料覆盖不全时的预测](../../scripts/experiments/sample_evaluation/conditional_prediction.md) | 选择与留出分别依据 `VarmaSimon2006`、`Roberts2017`。事件概率的平方误差见 [Gneiting 与 Raftery（2007）](https://doi.org/10.1198/016214506000001437) `Gneiting2007`。评价扩大候选集的收益时必须固定留出划分，并另查实际采用了哪些变量。 |
+| [整组遮盖](../../scripts/experiments/sample_evaluation/group_recovery.md) | 不设外推假设的界限见 [Manski（2005）](https://doi.org/10.1016/j.ijar.2004.10.006) `Manski2005`。[Jansen 与 Holling（2023）](https://doi.org/10.1002/bimj.202200132) `JansenHolling2023` 第 2.4 节给出贝塔二项分布与组内相关的参数关系。[英国国家统计局（2022）](https://www.ons.gov.uk/peoplepopulationandcommunity/populationandmigration/populationestimates/methodologies/itemeditingandimputationprocessforcensus2021englandandwales) `ONS2022Imputation` 的 Imputation groups 说明按家庭规模组织联合插补的先例。研究中的语系能否互借、组内成员能否交换，仍需独立论证。 |
+
+### 来源解释与成员复核
+
+**土地处置。** `DPlace330` 的 variables 表将 SCCS1655 追溯至 Ember 与 Ember（1992），*Warfare, aggression, and resource problems: Cross-cultural codes*，此处为数据库转引。按 data 表的 Var_ID 取 186 个不同社会，用 Code_ID 连接 codes 表的 ID。99 为没有或极少发生此类战争（54），0 为未形成确定评级（32），88 为不知道（30），余 70 个有具体处置评级。NA 和 99 在代码表中的 ord 都为 99，含义不同。默认解释路径将前三类也标为可用。70 只回答具体评级覆盖数。
+
+**对象层级。** `GrambankArchive` 的 [languages 表](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/cldf/languages.csv)中 cent2060、east2449、ocea1241、poly1242 的原始 level 均为 family。按 Language_ID 查 values 表，共 109 条记录、80 个不同 Parameter_ID。原库可读，配对和谱系计算均有具名排除。nuuu1241 的来源层级为 language，见[来源与当前分类的差异](../../../research-data/docs/language-references.md)。问号的来源语义见同一快照的 [Basics of coding Grambank](https://github.com/grambank/grambank/blob/37f73da55cf8b426c82383f46a972bc59ce6cf76/raw/grambank.wiki/Basics-of-coding-Grambank.md)，限于相应原始取值字段。
+
+**跨库连接。** 将 `GrambankArchive` 的 GB059、`WALSarchive` 的 81A（`Dryer81`）、`DPlace330` 的 EA066 分别加入同一隔离研究。对同一组材料依次省略配对来源、指定 Grambank 和指定 WALS，冻结完整样本并按社会键逐项比较。结果依次为 311、311、310 条完整配对，均涉及 271 个不同的 Grambank 语言对象。前两种结果一致。共同的 310 条在两侧语言对象和三个测量上均相同。仅前两种保留 EA 的 Awuna（Ag37），其主码 angl1262 直接对应 WALS 的 Ewe (Anlo)（ewa），该条无 81A。经 Grambank 参照上级语言 ewee1241 时关联到 WALS 的 Ewe（ewe），该条有 81A-2。按语言等权，GB059-1 均为 122/271。换用 GB043 后仍仅差同一社会，分别为 350、350、349 对，均涉及 305 个语言对象。这里检验的是资料路径，能否以 Ewe 代表该社群还需语言学依据。
+
+**共有标识的范围。** D-PLACE 的 Nama 在 EA（Aa3）与 SCCS（SCCS1）均为 xd3，焦点年份分别是 1840、1860，坐标也不同。相同社会关联可用于查找两侧记录，时间对齐另作判断。见[关联规则与原始观察单位](../../../research-data/docs/language-society.md)。

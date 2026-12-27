@@ -1,14 +1,67 @@
 """Transfer a surrogate conversation between adjacent durable task attempts."""
 
+from contextlib import contextmanager
 from uuid import uuid4
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 
 from grammosaic.app.storage import ResearchRecord, TaskRow, TaskThreadRow
+from grammosaic.research.task_admission import work_ended
 
 
 class ResearchThreadClaimRejected(RuntimeError):
     """The task attempt no longer has permission to dispatch a provider call."""
+
+
+def waiting_thread(session, source, owner):
+    """Select a settled cursor before a direct reply advances the source generation."""
+    if (
+        source.status != "waiting_for_input"
+        or source.kind != "assistant"
+        or source.payload.get("owner") != owner
+        or source.payload.get("worker") is not None
+        or source.payload.get("origin") not in {"user", "initial_question", "host_continuation"}
+        or source.payload.get("withdrawn")
+        or source.payload.get("withdrawn_from_generation") is not None
+        or work_ended(source)
+    ):
+        return None
+    cursor = session.get(TaskThreadRow, source.id)
+    if (
+        cursor
+        and cursor.generation == source.generation
+        and cursor.thread_id
+        and not (cursor.consumed or cursor.borrowed_from or cursor.lending)
+    ):
+        return cursor
+    return None
+
+
+def reserve_reply_thread(session, cursor, reply):
+    """Transfer once in the reply transaction. Only the running successor can claim it."""
+    from grammosaic.research.knowledge.access import inherit_thread
+
+    if cursor.task_id == reply.id:
+        # In-place reply. Resolve reads acquired before a thread ID was available
+        # against the old generation before overwriting that binding.
+        with session.no_autoflush:
+            cursor.generation = reply.generation
+            cursor.token = ""
+            inherit_thread(session, reply.research_id, cursor)
+    else:
+        successor = TaskThreadRow(
+            task_id=reply.id,
+            generation=reply.generation,
+            token="",
+            thread_id=cursor.thread_id,
+            prompt_state=cursor.prompt_state,
+            tool_catalog=cursor.tool_catalog,
+        )
+        session.add(successor)
+        cursor.consumed = True
+        cursor.prompt_state = {}
+        cursor.tool_catalog = None
+        inherit_thread(session, reply.research_id, successor)
 
 
 class ResearchThreadBinding:
@@ -20,6 +73,7 @@ class ResearchThreadBinding:
         self.generation = generation
         self.cwd = cwd
         self.token = uuid4().hex
+        self._receipt = None
         self.prompt_state = {}
         self.tool_catalog = None
 
@@ -57,13 +111,17 @@ class ResearchThreadBinding:
             )
         return session.execute(query).one_or_none()
 
-    def _update(self, task_id, generation):
+    def _cursor(self, task_id, generation, changes):
         # Revocation advances the attempt or stops it. Do not load the original
         # request, frozen inputs or the previous catalogue for each checkpoint.
         live = self._task(task_id).where(
             TaskRow.generation == generation, TaskRow.status == "running"
         ).exists()
-        return update(TaskThreadRow.__table__).where(
+        # If this table itself rejects the update, retire the resumable cursor
+        # rather than trying another update with the same failure mode.
+        table = TaskThreadRow.__table__
+        statement = delete(table) if changes is None else update(table).values(**changes)
+        return statement.where(
             TaskThreadRow.task_id == task_id, TaskThreadRow.generation == generation, live,
         )
 
@@ -159,9 +217,8 @@ class ResearchThreadBinding:
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             result = session.execute(
-                self._update(self.task_id, self.generation)
+                self._cursor(self.task_id, self.generation, {"lending": enabled})
                 .where(TaskThreadRow.token == self.token)
-                .values(lending=enabled)
                 .returning(
                     TaskThreadRow.thread_id, TaskThreadRow.prompt_state, TaskThreadRow.tool_catalog
                 )
@@ -179,6 +236,10 @@ class ResearchThreadBinding:
             if cursor and cursor.generation == self.generation:
                 if cursor.token:
                     raise ResearchThreadClaimRejected("Surrogate task attempt already claimed")
+                if cursor.consumed or (row.restricted and row.source == "user_request"):
+                    raise ResearchThreadClaimRejected(
+                        "Surrogate thread is not available to this task"
+                    )
                 cursor.token = self.token
                 session.commit()
                 self.prompt_state = cursor.prompt_state
@@ -204,24 +265,56 @@ class ResearchThreadBinding:
             self.tool_catalog = cursor.tool_catalog
             return cursor.thread_id
 
+    @contextmanager
+    def with_receipt(self):
+        """Stage only one stepped reply. No DB session is held during generation."""
+        if self._receipt is not None:
+            raise RuntimeError("Overlapping saves for one CLI turn")
+        self._receipt = {}
+        try:
+            yield
+        finally:
+            self._receipt = None
+
+    def discard_projection(self):
+        self._receipt = {"thread_id": None, "tool_catalog": None, "prompt_state": {}}
+
+    def write_receipt(self, session, task_id, generation):
+        if not self._receipt or (task_id, generation) != (self.task_id, self.generation):
+            return None
+        # The journal is authoritative. A rejected resumable projection must
+        # neither erase the receipt nor leave a lender using a stale cursor.
+        session.flush()
+        try:
+            with session.begin_nested():
+                self._write(session, self._receipt)
+        except Exception as error:
+            self._write(session, None)
+            return error
+        return None
+
+    def _write(self, session, changes):
+        loan = session.scalar(
+            self._cursor(self.task_id, self.generation, changes)
+            .where(TaskThreadRow.token == self.token)
+            .returning(TaskThreadRow.borrowed_from)
+        )
+        if loan:
+            session.execute(
+                self._cursor(loan["task_id"], loan["generation"], changes)
+                .where(TaskThreadRow.lending.is_(True))
+            )
+
     def save(self, thread_id: str, *, prompt_state=None, tool_catalog=None) -> None:
         changes = {"thread_id": thread_id}
         if prompt_state is not None:
             changes["prompt_state"] = prompt_state
         if tool_catalog is not None:
             changes["tool_catalog"] = tool_catalog
+        if self._receipt is not None:
+            self._receipt.update(changes)
+            return
         with self.database.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            loan = session.scalar(
-                self._update(self.task_id, self.generation)
-                .where(TaskThreadRow.token == self.token)
-                .values(**changes)
-                .returning(TaskThreadRow.borrowed_from)
-            )
-            if loan:
-                session.execute(
-                    self._update(loan["task_id"], loan["generation"])
-                    .where(TaskThreadRow.lending.is_(True))
-                    .values(**changes)
-                )
+            self._write(session, changes)
             session.commit()

@@ -424,20 +424,25 @@ export function commonSpatialCoverage(
     string,
     ReturnType<typeof observationAvailability>
   >();
+  const originals = new Set(topology.languages.map(language => language.object_key));
   for (const site of sites) {
-    if (!site.language_key) continue;
-    const previous = byObject.get(site.language_key);
-    if (previous === "usable") continue;
-    byObject.set(
-      site.language_key,
-      site.common_usable === true
-        ? "usable"
-        : site.common_usable == null || previous === "unresolved"
-          ? "unresolved"
-          : !selectionExcludedSite(site) || previous === "unavailable"
-            ? "unavailable"
-            : "excluded_by_selection",
-    );
+    // A cross-source site can use a Glottocode as its join key. Tree tips
+    // still describe individual database records, including distinct aliases.
+    for (const key of site.object_keys) {
+      if (!originals.has(key) || key === site.society_key) continue;
+      const previous = byObject.get(key);
+      if (previous === "usable") continue;
+      byObject.set(
+        key,
+        site.common_usable === true
+          ? "usable"
+          : site.common_usable == null || previous === "unresolved"
+            ? "unresolved"
+            : !selectionExcludedSite(site) || previous === "unavailable"
+              ? "unavailable"
+              : "excluded_by_selection",
+      );
+    }
   }
   return {
     label: "整组共同可用",

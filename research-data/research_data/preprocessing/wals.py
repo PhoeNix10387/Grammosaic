@@ -13,10 +13,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from ..source_catalog import SOURCE_FORMATS
 from .language_analysis import add_analysis
 from .wals_text import add_chapter_texts
 
-FORMAT = "wals-prepared-v2"
+FORMAT = SOURCE_FORMATS["wals"]
 _TABLES = {
     "parameters.csv": "variables",
     "values.csv": "observations",
@@ -423,7 +424,7 @@ def prepare(source: Path, output: Path) -> dict:
             "INSERT INTO metadata VALUES (?, ?)",
             [
                 (key, json.dumps(value, ensure_ascii=False))
-                for key, value in [("tables", table_info), ("source", source_info)]
+                for key, value in [("format", FORMAT), ("tables", table_info), ("source", source_info)]
             ],
         )
         connection.commit()

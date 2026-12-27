@@ -3,6 +3,8 @@
 import json
 import re
 
+from research_literature.reading.chunks import navigation_kind
+
 from grammosaic.assistant.workflows.analysis_evidence import evidence_read
 from grammosaic.research.passages import document_outline, reading_lines, source_units
 
@@ -90,15 +92,16 @@ def measurement_sources(result):
     return {**result, "data": {**result["data"], "items": items}}
 
 
-def related_measurements(source):
+def related_measurements(source, *, include_chapter=True):
     info = source.get("publication")
     if not info:
         return {}
-    ids = [info["database"] + ":" + v["variable_id"] for v in info["measurements"]]
-    return {
-        "passage_scope": info["scope"], "applies_to": info["variable_ids"],
-        "chapter_measurements": ids,
-    }
+    scope = {"passage_scope": info["scope"], "applies_to": info["variable_ids"]}
+    if include_chapter:
+        scope["chapter_measurements"] = [
+            info["database"] + ":" + v["variable_id"] for v in info.get("measurements", [])
+        ]
+    return scope
 
 
 def selected_wording(page, root):
@@ -182,13 +185,23 @@ def source_context(value):
     return view
 
 
+def _matched_wording(item):
+    hit = item["context"]["hit"]
+    kind = navigation_kind(hit)
+    if kind in {"work", "chapter"}:
+        source = item.get("source") or {}
+        title = source if kind == "work" else source.get("chapter") or {}
+        return (item.get("hit") or {}).get("text") or title.get("title") or ""
+    return hit.get("source_text") or hit.get("text") or ""
+
+
 def search_passage(item, reference, *, release=None):
     """Read the matched passage once, with its source and original quotation limits."""
     context = item["context"]
     hit = context["hit"]
     source = item.get("source") or {}
     origin = {k: source[k] for k in (
-        "kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "url",
+        "kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "doi_conflict", "url",
         "release", "file_sha256", "representation_sha256", "source_format", "location_kind",
     ) if source.get(k) not in (None, [], "")}
     origin.update(related_measurements(source))
@@ -209,7 +222,8 @@ def search_passage(item, reference, *, release=None):
     return {
         "source": origin,
         "location": location,
-        "text": hit.get("source_text") or hit.get("text") or "",
+        "text": _matched_wording(item),
+        **({"navigation": kind} if (kind := navigation_kind(hit)) else {}),
         "source_ref": reference,
         "context_ref": reference + "/context",
         "related": {
@@ -229,7 +243,7 @@ def literature_search_view(result):
     release = (result.get("resource_versions") or {}).get("literature")
     for index, item in enumerate(result["data"]["items"]):
         hit = item["context"]["hit"]
-        passage = hit.get("source_text") or hit.get("text") or ""
+        passage = _matched_wording(item)
         sentences = (
             sentence
             for a, b in reading_lines(passage)
@@ -243,7 +257,7 @@ def literature_search_view(result):
         original_source = item.get("source") or {}
         source = {
             key: original_source[key]
-            for key in ("work_id", "document_id", "file_sha256", "representation_sha256", "release", "title", "authors", "year", "venue", "doi")
+            for key in ("work_id", "document_id", "file_sha256", "representation_sha256", "release", "title", "authors", "year", "venue", "doi", "doi_conflict")
             if original_source.get(key)
         }
         if release:
@@ -278,18 +292,30 @@ def literature_search_view(result):
                 if hit.get(key) is not None
             },
             "excerpt": excerpt.strip(),
+            **({"navigation": kind} if (kind := navigation_kind(hit)) else {}),
+            **related_measurements(original_source, include_chapter=False),
             "context_ref": result["result_ref"] + f"#/data/items/{index}/context",
             "source_ref": result["result_ref"] + f"#/data/items/{index}",
         })
+    retrieval = dict(result["data"].get("retrieval") or {})
+    if (
+        not items and "lexical" in retrieval.get("channels", [])
+        and re.search(r"[㐀-鿿]{5,}", (result.get("input") or {}).get("query", ""))
+    ):
+        retrieval["hint"] = (
+            "Separate Chinese concepts with spaces. For a question, try hybrid if available."
+        )
     return {
         "view": "passage_matches",
+        **({"retrieval": retrieval} if retrieval else {}),
         "locate_text": {"tool": "evidence.find_passages", "result_ref": result["result_ref"]},
         "sources": sources,
         "items": items,
         "reading_note": (
             "Each source_index selects a zero-based entry in sources. Excerpts locate candidates. hit_ref, when present, retains this query-specific hit. "
             "Use locate_text for literal matching inside these hits with exact text references. "
-            "Read source_ref with evidence.result for the full matched passage, bibliographic source and location. "
+            "Navigation hits locate a work, chapter or heading. Only an opened passage supplies source wording. "
+            "Read source_ref with evidence.result for the matched text, bibliographic source and location. "
             "Use the same source_ref with workspace.literature.add to retain the work. "
             "Use context_ref for the original search context. Follow quote_mode when quoting exact wording."
         ),
@@ -327,12 +353,18 @@ def literature_catalogue_view(result):
             for key in availability:
                 availability[key] += bool(item.get(key))
 
+        holdings = result["data"].get("holdings")
+        if holdings:
+            categories = holdings["categories"]
+            priorities = holdings["priorities"]
+            availability = holdings["availability_counts"]
+
         def filtered_read(**filters):
             return {"tool": "literature.catalogue", "arguments": filters}
 
         return {
             "view": "holdings_overview",
-            "work_count": len(items),
+            "work_count": holdings["work_count"] if holdings else len(items),
             "categories": [
                 {
                     "category": category,
@@ -419,14 +451,15 @@ def literature_reading(value, reference):
     location = content.get("hit", content) if isinstance(content, dict) and content else value
     reading = value.get("reading") or {"scope": "located_source_text"}
     if source.get("kind") == "web":
-        from grammosaic.app.evidence.references import web_reading_metadata
+        from grammosaic.research.evidence_readings import web_reading_metadata
 
         reading = web_reading_metadata(value)
     if "units" in value:
         units = value["units"]
         reading = {
-            "scope": "selected_source_units",
+            "scope": (value.get("reading") or {}).get("scope", "selected_source_units"),
             "location": {
+                **((value.get("reading") or {}).get("location") or {}),
                 "offset": value.get("offset", 0),
                 "count": len(units),
                 "pages": list(dict.fromkeys(u["page"] for u in units if u.get("page") is not None)),
@@ -441,7 +474,7 @@ def literature_reading(value, reference):
     return {
         "source": {
             key: source[key]
-            for key in ("kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "url")
+            for key in ("kind", "work_id", "document_id", "title", "authors", "year", "venue", "doi", "doi_conflict", "url", "chapter")
             if source.get(key) not in (None, [], "")
         },
         "reading": {

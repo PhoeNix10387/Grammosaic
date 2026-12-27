@@ -101,6 +101,23 @@ def _usable_value(value):
     return type(value) in (str, int, bool) or isinstance(value, float) and isfinite(value)
 
 
+def source_domain(records):
+    """Read code roles before category restrictions or a complete-case intersection."""
+    observed, missing = {}, {}
+    for record in records:
+        raw = record.get("raw_code")
+        if not _usable_value(raw):
+            continue
+        if record["status"] in MISSING:
+            missing[type(raw), raw] = raw
+        elif record["status"] == "usable":
+            observed[type(raw), raw] = raw
+    return dict(
+        source_missing_markers=[v for k, v in missing.items() if k not in observed],
+        source_observed_codes=list(observed.values()),
+    )
+
+
 def _temporal_scope(column):
     return {
         name: code_key(value)
@@ -493,22 +510,11 @@ def read_imputation_population(
             )
         )
     observed = sum(row["target"] is not None for row in rows)
-    observed_codes = {code_key(row["target"]) for row in rows if row["target"] is not None}
-    # A source may publish a category for "no data". Never promote that
-    # administrative code to a prediction level by copying the codebook.
-    missing_markers = {
-        code_key(raw): raw
-        for unit in units
-        for record in unit["records"]
-        if record["status"] in MISSING
-        and (raw := record.get("raw_code")) is not None
-        and _usable_value(raw)
-        and code_key(raw) not in observed_codes
-    }
+    domain = source_domain(record for records in source.values() for record in records)
     summary = dict(
         unit=grain,
         target_label=target_definition["name"],
-        source_missing_markers=list(missing_markers.values()),
+        source_missing_markers=domain["source_missing_markers"],
         auxiliary_labels={column: columns[column]["name"] for column in predictors},
         auxiliary_temporal_scope={
             column: _temporal_status(target_definition, columns[column]) for column in predictors
@@ -583,6 +589,9 @@ def read_imputation_population(
         rows=rows,
         summary=summary,
         details=dict(
+            source_observed_codes=domain["source_observed_codes"]
+            if target_definition["kind"] != "continuous"
+            else [],
             units=units,
             excluded_targets=exclusions,
             group_coverage=_group_coverage(units, predictors),

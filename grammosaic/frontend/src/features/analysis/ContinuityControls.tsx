@@ -8,7 +8,7 @@ export function ContinuityControls({
   study,
   value,
   onSaved,
-  label = "保存草稿与阅读位置",
+  label = "保存阅读位置",
   autoSave = false,
   followChanges = false,
   quiet = false,
@@ -56,10 +56,10 @@ export function ContinuityControls({
     submitted.current = payload;
     try {
       if (conflict) {
-        const { continuity: _continuity, ...context } = study.context;
-        await study.resolve(true);
+        // A bookmark conflict grants no authority to resubmit the research
+        // title, notes, or this window's passive view.
+        await study.refresh();
         if (!alive.current || latest.current.server.id !== research) return;
-        study.updateContext(context);
       }
       await study.saveContinuity(payload);
       submitted.current = null;
@@ -70,7 +70,7 @@ export function ContinuityControls({
       if (JSON.stringify(payload) === JSON.stringify(latestValue.current))
         latestSaved.current?.();
       else if (!followChanges)
-        setError("原提交已确认；之后的编辑仍在本页，请再保存当前内容。");
+        setError("已保存先前的位置。当前页的更改仍在，请再保存一次。");
     } catch (e) {
       if (!alive.current || latest.current.server.id !== research) return;
       if (e instanceof ApiError && e.status >= 400 && e.status < 500)
@@ -105,12 +105,12 @@ export function ContinuityControls({
             : submitted.current
               ? "重试保存"
               : conflict
-                ? "保留编辑并重试保存"
+                ? "重试保存此处"
                 : label}
         </button>
       )}
       {!quiet && saved && <span role="status">已保存</span>}
-      {error && <p role="alert">{error} 当前编辑保留。</p>}
+      {error && <p role="alert">{error} 当前阅读位置已保留。</p>}
     </div>
   );
 }

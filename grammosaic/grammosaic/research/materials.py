@@ -126,30 +126,73 @@ def excluded(exclusion, material):
     )
 
 
+def require_available(payload, materials):
+    """Check explicit exclusions independently of display or shelf membership."""
+    if any(
+        excluded(entry, value)
+        for value in materials
+        for entry in payload.get("exclusions", ())
+    ):
+        raise ConflictError("所选材料或测量已明确排除，请先解除排除再取用。")
+
+
+def matching_material(store, record, value, reading, *, include_excluded=False):
+    """Pick a current registration for the same reading, scope and category selection.
+
+    Prefer an already pinned copy. Publication also needs an excluded exact match
+    as a last resort so a new ID cannot silently bypass the exclusion.
+    """
+    from grammosaic.research.measurement_interpretations import saved_reading
+
+    if reading is None:
+        return None
+    pinned = set(record.payload["bag"])
+    codes = code_key(value.get("included_codes"))
+    saved = blocked = None
+    for item in record.payload["materials"]:
+        if (
+            item.get("reference_only")
+            or item["measurement"] != value["measurement"]
+            or item["scope"] != value["scope"]
+            or code_key(item.get("included_codes")) != codes
+        ):
+            continue
+        unavailable = any(excluded(entry, item) for entry in record.payload["exclusions"])
+        if unavailable and not include_excluded:
+            continue
+        adopted = saved_reading(store, record.id, item)
+        if (
+            not adopted
+            or adopted.measurement_ref != reading.measurement_ref
+            or adopted.interpretation_refs != reading.interpretation_refs
+        ):
+            continue
+        if unavailable:
+            blocked = blocked or item
+        elif item["id"] in pinned:
+            return item
+        else:
+            saved = saved or item
+    return saved or blocked
+
+
 def publish_materials(record, values, *, restore_excluded=False, readings=None, origins=None):
     from sqlalchemy.orm import object_session
 
-    from grammosaic.research.measurement_interpretations import saved_reading, store_for
+    from grammosaic.research.measurement_interpretations import store_for
 
     # Repeated source selection may reuse identical content, never just matching scopes.
     store = store_for(object_session(record))
+    registered = {item["id"] for item in record.payload["materials"]}
     for index, value in enumerate(values):
-        if (origins or {}).get(value["id"]):
+        if value.get("reference_only"):
+            value = values[index] = {k: v for k, v in value.items() if k != "reference_only"}
+        if value["id"] in registered or (origins or {}).get(value["id"]):
             continue
         reading = (readings or {}).get(value["measurement"]["id"])
-        for existing in record.payload["materials"]:
-            if existing["id"] == value["id"]:
-                break
-            if (
-                existing["measurement"] != value["measurement"]
-                or existing["scope"] != value["scope"]
-                or code_key(existing.get("included_codes")) != code_key(value.get("included_codes"))
-            ):
-                continue
-            adopted = saved_reading(store, record.id, existing)
-            if reading and adopted and adopted.interpretation_refs == reading.interpretation_refs:
-                values[index] = deepcopy(existing)
-                break
+        existing = matching_material(store, record, value, reading, include_excluded=True)
+        if existing:
+            values[index] = deepcopy(existing)
     exclusions = record.payload["exclusions"]
     affected = [entry for entry in exclusions if any(excluded(entry, value) for value in values)]
     if affected and not restore_excluded:
@@ -173,119 +216,134 @@ def refresh_materials(record, values):
     record.payload = {**record.payload, "materials": list(registry.values())}
 
 
-def execution_materials(session, record, identities, supplied=None):
-    """Resolve current inputs or an explicit working copy's retained adoption."""
-    current = saved_materials(record.payload, identities)
+def _material_inputs(payload, identities, supplied, *, overwrite=False):
+    """Bind each working copy to a saved material before applying any edits."""
+    current = saved_materials(payload, identities)
+    require_available(payload, current)
     if supplied is None:
         return deepcopy(current)
-    from grammosaic.research.measurement_interpretations import saved_reading, store_for
 
-    copies = [value.model_dump(mode="json") for value in supplied]
+    copies = [
+        material_for(
+            value.model_dump(mode="json", exclude={"id", "reference_only"}), identity=value.id
+        )
+        for value in supplied
+    ]
     if [value["id"] for value in copies] != list(identities):
         raise InvalidInputError("Working inputs must match the selected materials in order")
-    store = store_for(session)
     for original, value in zip(current, copies, strict=True):
         if value["measurement"] != original["measurement"] or not value.get("adoption"):
             raise InvalidInputError("Working inputs require their saved measurement and adoption")
-        reading = saved_reading(store, record.id, value)
-        if reading is None or value["adoption"]["id"] != value["id"]:
+        if value["adoption"]["id"] != value["id"]:
             raise InvalidInputError("Working input adoption belongs to a different material")
-        if value["scope"]["kind"] != reading.measurement.object_kind:
-            raise InvalidInputError("Working input scope must match its measurement object kind")
+        if overwrite and value["adoption"] != original.get("adoption"):
+            raise ConflictError("材料已更新，请刷新后保存，或将当前尝试另存为材料。")
+        if original.get("reference_only"):
+            value["reference_only"] = True
     return copies
+
+
+def check_material_selection(store, research_id, material):
+    """Validate the effective selection against the exact retained definition."""
+    from grammosaic.research.measurement_interpretations import saved_adoption
+
+    adoption = saved_adoption(store, research_id, material)
+    if adoption is None:
+        raise InvalidInputError("Working inputs require their saved measurement and adoption")
+    definition = store.definition(adoption.measurement)
+    if material["scope"]["kind"] != definition.object_kind:
+        raise InvalidInputError("Working input scope must match its measurement object kind")
+    if any(
+        not entry.strip()
+        for values in material["scope"].values()
+        if isinstance(values, list)
+        for entry in values
+    ):
+        raise InvalidInputError("材料范围中的分类节点或社会 Area 不能为空。")
+    codes = material.get("included_codes")
+    validate_categories(definition, codes)
+    # Keep the retained serialization for a reorder of the same typed set.
+    if (
+        codes is not None
+        and adoption.included_codes is not None
+        and {code_key(c) for c in codes} == {code_key(c) for c in adoption.included_codes}
+    ):
+        material["included_codes"] = adoption.included_codes
+    return adoption
+
+
+def validate_categories(definition, codes):
+    from grammosaic.data.measurements.selection import validate_included_codes
+
+    try:
+        validate_included_codes(definition, codes)
+    except ValueError as exc:
+        raise InvalidInputError(str(exc)) from exc
+
+
+def working_copies(store, study, payload, identities, supplied):
+    """Pair each explicit copy with the exact version against which it was checked."""
+    copies = _material_inputs(payload, identities, supplied)
+    return [(item, check_material_selection(store, study, item)) for item in copies]
+
+
+def execution_materials(session, record, identities, supplied=None):
+    """Resolve current inputs or an explicit working copy's retained adoption."""
+    from grammosaic.research.measurement_interpretations import store_for
+
+    if supplied is None:
+        return _material_inputs(record.payload, identities, None)
+    copies = working_copies(store_for(session), record.id, record.payload, identities, supplied)
+    return [item for item, _ in copies]
 
 
 def saved_materials(payload, identities):
     """Resolve saved research materials without consulting the transient UI trial."""
     items = {item["id"]: item for item in payload["materials"]}
-    if len(set(identities)) != len(identities) or not set(identities) <= items.keys():
-        raise ConflictError("请选择本研究中不重复的已保存材料")
+    if len(set(identities)) != len(identities):
+        raise ConflictError("同一份已保存材料被重复选择，请只选择一次。")
+    if not set(identities) <= items.keys():
+        raise ConflictError("本研究中找不到所选材料。请先保存材料，再用保存时返回的材料编号选择。")
     return [items[identity] for identity in identities]
 
 
 def scope_materials(service, owner, research_id, command, *, task_context=None):
-    from sqlalchemy import text
-
-    from grammosaic.app.storage import ReceiptRecord
-    from grammosaic.research.material_scope import normalize_scope
-    from grammosaic.research.operation_basis import record_operation, resolve_basis
-    from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
-    from grammosaic.research.workspace import now
-
-    digest = request_digest("scope_materials", research_id, None, command.model_dump(mode="json"))
-    with service.database.session() as session:
-        session.execute(text("BEGIN IMMEDIATE"))
-        previous = read_receipt(session, owner, command.operation_id, digest)
-        if previous is not None:
-            return previous
-        record = service.owned(session, owner, research_id)
-        task = service.check_task(session, research_id, task_context)
-        basis = resolve_basis(session, record, command.operation_basis)
-        inputs = execution_materials(session, record, command.material_ids, command.input_materials)
-        if not command.save_as_new and command.input_materials is not None:
-            current = saved_materials(record.payload, command.material_ids)
-            if any(
-                a.get("adoption") != b.get("adoption") for a, b in zip(inputs, current, strict=True)
-            ):
-                raise ConflictError("材料已更新，请刷新后保存，或将当前尝试另存为材料。")
-        if any(item["scope"]["kind"] != command.scope.kind for item in inputs):
-            raise ConflictError("材料范围须属于测量自身侧别")
-        scope = normalize_scope(service.exploration_assets(), command.scope)
-        values = [
-            material_for(
-                {
-                    "measurement": item["measurement"],
-                    "name": item["name"],
-                    "scope": scope.model_dump(mode="json"),
-                    "included_codes": item.get("included_codes"),
-                },
-                identity=None if command.save_as_new else item["id"],
-            )
-            for item in inputs
-        ]
-        publish_materials(
-            record,
-            values,
-            origins={value["id"]: original for value, original in zip(values, inputs, strict=True)},
-        )
-        record.updated_at = now()
-        result = {"materials": values}
-        record_operation(
-            session,
-            record,
-            operation_id=command.operation_id,
-            operation="material_scope_saved",
-            basis=basis,
-            inputs=inputs,
-            outputs=values,
-            targets=[{"kind": "material", "id": value["id"]} for value in values],
-            origin=service.choice_origin(session, task),
-        )
-        session.add(
-            ReceiptRecord(
-                owner_id=owner,
-                operation_id=command.operation_id,
-                request_hash=digest,
-                result=scoped_result(research_id, result),
-            )
-        )
-        session.commit()
-        return result
+    return _save_selection(
+        service, owner, research_id, command, task_context,
+        identities=command.material_ids,
+        supplied=command.input_materials,
+        changes={"scope": command.scope},
+    )
 
 
 def select_material_categories(service, owner, research_id, command, *, task_context=None):
-    """Save category eligibility while retaining the material's complete adopted reading."""
+    return _save_selection(
+        service, owner, research_id, command, task_context,
+        identities=[command.material_id],
+        supplied=[command.input_material] if command.input_material is not None else None,
+        changes={"included_codes": command.included_codes},
+    )
+
+
+def _save_selection(
+    service, owner, research_id, command, task_context, *, identities, supplied, changes
+):
+    """Check the whole effective material before publishing any member of the edit."""
     from sqlalchemy import text
 
     from grammosaic.app.storage import ReceiptRecord
-    from grammosaic.data.measurements.selection import validate_included_codes
-    from grammosaic.research.measurement_interpretations import saved_reading, store_for
+    from grammosaic.research.adoption_changes import category_change_receipt
+    from grammosaic.research.measurement_interpretations import store_for
     from grammosaic.research.operation_basis import record_operation, resolve_basis
     from grammosaic.research.operation_receipts import read_receipt, request_digest, scoped_result
     from grammosaic.research.workspace import now
 
+    rescope = "scope" in changes
     digest = request_digest(
-        "select_material_categories", research_id, None, command.model_dump(mode="json")
+        "scope_materials" if rescope else "select_material_categories",
+        research_id,
+        None,
+        command.model_dump(mode="json"),
     )
     with service.database.session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
@@ -295,65 +353,41 @@ def select_material_categories(service, owner, research_id, command, *, task_con
         record = service.owned(session, owner, research_id)
         task = service.check_task(session, research_id, task_context)
         basis = resolve_basis(session, record, command.operation_basis)
-        inputs = execution_materials(
-            session,
+        inputs = _material_inputs(
+            record.payload, identities, supplied, overwrite=not command.save_as_new
+        )
+        if rescope and any(item["scope"]["kind"] != command.scope.kind for item in inputs):
+            raise ConflictError("材料范围须属于测量自身侧别")
+        edited = [Material.model_validate({**item, **changes}) for item in inputs]
+        service.normalize_material_scopes(edited, ())
+        store = store_for(session)
+        values = []
+        for item in edited:
+            value = item.model_dump(mode="json")
+            check_material_selection(store, record.id, value)
+            if command.save_as_new:
+                value.pop("id")
+                value.pop("reference_only", None)
+                value = material_for(value)
+            values.append(value)
+        publish_materials(
             record,
-            [command.material_id],
-            [command.input_material] if command.input_material is not None else None,
+            values,
+            origins={value["id"]: original for value, original in zip(values, inputs, strict=True)},
         )
-        original = inputs[0]
-        if not command.save_as_new and command.input_material is not None:
-            current = saved_materials(record.payload, [command.material_id])[0]
-            if original.get("adoption") != current.get("adoption"):
-                raise ConflictError("材料已更新，请刷新后保存，或将当前尝试另存为材料。")
-        reading = saved_reading(store_for(session), research_id, original)
-        if reading is None:
-            raise InvalidInputError("Category selection requires the material's adopted reading")
-        try:
-            validate_included_codes(reading.measurement, command.included_codes)
-        except ValueError as exc:
-            raise InvalidInputError(str(exc)) from exc
-        # Category eligibility is a typed set. Preserve the retained adoption's
-        # serialization when only order changes, including for working copies.
-        from grammosaic.data.measurements.models import ContentReference
-
-        adopted_codes = (
-            store_for(session)
-            .adoption_content(research_id, ContentReference.model_validate(original["adoption"]))
-            .included_codes
-        )
-        included_codes = command.included_codes
-        if (
-            adopted_codes is not None
-            and included_codes is not None
-            and {code_key(code) for code in adopted_codes}
-            == {code_key(code) for code in included_codes}
-        ):
-            included_codes = adopted_codes
-        value = material_for(
-            {
-                key: value
-                for key, value in {**original, "included_codes": included_codes}.items()
-                if key != "id"
-            },
-            identity=None if command.save_as_new else original["id"],
-        )
-        values = [value]
-        publish_materials(record, values, origins={value["id"]: original})
         record.updated_at = now()
         result = {"materials": values}
-        from grammosaic.research.adoption_changes import category_change_receipt
-
-        result["change"] = category_change_receipt(session, research_id, original, value)
+        if not rescope:
+            result["change"] = category_change_receipt(session, research_id, inputs[0], values[0])
         record_operation(
             session,
             record,
             operation_id=command.operation_id,
-            operation="material_categories_saved",
+            operation="material_scope_saved" if rescope else "material_categories_saved",
             basis=basis,
             inputs=inputs,
             outputs=values,
-            targets=[{"kind": "material", "id": value["id"]}],
+            targets=[{"kind": "material", "id": value["id"]} for value in values],
             origin=service.choice_origin(session, task),
         )
         session.add(

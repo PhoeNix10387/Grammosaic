@@ -7,16 +7,20 @@ from research_methods.masked_validation import compare_masked_predictions
 from research_methods.method_references import method_references
 from research_methods.sensitivity import compare_sensitivity
 
+from grammosaic.data.exploration.measurement_reading import display_codes
+from grammosaic.data.exploration.sampling import allocate_rows
 from grammosaic.errors import InvalidInputError
 from grammosaic.platform.contracts import Model
 
-from .comparison_target import DesignUse, GroupContrast, Weighting, read_comparison
+from .comparison_target import DesignUse, GroupContrast, comparison_codes, read_comparison
+from .estimate_contract import Allocation
 from .pairing_alignment import align_sensitivity
 from .sample_validation_data import (
     masking_rows,
     measurement_signature,
     read_sample_validation_data,
     resolve_column,
+    resolve_group,
     sensitivity_rows,
 )
 from .stratified_comparison import StrataComparison, compare_strata
@@ -40,7 +44,7 @@ class SampleSource(Model):
 class SampleChoice(SampleSource):
     label: str = Field(min_length=1, description="A short name describing this choice.")
     design: DesignUse | None = None
-    weighting: Weighting | None = Field(
+    weighting: Allocation | None = Field(
         default=None, description="Inherit the design's convention. Override for a weighting check."
     )
 
@@ -67,6 +71,12 @@ class SensitivityRequest(Model):
         default=499,
         ge=0,
         description="Paired language-cluster resamples. Zero requests point estimates alone.",
+    )
+    fixed_reference: bool = Field(
+        default=False,
+        strict=True,
+        description="Condition on the observed reference value in each scenario only for "
+        "a fixed benchmark. Otherwise resample both sides.",
     )
     seed: int = Field(default=0, ge=0)
 
@@ -124,20 +134,19 @@ def _kind(data, key):
     return "numeric" if data.columns[key]["kind"] == "continuous" else "categorical"
 
 
-def _validate_codes(data, key, codes):
-    levels = {
-        str(r["values"][key]): str(r["values"][key])
-        for r in data.rows
-        if r["values"].get(key) is not None
-    }
-    levels.update(data.columns[key].get("categories") or {})
-    for code in codes:
-        if code not in levels:
-            raise InvalidInputError(
-                f"Unknown code {code!r} for {data.columns[key]['name']}. "
-                "Read exploration.sample with view=levels and column_id."
-            )
-    return {code: levels[code] for code in codes}
+def _labels(data, key, codes, *, grouping=False):
+    levels = comparison_codes(key, data.columns[key], data.rows, codes, grouping=grouping)
+    return {str(code): label for code, label in levels}
+
+
+def _selected_codes(inputs, requested, *, grouping=False):
+    """Resolve once across the fixed target, including codes absent on one side."""
+    columns = [(data, group if grouping else target) for data, target, group in inputs.values()]
+    values = (
+        row["values"][column] for data, column in columns for row in data.rows
+    )
+    observed = display_codes(values, columns[0][1])
+    return tuple(observed.get(code, code) for code in requested)
 
 
 def sensitivity(service, owner, study, args):
@@ -169,6 +178,10 @@ def sensitivity(service, owner, study, args):
         query = query.model_copy(update=inherited)
     if not query.target_column:
         raise InvalidInputError("Specify a target or select a design with an outcome.")
+    if query.fixed_reference and not (
+        query.contrast and query.alternatives and query.bootstrap_replicates
+    ):
+        raise InvalidInputError("A fixed reference needs a resampled two-group comparison.")
     planned_target = target
     selections, inputs = {}, {}
     expected = {}
@@ -184,7 +197,7 @@ def sensitivity(service, owner, study, args):
             study,
             sample_ref=choice.sample_ref,
             scenario_ref=choice.scenario_ref,
-            weighting=rule,
+            weighting="members" if rule=="equal_language_within_group" else rule,
             include_observations=query.within is not None,
         )
         if choice.design and choice.scenario_ref:
@@ -201,12 +214,30 @@ def sensitivity(service, owner, study, args):
         )
         group = None
         if query.contrast:
-            group = resolve_column(
+            group = resolve_group(
                 data,
+                target,
                 query.contrast.column
                 if not expected or query.contrast.column in data.columns
                 else expected["group_ref"],
             )
+            levels = _labels(
+                data,
+                group,
+                [query.contrast.reference, query.contrast.comparison],
+                grouping=True,
+            )
+        if query.category is not None and _kind(data, target) == "categorical":
+            event = _labels(data, target, [query.category])
+        if rule=="equal_language_within_group":
+            if not group:
+                raise InvalidInputError(
+                    "Choose a grouping column for within-group language weights."
+                )
+            allocation = allocate_rows(sensitivity_rows(data, target, group), rule)
+            for row, contribution in zip(data.rows, allocation["members"], strict=True):
+                row["weight"] = contribution["weight"]
+            data.membership["weighting"]=rule
         signatures = [
             measurement_signature(data.columns[k]) for k in (target, group) if k is not None
         ]
@@ -218,13 +249,11 @@ def sensitivity(service, owner, study, args):
                     "Select an event code for a share. Omit the code for a continuous mean."
                 )
             if query.category is not None:
-                measure["event"] = _validate_codes(data, target, [query.category])
+                measure["event"] = event
             groups = None
             if group:
                 groups = _measure(data, group)
-                groups["levels"] = _validate_codes(
-                    data, group, [query.contrast.reference, query.contrast.comparison]
-                )
+                groups["levels"] = levels
             expected = {
                 "unit": data.unit,
                 "signature": signatures,
@@ -241,21 +270,47 @@ def sensitivity(service, owner, study, args):
             "target_column": target,
             "group_column": group,
         }
+        if choice.sample_ref and group:
+            selections[choice.label]["source_read"]["arguments"]["estimate"] = {
+                "outcome_id":target, "category":query.category,
+                "contrast":{**query.contrast.model_dump(), "column":group},
+            }
         if choice.design and not choice.scenario_ref:
             selections[choice.label]["source_read"]["arguments"]["design"] = (
                 choice.design.model_dump()
             )
         inputs[choice.label] = data, target, group
+    category = None
+    if query.category is not None:
+        (category,) = _selected_codes(inputs, [query.category])
+    contrast = None
+    if query.contrast:
+        contrast = _selected_codes(
+            inputs, (query.contrast.reference, query.contrast.comparison), grouping=True
+        )
+    empty_string_is_category = category is not None and any(
+        data.columns[target].get("empty_string_is_category") is True
+        for data, target, _ in inputs.values()
+    )
     if query.within:
-        within, strata_details = compare_strata(query, inputs, statistic)
+        within, strata_details = compare_strata(
+            query,
+            inputs,
+            statistic,
+            category=category,
+            contrast=contrast,
+            empty_string_is_category=empty_string_is_category,
+        )
     baseline = inputs.pop(query.baseline.label)
     details, alternatives = {}, {}
     contrast_options = dict(
         target_key=expected["target_ref"],
         statistic=statistic,
-        category=query.category,
-        contrast=(query.contrast.reference, query.contrast.comparison) if query.contrast else None,
+        category=category,
+        contrast=contrast,
+        empty_string_is_category=empty_string_is_category,
         bootstrap_replicates=query.bootstrap_replicates,
+        fixed_reference=query.fixed_reference,
         seed=query.seed,
     )
     if not inputs:
@@ -284,9 +339,20 @@ def sensitivity(service, owner, study, args):
     return {
         "question": query.question,
         **({"comparison": planned_target} if planned_target else {}),
-        "method_references": method_references("bootstrap")
-        if query.bootstrap_replicates and inputs
-        else [],
+        "method_references": method_references(
+            *(["bootstrap"] if query.bootstrap_replicates and inputs else []),
+            *(["direct-standardization"] if query.within else []),
+            *(
+                ["unit-weighting"]
+                if any(s["weighting"] == "equal_language" for s in selections.values())
+                else []
+            ),
+            *(
+                ["within-group-weighting"]
+                if any(s["weighting"] == "equal_language_within_group" for s in selections.values())
+                else []
+            ),
+        ),
         "target": measure,
         "grouping": groups,
         "baseline_label": query.baseline.label,

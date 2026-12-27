@@ -7,11 +7,13 @@ from functools import cache
 from sqlalchemy import select
 
 from grammosaic.app.storage import PairingScenarioPage
+from grammosaic.data.exploration.sampling import allocate_rows, member_frame
 from grammosaic.research.evidence_parts import SampleReading
 from grammosaic.research.judgment_dependencies import _FrozenReads
 from grammosaic.research.judgment_state import ReviewCause
 from grammosaic.research.objects import RecordTarget
 from grammosaic.research.pairing_authority import decisions_in_force
+from grammosaic.research.sample_estimate import _selection, _weights
 
 
 def _contains(reading, index, values, contrast):
@@ -19,6 +21,19 @@ def _contains(reading, index, values, contrast):
         return True
     if reading.member_index is not None:
         return reading.member_index == index
+    if estimate := reading.estimate:
+        if estimate.part in {"removed", "reweighted"}:
+            return True
+        group = str(values[estimate.contrast.column])
+        if estimate.part in {"compared", "other_group"}:
+            compared = group in {estimate.contrast.reference, estimate.contrast.comparison}
+            return compared if estimate.part == "compared" else not compared
+        side = estimate.part.removesuffix("_event")
+        if group != getattr(estimate.contrast, side):
+            return False
+        return not estimate.part.endswith("_event") or (
+            str(values[estimate.outcome_id]) == estimate.category
+        )
     if not reading.cell:
         if contrast:
             return str(values.get(contrast["column"])) in {
@@ -49,7 +64,7 @@ def _differences(past, current):
             yield row, left, right
 
 
-def _affects(mount, reading, contrast, past, current, weights):
+def _audit_change(mount, reading, past, current):
     from .sample_diagnosis import selected_for_review
 
     for change, left, right in _differences(past, current):
@@ -57,22 +72,85 @@ def _affects(mount, reading, contrast, past, current, weights):
             # A gap in an auxiliary or in the target does not discard the social record.
             return "原始记录的语言对应已变，需核对辅助资料和检验分组。"
         for side in (left, right):
-            if reading and reading.audit:
-                if selected_for_review(side["audit"], change["original_site_index"], reading.audit):
-                    return "这组选区内的对应已变，需核对入选对象和缺失原因。"
-            elif side["values"] is not None and _contains(
-                reading, change["original_index"], side["values"], contrast
-            ):
-                return "这项判断所用的配对或分母已变，需核对采用新条件后的结果。"
-    if (
-        reading
-        and reading.weighting == "equal_language"
-        and any(
-            _contains(reading, row["original_index"], row["values"], contrast) for row in weights
-        )
-    ):
-        return "同一语言对应的其他社会有变，这条记录分到的权重已变。"
+            if selected_for_review(side["audit"], change["original_site_index"], reading.audit):
+                return "这组选区内的对应已变，需核对入选对象和缺失原因。"
     return None
+
+
+def _member_versions(past, current):
+    """Apply each trial to the same original rows, including unchanged language peers."""
+
+    def key(row):
+        return row["language_key"], row["society_key"]
+
+    base = {key(r): r for rows in (past, current) for r in rows if r["original_index"] is not None}
+
+    def resolve(trial):
+        rows = base.copy()
+        for row in trial:
+            if row["in_scenario"]:
+                rows[key(row)] = row
+            else:
+                rows.pop(key(row))
+        return list(rows.values())
+
+    return resolve(past), resolve(current)
+
+
+def _allocate(rows, reading, exact):
+    """Use all peers of the affected languages, then assign the inspected weights."""
+    weighting = reading.weighting if reading else "members"
+    active = [i for i, r in enumerate(rows) if not exact or r["exact"]]
+    if weighting == "members":
+        return dict.fromkeys(active, 1)
+    frame = member_frame(rows)
+    if weighting == "equal_language_within_group":
+        for item, row in zip(frame, rows, strict=True):
+            item["group"] = row["values"][reading.estimate.contrast.column]
+    return _weights(allocate_rows(frame, weighting, active)) if active else {}
+
+
+def mounted_weights(rows, reading, exact):
+    """The script has access to all mounted members, even rows outside the contrast."""
+    retain = reading.estimate and reading.estimate.retain_parent_weights
+    weights = _allocate(rows, reading, exact and not retain)
+    return {(rows[i]["language_key"], rows[i]["society_key"]): w for i, w in weights.items()}
+
+
+def _contributions(rows, reading, contrast, exact, positions=None):
+    """Compare contributors on the cited scope, allocating before filtering by side."""
+    spec = reading and reading.estimate
+    active = [i for i, r in enumerate(rows) if not exact or r["exact"]]
+    if positions is not None:
+        # Explicit links address the mounted members array. It can contain
+        # members outside an estimate's two groups. Apply the script's actual
+        # selection *after* assigning shares over the declared population.
+        weights = _allocate(rows, reading, exact and not (spec and spec.retain_parent_weights))
+        index = "exact_index" if exact else "original_index"
+        return {
+            (rows[i]["language_key"], rows[i]["society_key"]): weights[i]
+            for i in active if rows[i][index] in positions
+        }
+    if spec and spec.part == "reweighted":
+        full, restricted = _allocate(rows, reading, False), _allocate(rows, reading, True)
+        weights = {i: (full[i], restricted[i]) for i in active if full[i] != restricted[i]}
+        active = list(weights)
+    elif spec and spec.part == "removed":
+        active = [i for i, r in enumerate(rows) if not r["exact"]]
+        weights = _allocate(rows, reading, False)
+    else:
+        weights = _allocate(rows, reading, exact and not (spec and spec.retain_parent_weights))
+    if spec and spec.search:
+        active = _selection(active, rows, spec.search)
+    result = {}
+    for i in active:
+        row = rows[i]
+        index = row["exact_index" if exact else "original_index"]
+        if spec and spec.parent_index is not None and spec.parent_index != row["original_index"]:
+            continue
+        if _contains(reading, index, row["values"], contrast):
+            result[row["language_key"], row["society_key"]] = weights[i]
+    return result
 
 
 def _eligible_link_role(mount, columns, current):
@@ -115,6 +193,21 @@ def _eligible_link_role(mount, columns, current):
     return None
 
 
+def review_rows(session, study, scenario, view):
+    if not scenario:
+        return []
+    rows = PairingScenarioPage
+    return [
+        item
+        for page in session.scalars(
+            select(rows.rows)
+            .where(rows.research_id == study, rows.scenario_ref == scenario, rows.view == view)
+            .order_by(rows.start)
+        )
+        for item in json.loads(zlib.decompress(page))
+    ]
+
+
 def check_pairings(session, study, events, uses, records, dependencies, *, reads=None):
     recent, _ = decisions_in_force(events)
     if not recent:
@@ -126,22 +219,18 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
 
     @cache
     def sources(identity):
-        return [item for item in reads.sources(records[identity]) if item.get("sample_ref")]
+        return [
+            item for item in reads.sources(records[identity], positions=True)
+            if item.get("sample_ref")
+        ]
 
     @cache
     def load(scenario, view):
-        if not scenario:
-            return []
-        rows = PairingScenarioPage
-        return [
-            item
-            for page in session.scalars(
-                select(rows.rows)
-                .where(rows.research_id == study, rows.scenario_ref == scenario, rows.view == view)
-                .order_by(rows.start)
-            )
-            for item in json.loads(zlib.decompress(page))
-        ]
+        return review_rows(session, study, scenario, view)
+
+    @cache
+    def members(prior, scenario):
+        return _member_versions(load(prior, "review_members"), load(scenario, "review_members"))
 
     for (qid, identity), use in uses.items():
         if (
@@ -159,7 +248,8 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
         ]
         for mount in (m for record in (identity, *indirect) for m in sources(record)):
             sample_ref = mount["sample_ref"]
-            event = recent.get((qid, sample_ref))
+            parent = sample_ref.removesuffix("/exact_glottocode")
+            event = recent.get((qid, parent))
             if not event:
                 continue
             scenario = (
@@ -172,13 +262,14 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
                 if mount.get("weighting")
                 else None
             )
-            contrast = (
-                comparison_for(session, study, reading.design, sample_ref).get("contrast")
-                if reading and reading.design
-                else None
-            )
+            contrast = None
+            if reading and reading.design and not reading.estimate:
+                contrast = comparison_for(session, study, reading.design, sample_ref).get(
+                    "contrast"
+                )
             prior = mount.get("scenario_ref")
-            unsure = False
+            selection = mount.get("selection")
+            unsure = bool(selection and selection.uncertain)
             if mount["kind"] == "pairing_scenario":
                 side = mount.get("pairing_side")
                 if side == "baseline":
@@ -196,17 +287,31 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
                 role = _eligible_link_role(mount, reads.columns(sample_ref), scenario)
                 if not role:
                     continue
-                unsure = role == "uncertain"
-            reason = _affects(
-                mount,
-                reading,
-                contrast,
-                load(prior, "review"),
-                load(scenario, "review"),
-                load(scenario, "reweighted")
-                if reading and reading.weighting == "equal_language"
-                else [],
-            )
+                unsure = unsure or role == "uncertain"
+            if mount.get("population") == "eligible" or reading and reading.audit:
+                reason = _audit_change(
+                    mount, reading, load(prior, "review"), load(scenario, "review")
+                )
+            else:
+                positions = selection.rows if selection else None
+                exact = parent != sample_ref
+                previous, updated = members(prior, scenario)
+                before = _contributions(previous, reading, contrast, exact, positions)
+                after = _contributions(updated, reading, contrast, exact, positions)
+                if before == after:
+                    # A row map proves which original members contributed, but
+                    # cannot establish where a newly eligible member would go.
+                    if positions is None or not selection.aggregate:
+                        continue
+                    added = [r for r in updated if r["original_index"] is None]
+                    if not _contributions(added, reading, contrast, exact):
+                        continue
+                    unsure = True
+                reason = (
+                    "同一语言对应的其他社会有变，这条记录分到的权重已变。"
+                    if before.keys() == after.keys()
+                    else "这项判断所用的配对或分母已变，需核对采用新条件后的结果。"
+                )
             if not reason:
                 continue
             if mount.get("input_run") and mount["kind"] != "common_sample":
@@ -225,6 +330,8 @@ def check_pairings(session, study, events, uses, records, dependencies, *, reads
                     else (
                         "这项计算使用了配对对照文件，未说明采用哪一侧，需核实当前结果的依据。"
                         if mount["kind"] == "pairing_scenario"
+                        else "现有记录不足以确认配对变更是否影响所引的行或图中选区。"
+                        if selection and (selection.uncertain or selection.rows is not None)
                         else "原始观测没有变化，需确认这项计算是否使用了已改动的对应关系。"
                     ),
                 )

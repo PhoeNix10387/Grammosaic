@@ -2,9 +2,35 @@
 
 from dataclasses import dataclass
 
+from grammosaic.app.research.discussion_contracts import evidence_references
 from grammosaic.assistant.tasks.memory import discussion_targets
 from grammosaic.research.cited_objects import original_reader
+from grammosaic.research.inquiry import AnalysisReading, QuestionReading
 from grammosaic.research.objects import RecordTarget
+
+
+def analysis_use(use, focus, version, index, *, include_short=False):
+    """Short positions are directly readable. Large lists stay on the immutable revision."""
+    from grammosaic.assistant.workflows.object_facts import large_code_position
+
+    if not (table := use.get("table")):
+        return dict(use)
+    view = {k: v for k, v in use.items() if k != "table"}
+    if focus and version and (position := large_code_position(table)):
+        saved = QuestionReading(
+            kind="question_use", question_id=focus, version=version, use_index=index
+        )
+        view["table_read"] = {
+            "tool": "workspace.read",
+            "arguments": {"part": "evidence", "target": saved.model_dump()},
+        }
+        view["position"] = position
+        return view
+    if include_short:
+        return dict(use)
+    reading = AnalysisReading.model_validate(table)
+    view["table_read"] = original_reader(reading.target().model_dump(exclude_none=True))
+    return view
 
 
 def inquiry_readers(inquiry):
@@ -21,18 +47,19 @@ def inquiry_readers(inquiry):
             adopted["basis_read"] = original_reader(basis)
         view["adopted"] = adopted
     if "analyses" in inquiry:
-        view["analyses"] = []
-        for item in inquiry["analyses"]:
-            use = dict(item)
-            if table := use.pop("table", None):
-                use["table_read"] = original_reader(
-                    {
-                        "kind": "code",
-                        "id": table["run_id"],
-                        "artifact_name": table["artifact_name"],
-                    }
-                )
-            view["analyses"].append(use)
+        version = next(
+            (q["version"] for q in inquiry.get("questions", []) if q["id"] == focus), None
+        )
+        view["analyses"] = [
+            analysis_use(item, focus, version, index)
+            for index, item in enumerate(inquiry["analyses"])
+        ]
+    if "evidence_uses" in inquiry:
+        view["evidence_uses"] = [
+            {**{k: v for k, v in use.items() if k != "target"},
+             "read": original_reader(use["target"])}
+            for use in inquiry["evidence_uses"]
+        ]
     return view
 
 
@@ -72,7 +99,7 @@ def visible_direction(frame):
     }
 
 
-def previous_subject(task, parent):
+def previous_subject(task, parent, *, session):
     """For an unqualified reply, carry addresses from the same discussion, never bodies."""
     if (
         not parent
@@ -83,19 +110,33 @@ def previous_subject(task, parent):
         or parent.payload.get("worker")
     ):
         return None
-    direction = (parent.payload.get("result") or {}).get("direction") or {}
-    if task.payload.get("inquiry_id") != (direction.get("id") or parent.payload.get("inquiry_id")):
+    turn = task.payload.get("parent_turn")
+    generation = turn["generation"] if turn else parent.generation
+    if generation != parent.generation:
+        from grammosaic.app.storage import EventRow
+
+        # Session state and passive canvas readings belong to the latest attempt.
+        # Only explicit attachments survive on the immutable earlier user event.
+        if not (question := turn.get("question_event_id")):
+            return None
+        inquiry = turn.get("inquiry_id")
+        original = session.get(EventRow, question)
+        refs = evidence_references(original.payload["data"].get("references", []))
+    else:
+        inquiry = ((parent.payload.get("result") or {}).get("direction") or {}).get("id")
+        refs = evidence_references(parent.payload.get("references") or [])
+        if not refs and (page := (parent.payload.get("request") or {}).get("viewing")):
+            refs = [page]
+    if task.payload.get("inquiry_id") != (inquiry or parent.payload.get("inquiry_id")):
         return None
-    refs = parent.payload.get("references") or []
-    page = (parent.payload.get("request") or {}).get("viewing")
-    if not refs and not page:
+    if not refs and generation == parent.generation:
         return (parent.payload.get("session_context") or {}).get("previous_subject")
-    targets, records = discussion_targets(refs or [page])
+    targets, records = discussion_targets(refs)
     if not targets and not records:
         return None
     return {
         "task_id": parent.id,
-        "generation": parent.generation,
+        "generation": generation,
         "targets": [t.model_dump(mode="json", exclude_none=True) for t in targets],
         "record_ids": sorted(records),
     }
@@ -109,7 +150,10 @@ def operation_targets(operations):
             continue
         args = operation.get("arguments") or {}
         if receipt.get("tool") == "workspace.read" and args.get("part") == "evidence":
-            yield RecordTarget.model_validate(args["target"])
+            trace = (receipt.get("data") or {}).get("evidence") or {}
+            target = trace.get("target") or args["target"]
+            if target.get("kind") != "question_use":
+                yield RecordTarget.model_validate(target)
             continue
         for kind, key in (
             ("analysis", "analysis_id"),
@@ -205,11 +249,16 @@ class DiscussionScope:
                 if use["analysis_id"] not in self.identities:
                     self.targets.append(RecordTarget(kind="analysis", id=use["analysis_id"]))
                     self.identities.add(use["analysis_id"])
+            for use in inquiry.get("evidence_uses", []):
+                target = RecordTarget.model_validate(use["target"])
+                if target not in self.targets:
+                    self.targets.append(target)
+                    self.identities.add(target.id)
         self.record_ids.update(item["id"] for item in inquiry.get("findings", []))
 
     def encoded(self, handles):
         """Resolve membership on saved IDs, then use the thread's aliases for projection."""
-        if not any(t.kind == "common_sample" for t in self.targets):
+        if not any(t.kind == "common_sample" or t.source_record for t in self.targets):
             return self
         targets = [
             RecordTarget.model_validate(handles.encode(t.model_dump(mode="json")))

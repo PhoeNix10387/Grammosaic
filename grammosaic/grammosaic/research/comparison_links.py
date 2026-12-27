@@ -95,9 +95,10 @@ class ComparisonRun(Model):
     )
 
 
-def bind_comparison(session, study, content: ResearchComparison, prior):
+def bind_comparison(session, study, content: ResearchComparison, prior, *, service):
     """Check new references at save time. A new comparison never adopts a judgment."""
     from grammosaic.research import code
+    from grammosaic.research.code_views import verify_selections
     from grammosaic.research.records import read_basis_records, validate_targets
 
     before = prior.content if prior else None
@@ -118,6 +119,7 @@ def bind_comparison(session, study, content: ResearchComparison, prior):
     prior_sources = (
         {a.model_dump_json() for c in before.cases for a in c.sources} if before else set()
     )
+    selections = []
     for case in content.cases:
         for source in case.sources:
             if source.model_dump_json() in prior_sources:
@@ -125,6 +127,7 @@ def bind_comparison(session, study, content: ResearchComparison, prior):
             if source.version:
                 raise InvalidInputError("比较需直接指向当前研究的分析、样本或运行。")
             if source.kind == "code":
+                selections.append(source)
                 code.validate_reading(
                     session,
                     study.id,
@@ -137,6 +140,7 @@ def bind_comparison(session, study, content: ResearchComparison, prior):
                 if source.artifact_name or source.pointer:
                     raise InvalidInputError("只有计算产物可以指定原文件和文件中的位置。")
                 validate_targets(session, study, [source])
+    verify_selections(service, study, selections)
     return version
 
 

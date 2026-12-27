@@ -11,9 +11,7 @@ from grammosaic.app.storage import TaskRow
 from grammosaic.assistant.tasks.context import worker_context
 from grammosaic.assistant.tasks.runtime import AssistantRuntime
 from grammosaic.assistant.tasks.session import (
-    HistoryRead,
     SessionPrompt,
-    read_history,
     recent_history,
 )
 from grammosaic.assistant.tasks.store import StartTask, TaskCommand, TaskOut, TaskResult, TaskStore
@@ -22,6 +20,7 @@ from grammosaic.assistant.workflows.delivery import NextStepDraft, Report
 from grammosaic.assistant.workflows.runner import ResearchAgent
 from grammosaic.assistant.workflows.tool_feedback import compact
 from grammosaic.errors import ConflictError, NotFoundError
+from grammosaic.research.task_history import HistoryRead, read_history
 from tests.fixtures.assistant.native import current_frame, native_parameters, response
 from tests.fixtures.assistant.tools import tools as tools  # noqa: F401
 

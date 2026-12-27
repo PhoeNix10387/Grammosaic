@@ -126,6 +126,14 @@ class ExplorationVariable(ColumnIdentity):
     )
     column_name: str | None = None
     adoption: ContentReference | None = None
+    working_copy_changes: list[Literal["scope", "included_codes"]] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description=(
+            "Temporary changes relative to adoption. The column's scope and included_codes "
+            "are the effective selection for this read."
+        ),
+    )
     scope: dict[str, Any] | None = None
     scope_object_keys: list[str] | None = Field(default=None, exclude=True)
     unit: Unit
@@ -227,10 +235,67 @@ class ExplorationClassificationTopology(Model):
     languages: list[ClassificationLanguage]
 
 
+class PairingReference(Model):
+    """Reuse decisions before observing any measurement availability."""
+
+    sample_ref: str = Field(
+        min_length=1,
+        description=(
+            "A frozen, unfiltered paired sample in this study. "
+            "Carries all society decisions, including those without usable values."
+        ),
+    )
+    scenario_ref: str | None = Field(
+        default=None,
+        description=(
+            "Optional saved alternative for that very sample. "
+            "Omitting it keeps the table unchanged."
+        ),
+    )
+
+
+class ResolvedPairing(Model):
+    """Research-owned input, never parsed from a client-supplied list of matches."""
+
+    origin: PairingReference
+    language_source: MatchingLanguageSource
+    society_collection_id: str
+    profile_id: str
+    read_assets_id: str
+    decisions: dict[str, dict]
+
+
+class ListMember(Model):
+    """All endpoint keys on one observation or link. A Glottocode is not an endpoint."""
+
+    label: str
+    language_keys: list[str]
+    society_key: str | None
+
+    @property
+    def identity(self):
+        return tuple(sorted(self.language_keys)), self.society_key
+
+
+class UnmatchedMember(ListMember):
+    reason: Literal["different_source", "outside_scope", "changed_pair", "ambiguous"]
+
+
+class MemberListReading(Model):
+    ref: str
+    title: str
+    count: int
+    matched: int
+    unmatched: list[UnmatchedMember]
+
+
 class ObservationPopulation(Model):
     """Complete independent source populations, without a joint sample or statistics."""
 
     read_assets_id: str
+    paired_input: ResolvedPairing | None = Field(default=None, exclude=True)
+    member_list: MemberListReading | None = Field(default=None, exclude_if=lambda v: v is None)
+    restricted_sample: dict | None = Field(default=None, exclude=True)
     query: ExplorationQuery
     scope_basis: str
     variables: list[ExplorationVariable]
@@ -244,6 +309,8 @@ class ObservationPopulation(Model):
 
 class ExplorationResult(Model):
     version: Literal["source-exploration-v1"] = "source-exploration-v1"
+    member_list: MemberListReading | None = Field(default=None, exclude_if=lambda v: v is None)
+    paired_input: ResolvedPairing | None = Field(default=None, exclude=True)
     read_assets_id: str
     query: ExplorationQuery
     scope_basis: str
@@ -429,6 +496,10 @@ class SampleMatchingBinding(Model):
     population_id: str
     matching_id: str
     selection: Literal["default", "explicit", "frozen"]
+    table_ref: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    reused_from: PairingReference | None = Field(default=None, exclude_if=lambda v: v is None)
+    retained_decisions: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    outside_table: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class PairCoverage(Model):
